@@ -1,11 +1,11 @@
-# StarAnalyzer external source research
+# Xanylizer external source research
 
 Date: 2026-12-13
 Scope: source-only review of all 12 repositories under `R:\CodeIntelligence`. No external repository was built, installed, or modified. MCP and presentation layers were excluded from recommendations.
 
-## Baseline: StarAnalyzer
+## Baseline: Xanylizer
 
-Source: `tools/StarAnalyzer/Program.cs`, `IndexV2.cs`, `IndexMetadata.cs`, `query_index.py`, `analyze_ios.py`, `README.md`.
+Source: `tools/Xanylizer/Program.cs`, `IndexV2.cs`, `IndexMetadata.cs`, `query_index.py`, `analyze_ios.py`, `README.md`.
 
 `Program.Run` loads one project through an MSBuild subprocess, creates a Roslyn `AdhocWorkspace`, obtains one `Compilation`, and either exports a V2 shard index or runs bounded live queries. `ExportIndex` writes deterministic per-type JSON shards. `IndexV2.GetStateSource` fingerprints tracked Git tree entries; `query_index.py:index_status` checks fingerprint, dirty state, diagnostics, and shard hashes. `query_v2` uses type-to-shard routing and local/foreign IDs. C# references use `SymbolFinder.FindReferencesAsync`; operation classification is in `GetKind`. The project loader currently selects the first target framework. iOS uses `analyze_ios.py:analyze` with Tree-sitter syntax declarations and conservative unresolved candidates; it emits no semantic call graph.
 
@@ -23,7 +23,7 @@ Architecture: Go LSP process wrapper with language-specific server registry, nor
 
 Implementation: delegates symbol/reference/definition/call hierarchy to real language servers; validates rename coverage; detects changed symbols and computes affected symbols/tests; emits compact graph/context artifacts; supports multiple repositories and cache artifacts. This is an orchestration layer, not an independent parser.
 
-Comparison: StarAnalyzer has stronger native C# compiler ownership but lacks LSP-backed language breadth, rename coverage checks, and changed-symbol impact traversal.
+Comparison: Xanylizer has stronger native C# compiler ownership but lacks LSP-backed language breadth, rename coverage checks, and changed-symbol impact traversal.
 
 Reuse: reimplement the changed-file -> symbol -> reverse-reference closure and rename coverage report in C#. Keep LSP as optional executable integration, never as the core index. Avoid copying Go transport code.
 
@@ -37,7 +37,7 @@ Architecture: multi-language graph engine with parser/engine selection, SQLite p
 
 Implementation: layered resolution rules model ownership, selectors, loads, inheritance, dynamic dispatch, path reachability, and impact. SQLite stores symbols/edges. Freshness compares the indexed tree, not only current files. Single-flight export prevents concurrent duplicate index work. Fast paths choose cheaper resolution tiers before expensive analysis.
 
-Comparison: StarAnalyzer has compiler precision for C# and simpler deployment, but lacks persistent graph joins, transitive path/impact queries, indexed-tree identity, and concurrency control.
+Comparison: Xanylizer has compiler precision for C# and simpler deployment, but lacks persistent graph joins, transitive path/impact queries, indexed-tree identity, and concurrency control.
 
 Reuse: reimplement indexed-tree metadata and single-flight lock in C#; add only targeted relational tables if JSON shards become query bottlenecks. Do not import Souffle initially. Use Datalog only if dispatch/impact rules outgrow ordinary C# graph traversal.
 
@@ -51,7 +51,7 @@ Architecture: SCIP-centered multi-language index service with backend adapters, 
 
 Implementation: normalizes SCIP symbols and occurrences, supports streaming ingestion, symbol-ID remapping/rebasing, freshness envelopes, incremental index updates, caller/callee queries, architecture graphs, affected tests, and personalized PageRank-style graph ranking.
 
-Comparison: StarAnalyzer V2 has local shard efficiency and Roslyn metadata, but not a standard interchange format, stable symbol identity, cross-repository federation, cursors, or graph ranking.
+Comparison: Xanylizer V2 has local shard efficiency and Roslyn metadata, but not a standard interchange format, stable symbol identity, cross-repository federation, cursors, or graph ranking.
 
 Reuse: implement a minimal SCIP exporter/importer boundary, stable symbol keys based on Roslyn documentation IDs, and index freshness envelopes. Reimplement graph traversal in C#; do not adopt the service or MCP API.
 
@@ -65,7 +65,7 @@ Architecture: Rust indexing pipeline with SQLite graph storage, tree-sitter inge
 
 Implementation: transactional SQLite graph writes, depth-limited call graph traversal, dependency edges, file/symbol nodes, and benchmarked cold/warm indexing. Vector search is auxiliary and excluded from this review.
 
-Comparison: StarAnalyzer avoids native/runtime dependency risk, but JSON shard scans are weaker for multi-hop graph queries and large cross-file datasets.
+Comparison: Xanylizer avoids native/runtime dependency risk, but JSON shard scans are weaker for multi-hop graph queries and large cross-file datasets.
 
 Reuse: copy no Rust code. Reimplement the bounded BFS/DFS query contract and atomic SQLite publication only if measured JSON query cost justifies it. Prefer current shards plus reverse indexes first.
 
@@ -79,7 +79,7 @@ Architecture: Python retrieval and code-graph system with benchmarked recall, ci
 
 Implementation: combines lexical/structural retrieval with graph context and evaluates recall and citation validity. It is retrieval infrastructure, not a compiler semantic engine.
 
-Comparison: StarAnalyzer has precise locations and symbol semantics but no ranking layer beyond bounded query ordering.
+Comparison: Xanylizer has precise locations and symbol semantics but no ranking layer beyond bounded query ordering.
 
 Reuse: reimplement deterministic token-budgeted result ranking and source citation fields in Python query code. Keep semantic correctness from Roslyn; do not add embeddings by default.
 
@@ -93,7 +93,7 @@ Architecture: Python LSP process/session adapter. Relevant source: `src/`, espec
 
 Implementation: normalizes LSP requests across servers and handles process/session state. No independent semantic index was found.
 
-Comparison: StarAnalyzer is persistent and compiler-bound for C#, but cannot consume LSP capabilities for other languages.
+Comparison: Xanylizer is persistent and compiler-bound for C#, but cannot consume LSP capabilities for other languages.
 
 Reuse: optional process adapter only. Reimplement a narrow command-line bridge, with timeout and stale-result reporting.
 
@@ -107,7 +107,7 @@ Architecture: TypeScript local analysis/index pipeline with partial indexing, sy
 
 Implementation: separates generation/index snapshots, supports partial indexes, tracks symbol changes, synthesizes explicit dynamic-dispatch edges with confidence, exports SCIP, and ranks graph context with personalized PageRank.
 
-Comparison: StarAnalyzer has stronger Roslyn binding but lacks snapshot generations, partial reindexing, dynamic edge confidence, and SCIP export.
+Comparison: Xanylizer has stronger Roslyn binding but lacks snapshot generations, partial reindexing, dynamic edge confidence, and SCIP export.
 
 Reuse: reimplement generation IDs, changed-symbol set, confidence-tagged unresolved/dispatch edges, and SCIP export. Do not copy TypeScript runtime or persisted-memory features.
 
@@ -121,7 +121,7 @@ Architecture: focused C# Roslyn service with symbol resolver and direct analysis
 
 Implementation: resolves symbols by semantic model, exposes callers/references/dependency and project graphs, and batches symbol/detail requests.
 
-Comparison: overlaps StarAnalyzer's live Roslyn path. StarAnalyzer already has stronger persisted V2 shards and freshness checks; Roslyn Lens demonstrates missing batch query APIs and project-graph separation.
+Comparison: overlaps Xanylizer's live Roslyn path. Xanylizer already has stronger persisted V2 shards and freshness checks; Roslyn Lens demonstrates missing batch query APIs and project-graph separation.
 
 Reuse: reimplement batch target resolution and project dependency extraction inside existing `Program`/`IndexV2` owners. Do not add a second Roslyn service layer.
 
@@ -135,7 +135,7 @@ Architecture: multi-project Roslyn analysis services with cache manager, increme
 
 Implementation: separates file/symbol analysis phases, caches semantic work, classifies reference syntax, traverses call hierarchy, batches requests, and computes dependency/quality findings.
 
-Comparison: StarAnalyzer has better deterministic publishing but redoes full project compilation/index export and lacks syntax-kind detail for persisted references.
+Comparison: Xanylizer has better deterministic publishing but redoes full project compilation/index export and lacks syntax-kind detail for persisted references.
 
 Reuse: reimplement phase separation, cache keys, and reference syntax classification using current Roslyn operation APIs. Do not import service/MCP classes.
 
@@ -149,7 +149,7 @@ Architecture: Roslyn workspace manager with physical-file index, pagination cach
 
 Implementation: workspace/project reuse, paginated output, compiler-bound call/reference/implementation queries, unused-symbol heuristics, rename conflict detection, and reversible file backups.
 
-Comparison: StarAnalyzer lacks semantic rename and dead-code heuristics, but should keep its read-only CLI and generated-index contract.
+Comparison: Xanylizer lacks semantic rename and dead-code heuristics, but should keep its read-only CLI and generated-index contract.
 
 Reuse: reimplement rename as a separate explicit command only after preview/conflict reporting; reimplement unused analysis as conservative candidates with confidence and exclusions. Use documentation-comment IDs for persisted identity.
 
@@ -163,7 +163,7 @@ Architecture: Python multi-language LSP facade (`src/solidlsp`) plus symbol tool
 
 Implementation: language-server lifecycle, document-symbol trees, definition/reference/implementation requests, symbol extraction, project-specific test fixtures for C#, Go, Rust, TypeScript, Swift, and others, plus process/cache persistence.
 
-Comparison: StarAnalyzer's native C# index has better deterministic persistence and no server process, but no broad language coverage or normalized symbol-tool contract.
+Comparison: Xanylizer's native C# index has better deterministic persistence and no server process, but no broad language coverage or normalized symbol-tool contract.
 
 Reuse: use the normalized symbol schema as an interoperability reference. Reimplement only a bounded external-LSP adapter if required. Do not embed GPL-dependent code without a licensing decision.
 
@@ -177,7 +177,7 @@ Architecture: Roslyn semantic analysis library with explicit call-edge, dependen
 
 Implementation: walks `IOperation` trees; records operators, conversions, accessors, indexers, property reads/writes, dispatch edges, exception/throw sites, generated references, cross-compilation identity, dependency cycles, and rename conflicts.
 
-Comparison: this is the strongest direct algorithm match. StarAnalyzer's `GetKind` classifies references but does not persist complete operation-derived call edges, dispatch, accessor effects, or exception flow.
+Comparison: this is the strongest direct algorithm match. Xanylizer's `GetKind` classifies references but does not persist complete operation-derived call edges, dispatch, accessor effects, or exception flow.
 
 Reuse: reimplement the operation visitor in `Program.cs`/`IndexV2.cs`, persist edge kind, dispatch flag, receiver type, read/write flags, and throw sites. Reuse concepts only after license review; do not copy source wholesale.
 
@@ -185,7 +185,7 @@ Benefit: very high for call graph, impact, and dead-code quality. Complexity: hi
 
 ## Consolidated feature matrix
 
-| Feature | StarAnalyzer | Strongest evidence | Recommendation |
+| Feature | Xanylizer | Strongest evidence | Recommendation |
 |---|---|---|---|
 | C# semantic symbols | Roslyn, persisted shards | RoslynLens, RoslynMcp, SharpLens | Keep current engine; add batch APIs |
 | References | Roslyn `FindReferencesAsync` | RoslynCSMCP, SharpLens | Persist operation/reference metadata |
@@ -219,7 +219,7 @@ Benefit: very high for call graph, impact, and dead-code quality. Complexity: hi
 
 ## License and integration policy
 
-No source was copied. Each repository has a license or dependency-license surface identified above; exact reuse requires legal review of the repository license, vendored code, and transitive packages. Preferred path is clean-room C# reimplementation of observed algorithms, with source attribution in future implementation notes. Do not add MCP, server code, GPL-derived code, or vendored native libraries to StarAnalyzer as part of this research.
+No source was copied. Each repository has a license or dependency-license surface identified above; exact reuse requires legal review of the repository license, vendored code, and transitive packages. Preferred path is clean-room C# reimplementation of observed algorithms, with source attribution in future implementation notes. Do not add MCP, server code, GPL-derived code, or vendored native libraries to Xanylizer as part of this research.
 
 ## Research completeness
 

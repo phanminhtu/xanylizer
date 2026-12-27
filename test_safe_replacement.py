@@ -1,4 +1,4 @@
-"""Integration tests. Set STARANALYZER_TEST_DLL to the built StarAnalyzer.dll."""
+"""Integration tests. Set XANYLIZER_TEST_DLL to the built Xanylizer.dll."""
 import os
 from pathlib import Path
 import shutil
@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 
-@unittest.skipUnless(shutil.which("dotnet") and os.environ.get("STARANALYZER_TEST_DLL"),
-                     "Requires .NET and STARANALYZER_TEST_DLL")
+@unittest.skipUnless(shutil.which("dotnet") and os.environ.get("XANYLIZER_TEST_DLL"),
+                     "Requires .NET and XANYLIZER_TEST_DLL")
 class SafeReplacementTests(unittest.TestCase):
     def test_semantic_replacement(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -35,7 +35,7 @@ class Test
 """
             source.write_text(original, encoding="utf-8")
             subprocess.run(["dotnet", "restore", str(project)], check=True, capture_output=True)
-            command = ["dotnet", os.environ["STARANALYZER_TEST_DLL"], "replace",
+            command = ["dotnet", os.environ["XANYLIZER_TEST_DLL"], "replace",
                        "--safe-get-object-value", "--project", str(project)]
 
             def run(*args, check=True):
@@ -85,7 +85,7 @@ class Demo
 '''
             source.write_text(original, encoding="utf-8")
             subprocess.run(["dotnet", "restore", str(project)], check=True, capture_output=True)
-            command = ["dotnet", os.environ["STARANALYZER_TEST_DLL"], "replace", "--template-rule",
+            command = ["dotnet", os.environ["XANYLIZER_TEST_DLL"], "replace", "--template-rule",
                        "ObjectInitializerToAssignments", "--project", str(project)]
 
             def run(*args, check=True):

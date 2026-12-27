@@ -1,8 +1,8 @@
 param([string]$Report = "analysis-out/benchmark-csharp-invalidation.json")
 $ErrorActionPreference = "Stop"
 $Report = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Report)
-$temp = Join-Path ([IO.Path]::GetTempPath()) ("staranalyzer-cache-test-" + [guid]::NewGuid().ToString("N"))
-$previous = $env:STARANALYZER_CSHARP_CACHE
+$temp = Join-Path ([IO.Path]::GetTempPath()) ("xanylizer-cache-test-" + [guid]::NewGuid().ToString("N"))
+$previous = $env:XANYLIZER_CSHARP_CACHE
 $cases = [Collections.Generic.List[object]]::new()
 $passed = $false
 $failure = $null
@@ -15,10 +15,10 @@ function Commit-Source([string]$Message) {
     Native git @("commit","-m",$Message)
 }
 function Index([bool]$Cache) {
-    $env:STARANALYZER_CSHARP_CACHE = if ($Cache) { "1" } else { "0" }
+    $env:XANYLIZER_CSHARP_CACHE = if ($Cache) { "1" } else { "0" }
     $ErrorActionPreference = "Continue"
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $log = @(staranalyzer index Fixture.csproj 2>&1 | ForEach-Object {
+    $log = @(xanylizer index Fixture.csproj 2>&1 | ForEach-Object {
         $line = $_.ToString()
         Write-Host $line
         $line
@@ -72,7 +72,7 @@ New-Item -ItemType Directory -Path $temp | Out-Null
 Push-Location $temp
 try {
     Native git @("init","-q")
-    Native git @("config","user.name","StarAnalyzer Test")
+    Native git @("config","user.name","Xanylizer Test")
     Native git @("config","user.email","test@example.invalid")
     Native git @("config","commit.gpgsign","false")
     @("bin/","obj/","deps/") | Set-Content .gitignore -Encoding ASCII
@@ -150,7 +150,7 @@ catch {
 }
 finally {
     Pop-Location
-    $env:STARANALYZER_CSHARP_CACHE = $previous
+    $env:XANYLIZER_CSHARP_CACHE = $previous
     New-Item -ItemType Directory -Force -Path (Split-Path $Report -Parent) | Out-Null
     [ordered]@{ Passed = $passed; Failure = $failure; Count = $cases.Count; Cases = $cases.ToArray() } |
         ConvertTo-Json -Depth 20 | Set-Content $Report -Encoding UTF8

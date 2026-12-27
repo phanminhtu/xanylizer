@@ -9,16 +9,16 @@ if ($Workers -lt 2) { throw "Workers must be at least 2" }
 $root = Split-Path -Parent (Resolve-Path $Project).Path
 $Project = (Resolve-Path $Project).Path
 $folder = Join-Path $root "analysis-out"
-$previousWorkers = $env:STARANALYZER_WORKERS
-$previousCache = $env:STARANALYZER_CSHARP_CACHE
+$previousWorkers = $env:XANYLIZER_WORKERS
+$previousCache = $env:XANYLIZER_CSHARP_CACHE
 
 function Invoke-IndexBenchmark([int]$Count) {
-    $env:STARANALYZER_WORKERS = "$Count"
+    $env:XANYLIZER_WORKERS = "$Count"
     $log = [System.Collections.Generic.List[string]]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     # Native stderr is diagnostic output, not a PowerShell terminating error.
     $ErrorActionPreference = "Continue"
-    staranalyzer index $Project 2>&1 | ForEach-Object {
+    xanylizer index $Project 2>&1 | ForEach-Object {
         $line = $_.ToString()
         $log.Add($line)
         Write-Host $line
@@ -55,7 +55,7 @@ function Invoke-IndexBenchmark([int]$Count) {
 }
 
 try {
-    $env:STARANALYZER_CSHARP_CACHE = "0"
+    $env:XANYLIZER_CSHARP_CACHE = "0"
     $serial = Invoke-IndexBenchmark 1
     $parallel = Invoke-IndexBenchmark $Workers
     $diff = @(Compare-Object $serial.Hashes $parallel.Hashes)
@@ -78,6 +78,6 @@ try {
     if (!$equivalent -or !$clean) { throw "Index equivalence or source cleanliness check failed; inspect benchmark-csharp.json" }
 }
 finally {
-    $env:STARANALYZER_WORKERS = $previousWorkers
-    $env:STARANALYZER_CSHARP_CACHE = $previousCache
+    $env:XANYLIZER_WORKERS = $previousWorkers
+    $env:XANYLIZER_CSHARP_CACHE = $previousCache
 }

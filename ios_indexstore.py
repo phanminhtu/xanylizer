@@ -219,9 +219,9 @@ def compiler_index(root, store_path, library):
 
 
 def try_index(root):
-    if sys.platform != 'darwin' or os.environ.get('STARANALYZER_INDEXSTORE', '').lower() == 'off':
+    if sys.platform != 'darwin' or os.environ.get('XANYLIZER_INDEXSTORE', '').lower() == 'off':
         return None
-    explicit = os.environ.get('STARANALYZER_INDEXSTORE')
+    explicit = os.environ.get('XANYLIZER_INDEXSTORE')
     candidates = [Path(explicit).expanduser()] if explicit else [
         root / '.derived-device/Index.noindex/DataStore',
         root / '.derived/Index.noindex/DataStore']

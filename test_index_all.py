@@ -57,13 +57,13 @@ class IndexAllTests(unittest.TestCase):
 
         def run(command, **kwargs):
             project = Path(command[-1])
-            calls.append(kwargs['env']['STARANALYZER_INDEX_PROJECT'])
+            calls.append(kwargs['env']['XANYLIZER_INDEX_PROJECT'])
             if project.name == 'A.csproj':
                 return subprocess.CompletedProcess(command, 1)
             self.file('App/analysis-out/projects/B.csproj/index.json', '{}')
             return subprocess.CompletedProcess(command, 0)
 
-        with patch.dict(os.environ, {'STARANALYZER_DLL': str(dll)}), \
+        with patch.dict(os.environ, {'XANYLIZER_DLL': str(dll)}), \
                 patch.object(sys, 'argv', ['index-all', str(self.root)]), \
                 patch.object(index_all.subprocess, 'run', side_effect=run), \
                 patch.object(index_all, 'status', return_value={'fresh': True, 'compiler_errors': 0, 'workspace_diagnostics': 0}), \

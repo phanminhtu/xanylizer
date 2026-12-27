@@ -98,7 +98,7 @@ class PatternTests(unittest.TestCase):
     def test_cli(self):
         raw = codecs.BOM_UTF8 + b'class C{string M()=>row.Primary.Name;}\r\n'
         self.file.write_bytes(raw)
-        cmd = [sys.executable, str(Path(__file__).with_name('staranalyzer.py').resolve()),
+        cmd = [sys.executable, str(Path(__file__).with_name('xanylizer.py').resolve()),
                'replace', '--file', 'Demo.cs', '--search', '$table$.Primary.Name',
                '--replace', '$table$.PrimaryName']
         result = subprocess.check_output(cmd + ['--preview'], cwd=self.root)

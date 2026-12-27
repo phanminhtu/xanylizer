@@ -15,8 +15,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-pattern.txt -r requirements-cpp.txt -r requirements-ios.txt
-      - run: dotnet build StarAnalyzer.csproj
+      - run: dotnet build Xanylizer.csproj
       - run: python -m unittest discover -p 'test_*.py'
         env:
-          STARANALYZER_TEST_DLL: ${{ github.workspace }}/bin/Debug/net9.0/StarAnalyzer.dll
-      - run: dotnet pack StarAnalyzer.csproj -c Release
+          XANYLIZER_TEST_DLL: ${{ github.workspace }}/bin/Debug/net9.0/Xanylizer.dll
+      - run: dotnet pack Xanylizer.csproj -c Release

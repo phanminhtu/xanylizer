@@ -1,4 +1,4 @@
-"""Python entry point for Cloud and local StarAnalyzer commands."""
+"""Python entry point for Cloud and local Xanylizer commands."""
 from pathlib import Path
 import runpy
 import sys
@@ -17,7 +17,7 @@ commands = {
 
 if __name__ == '__main__':
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
-        print('Usage: python staranalyzer.py {' + ','.join(commands) + '} [options]')
+        print('Usage: python xanylizer.py {' + ','.join(commands) + '} [options]')
         sys.exit(0 if sys.argv[1:] in (['--help'], ['-h']) else 2)
     command = sys.argv.pop(1)
     if command == 'capabilities':

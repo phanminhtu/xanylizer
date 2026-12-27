@@ -28,7 +28,7 @@ class DeepFullTests(unittest.TestCase):
         self.out.mkdir()
         self.old = self.out/'index.json'
         self.old.write_bytes(b'old')
-        self.cache = self.repo/'.git/staranalyzer-cache/csharp/manifest.json'
+        self.cache = self.repo/'.git/xanylizer-cache/csharp/manifest.json'
         self.cache.parent.mkdir(parents=True)
         self.cache.write_bytes(b'cached')
         self.note = self.out/'notes.txt'
@@ -115,11 +115,11 @@ class DeepFullTests(unittest.TestCase):
         self.assertIn('No indexed symbol: Absent',result['context']['warnings'])
 
     def test_native_flags(self):
-        with patch.dict(os.environ,STARANALYZER_DLL=str(self.project)), patch.object(df.subprocess,'run') as run:
+        with patch.dict(os.environ,XANYLIZER_DLL=str(self.project)), patch.object(df.subprocess,'run') as run:
             df.native_index(self.project)
             env=run.call_args.kwargs['env']
-            self.assertEqual(env['STARANALYZER_CSHARP_CACHE'],'0')
-            self.assertEqual(env['STARANALYZER_CPP_CACHE'],'0')
+            self.assertEqual(env['XANYLIZER_CSHARP_CACHE'],'0')
+            self.assertEqual(env['XANYLIZER_CPP_CACHE'],'0')
             self.assertEqual(run.call_args.args[0][-2:],['index',str(self.project)])
 
 

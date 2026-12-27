@@ -10,7 +10,7 @@ import unittest
 @unittest.skipUnless(shutil.which("dotnet") and shutil.which("git"), "Requires .NET SDK and Git")
 class ExternalMethodIndexTests(unittest.TestCase):
     def test_external_methods_are_searchable(self):
-        tool = Path(__file__).resolve().with_name("StarAnalyzer.csproj")
+        tool = Path(__file__).resolve().with_name("Xanylizer.csproj")
         query = tool.with_name("query_index.py")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

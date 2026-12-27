@@ -142,7 +142,7 @@ def definition_target(result, declaration_map):
 
 def enrich(root, data):
     """Confirm existing candidate sites via LSP definition; never infer a compiler binding."""
-    if os.environ.get('STARANALYZER_LSP', 'auto').lower() in ('off', '0', 'false'):
+    if os.environ.get('XANYLIZER_LSP', 'auto').lower() in ('off', '0', 'false'):
         return data
     files = data['Files']
     symbols = data['Symbols']
@@ -158,8 +158,8 @@ def enrich(root, data):
     refs = {(r[1], r[2], r[3]): r for r in data['References']}
     unresolved = {(r['File'], r['Line'], r['Column']): r for r in data['Unresolved']}
     sites = sorted(set(refs) | set(unresolved))
-    budget = max(0, int(os.environ.get('STARANALYZER_LSP_MAX_REQUESTS', '1000')))
-    timeout = max(1, int(os.environ.get('STARANALYZER_LSP_TIMEOUT', '15')))
+    budget = max(0, int(os.environ.get('XANYLIZER_LSP_MAX_REQUESTS', '1000')))
+    timeout = max(1, int(os.environ.get('XANYLIZER_LSP_TIMEOUT', '15')))
     confirmed = 0
     engines = []
     for engine, executable, suffixes in [('SourceKit-LSP', 'sourcekit-lsp', {'.swift'}),

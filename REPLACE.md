@@ -5,20 +5,20 @@
 Liệt kê rule C# khả dụng:
 
 ```powershell
-staranalyzer replace --list-rules
+xanylizer replace --list-rules
 ```
 
 Preview một file hoặc thư mục trong project. Preview không ghi file:
 
 ```powershell
-staranalyzer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --file Forms\CreateMode.Layout.cs --preview --diff
-staranalyzer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --directory Forms --preview --diff
+xanylizer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --file Forms\CreateMode.Layout.cs --preview --diff
+xanylizer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --directory Forms --preview --diff
 ```
 
 Đưa hash từ preview vào `--apply` để ghi thay đổi:
 
 ```powershell
-staranalyzer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --file Forms\CreateMode.Layout.cs --apply HASH
+xanylizer replace --template-rule ObjectInitializerToAssignments --project .\CreateModel.csproj --file Forms\CreateMode.Layout.cs --apply HASH
 ```
 
 Rule chỉ mở rộng một local declaration với một biến và các phép gán đơn giản tới property có setter thường. Giữ constructor, thứ tự phép gán, biểu thức RHS, kiểu khai báo và newline file. Roslyn compilation kiểm tra kết quả trước khi ghi. Báo cáo nêu số file, vị trí chuyển đổi, số vị trí bỏ qua và lý do.
@@ -28,8 +28,8 @@ Bỏ qua collection/nested initializer, required/init-only property, comment ngo
 Kiểm thử integration cần DLL đã build:
 
 ```powershell
-$env:STARANALYZER_TEST_DLL = (Resolve-Path .\tools\StarAnalyzer\bin\Debug\net9.0\StarAnalyzer.dll).Path
-python -m unittest tools\StarAnalyzer\test_safe_replacement.py
+$env:XANYLIZER_TEST_DLL = (Resolve-Path .\tools\Xanylizer\bin\Debug\net9.0\Xanylizer.dll).Path
+python -m unittest tools\Xanylizer\test_safe_replacement.py
 ```
 
 Từ 4.11.0, Cloud và Local dùng cùng lệnh Python. Hai lệnh `replace` và `align` cần
@@ -38,9 +38,9 @@ Python 3.11+ và hai gói Tree-sitter. Chạy từ thư mục gốc repo.
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    python -m pip install -r tools/StarAnalyzer/requirements-pattern.txt
+    python -m pip install -r tools/Xanylizer/requirements-pattern.txt
     if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
-    python tools/StarAnalyzer/staranalyzer.py replace --search '$value$.ToText()' --file src/Presentation/WinForms/MyControl/BaseControl/CustomControl/MultiCurency.cs
+    python tools/Xanylizer/xanylizer.py replace --search '$value$.ToText()' --file src/Presentation/WinForms/MyControl/BaseControl/CustomControl/MultiCurency.cs
     if ($LASTEXITCODE -ne 0) { throw 'Search failed' }
 }
 ```
@@ -49,15 +49,15 @@ Chỉ dùng dấu nháy đơn quanh mẫu trong PowerShell để giữ các ký 
 Bỏ `--replace` để tìm và trả về JSON. Có thể lặp `--file` để chọn nhiều tệp.
 Phạm vi mặc định giống [align](README.md#căn-cột-c-tự-động). Với Star.csproj,
 chỉ xét các tệp Git theo dõi trong danh sách Compile. Dùng `--all-tracked` để mở rộng phạm vi.
-Cloud chỉ có một phần repo cần `staranalyzer.py`, `replace_pattern.py`, `replace_code.py`,
+Cloud chỉ có một phần repo cần `xanylizer.py`, `replace_pattern.py`, `replace_code.py`,
 hai gói đã cài và các tệp C# được chọn. Dùng `--root` để chọn thư mục dự án.
 
 ```powershell
-python tools/StarAnalyzer/staranalyzer.py replace --search '!string.IsNullOrEmpty($value$)' --replace '$value$.NotNull()' --preview
+python tools/Xanylizer/xanylizer.py replace --search '!string.IsNullOrEmpty($value$)' --replace '$value$.NotNull()' --preview
 ```
 
 ```powershell
-python tools/StarAnalyzer/staranalyzer.py replace --search '$table$.Primary.Name' --replace '$table$.PrimaryName' --preview
+python tools/Xanylizer/xanylizer.py replace --search '$table$.Primary.Name' --replace '$table$.PrimaryName' --preview
 ```
 
 Xem diff, rồi thay `--preview` bằng nguyên dòng `--apply` kèm mã SHA-256 vừa in.
@@ -88,24 +88,24 @@ có kiểu tham chiếu đã được Roslyn ghi nhận. Không suy đoán nếu
 ra một tệp chưa tồn tại bên ngoài dự án.
 
 ```powershell
-python tools/StarAnalyzer/staranalyzer.py replace --export-types ../star-types.json --file src/Infrastructure/DataAccess/Tables/Schema/DataEngine.Method.cs
+python tools/Xanylizer/xanylizer.py replace --export-types ../star-types.json --file src/Infrastructure/DataAccess/Tables/Schema/DataEngine.Method.cs
 ```
 
 Trên Cloud, đặt tệp JSON cạnh thư mục dự án và dùng cùng nội dung nguồn, kể cả
 BOM và kiểu xuống dòng. Nếu có đầy đủ repo sạch và index mới, có thể bỏ `--types`.
 
 ```powershell
-python tools/StarAnalyzer/staranalyzer.py replace --search '$table$.Primary.Name' --replace '$table$.PrimaryName' --file src/Infrastructure/DataAccess/Tables/Schema/DataEngine.Method.cs --type table=Star.Table --types ../star-types.json --preview
+python tools/Xanylizer/xanylizer.py replace --search '$table$.Primary.Name' --replace '$table$.PrimaryName' --file src/Infrastructure/DataAccess/Tables/Schema/DataEngine.Method.cs --type table=Star.Table --types ../star-types.json --preview
 ```
 
 Bộ lọc kiểm tra kiểu của biến mẫu tại vị trí tham chiếu. Tree-sitter kiểm tra
 cú pháp, còn việc xác nhận overload, hành vi khi chạy và tính hợp lệ của mã mới
-cần trình biên dịch và kiểm thử. Với StarAnalyzer.Tool đã cập nhật, có thể dùng
-`staranalyzer replace` thay cho `python tools/StarAnalyzer/staranalyzer.py replace`.
+cần trình biên dịch và kiểm thử. Với Xanylizer.Tool đã cập nhật, có thể dùng
+`xanylizer replace` thay cho `python tools/Xanylizer/xanylizer.py replace`.
 
 ## Thay văn bản trực tiếp
 
-Run `python tools/StarAnalyzer/replace_code.py` from the project root with Python 3.9+.
+Run `python tools/Xanylizer/replace_code.py` from the project root with Python 3.9+.
 File mode also works in a partial Cloud workspace with just the script and the named files.
 Use UTF-8 JSON, either a plan path or `-` for stdin. Keep plans outside the Git checkout
 when checking index freshness. Use `--root` to specify a different project root.
@@ -119,7 +119,7 @@ Example for a disposable file named `Example.cs` containing `var name = Table.Pr
 ```
 
 1. Save the array as `changes.json`. Add one entry per replacement and file.
-2. Run `python tools/StarAnalyzer/replace_code.py changes.json` and review the unified diff.
+2. Run `python tools/Xanylizer/replace_code.py changes.json` and review the unified diff.
 3. Append the exact final `--apply` line and digest to the same command to write.
    Changes to any input or output file content invalidate that preview.
 4. Inspect the resulting diff, run the affected build and tests, then refresh the index.
@@ -127,7 +127,7 @@ Example for a disposable file named `Example.cs` containing `var name = Table.Pr
 
 For a single declaration, replace the file field with a symbol field such as
 `"symbol":"Star.Connection.DataEngine#1"`. Obtain the current exact ID from
-`python tools/StarAnalyzer/query_index.py members Star.Connection.DataEngine --detail`.
+`python tools/Xanylizer/query_index.py members Star.Connection.DataEngine --detail`.
 IDs are index-specific. Regenerate symbol plans after reindexing. This mode requires
 a clean Git project, query_index.py and a fresh Roslyn V2 index with one source span
 for the chosen ID. Only text inside that declaration is considered. References in
@@ -142,22 +142,22 @@ Use regular files within the project. Avoid concurrent writes. The tool stages a
 files before replacing them individually and attempts rollback on write failure.
 A process crash can leave a partially applied batch.
 
-Run tests with `python -m unittest discover -s tools/StarAnalyzer -p test_replace_code.py`.
+Run tests with `python -m unittest discover -s tools/Xanylizer -p test_replace_code.py`.
 
 ## Bỏ GetObjectValue bằng Roslyn
 
-Chế độ này cần StarAnalyzer.Tool 4.13.0 và project C# đã restore.
+Chế độ này cần Xanylizer.Tool 4.13.0 và project C# đã restore.
 Roslyn xác nhận đúng `System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue`.
 Chỉ bỏ lời gọi khi kết quả được ép sang lớp, mảng hoặc delegate, trực tiếp
 hoặc qua biến `object` được trả về ngay ở câu lệnh kế tiếp. Các kiểu
 `object`, interface, struct và kiểu tham số chưa xác định được giữ lại.
 
 ```powershell
-staranalyzer replace --safe-get-object-value --project BMS/BMS.csproj --preview
+xanylizer replace --safe-get-object-value --project BMS/BMS.csproj --preview
 ```
 
 Thêm `--diff` để xem từng vị trí hoặc `--file src/Example.cs` để giới hạn
 theo đường dẫn tương đối với project. Thay `--preview` bằng `--apply` và
 mã SHA-256 được in ra để ghi. Công cụ kiểm tra lỗi biên dịch của cấu hình
 Debug trước khi ghi. Hãy build và chạy test của project sau khi áp dụng.
-Lệnh này dùng trình thực thi .NET StarAnalyzer, không dùng Python trực tiếp.
+Lệnh này dùng trình thực thi .NET Xanylizer, không dùng Python trực tiếp.

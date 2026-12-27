@@ -1,28 +1,28 @@
-# xanylizer
+# Xanylizer
 
-StarAnalyzer 4.13.2 được chuyển từ `phanminhtu/Star`, commit `e22fb839255bce0659624d05d742aad95a750ed9`, ngày 2026-12-27. Tên lệnh `staranalyzer` và biến môi trường hiện có được giữ để tương thích.
+Xanylizer 4.13.2 cung cấp công cụ phân tích mã nguồn và tra cứu chỉ mục ngữ nghĩa.
 
 ## Build và kiểm thử
 
 Cần .NET SDK 9 theo `global.json` và Python 3.11 trở lên.
 
 ```powershell
-dotnet build StarAnalyzer.csproj
+dotnet build Xanylizer.csproj
 python -m pip install -r requirements-pattern.txt -r requirements-cpp.txt -r requirements-ios.txt
 python -m unittest discover -p "test_*.py"
-dotnet pack StarAnalyzer.csproj -c Release
+dotnet pack Xanylizer.csproj -c Release
 ```
 
-Các kiểm thử tích hợp .NET cần đặt `STARANALYZER_DLL` hoặc `STARANALYZER_TEST_DLL` theo từng kiểm thử. Phân tích iOS đầy đủ cần macOS và Xcode.
+Các kiểm thử tích hợp .NET cần đặt `XANYLIZER_DLL` hoặc `XANYLIZER_TEST_DLL` theo từng kiểm thử. Phân tích iOS đầy đủ cần macOS và Xcode.
 
 # STAR semantic index V2.3
 
 ## Index nhiều project
 
 ```powershell
-staranalyzer index-all R:\ --dry-run
-staranalyzer index-all R:\
-staranalyzer index-all R:\ --skip-fresh
+xanylizer index-all R:\ --dry-run
+xanylizer index-all R:\
+xanylizer index-all R:\ --skip-fresh
 ```
 
 Bỏ đường dẫn sẽ dùng `R:/` trên Windows. Lệnh tìm `.csproj`, `.xcodeproj`,
@@ -37,7 +37,7 @@ Báo cáo tổng nằm tại `R:/analysis-out/index-all.json`, log riêng trong
 `batch.log` của từng project. Dùng `--report PATH` để đổi nơi lưu báo cáo.
 
 ```powershell
-staranalyzer query status --path R:\TestDb\analysis-out\projects\TestDb.csproj\index.json
+xanylizer query status --path R:\TestDb\analysis-out\projects\TestDb.csproj\index.json
 ```
 
 Lệnh chạy lần lượt và tiếp tục khi project lỗi. Project cần Git và toolchain
@@ -57,8 +57,8 @@ lớp, tệp, dòng, kiểu, biến và phương thức. Kiểm tra `ControlType
 diagnostics trước khi kết luận không có control.
 
 ```powershell
-staranalyzer designer CreateModel.csproj
-staranalyzer designer-move CreateModel.csproj CreateModel.CreateMode
+xanylizer designer CreateModel.csproj
+xanylizer designer-move CreateModel.csproj CreateModel.CreateMode
 ```
 
 Lệnh chuyển chỉ xem trước khi không có `--apply`. Nếu đủ điều kiện, kết quả
@@ -73,20 +73,20 @@ bộ, tạo trong vòng lặp, có sự kiện hoặc phụ thuộc thiết lậ
 xét thủ công. Ví dụ một danh sách tạo trong `CreateOptions` có thể phụ thuộc
 settings và vòng lặp, giống một kệ được lắp theo kích thước khách chọn.
 
-Sau khi build StarAnalyzer, chạy kiểm thử tích hợp bằng
+Sau khi build Xanylizer, chạy kiểm thử tích hợp bằng
 `python ./test_designer_controls.py`. Có thể đặt
-`STARANALYZER_DLL` để chọn DLL đã build ở cấu hình khác.
+`XANYLIZER_DLL` để chọn DLL đã build ở cấu hình khác.
 
 
 ## Deepfull 4.12.0
 
-Dùng `staranalyzer deepfull BMS.csproj` từ thư mục dự án để phân tích lại toàn bộ.
+Dùng `xanylizer deepfull BMS.csproj` từ thư mục dự án để phân tích lại toàn bộ.
 Có thể bỏ đường dẫn khi thư mục chỉ chứa một dự án. Lệnh cũng nhận
 `.xcodeproj`, `platformio.ini` và `compile_commands.json`. Cần Git, Python 3,
 toolchain của dự án và các dependency đã được khôi phục.
 
 ```powershell
-staranalyzer deepfull BMS.csproj --target FrmMain
+xanylizer deepfull BMS.csproj --target FrmMain
 ```
 
 Lệnh tắt cache phân tích, tạo lại index và các shard, kiểm tra hash, tạo 64
@@ -98,16 +98,16 @@ Dùng `--target` để lấy thêm search, symbol, members, inheritance, refs, c
 đoạn source và quy tắc phù hợp. Chỉ chia sẻ báo cáo sau khi kiểm tra dữ liệu
 dự án và source trong đó.
 
-Chỉ cache riêng của StarAnalyzer liên quan đến dự án được dọn sau khi tạo
+Chỉ cache riêng của Xanylizer liên quan đến dự án được dọn sau khi tạo
 thành công. Lệnh giữ nguyên NuGet, bin, obj, source và AGENTS.md. Lỗi xuất
 index hoặc kiểm tra hash sẽ khôi phục kết quả trước. Nếu Git có thay đổi,
 xem `status.reasons` trong báo cáo. `dirty_source` vẫn cho phép xuất kết quả
 nhưng không xác nhận index khớp với commit. Trạng thái context được báo riêng.
-Dùng `staranalyzer deepfull --help` để xem cú pháp.
+Dùng `xanylizer deepfull --help` để xem cú pháp.
 
 ## Lệnh Python cho Cloud và Local
 
-Chạy `python ./staranalyzer.py` kèm một trong các lệnh sau.
+Chạy `python ./xanylizer.py` kèm một trong các lệnh sau.
 
 | Lệnh | Mục đích |
 | --- | --- |
@@ -125,15 +125,15 @@ prompt, secret hoặc toàn bộ log. `payload.usage` được cộng một lầ
 event tích lũy chỉ dùng delta khi không có usage trực tiếp. Byte tool output không phải token.
 
 ```powershell
-staranalyzer codex-audit
-staranalyzer codex-audit --session latest
-staranalyzer codex-audit --days 7
-staranalyzer codex-audit --causes
-staranalyzer codex-audit --recommend
-staranalyzer codex-audit --days 7 --causes --recommend
-staranalyzer codex-audit --session latest --json
-staranalyzer codex-audit --session latest --detail
-staranalyzer codex-audit --compare PREVIOUS CURRENT --json
+xanylizer codex-audit
+xanylizer codex-audit --session latest
+xanylizer codex-audit --days 7
+xanylizer codex-audit --causes
+xanylizer codex-audit --recommend
+xanylizer codex-audit --days 7 --causes --recommend
+xanylizer codex-audit --session latest --json
+xanylizer codex-audit --session latest --detail
+xanylizer codex-audit --compare PREVIOUS CURRENT --json
 ```
 
 Thêm `--json` hoặc `--format json` để Codex đọc báo cáo máy. Khi log thiếu trường,
@@ -160,7 +160,7 @@ Dùng Python 3.11 trở lên từ thư mục gốc repo. Lệnh sau chỉ xem di
     $ErrorActionPreference = 'Stop'
     python -m pip install -r ./requirements-pattern.txt
     if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
-    python ./staranalyzer.py align --file src/Presentation/WinForms/MyControl/BaseControl/CustomControl/MultiCurency.cs --preview
+    python ./xanylizer.py align --file src/Presentation/WinForms/MyControl/BaseControl/CustomControl/MultiCurency.cs --preview
     if ($LASTEXITCODE -ne 0) { throw 'Preview failed' }
 }
 ```
@@ -172,8 +172,8 @@ Dùng `--all-tracked` để quét cả tệp ngoài dự án. Với SDK, mẫu �
 điều kiện trên Compile hoặc nhiều dự án, mặc định quét các tệp C# Git theo dõi.
 Công cụ không đánh giá MSBuild hoặc các tệp import. Sau khi xem diff, thay `--preview` bằng dòng `--apply` kèm
 mã SHA-256 vừa in. Nếu nội dung thay đổi, hãy xem lại diff mới. Khi không còn
-thay đổi, lệnh trả về số tệp bằng 0. StarAnalyzer.Tool 4.11.1 hỗ trợ cùng cú pháp
-qua `staranalyzer align`. Cloud dùng trực tiếp các tệp staranalyzer.py, align.py,
+thay đổi, lệnh trả về số tệp bằng 0. Xanylizer.Tool 4.11.1 hỗ trợ cùng cú pháp
+qua `xanylizer align`. Cloud dùng trực tiếp các tệp xanylizer.py, align.py,
 replace_pattern.py, replace_code.py và hai gói trong requirements-pattern.txt.
 Có thể chọn thư mục bằng `--root`. Không cần index hoặc .NET để chạy Python.
 
@@ -220,7 +220,7 @@ Chạy `python ./query_index.py build-lookup` nếu trang cũ thiếu dữ liệ
 
 ## Fast exact lookup
 
-Run `staranalyzer query lookup Save --kind Method` for all owners and overloads.
+Run `xanylizer query lookup Save --kind Method` for all owners and overloads.
 Use a bare name without parentheses for all signatures, or quote an exact signature.
 Add `--extension` for extension methods only, `--detail` for counts by source file,
 and `--limit 0` for all rows. Totals include every matching row across pages.
@@ -228,9 +228,9 @@ A zero-reference declaration has an item. A missing name has zero items.
 References include non-call uses. File counts are unions across selected symbols.
 
 The same commands work with `python ./query_index.py` in place of
-`staranalyzer query`. Python 3 builds the 64 lookup pages after indexing.
-Run `staranalyzer query build-lookup` to regenerate from an existing V2 index.
-Use `staranalyzer query lookup-path Save` to find the one page needed on GitHub.
+`xanylizer query`. Python 3 builds the 64 lookup pages after indexing.
+Run `xanylizer query build-lookup` to regenerate from an existing V2 index.
+Use `xanylizer query lookup-path Save` to find the one page needed on GitHub.
 Download it under its original path and run lookup. Each page includes the source
 commit and diagnostics. A local manifest must match its SHA-256. Always check source
 freshness separately for current counts or edits. A page alone describes a snapshot.
@@ -258,7 +258,7 @@ V2 symbol IDs are snapshot-local Type#number; do not persist them across index b
 ## Generate and publish (Windows)
 Commit source changes first. Restore Star.csproj dependencies and install the SDK in global.json.
 
-    cd R:\Star\tools\StarAnalyzer
+    cd R:\Star\tools\Xanylizer
     dotnet run -- ../../Star.csproj index
     cd R:\Star
     powershell -NoProfile -File tools/Publish-Index.ps1
@@ -295,8 +295,8 @@ No Git hook is installed. It does not commit source changes or alter user Git se
 
 From the STAR repository root:
 
-    dotnet pack ./StarAnalyzer.csproj -c Release -o tools/packages
-    dotnet tool install --global StarAnalyzer.Tool --add-source ./tools/packages --version 2.2.3
+    dotnet pack ./Xanylizer.csproj -c Release -o tools/packages
+    dotnet tool install --global Xanylizer.Tool --add-source ./tools/packages --version 2.2.3
 
 For an existing installation use dotnet tool update instead of install.
 
@@ -304,16 +304,16 @@ In another committed Git project, restore dependencies first. Install the SDK/re
 
     cd C:\\Users\\Phan_\\Code\\testdb
     dotnet restore
-    staranalyzer index
-    staranalyzer query stats
-    staranalyzer query refs Customer.Save
-    staranalyzer query status
+    xanylizer index
+    xanylizer query stats
+    xanylizer query refs Customer.Save
+    xanylizer query status
 
-Or specify the project: staranalyzer index C:\\path\\Project.csproj. The old project-first syntax remains supported. Index output is in the selected project directory, so run query there or pass --path. An external dotnet msbuild design-time compilation supplies compiler arguments to Roslyn. Indexing currently covers the selected project, not a merged solution-wide graph. Commit source before indexing; the new fingerprint includes tracked files under the project directory except analysis-out. Existing legacy indexes remain readable. STAR's existing publish script remains available. This version requires local build/validation before use.
+Or specify the project: xanylizer index C:\\path\\Project.csproj. The old project-first syntax remains supported. Index output is in the selected project directory, so run query there or pass --path. An external dotnet msbuild design-time compilation supplies compiler arguments to Roslyn. Indexing currently covers the selected project, not a merged solution-wide graph. Commit source before indexing; the new fingerprint includes tracked files under the project directory except analysis-out. Existing legacy indexes remain readable. STAR's existing publish script remains available. This version requires local build/validation before use.
 
 ## Automatic agent instructions (2.2.1)
 
-After a successful index command, StarAnalyzer creates or updates one compact marked instruction block in AGENTS.md beside the selected project, specific to the indexed language and project. Unchanged blocks are not rewritten. Existing unmarked STAR instructions are left untouched to avoid overwriting user-authored rules. Malformed markers are reported without editing the file. The project-tree-v2 fingerprint excludes this AGENTS.md and analysis-out so adding or committing agent documentation does not invalidate the semantic index. Older fingerprint modes remain readable. Commit the generated AGENTS.md separately or with the index.
+After a successful index command, Xanylizer creates or updates one compact marked instruction block in AGENTS.md beside the selected project, specific to the indexed language and project. Unchanged blocks are not rewritten. Existing unmarked STAR instructions are left untouched to avoid overwriting user-authored rules. Malformed markers are reported without editing the file. The project-tree-v2 fingerprint excludes this AGENTS.md and analysis-out so adding or committing agent documentation does not invalidate the semantic index. Older fingerprint modes remain readable. Commit the generated AGENTS.md separately or with the index.
 
 ## Project loader (2.2.3)
 
@@ -323,7 +323,7 @@ MSBuild runs in a separate process from the .NET 9 analyzer to avoid BuildHost a
 
 Install Python dependencies with `python -m pip install -r ./requirements-ios.txt`.
 Pack/install the 2.3.0 tool as above (replace the version). From a committed Git
-repository containing one .xcodeproj, run `staranalyzer index`, or pass its path
+repository containing one .xcodeproj, run `xanylizer index`, or pass its path
 explicitly. Use the same query commands and V2.1 shard format.
 
 iOS uses Tree-sitter, not Roslyn or Xcode. The initial engine scans tracked
@@ -351,38 +351,38 @@ Adds scoped simple local/parameter receiver types, basic Swift overload narrowin
 
 ## macOS and Linux (2.6.1)
 
-The CLI uses .NET 9, Git and Python 3. Python defaults to `python` on Windows and `python3` on macOS/Linux. Set `STARANALYZER_PYTHON` to an executable path to use a virtual environment or another Python installation.
+The CLI uses .NET 9, Git and Python 3. Python defaults to `python` on Windows and `python3` on macOS/Linux. Set `XANYLIZER_PYTHON` to an executable path to use a virtual environment or another Python installation.
 
 On macOS, from the STAR repository root with the .NET 9 SDK installed:
 
 ```sh
-python3 -m venv "$HOME/.staranalyzer-venv"
-"$HOME/.staranalyzer-venv/bin/python" -m pip install -r ./requirements-ios.txt
-export STARANALYZER_PYTHON="$HOME/.staranalyzer-venv/bin/python"
+python3 -m venv "$HOME/.xanylizer-venv"
+"$HOME/.xanylizer-venv/bin/python" -m pip install -r ./requirements-ios.txt
+export XANYLIZER_PYTHON="$HOME/.xanylizer-venv/bin/python"
 export PATH="$HOME/.dotnet/tools:$PATH"
-dotnet pack ./StarAnalyzer.csproj -c Release -o tools/packages
-dotnet tool update --global StarAnalyzer.Tool --add-source ./tools/packages --version 2.6.1
+dotnet pack ./Xanylizer.csproj -c Release -o tools/packages
+dotnet tool update --global Xanylizer.Tool --add-source ./tools/packages --version 2.6.1
 ```
 
-From a committed target Git repository containing one .xcodeproj, run `staranalyzer index` and `staranalyzer query status`. The iOS backend remains Tree-sitter syntax analysis; Xcode is not required. Compiler-grade iOS analysis is not implemented by this release. Windows-specific target projects may require Windows to resolve their dependencies. The PowerShell publishing script is not required for indexing or querying on macOS. macOS runtime validation is pending.
+From a committed target Git repository containing one .xcodeproj, run `xanylizer index` and `xanylizer query status`. The iOS backend remains Tree-sitter syntax analysis; Xcode is not required. Compiler-grade iOS analysis is not implemented by this release. Windows-specific target projects may require Windows to resolve their dependencies. The PowerShell publishing script is not required for indexing or querying on macOS. macOS runtime validation is pending.
 
 ### iOS 3.0.0 (optional LSP enrichment)
-Uses an independent standard-library JSON-RPC client following the same LSP lifecycle as SolidLSP. Automatically discovers sourcekit-lsp and clangd on PATH. Clangd requires compile_commands.json or compile_flags.txt at the project root. Definition requests confirm existing candidate locations only when the returned declaration matches exactly one indexed symbol. LspDefinition is a separate reference kind; it does not establish a call role. Hybrid remains incomplete. Tree-sitter is the fallback. Set STARANALYZER_LSP=off to disable, STARANALYZER_LSP_MAX_REQUESTS (default 1000) and STARANALYZER_LSP_TIMEOUT (default 15 seconds). Windows cannot supply the official iOS SDK. Incremental semantic indexing, complete compiler symbol import and cross-language dispatch are not implemented.
+Uses an independent standard-library JSON-RPC client following the same LSP lifecycle as SolidLSP. Automatically discovers sourcekit-lsp and clangd on PATH. Clangd requires compile_commands.json or compile_flags.txt at the project root. Definition requests confirm existing candidate locations only when the returned declaration matches exactly one indexed symbol. LspDefinition is a separate reference kind; it does not establish a call role. Hybrid remains incomplete. Tree-sitter is the fallback. Set XANYLIZER_LSP=off to disable, XANYLIZER_LSP_MAX_REQUESTS (default 1000) and XANYLIZER_LSP_TIMEOUT (default 15 seconds). Windows cannot supply the official iOS SDK. Incremental semantic indexing, complete compiler symbol import and cross-language dispatch are not implemented.
 
 ### iOS 4.0.0
-On macOS, reads the Xcode compiler IndexStore directly using the installed libIndexStore.dylib. Prefers .derived-device/Index.noindex/DataStore then .derived/Index.noindex/DataStore; STARANALYZER_INDEXSTORE selects a path or off. Rebuild before indexing: this reader does not independently establish index freshness. USRs identify symbols internally; only tracked source declarations and their compiler references are exported. CompilerIndex indicates build-dependent coverage, not complete semantic analysis. No LSP requests are needed for this engine. Windows remains on existing Tree-sitter/LSP. An explicitly selected existing store that fails to read reports an error instead of silently replacing compiler data.
+On macOS, reads the Xcode compiler IndexStore directly using the installed libIndexStore.dylib. Prefers .derived-device/Index.noindex/DataStore then .derived/Index.noindex/DataStore; XANYLIZER_INDEXSTORE selects a path or off. Rebuild before indexing: this reader does not independently establish index freshness. USRs identify symbols internally; only tracked source declarations and their compiler references are exported. CompilerIndex indicates build-dependent coverage, not complete semantic analysis. No LSP requests are needed for this engine. Windows remains on existing Tree-sitter/LSP. An explicitly selected existing store that fails to read reports an error instead of silently replacing compiler data.
 
 
 ## WinForms designer mining (4.12.1)
 
-In addition to separate Designer files, StarAnalyzer finds parameterless
+In addition to separate Designer files, Xanylizer finds parameterless
 instance `void InitializeComponent()` methods in ordinary C# files when
 Roslyn resolves a WinForms Control base class. Resources for inline forms
 are checked next to the source file as `FormName.resx`. Deepfull reports
 `designer_count` and prints index freshness reasons. Commit source changes
 before running deepfull to produce a clean snapshot.
 
-    dotnet run --project ./StarAnalyzer.csproj -- Star.csproj designer
+    dotnet run --project ./Xanylizer.csproj -- Star.csproj designer
 
 Writes analysis-out/designer/index.json with static InitializeComponent operations,
 source locations, partial declarations, base types, resource presence, coarse
@@ -396,7 +396,7 @@ remain visible; a diagnostic-bearing report is not a verified semantic snapshot.
 ### Find suspected Vietnamese encoding errors
 
 ```powershell
-staranalyzer query strings --encoding-errors --limit 0
+xanylizer query strings --encoding-errors --limit 0
 ```
 
 This scans current Git-tracked and nonignored untracked text sources, including C#, Designer, RESX and SQL; no semantic index or build is required. Use the existing --limit and --offset flags for pagination (0 returns all), and --root to select a repository. Each result includes the file, line, column, original fragment and a nullable suggested correction. It detects Windows-1258 text misread as Windows-1252 and common UTF-8 mojibake, with manual-review flags for suspicious fragments that cannot be decoded safely. It is heuristic, not an exhaustive VNI/TCVN3 converter; never apply suggestions blindly. Undecodable files are reported in warnings. The command is read-only.
@@ -405,16 +405,16 @@ This scans current Git-tracked and nonignored untracked text sources, including 
 ## C/C++ (4.8.0)
 
 Install the Python compiler bindings: `python -m pip install libclang`.
-For PlatformIO projects run `staranalyzer index` from the project root. This invokes
-`pio run -t compiledb`; set `STARANALYZER_PIO_ENV` to select a board environment.
-For an existing compilation database use `staranalyzer index compile_commands.json`.
+For PlatformIO projects run `xanylizer index` from the project root. This invokes
+`pio run -t compiledb`; set `XANYLIZER_PIO_ENV` to select a board environment.
+For an existing compilation database use `xanylizer index compile_commands.json`.
 The database must be in the project root. Run the existing query commands afterwards.
 The index contains compiler-resolved declarations and references for parsed translation units.
 Cross-compiler-only flags and missing SDK headers may produce diagnostics and incomplete results;
 this backend does not claim full coverage or silently fall back to syntax matching.
 
 ### C/C++ 4.9.0
-Uses a process pool with fixed ordered batches and deterministic ID remapping. Set STARANALYZER_WORKERS (default up to 8, 1 for serial). Progress and timing are printed to stderr; stdout remains JSON. Diagnostics mark the index PartialCompilerIndex. Cross-compiler toolchain normalization is not yet implemented; do not use incomplete indexes to prove symbols unused. Run python -m unittest test_analyze_cpp from . to validate serial/parallel equivalence. Worker RAM requirements depend on TU size; lower the worker count if needed.
+Uses a process pool with fixed ordered batches and deterministic ID remapping. Set XANYLIZER_WORKERS (default up to 8, 1 for serial). Progress and timing are printed to stderr; stdout remains JSON. Diagnostics mark the index PartialCompilerIndex. Cross-compiler toolchain normalization is not yet implemented; do not use incomplete indexes to prove symbols unused. Run python -m unittest test_analyze_cpp from . to validate serial/parallel equivalence. Worker RAM requirements depend on TU size; lower the worker count if needed.
 
 ### C/C++ 4.9.1
 Recognizes Xtensa, RISC-V and ARM embedded GCC drivers; probes their system include search list per compiler/language/options, disables host default includes, and drops a small allowlist of unsupported GCC code-generation flags. A failed probe skips the TU with diagnostics rather than using host headers. Target support depends on the installed LibClang; GCC built-in macros and target-specific headers may still differ. Validate against the actual firmware build; never treat an index as proof of unused code. PartialCompilerIndex is reported explicitly by status.
@@ -423,7 +423,7 @@ Recognizes Xtensa, RISC-V and ARM embedded GCC drivers; probes their system incl
 Probes target support before analysis. For unsupported Xtensa only, attempts an explicit i386-none-elf approximation with GCC includes and Xtensa marker macros; diagnostics force PartialCompilerIndex. This is not ABI-equivalent to Xtensa and must not be used to prove dead code. Other unsupported targets fail explicitly. A native Xtensa-capable LibClang remains necessary for target-accurate analysis.
 
 ### C/C++ 4.9.3
-Native Xtensa only: set STARANALYZER_LIBCLANG to the tested Espressif libclang DLL, or install it under ESP_CLANG_LIBS_PATH, ~/.staranalyzer/esp-clang or ~/.espressif/tools/esp-clang-libs. The selected library is loaded in the parent and each spawned worker. The original Xtensa GCC target triple is retained. Unsupported targets fail before the worker pool starts; the i386 approximation is removed. An explicit library overrides auto-discovery for all targets. Python binding compatibility and full-project compiler diagnostics must still be verified.
+Native Xtensa only: set XANYLIZER_LIBCLANG to the tested Espressif libclang DLL, or install it under ESP_CLANG_LIBS_PATH, ~/.xanylizer/esp-clang or ~/.espressif/tools/esp-clang-libs. The selected library is loaded in the parent and each spawned worker. The original Xtensa GCC target triple is retained. Unsupported targets fail before the worker pool starts; the i386 approximation is removed. An explicit library overrides auto-discovery for all targets. Python binding compatibility and full-project compiler diagnostics must still be verified.
 
 ### C/C++ 4.9.4
 Assembly translation units (including explicit -x assembler-with-cpp) are excluded from the C/C++ AST and reported as uncovered, not silently ignored. Missing Arduino-generated .ino.cpp inputs can be parsed from the original .ino with a forced Arduino.h include; this does not reproduce Arduino-generated prototypes and remains partial. Existing generated files are parsed directly. Diagnostics identify their translation unit; target identity participates in the fingerprint. No changes to firmware source or build settings.
@@ -448,16 +448,16 @@ Assembly evidence follows GCC preprocessor line markers and excludes included de
 
 ### C# 4.9.11
 
-C# semantic indexing now analyzes independent Roslyn syntax trees concurrently in bounded batches and merges results in original tree order. Set `STARANALYZER_WORKERS` to a positive integer (default up to 8 logical processors, 1 for serial). Progress and elapsed syntax analysis/merge time are printed to stderr. The index schema and shared ID assignment remain unchanged. Verify serial/parallel index equivalence and performance on the target project before relying on the new release.
+C# semantic indexing now analyzes independent Roslyn syntax trees concurrently in bounded batches and merges results in original tree order. Set `XANYLIZER_WORKERS` to a positive integer (default up to 8 logical processors, 1 for serial). Progress and elapsed syntax analysis/merge time are printed to stderr. The index schema and shared ID assignment remain unchanged. Verify serial/parallel index equivalence and performance on the target project before relying on the new release.
 
 ### C/C++ 4.10.0 experimental incremental cache
-Opt in with STARANALYZER_CPP_CACHE=1. Reuses deterministic four-TU batches, not individual TUs. Cache is local under .git/staranalyzer-cache/cpp and requires an explicit or discovered native LibClang. Keys include analyzer, bindings, library, command, compiler and environment identity; resolved include contents are validated. Errors are not cached. A full index is the default. Newly created/shadowing headers, changes in include lookup topology, compiler auxiliary files and other untracked inputs can invalidate this model: disable cache for those changes and before authoritative analysis. Cache mode remains partial and emits a warning. Cache files are JSON, not pickle. No cache data is committed.
+Opt in with XANYLIZER_CPP_CACHE=1. Reuses deterministic four-TU batches, not individual TUs. Cache is local under .git/xanylizer-cache/cpp and requires an explicit or discovered native LibClang. Keys include analyzer, bindings, library, command, compiler and environment identity; resolved include contents are validated. Errors are not cached. A full index is the default. Newly created/shadowing headers, changes in include lookup topology, compiler auxiliary files and other untracked inputs can invalidate this model: disable cache for those changes and before authoritative analysis. Cache mode remains partial and emits a warning. Cache files are JSON, not pickle. No cache data is committed.
 
 ### C/C++ 4.10.1
 Fixes batch cache path dictionary being overwritten by merged source file paths. Separates cache_paths, batch_files and batch_id. Adds multi-batch cold/warm regression coverage.
 
 ### C/C++ 4.10.2
-Experimental per-TU caching: set both STARANALYZER_CPP_CACHE=1 and STARANALYZER_CPP_CACHE_TU=1. Existing four-TU mode remains the default granularity. Logs distinguish cached and freshly parsed TUs. Includes a regression for changing one independent source file. Existing dependency shadowing limitations still apply; full indexing remains the authoritative default.
+Experimental per-TU caching: set both XANYLIZER_CPP_CACHE=1 and XANYLIZER_CPP_CACHE_TU=1. Existing four-TU mode remains the default granularity. Logs distinguish cached and freshly parsed TUs. Includes a regression for changing one independent source file. Existing dependency shadowing limitations still apply; full indexing remains the authoritative default.
 
 ### C/C++ 4.10.3
 Experimental cache keys now include normalized flags and recursive directory-name topology for source and explicit include roots, including normalized GCC system includes. Existing dependency hashes still validate content. Response files, modules, PCH, alternate sysroots and VFS overlays bypass cache. Compatibility verification failures are not cached. Implicit include paths, symlink target trees, untracked auxiliary files and concurrent changes remain limitations. Directory topology changes may conservatively invalidate multiple TUs.
@@ -466,7 +466,7 @@ Experimental cache keys now include normalized flags and recursive directory-nam
 Reports wall-clock phase timings on stderr: setup, assembly, namespace, cache key, cache read/validation, cache write, worker wait, merge, finalize, backend total and serialization/stdout. Worker wait overlaps worker CPU activity; phase timings do not include all orchestration overhead. Index format and cache validation rules are unchanged; backend fingerprint change invalidates previous cache.
 
 ### C/C++ 4.10.5
-Cache payloads now use gzip level 1 and compact JSON. Set STARANALYZER_CPP_CACHE_DIR to an absolute directory on a larger disk; per-project subdirectories isolate repositories. Cache writes are skipped below 128 MiB free on the cache volume and temporary files are cleaned on failure. This reserve is not a guarantee of enough space for index publication, especially when output and cache reside on different drives. Old cache files are not automatically removed; they are disposable and may be removed when no indexing process is running. Cache validation remains experimental.
+Cache payloads now use gzip level 1 and compact JSON. Set XANYLIZER_CPP_CACHE_DIR to an absolute directory on a larger disk; per-project subdirectories isolate repositories. Cache writes are skipped below 128 MiB free on the cache volume and temporary files are cleaned on failure. This reserve is not a guarantee of enough space for index publication, especially when output and cache reside on different drives. Old cache files are not automatically removed; they are disposable and may be removed when no indexing process is running. Cache validation remains experimental.
 
 ### C/C++ 4.10.6
 Prunes inactive cache keys and abandoned temporary files in the current project cache directory when all selected batch keys are known. Only recognized cache filenames older than one hour are eligible; active and recent files are preserved. Other project directories are not touched. Concurrent indexers using different configurations can still cause cache misses; no cross-process locking is implemented. Uses one compact JSON encoding before gzip write instead of streaming many tiny fragments, trading temporary memory for reduced serialization overhead.
@@ -478,7 +478,7 @@ Accumulates merged declaration and source-span coordinates as sets, sorting only
 Memoizes include path and compiler executable resolution within a single index run; clears both caches before each run. Reuses stat-keyed libclang content digest at finalization and treats truncated gzip cache entries as misses. Dependency content validation and topology checks remain enabled. Added a regression test for repeated include path resolution.
 
 ### C# 4.10.9
-Legacy .NET Framework projects on Windows prefer Visual Studio MSBuild discovered via vswhere, while SDK-style projects retain dotnet msbuild. Set STARANALYZER_MSBUILD to an explicit MSBuild executable path to override discovery. The loader requests ReferencePath alongside CscCommandLineArgs and supplements missing compiler metadata references using only resolved MSBuild paths, retaining aliases and embed-interop metadata. Backend and reference counts are logged to stderr. Restore target dependencies first; verify compiler diagnostics on the actual project. No index schema changes.
+Legacy .NET Framework projects on Windows prefer Visual Studio MSBuild discovered via vswhere, while SDK-style projects retain dotnet msbuild. Set XANYLIZER_MSBUILD to an explicit MSBuild executable path to override discovery. The loader requests ReferencePath alongside CscCommandLineArgs and supplements missing compiler metadata references using only resolved MSBuild paths, retaining aliases and embed-interop metadata. Backend and reference counts are logged to stderr. Restore target dependencies first; verify compiler diagnostics on the actual project. No index schema changes.
 
 ### C/C++ 4.10.10
 Separates successful cache read phase timings into gzip read/decompression, JSON decode and dependency validation. Failed reads can contribute unclassified time. No dependency verification is removed.
@@ -490,7 +490,7 @@ Fixes full-framework MSBuild MSB1025 when its JSON formatter attempts to resolve
 Optional orjson accelerates internal gzip JSON cache encoding and decoding when installed (`python -m pip install orjson`). Standard-library JSON remains available without additional dependencies and is used as a fallback on unsupported values. Cache format, dependency validation, and public V2 index schema are unchanged. Logs identify the active cache JSON codec. Added codec interoperability test.
 
 ### C/C++ 4.10.13
-Opt-in whole merged result cache (`STARANALYZER_CPP_CACHE_WHOLE=1` with CPP_CACHE enabled). Key includes all ordered batch keys, backend namespace and current assembly evidence. On hit validates the union of observed dependency content hashes, bypasses per-batch reads and merge, and returns the same public index structure. Falls back to per-batch cache on miss. Whole writes require successful parsing of every TU and consistent dependency hashes, and skip verification failures. Existing experimental cache limitations remain; no change to .NET index publication. Cleanup keeps the active whole key as well as TU keys.
+Opt-in whole merged result cache (`XANYLIZER_CPP_CACHE_WHOLE=1` with CPP_CACHE enabled). Key includes all ordered batch keys, backend namespace and current assembly evidence. On hit validates the union of observed dependency content hashes, bypasses per-batch reads and merge, and returns the same public index structure. Falls back to per-batch cache on miss. Whole writes require successful parsing of every TU and consistent dependency hashes, and skip verification failures. Existing experimental cache limitations remain; no change to .NET index publication. Cleanup keeps the active whole key as well as TU keys.
 
 ### C# 4.10.14
 Reports wall-clock phase timings on stderr for source state, project loading, compilation creation, compiler diagnostics, declarations, parallel analysis, ordered merge, symbol metadata, compilation fingerprint and index export, plus total elapsed time. Roslyn may defer compilation work until diagnostics or semantic analysis; phase timings describe observed elapsed time, not exclusive CPU usage. The index schema is unchanged. Compare 1-worker and multi-worker runs on identical source and restored dependencies by checking the manifest and all shard SHA256 hashes. A warm filesystem cache may affect timings; repeat in alternating order before drawing performance conclusions.
@@ -508,13 +508,13 @@ Replaces worker-sized batch barriers with a bounded rolling window of up to four
 Fixes CS0136 in the rolling analysis pipeline by separating the export result variable from per-tree results; removes the unused Git helper. No scheduling or index format changes.
 
 ### C# 4.10.18
-Experimental opt-in whole index reuse: set STARANALYZER_CSHARP_CACHE=1. MSBuild evaluation and Roslyn compilation creation still run. A cache hit skips compiler diagnostics, semantic analysis and export only when the clean source fingerprint, ordered compiler arguments, file-backed syntax snapshots, assembly contents and reference metadata, analyzer/Roslyn module identities and runtime identity match, and the existing manifest and all shard hashes validate. Response files bypass reuse. Cache records are written only after a diagnostic-free full index. The cache record is analysis-out/cache-csharp.json; delete it or unset the variable to force full analysis. This is not a persistent Roslyn compilation cache or per-file incremental analysis. Concurrent source/dependency changes and custom compiler inputs require full indexing; experimental validation is still required. Normal indexing and serial/parallel benchmark should run with the variable unset.
+Experimental opt-in whole index reuse: set XANYLIZER_CSHARP_CACHE=1. MSBuild evaluation and Roslyn compilation creation still run. A cache hit skips compiler diagnostics, semantic analysis and export only when the clean source fingerprint, ordered compiler arguments, file-backed syntax snapshots, assembly contents and reference metadata, analyzer/Roslyn module identities and runtime identity match, and the existing manifest and all shard hashes validate. Response files bypass reuse. Cache records are written only after a diagnostic-free full index. The cache record is analysis-out/cache-csharp.json; delete it or unset the variable to force full analysis. This is not a persistent Roslyn compilation cache or per-file incremental analysis. Concurrent source/dependency changes and custom compiler inputs require full indexing; experimental validation is still required. Normal indexing and serial/parallel benchmark should run with the variable unset.
 
 ### C# cache invalidation regression
 Run `& ././test-csharp-cache.ps1` with the installed tool. Builds an isolated temporary .NET 9 Git fixture, compares cache-enabled results with independent cache-disabled full indexes, exercises clean/dirty source, cross-file signature changes, ignored DLL changes, compiler flags, missing/corrupt shards, corrupt manifest and index-only commits. Writes analysis-out/benchmark-csharp-invalidation.json even on failure. Does not modify production source or push. Requires .NET 9 SDK and Git. Cache stays opt-in pending regression results.
 
 ### C# 4.10.19
-Whole index reuse is enabled by default after all 14 fixture invalidation cases and the STAR cold/warm benchmark passed. Set STARANALYZER_CSHARP_CACHE=0 for a forced full index. The cache record is now local to the Git directory (`git rev-parse --git-path staranalyzer-cache/csharp/manifest.json`), not a publishable index file. The first run after upgrading is cold. Serial/parallel benchmark explicitly disables cache and restores the previous environment. Dirty sources, unsupported inputs and invalid records fall back to full indexing. No per-file incremental compilation is implemented. The earlier 4.10.18 opt-in instructions are historical.
+Whole index reuse is enabled by default after all 14 fixture invalidation cases and the STAR cold/warm benchmark passed. Set XANYLIZER_CSHARP_CACHE=0 for a forced full index. The cache record is now local to the Git directory (`git rev-parse --git-path xanylizer-cache/csharp/manifest.json`), not a publishable index file. The first run after upgrading is cold. Serial/parallel benchmark explicitly disables cache and restores the previous environment. Dirty sources, unsupported inputs and invalid records fall back to full indexing. No per-file incremental compilation is implemented. The earlier 4.10.18 opt-in instructions are historical.
 
 ### Unified cache layout (4.10.20)
-Local generated caches use the Git metadata directory: `.git/staranalyzer-cache/csharp/manifest.json` and `.git/staranalyzer-cache/cpp/*.json.gz`. Git pointer files (linked worktrees and submodules) are resolved with git rev-parse. Existing STARANALYZER_CPP_CACHE_DIR override is unchanged. Old cache directories/files are not migrated or deleted; the first run uses a cold cache. No iOS cache directory is created until an iOS cache is implemented. Published analysis-out files are unchanged.
+Local generated caches use the Git metadata directory: `.git/xanylizer-cache/csharp/manifest.json` and `.git/xanylizer-cache/cpp/*.json.gz`. Git pointer files (linked worktrees and submodules) are resolved with git rev-parse. Existing XANYLIZER_CPP_CACHE_DIR override is unchanged. Old cache directories/files are not migrated or deleted; the first run uses a cold cache. No iOS cache directory is created until an iOS cache is implemented. Published analysis-out files are unchanged.

@@ -84,7 +84,7 @@ class C {
             file = Path(temp) / 'A.cs'
             before = codecs.BOM_UTF8 + b'int a=1;\r\nint ab=2;\r\n'
             file.write_bytes(before)
-            cmd = [sys.executable, str(Path(__file__).with_name('staranalyzer.py').resolve()),
+            cmd = [sys.executable, str(Path(__file__).with_name('xanylizer.py').resolve()),
                    'align', '--root', temp, '--file', 'A.cs']
             diff = subprocess.check_output(cmd + ['--preview'])
             self.assertEqual(file.read_bytes(), before)
@@ -107,7 +107,7 @@ class C {
             (root / 'Legacy.cs').write_text('class C { void _Lambda$__100() {} }')
             subprocess.run(['git', 'init', '-q', temp], check=True)
             subprocess.run(['git', '-C', temp, 'add', '.'], check=True)
-            cmd = [sys.executable, str(Path(__file__).with_name('staranalyzer.py').resolve())]
+            cmd = [sys.executable, str(Path(__file__).with_name('xanylizer.py').resolve())]
             for action in (['align'], ['replace', '--search', 'F($value$)']):
                 args = cmd + action + ['--root', temp]
                 result = subprocess.run(args, capture_output=True, check=True)

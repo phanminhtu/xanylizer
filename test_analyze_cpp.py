@@ -11,12 +11,12 @@ class CppIndexTests(unittest.TestCase):
     def setUp(self):
         # Keep benchmark settings from leaking into synthetic test projects.
         environment = patch.dict(os.environ, {
-            'STARANALYZER_CPP_CACHE': '0',
-            'STARANALYZER_CPP_CACHE_TU': '0',
-            'STARANALYZER_CPP_CACHE_WHOLE': '0',
-            'STARANALYZER_CPP_CACHE_DIR': '',
-            'STARANALYZER_LIBCLANG': '',
-            'STARANALYZER_WORKERS': '1',
+            'XANYLIZER_CPP_CACHE': '0',
+            'XANYLIZER_CPP_CACHE_TU': '0',
+            'XANYLIZER_CPP_CACHE_WHOLE': '0',
+            'XANYLIZER_CPP_CACHE_DIR': '',
+            'XANYLIZER_LIBCLANG': '',
+            'XANYLIZER_WORKERS': '1',
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -70,7 +70,7 @@ class CppIndexTests(unittest.TestCase):
             self.assertTrue(warnings)
 
     def test_explicit_library(self):
-        with patch.dict(os.environ, {'STARANALYZER_LIBCLANG': 'custom.dll'}):
+        with patch.dict(os.environ, {'XANYLIZER_LIBCLANG': 'custom.dll'}):
             self.assertEqual(discover_libclang(['xtensa-esp32s3-elf']), 'custom.dll')
 
     def test_cross_target(self):
@@ -133,11 +133,11 @@ class CppIndexTests(unittest.TestCase):
                                     arguments=['clang++', str(source)]))
             database = root / 'compile_commands.json'
             database.write_text(json.dumps(entries))
-            with patch.dict(os.environ, {'STARANALYZER_CPP_CACHE': '1', 'STARANALYZER_CPP_CACHE_TU': '0', 'STARANALYZER_LIBCLANG': ''}), \
+            with patch.dict(os.environ, {'XANYLIZER_CPP_CACHE': '1', 'XANYLIZER_CPP_CACHE_TU': '0', 'XANYLIZER_LIBCLANG': ''}), \
                  patch('analyze_cpp.cache_namespace', return_value='test'), \
                  patch('analyze_cpp.batch_cache_key', side_effect=lambda task, ns: str(task[1][0][0])):
                 cold = analyze(database, workers=1)
-                self.assertEqual(len(list((root / '.git' / 'staranalyzer-cache' / 'cpp').glob('*.json.gz'))), 2)
+                self.assertEqual(len(list((root / '.git' / 'xanylizer-cache' / 'cpp').glob('*.json.gz'))), 2)
                 with patch('analyze_cpp.analyze_batch', side_effect=AssertionError('Unexpected cache miss')):
                     warm = analyze(database, workers=1)
                 self.assertEqual(cold, warm)
@@ -154,9 +154,9 @@ class CppIndexTests(unittest.TestCase):
                                     arguments=['clang++', str(source)]))
             database = root / 'compile_commands.json'
             database.write_text(json.dumps(entries))
-            with patch.dict(os.environ, {'STARANALYZER_CPP_CACHE': '1',
-                                        'STARANALYZER_CPP_CACHE_TU': '1',
-                                        'STARANALYZER_LIBCLANG': ''}), \
+            with patch.dict(os.environ, {'XANYLIZER_CPP_CACHE': '1',
+                                        'XANYLIZER_CPP_CACHE_TU': '1',
+                                        'XANYLIZER_LIBCLANG': ''}), \
                  patch('analyze_cpp.cache_namespace', return_value='test'), \
                  patch('analyze_cpp.batch_cache_key', side_effect=lambda task, ns: str(task[1][0][0])):
                 analyze(database, workers=1)
@@ -284,11 +284,11 @@ class CppIndexTests(unittest.TestCase):
                 return actual
 
             save_commands()
-            with patch.dict(os.environ, {'STARANALYZER_CPP_CACHE': '1',
-                                        'STARANALYZER_CPP_CACHE_TU': '1',
-                                        'STARANALYZER_CPP_CACHE_WHOLE': '1',
-                                        'STARANALYZER_CPP_CACHE_DIR': '',
-                                        'STARANALYZER_LIBCLANG': ''}), \
+            with patch.dict(os.environ, {'XANYLIZER_CPP_CACHE': '1',
+                                        'XANYLIZER_CPP_CACHE_TU': '1',
+                                        'XANYLIZER_CPP_CACHE_WHOLE': '1',
+                                        'XANYLIZER_CPP_CACHE_DIR': '',
+                                        'XANYLIZER_LIBCLANG': ''}), \
                  patch('analyze_cpp.cache_namespace', return_value='integration-test'), \
                  patch('analyze_cpp.resolved_compiler', return_value=Path(__file__).resolve()):
                 # Real batch keys, dependency hashing, cache I/O and AST parsing.

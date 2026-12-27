@@ -69,7 +69,7 @@ def query_v1(path, command='stats', target='', limit=20, offset=0, detail=False,
         return output
 
     if data.get('Format') != 1 or 'Symbols' not in data:
-        raise ValueError('Unsupported index format. This tool supports StarAnalyzer Format 1 and refs reports.')
+        raise ValueError('Unsupported index format. This tool supports Xanylizer Format 1 and refs reports.')
     symbols, refs, files, kinds = (data[k] for k in ('Symbols', 'References', 'Files', 'Kinds'))
 
     def locations(s):
@@ -322,7 +322,7 @@ def query_v2(path, data, command, target, limit, offset, detail, group, kind):
 
 
 PATHS_SOURCE = ('Star.csproj src Properties Dependencies Directory.Build.props Directory.Build.targets '
-                'NuGet.Config nuget.config packages.config global.json tools/StarAnalyzer').split()
+                'NuGet.Config nuget.config packages.config global.json tools/Xanylizer').split()
 
 
 def index_status(path, data):

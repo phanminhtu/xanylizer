@@ -1,4 +1,4 @@
-"""Rebuild StarAnalyzer data from source and collect a single project report."""
+"""Rebuild Xanylizer data from source and collect a single project report."""
 import argparse
 import hashlib
 import json
@@ -37,7 +37,7 @@ def project_path(value):
         if nested.is_file():
             return nested.resolve()
     if len(choices) != 1:
-        raise ValueError('Specify a project, for example: staranalyzer deepfull BMS.csproj')
+        raise ValueError('Specify a project, for example: xanylizer deepfull BMS.csproj')
     return project_path(str(choices[0]))
 
 
@@ -64,12 +64,12 @@ def outputs(root, repo):
 def cache_files(root, project):
     if project.suffix.lower() == '.csproj':
         path = git(root, 'rev-parse', '--path-format=absolute', '--git-path',
-                   'staranalyzer-cache/csharp/manifest.json').strip()
+                   'xanylizer-cache/csharp/manifest.json').strip()
         yield safe(Path(path))
     elif project.name in ('compile_commands.json', 'platformio.ini'):
         folder = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-path',
-                          'staranalyzer-cache/cpp').strip())
-        custom = os.environ.get('STARANALYZER_CPP_CACHE_DIR')
+                          'xanylizer-cache/cpp').strip())
+        custom = os.environ.get('XANYLIZER_CPP_CACHE_DIR')
         if custom:
             folder = Path(custom).expanduser().resolve()/hashlib.sha256(str(root).encode()).hexdigest()[:24]
         for path in safe(folder).glob('*.json.gz'):
@@ -119,12 +119,12 @@ def rebuild(root, repo):
 
 
 def native_index(project):
-    dll = os.environ.get('STARANALYZER_DLL') or str(Path(__file__).with_name('StarAnalyzer.dll'))
+    dll = os.environ.get('XANYLIZER_DLL') or str(Path(__file__).with_name('Xanylizer.dll'))
     if not Path(dll).is_file():
-        raise ValueError('Run the installed .NET command: staranalyzer deepfull')
-    env = dict(os.environ, STARANALYZER_DEEPFULL='1', STARANALYZER_CSHARP_CACHE='0',
-               STARANALYZER_CPP_CACHE='0', STARANALYZER_CPP_CACHE_WHOLE='0',
-               STARANALYZER_CPP_CACHE_TU='0')
+        raise ValueError('Run the installed .NET command: xanylizer deepfull')
+    env = dict(os.environ, XANYLIZER_DEEPFULL='1', XANYLIZER_CSHARP_CACHE='0',
+               XANYLIZER_CPP_CACHE='0', XANYLIZER_CPP_CACHE_WHOLE='0',
+               XANYLIZER_CPP_CACHE_TU='0')
     subprocess.run([os.environ.get('DOTNET_HOST_PATH') or 'dotnet', dll, 'index', str(project)],
                    cwd=project.parent, env=env, check=True)
 
@@ -139,7 +139,7 @@ def collect(project, target=None):
         caches = list(cache_files(root, project))
         native_index(project)
         if project.suffix.lower() == '.csproj' and not (folder/'designer/index.json').is_file():
-            raise ValueError('Missing designer index. Update StarAnalyzer.Tool.')
+            raise ValueError('Missing designer index. Update Xanylizer.Tool.')
         lookup = build_lookup(index)
         manifest = json.loads(index.read_bytes())
         inventory = []

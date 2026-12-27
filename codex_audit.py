@@ -493,8 +493,8 @@ def cause_summary(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 def recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
     advice = {
-        "file_read": "Đọc đúng method hoặc khoảng dòng; ưu tiên StarAnalyzer context/query khi phù hợp.",
-        "search_or_inventory": "Giới hạn phạm vi và số kết quả; ưu tiên StarAnalyzer query/context khi phù hợp.",
+        "file_read": "Đọc đúng method hoặc khoảng dòng; ưu tiên Xanylizer context/query khi phù hợp.",
+        "search_or_inventory": "Giới hạn phạm vi và số kết quả; ưu tiên Xanylizer query/context khi phù hợp.",
         "json_processing": "Chọn field cần thiết thay vì xử lý toàn bộ JSON lớn.",
         "git_output": "Dùng git --stat hoặc giới hạn diff/show/log vào phần cần kiểm tra.",
     }

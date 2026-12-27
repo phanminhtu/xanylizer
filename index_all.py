@@ -91,9 +91,9 @@ def main():
         print(f'Projects: {len(projects)} | Discovery errors: {len(errors)}')
         return int(bool(errors))
 
-    dll = Path(os.environ.get('STARANALYZER_DLL') or Path(__file__).with_name('StarAnalyzer.dll')).resolve()
+    dll = Path(os.environ.get('XANYLIZER_DLL') or Path(__file__).with_name('Xanylizer.dll')).resolve()
     if not dll.is_file():
-        parser.error('Run the installed StarAnalyzer .NET command or set STARANALYZER_DLL.')
+        parser.error('Run the installed Xanylizer .NET command or set XANYLIZER_DLL.')
     report = {'root': str(root), 'discovery_errors': errors, 'projects': []}
     interrupted = False
     for number, project in enumerate(projects, 1):
@@ -108,7 +108,7 @@ def main():
                 row['status'] = 'skipped_fresh'
             else:
                 output.mkdir(parents=True, exist_ok=True)
-                env = dict(os.environ, STARANALYZER_INDEX_PROJECT=project.name, STARANALYZER_CSHARP_CACHE='0')
+                env = dict(os.environ, XANYLIZER_INDEX_PROJECT=project.name, XANYLIZER_CSHARP_CACHE='0')
                 log = output / 'batch.log'
                 row['log'] = relative(log)
                 with log.open('w', encoding='utf-8') as stream:

@@ -1,4 +1,4 @@
-"""Integration tests. Build StarAnalyzer first and set STARANALYZER_DLL if needed."""
+"""Integration tests. Build Xanylizer first and set XANYLIZER_DLL if needed."""
 import json
 import os
 from pathlib import Path
@@ -7,10 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
-DLL = Path(os.environ.get("STARANALYZER_DLL", Path(__file__).parent / "bin/Debug/net9.0/StarAnalyzer.dll")).resolve()
+DLL = Path(os.environ.get("XANYLIZER_DLL", Path(__file__).parent / "bin/Debug/net9.0/Xanylizer.dll")).resolve()
 
 
-@unittest.skipUnless(shutil.which("dotnet") and DLL.is_file(), "Requires .NET SDK and built StarAnalyzer")
+@unittest.skipUnless(shutil.which("dotnet") and DLL.is_file(), "Requires .NET SDK and built Xanylizer")
 class DesignerControlsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

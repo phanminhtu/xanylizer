@@ -1,6 +1,6 @@
-# StarAnalyzer improvement backlog
+# Xanylizer improvement backlog
 
-Record reproducible tool gaps here when discovered during repository work. Do not load this file during ordinary tasks; read it only to report, investigate, or resolve a StarAnalyzer issue.
+Record reproducible tool gaps here when discovered during repository work. Do not load this file during ordinary tasks; read it only to report, investigate, or resolve a Xanylizer issue.
 
 ## Reporting contract
 

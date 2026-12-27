@@ -32,7 +32,7 @@ internal static class IndexV2
 
     public static string OutputDirectory(string root)
     {
-        string? project = Environment.GetEnvironmentVariable("STARANALYZER_INDEX_PROJECT");
+        string? project = Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT");
         if (project == null) return Path.Combine(root, "analysis-out");
         if (project is "" or "." or ".." || project.Contains('/') || project.Contains('\\') ||
             project.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -269,7 +269,7 @@ internal static class IndexV2
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static string CSharpCachePath(string root) => Git(root, "rev-parse --path-format=absolute --git-path staranalyzer-cache/csharp/manifest.json");
+    private static string CSharpCachePath(string root) => Git(root, "rev-parse --path-format=absolute --git-path xanylizer-cache/csharp/manifest.json");
 
     public static bool TryReuseCSharp(string root, string key, IndexSourceState state)
     {

@@ -1,4 +1,4 @@
-"""Compiler-backed C/C++ index using the existing StarAnalyzer interchange schema."""
+"""Compiler-backed C/C++ index using the existing Xanylizer interchange schema."""
 import hashlib
 import gzip
 import tempfile
@@ -34,7 +34,7 @@ def configure_libclang(library=None):
         cindex.Config.set_library_file(str(path))
 
 def discover_libclang(targets):
-    explicit = os.environ.get('STARANALYZER_LIBCLANG')
+    explicit = os.environ.get('XANYLIZER_LIBCLANG')
     if explicit:
         return explicit
     if not any(t.startswith('xtensa-') for t in targets):
@@ -43,7 +43,7 @@ def discover_libclang(targets):
     esp = os.environ.get('ESP_CLANG_LIBS_PATH')
     if esp:
         roots.append(Path(esp))
-    roots.extend([Path.home() / '.staranalyzer' / 'esp-clang',
+    roots.extend([Path.home() / '.xanylizer' / 'esp-clang',
                   Path.home() / '.espressif' / 'tools' / 'esp-clang-libs'])
     for root in roots:
         if root.is_file():
@@ -182,8 +182,8 @@ TYPE_MACROS = ('__INT_FAST16_TYPE__', '__UINT_FAST16_TYPE__', '__INT_FAST32_TYPE
 @lru_cache(maxsize=32)
 def supports_target(target):
     try:
-        tu = cindex.Index.create().parse('staranalyzer_probe.c', args=['--target=' + target],
-            unsaved_files=[('staranalyzer_probe.c', 'int probe;')])
+        tu = cindex.Index.create().parse('xanylizer_probe.c', args=['--target=' + target],
+            unsaved_files=[('xanylizer_probe.c', 'int probe;')])
         return not any(d.severity >= cindex.Diagnostic.Error for d in tu.diagnostics)
     except cindex.TranslationUnitLoadError:
         return False
@@ -252,7 +252,7 @@ def compiler_type_evidence(entry, source, directory, args):
     return {name: macros[name] for name in TYPE_MACROS if name in macros}
 
 def clang_type_evidence(index, args, source):
-    probe = source.parent / '__staranalyzer_type_probe.cpp'
+    probe = source.parent / '__xanylizer_type_probe.cpp'
     names = ('uint_fast16_t', 'uint_fast32_t', 'int_fast16_t', 'int_fast32_t', 'size_t')
     text = '#include <stdint.h>\n#include <stddef.h>\n' + '\n'.join(
         name + ' star_type_' + name + ';' for name in names)
@@ -766,12 +766,12 @@ def analyze(database, workers=None):
                 selected.append((ordinal, entry, directory, source))
     if not selected:
         raise RuntimeError('No project C/C++ translation units selected.')
-    workers = workers if workers is not None else int(os.environ.get('STARANALYZER_WORKERS', min(8, os.cpu_count() or 1)))
+    workers = workers if workers is not None else int(os.environ.get('XANYLIZER_WORKERS', min(8, os.cpu_count() or 1)))
     if workers < 1:
-        raise ValueError('STARANALYZER_WORKERS must be positive')
+        raise ValueError('XANYLIZER_WORKERS must be positive')
     workers = min(workers, len(selected))
     # Fixed batches preserve merge order independent of worker count.
-    batch_size = 1 if os.environ.get('STARANALYZER_CPP_CACHE') == '1' and os.environ.get('STARANALYZER_CPP_CACHE_TU') == '1' else 4
+    batch_size = 1 if os.environ.get('XANYLIZER_CPP_CACHE') == '1' and os.environ.get('XANYLIZER_CPP_CACHE_TU') == '1' else 4
     tasks = [(root, selected[i:i + batch_size]) for i in range(0, len(selected), batch_size)]
     workers = min(workers, len(tasks))
     targets = sorted({t for _, entry, _, _ in selected if (t := cross_target(command_args(entry)[0]))})
@@ -782,7 +782,7 @@ def analyze(database, workers=None):
     for target in targets:
         actual, warnings = select_target(target)
         if actual is None:
-            raise RuntimeError('; '.join(warnings) + '. Set STARANALYZER_LIBCLANG to a compatible library.')
+            raise RuntimeError('; '.join(warnings) + '. Set XANYLIZER_LIBCLANG to a compatible library.')
         print('C/C++ native target: ' + actual, file=sys.stderr, flush=True)
     print(f'C/C++: {len(selected)}/{len(entries)} translation units; {workers} workers; assembly excluded={len(skipped)}', file=sys.stderr, flush=True)
     started = time.perf_counter()
@@ -807,15 +807,15 @@ def analyze(database, workers=None):
     resolved_include.cache_clear()
     resolved_compiler.cache_clear()
     probe_compiler.cache_clear()
-    namespace = cache_namespace(library) if os.environ.get('STARANALYZER_CPP_CACHE') == '1' else None
-    cache_override = os.environ.get('STARANALYZER_CPP_CACHE_DIR')
+    namespace = cache_namespace(library) if os.environ.get('XANYLIZER_CPP_CACHE') == '1' else None
+    cache_override = os.environ.get('XANYLIZER_CPP_CACHE_DIR')
     cache_dir = (Path(cache_override).expanduser().resolve() / hashlib.sha256(str(root).encode()).hexdigest()[:24]
-                 if cache_override else root / '.git' / 'staranalyzer-cache' / 'cpp')
+                 if cache_override else root / '.git' / 'xanylizer-cache' / 'cpp')
     if namespace and not cache_override and not (root / '.git').is_dir():
         # Linked worktrees and submodules use a .git pointer file.
         try:
             result = subprocess.run(['git', '-C', str(root), 'rev-parse',
-                                     '--path-format=absolute', '--git-path', 'staranalyzer-cache/cpp'],
+                                     '--path-format=absolute', '--git-path', 'xanylizer-cache/cpp'],
                                     capture_output=True, text=True, check=True)
             cache_dir = Path(result.stdout.strip())
         except (OSError, subprocess.SubprocessError):
@@ -845,7 +845,7 @@ def analyze(database, workers=None):
                 cache_paths[i] = cache_dir / (key + '.json.gz')
     if namespace and len(cache_paths) == len(tasks):
         active_paths = set(cache_paths.values())
-        if os.environ.get('STARANALYZER_CPP_CACHE_WHOLE') == '1' and not any('preprocessing failed' in d for d in diagnostics):
+        if os.environ.get('XANYLIZER_CPP_CACHE_WHOLE') == '1' and not any('preprocessing failed' in d for d in diagnostics):
             whole_key = hashlib.sha256(json.dumps(['whole-v1', namespace, [p.name for p in cache_paths.values()], inputs, diagnostics], sort_keys=True).encode()).hexdigest()
             whole_path = cache_dir / (whole_key + '.json.gz')
             active_paths.add(whole_path)

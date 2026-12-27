@@ -12,8 +12,8 @@ using Microsoft.CodeAnalysis.Operations;
 
 if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
 {
-    Console.WriteLine("staranalyzer deepfull [project] [--target Type]  Rebuild analysis from scratch. See deepfull --help.");
-    Console.WriteLine("staranalyzer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
+    Console.WriteLine("xanylizer deepfull [project] [--target Type]  Rebuild analysis from scratch. See deepfull --help.");
+    Console.WriteLine("xanylizer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
     Console.WriteLine("Project: index, diagnostics, designer, designer-move, refs, members, inheritance");
     Console.WriteLine("Python: query, context, capabilities, replace, literal, align, codex-audit");
     Console.WriteLine("Roslyn: replace --safe-get-object-value --project FILE.csproj [--preview | --apply SHA256]");
@@ -64,8 +64,8 @@ if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "query" or "conte
     ProcessStartInfo start = PythonStartInfo();
     start.UseShellExecute = false;
     if (args[0] is "deepfull" or "index-all")
-        start.Environment["STARANALYZER_DLL"] = System.Reflection.Assembly.GetExecutingAssembly().Location;
-    start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "staranalyzer.py"));
+        start.Environment["XANYLIZER_DLL"] = System.Reflection.Assembly.GetExecutingAssembly().Location;
+    start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "xanylizer.py"));
     foreach (string arg in args) start.ArgumentList.Add(arg);
     try
     {
@@ -75,7 +75,7 @@ if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "query" or "conte
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        Console.Error.WriteLine("Could not start Python: " + ex.Message + ". Install Python 3 or set STARANALYZER_PYTHON.");
+        Console.Error.WriteLine("Could not start Python: " + ex.Message + ". Install Python 3 or set XANYLIZER_PYTHON.");
         return 1;
     }
 }
@@ -124,7 +124,7 @@ static async Task<int> RunSafeReplacement(string[] args)
 
 static ProcessStartInfo PythonStartInfo()
 {
-    string python = Environment.GetEnvironmentVariable("STARANALYZER_PYTHON")
+    string python = Environment.GetEnvironmentVariable("XANYLIZER_PYTHON")
         ?? (OperatingSystem.IsWindows() ? "python" : "python3");
     var start = new ProcessStartInfo(python) { UseShellExecute = false };
     start.Environment["PYTHONUTF8"] = "1";
@@ -135,7 +135,7 @@ static async Task<int> Run(string[] args)
 {
     if (args.Length < 2 || args[1] is not ("refs" or "members" or "inheritance" or "diagnostics" or "index" or "designer" or "designer-move"))
     {
-        Console.Error.WriteLine("Usage: StarAnalyzer <project.csproj|project.xcodeproj|platformio.ini|compile_commands.json> <refs|members|inheritance|diagnostics|index|designer|designer-move> [fully qualified type or member ...]");
+        Console.Error.WriteLine("Usage: Xanylizer <project.csproj|project.xcodeproj|platformio.ini|compile_commands.json> <refs|members|inheritance|diagnostics|index|designer|designer-move> [fully qualified type or member ...]");
         return 2;
     }
 
@@ -178,8 +178,8 @@ static async Task<int> Run(string[] args)
     var compilation = (await project.GetCompilationAsync())!;
     double compilationSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
-    bool cacheEnabled = command == "index" && Environment.GetEnvironmentVariable("STARANALYZER_INDEX_PROJECT") == null &&
-        (Environment.GetEnvironmentVariable("STARANALYZER_CSHARP_CACHE") is null or "1");
+    bool cacheEnabled = command == "index" && Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") == null &&
+        (Environment.GetEnvironmentVariable("XANYLIZER_CSHARP_CACHE") is null or "1");
     string? cacheKey = cacheEnabled && !stateSource!.IsDirty && diagnosticsWorkspace.IsEmpty
         ? IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments) : null;
     if (cacheKey != null && IndexV2.TryReuseCSharp(root, cacheKey, stateSource!))
@@ -210,7 +210,7 @@ static async Task<int> Run(string[] args)
             if (cacheKey != null && diagnosticsCompiler.Length == 0 && diagnosticsWorkspace.IsEmpty &&
                 cacheKey == IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments))
                 IndexV2.SaveCSharpCache(root, cacheKey, stateSource!);
-            if (Environment.GetEnvironmentVariable("STARANALYZER_DEEPFULL") == "1")
+            if (Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1")
                 return DesignerMining.Write(compilation, root, Path.GetFileName(path), diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!);
             BuildLookup(root);
             UpdateAgents(root, "C#", path);
@@ -303,7 +303,7 @@ static async Task<int> Run(string[] args)
 static async Task<(Project Project, string[] Arguments)> LoadProject(AdhocWorkspace workspace, string path)
 {
     string root = Path.GetDirectoryName(path)!;
-    string msbuild = Environment.GetEnvironmentVariable("STARANALYZER_MSBUILD") ?? "";
+    string msbuild = Environment.GetEnvironmentVariable("XANYLIZER_MSBUILD") ?? "";
     // Legacy .NET Framework projects use Visual Studio's full MSBuild/NuGet targets on Windows.
     var projectXml = XDocument.Load(path).Root!;
     bool legacy = projectXml.Attribute("Sdk") == null &&
@@ -383,9 +383,9 @@ static async Task<(Project Project, string[] Arguments)> LoadProject(AdhocWorksp
 
     // MSBuild's JSON item formatter treats compiler switches as paths on full-framework
     // MSBuild (e.g. /nowarn:...), causing MSB1025. Export arguments as plain lines instead.
-    string temp = Path.Combine(Path.GetTempPath(), "StarAnalyzer-" + Guid.NewGuid().ToString("N"));
+    string temp = Path.Combine(Path.GetTempPath(), "Xanylizer-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(temp);
-    string targets = Path.Combine(temp, "StarAnalyzer.targets");
+    string targets = Path.Combine(temp, "Xanylizer.targets");
     string argumentsFile = Path.Combine(temp, "arguments.txt");
     JsonDocument result;
     string[] arguments;
@@ -393,7 +393,7 @@ static async Task<(Project Project, string[] Arguments)> LoadProject(AdhocWorksp
     {
         XNamespace ns = "http://schemas.microsoft.com/developer/msbuild/2003";
         new XDocument(new XElement(ns + "Project",
-            new XElement(ns + "Target", new XAttribute("Name", "StarAnalyzerExportArguments"),
+            new XElement(ns + "Target", new XAttribute("Name", "XanylizerExportArguments"),
                 new XAttribute("AfterTargets", "Compile"),
                 new XElement(ns + "WriteLinesToFile",
                     new XAttribute("File", argumentsFile),
@@ -453,7 +453,7 @@ static async Task<(Project Project, string[] Arguments)> LoadProject(AdhocWorksp
 
 static void BuildLookup(string root)
 {
-    if (Environment.GetEnvironmentVariable("STARANALYZER_DEEPFULL") == "1") return;
+    if (Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1") return;
     var lookup = PythonStartInfo();
     lookup.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "query_index.py"));
     lookup.ArgumentList.Add("build-lookup");
@@ -466,7 +466,7 @@ static void BuildLookup(string root)
         process.StandardOutput.ReadToEnd();
         process.WaitForExit();
         if (process.ExitCode != 0)
-            Console.Error.WriteLine("Lookup unavailable. Run staranalyzer query build-lookup after resolving the error.");
+            Console.Error.WriteLine("Lookup unavailable. Run xanylizer query build-lookup after resolving the error.");
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
@@ -476,16 +476,16 @@ static void BuildLookup(string root)
 
 static void UpdateAgents(string root, string language, string projectPath)
 {
-    if (Environment.GetEnvironmentVariable("STARANALYZER_DEEPFULL") == "1" ||
-        Environment.GetEnvironmentVariable("STARANALYZER_INDEX_PROJECT") != null) return;
-    const string begin = "<!-- StarAnalyzer:begin -->";
-    const string end = "<!-- StarAnalyzer:end -->";
+    if (Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1" ||
+        Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") != null) return;
+    const string begin = "<!-- Xanylizer:begin -->";
+    const string end = "<!-- Xanylizer:end -->";
     string project = Path.GetFileName(projectPath);
     string refresh = language switch
     {
-        "C#" => $"`dotnet restore \"{project}\"`, then `staranalyzer index \"{project}\"`.",
-        "C/C++" => $"Use the selected build configuration; regenerate compile_commands.json when build flags change, then `staranalyzer index \"{project}\"`.",
-        "iOS" => $"Use the selected Xcode build/index data, then `staranalyzer index \"{project}\"`.",
+        "C#" => $"`dotnet restore \"{project}\"`, then `xanylizer index \"{project}\"`.",
+        "C/C++" => $"Use the selected build configuration; regenerate compile_commands.json when build flags change, then `xanylizer index \"{project}\"`.",
+        "iOS" => $"Use the selected Xcode build/index data, then `xanylizer index \"{project}\"`.",
         _ => throw new ArgumentOutOfRangeException(nameof(language))
     };
     string limitation = language switch
@@ -497,11 +497,11 @@ static void UpdateAgents(string root, string language, string projectPath)
     };
     string block = $"""
         {begin}
-        ## StarAnalyzer ({language})
-        - Check `staranalyzer query status`; discover commands with `staranalyzer capabilities`.
-        - Convert the original user request into a validated JSON plan for `staranalyzer context`; clarify ambiguous scope.
+        ## Xanylizer ({language})
+        - Check `xanylizer query status`; discover commands with `xanylizer capabilities`.
+        - Convert the original user request into a validated JSON plan for `xanylizer context`; clarify ambiguous scope.
         - Refresh: {refresh}
-        - For exact method counts, use `staranalyzer query lookup NAME --kind Method` with optional `--extension` or `--detail`.
+        - For exact method counts, use `xanylizer query lookup NAME --kind Method` with optional `--extension` or `--detail`.
         - Query bounded search/members/refs/calls/inheritance; verify relevant source. {limitation}
         - Commit source before publishing index. If CLI unavailable, read targeted source; never load the whole index.
         {end}
@@ -517,19 +517,19 @@ static void UpdateAgents(string root, string language, string projectPath)
         if (first < 0 || last < first ||
             text.IndexOf(begin, first + begin.Length, StringComparison.Ordinal) >= 0 ||
             text.IndexOf(end, last + end.Length, StringComparison.Ordinal) >= 0)
-            throw new InvalidOperationException("AGENTS.md contains invalid StarAnalyzer markers; existing content preserved.");
+            throw new InvalidOperationException("AGENTS.md contains invalid Xanylizer markers; existing content preserved.");
         string updated = text[..first] + content + text[(last + end.Length)..];
         if (updated == text) return;
         File.WriteAllText(file, updated);
-        Console.WriteLine($"AGENTS.md: {language} StarAnalyzer instructions updated.");
+        Console.WriteLine($"AGENTS.md: {language} Xanylizer instructions updated.");
         return;
     }
-    if (text.Contains("staranalyzer query status", StringComparison.OrdinalIgnoreCase) ||
-        text.Contains("tools/StarAnalyzer/README.md", StringComparison.OrdinalIgnoreCase))
+    if (text.Contains("xanylizer query status", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("tools/Xanylizer/README.md", StringComparison.OrdinalIgnoreCase))
         return;
     string separator = text.Length == 0 ? "" : text.EndsWith(newline, StringComparison.Ordinal) ? newline : newline + newline;
     File.AppendAllText(file, separator + content + newline);
-    Console.WriteLine($"AGENTS.md: {language} StarAnalyzer instructions added.");
+    Console.WriteLine($"AGENTS.md: {language} Xanylizer instructions added.");
 }
 
 static IEnumerable<INamedTypeSymbol> GetTypes(INamespaceOrTypeSymbol container)
@@ -634,9 +634,9 @@ static int ExportIndex(Project project, Compilation compilation, string root,
     var unresolved = new List<IndexUnresolved>();
     var trees = compilation.SyntaxTrees.ToArray();
     int workers = Math.Min(8, Environment.ProcessorCount);
-    string? configuredWorkers = Environment.GetEnvironmentVariable("STARANALYZER_WORKERS");
+    string? configuredWorkers = Environment.GetEnvironmentVariable("XANYLIZER_WORKERS");
     if (configuredWorkers != null && (!int.TryParse(configuredWorkers, out workers) || workers < 1))
-        throw new ArgumentException("STARANALYZER_WORKERS must be a positive integer.");
+        throw new ArgumentException("XANYLIZER_WORKERS must be a positive integer.");
     workers = Math.Min(workers, Math.Max(1, trees.Length));
     Console.Error.WriteLine($"C#: {trees.Length} syntax trees; {workers} workers");
     double analysisSeconds = 0, mergeSeconds = 0;
@@ -798,7 +798,7 @@ static async Task<int> IndexCpp(string path)
     {
         var build = new ProcessStartInfo("pio") { WorkingDirectory = root, UseShellExecute = false };
         foreach (string arg in new[] { "run", "-t", "compiledb" }) build.ArgumentList.Add(arg);
-        string? environment = Environment.GetEnvironmentVariable("STARANALYZER_PIO_ENV");
+        string? environment = Environment.GetEnvironmentVariable("XANYLIZER_PIO_ENV");
         if (!string.IsNullOrWhiteSpace(environment))
         {
             build.ArgumentList.Add("-e");
