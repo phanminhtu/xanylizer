@@ -1,0 +1,22 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-pattern.txt -r requirements-cpp.txt -r requirements-ios.txt
+      - run: dotnet build StarAnalyzer.csproj
+      - run: python -m unittest discover -p 'test_*.py'
+        env:
+          STARANALYZER_TEST_DLL: ${{ github.workspace }}/bin/Debug/net9.0/StarAnalyzer.dll
+      - run: dotnet pack StarAnalyzer.csproj -c Release
