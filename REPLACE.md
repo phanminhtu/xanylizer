@@ -1,5 +1,27 @@
 # Thay thế C# theo mẫu
 
+## Named arguments bằng Roslyn
+
+Thêm tên tham số, kiểm tra hoặc xóa tên trong lời gọi method và constructor
+của project C#. Bỏ `--file` để xét tất cả file được biên dịch. Có thể lặp
+`--file` để chọn nhiều file.
+
+```powershell
+xanylizer replace --named-arguments check --project .\App.csproj
+xanylizer replace --named-arguments add --project .\App.csproj --file Example.cs --preview --diff
+xanylizer replace --named-arguments remove --project .\App.csproj --file Example.cs --preview --diff
+```
+
+Sau khi xem diff, thay `--preview` bằng `--apply` và hash được in ra.
+`check` chỉ đọc và liệt kê vị trí, tên đối số. `add` thêm tên cho đối số
+chưa có tên. `remove` chỉ xóa khi thứ tự đối số khớp thứ tự tham số.
+Ví dụ `M(1, 2)` thành `M(first: 1, second: 2)` và có thể đổi lại.
+
+Công cụ bỏ qua lời gọi không phân giải được, đối số `params`, tên sai thứ tự
+khi xóa và trường hợp có chú thích không thể giữ an toàn. Roslyn kiểm tra lại
+overload và biên dịch trước khi ghi. Project phải biên dịch được. Dùng build
+và kiểm thử của project đích để xác nhận hành vi.
+
 ## Template Replace bằng Roslyn
 
 Liệt kê rule C# khả dụng:

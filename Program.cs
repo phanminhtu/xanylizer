@@ -16,6 +16,7 @@ if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
     Console.WriteLine("xanylizer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
     Console.WriteLine("Project: index, diagnostics, designer, designer-move, refs, members, inheritance");
     Console.WriteLine("Python: query, context, capabilities, replace, literal, align, codex-audit");
+    Console.WriteLine("Roslyn: replace --named-arguments add|check|remove --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff]");
     Console.WriteLine("Roslyn: replace --safe-get-object-value --project FILE.csproj [--preview | --apply SHA256]");
     Console.WriteLine("Roslyn templates: replace --list-rules | replace --template-rule RULE --project FILE.csproj [--file FILE | --directory DIR] [--preview | --apply SHA256]");
     return 0;
@@ -46,7 +47,7 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--template-rule")
     }
 }
 
-if (args.Length > 0 && args[0] == "replace" && args.Contains("--safe-get-object-value"))
+if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object-value") || args.Contains("--named-arguments")))
 {
     try
     {

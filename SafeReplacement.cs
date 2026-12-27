@@ -8,19 +8,20 @@ using Microsoft.CodeAnalysis.Text;
 
 internal static class SafeReplacement
 {
-    internal sealed record Options(string Project, string[] Files, string? Apply, bool Diff);
+    internal sealed record Options(string Project, string[] Files, string? Apply, bool Diff, string? NamedMode);
     private sealed record Change(string Path, byte[] Before, byte[] After, TextChange[] Edits);
 
     internal static Options Parse(string[] args)
     {
-        string? project = null, apply = null;
-        bool diff = false, preview = false;
+        string? project = null, apply = null, namedMode = null;
+        bool diff = false, preview = false, safe = false;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--safe-get-object-value": break;
+                case "--safe-get-object-value": safe = true; break;
+                case "--named-arguments" when ++i < args.Length: namedMode = args[i]; break;
                 case "--project" when ++i < args.Length: project = args[i]; break;
                 case "--file" when ++i < args.Length: files.Add(args[i]); break;
                 case "--apply" when ++i < args.Length: apply = args[i]; break;
@@ -29,9 +30,13 @@ internal static class SafeReplacement
                 default: throw new ArgumentException("Unknown or incomplete option: " + args[i]);
             }
         }
+        if (safe && namedMode != null) throw new ArgumentException("Select one replacement mode.");
+        if (namedMode != null && namedMode is not ("add" or "check" or "remove"))
+            throw new ArgumentException("Named argument mode must be add, check or remove.");
+        if (namedMode == "check" && apply != null) throw new ArgumentException("Check is read-only.");
         if (project == null || preview && apply != null)
-            throw new ArgumentException("Use replace --safe-get-object-value --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff].");
-        return new Options(Path.GetFullPath(project), files.ToArray(), apply, diff);
+            throw new ArgumentException("Use replace --named-arguments add|check|remove or --safe-get-object-value with --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff].");
+        return new Options(Path.GetFullPath(project), files.ToArray(), apply, diff, namedMode);
     }
 
     private static bool ReferenceClass(ITypeSymbol? type)
@@ -74,6 +79,8 @@ internal static class SafeReplacement
         var changes = new List<Change>();
         var replacements = new Dictionary<SyntaxTree, SourceText>();
         int total = 0, removed = 0;
+        int named = 0, skipped = 0;
+        var details = new List<string>();
         foreach (var tree in compilation.SyntaxTrees)
         {
             if (string.IsNullOrEmpty(tree.FilePath)) continue;
@@ -88,7 +95,16 @@ internal static class SafeReplacement
             var model = compilation.GetSemanticModel(tree);
             var text = tree.GetText();
             var edits = new List<TextChange>();
-            foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+            if (options.NamedMode != null)
+            {
+                var result = NamedArguments.Plan(tree, model, options.NamedMode, edits);
+                total += result.Calls;
+                named += result.Named;
+                removed += result.Changed;
+                skipped += result.Skipped;
+                details.AddRange(result.Details);
+            }
+            else foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 string name = call.Expression switch
                 {
@@ -126,7 +142,7 @@ internal static class SafeReplacement
             byte[] after = bom ? Encoding.UTF8.Preamble.ToArray().Concat(body).ToArray() : body;
             changes.Add(new Change(path, before, after, edits.ToArray()));
             replacements.Add(tree, updated);
-            removed += edits.Count;
+            if (options.NamedMode == null) removed += edits.Count;
         }
         if (seen.Count != requested.Count)
             throw new ArgumentException("A requested file is outside the selected project or is not compiled.");
@@ -175,8 +191,14 @@ internal static class SafeReplacement
                 throw;
             }
         }
-        Console.WriteLine($"{(options.Apply == null ? "PREVIEW" : "APPLIED")} | Files: {changes.Count} | Removed: {removed} | Remaining: {total - removed}");
-        if (options.Apply == null) Console.WriteLine("--apply " + digest);
+        if (options.NamedMode != null)
+        {
+            if (options.NamedMode == "check" || options.Diff)
+                foreach (string detail in details) Console.WriteLine(detail);
+            Console.WriteLine($"{(options.NamedMode == "check" ? "CHECK" : options.Apply == null ? "PREVIEW" : "APPLIED")} | Calls: {total} | Named: {named} | Changed: {removed} | Skipped: {skipped} | Files: {changes.Count}");
+        }
+        else Console.WriteLine($"{(options.Apply == null ? "PREVIEW" : "APPLIED")} | Files: {changes.Count} | Removed: {removed} | Remaining: {total - removed}");
+        if (options.Apply == null && options.NamedMode != "check") Console.WriteLine("--apply " + digest);
         return 0;
     }
 }
