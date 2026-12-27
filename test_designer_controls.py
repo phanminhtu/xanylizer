@@ -61,6 +61,11 @@ namespace Demo
     }
 }
 """, encoding="utf-8")
+        (self.root / ".gitignore").write_text("bin/\nobj/\nanalysis-out/\n", encoding="utf-8")
+        self.run_command("git", "init", "-q")
+        self.run_command("git", "add", ".")
+        self.run_command("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                         "commit", "-qm", "Fixture")
         self.run_command("dotnet", "build", str(self.project))
 
     def run_command(self, *args, success=True):
