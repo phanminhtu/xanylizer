@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from csharp_preprocessor import preprocess
 from csharp_syntax import parse_source
 from csharp_type_catalog import type_catalog
 
@@ -121,10 +122,10 @@ def source_type_uses(raw, keys, names=None, owners=None):
     return {'uses': result, 'opaque_regions': syntax['opaque_regions'], 'semantic': False}
 
 
-def type_uses(project, evaluated, root=None, file=None, include_types=False):
+def type_uses(project, evaluated, root=None, file=None, include_types=False, configured=False):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
-    catalog = type_catalog(project, evaluated, root)
+    catalog = type_catalog(project, evaluated, root, configured)
     keys = {row['key'] for row in catalog['types'] if not row['conflict']}
     names = candidate_index(keys)
     owners = {}
@@ -148,6 +149,8 @@ def type_uses(project, evaluated, root=None, file=None, include_types=False):
             raw = path.read_bytes()
             if hashlib.sha256(raw).hexdigest() != entry['sha256']:
                 raise ValueError('Source changed after catalog creation.')
+            if configured:
+                raw, _ = preprocess(raw, catalog['configuration']['define_constants'])
             result = source_type_uses(raw, keys, names, owners.get(entry['file']))
         except (OSError, ValueError) as error:
             issues.append({'file': entry['file'], 'reason': str(error)})
@@ -156,8 +159,10 @@ def type_uses(project, evaluated, root=None, file=None, include_types=False):
                     for use in result['uses'])
     if selected and not matched:
         issues.append({'file': str(selected), 'reason': 'not_in_compile_catalog'})
-    result = {'semantic': False, 'scope': 'Name candidates only. Scope, accessibility and conditions are not resolved.',
+    result = {'semantic': False, 'scope': 'Name candidates only. Scope, accessibility and binding are not resolved.',
               'msbuild_sha256': catalog['msbuild_sha256'], 'uses': rows, 'issues': issues}
+    if configured:
+        result['configuration'] = catalog['configuration']
     if include_types:
         result['type_keys'] = sorted(keys)
         result['preprocessor_types'] = sorted({row['key'] for row in catalog['types']
@@ -170,6 +175,7 @@ if __name__ == '__main__':
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--configured', action='store_true', help='Project branches using evaluated DefineConstants')
     parser.add_argument('--file', type=Path, help='Path relative to the evidence root')
     parser.add_argument('--bases', action='store_true', help='Show base-list candidates only')
     parser.add_argument('--owner', help='Filter by the declaring type key')
@@ -179,7 +185,7 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = type_uses(args.project, args.evaluated, args.root, args.file)
+        result = type_uses(args.project, args.evaluated, args.root, args.file, configured=args.configured)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Type usage analysis failed: ' + str(error) + '\n')
     rows = [row for row in result['uses'] if (not args.bases or row['role'] == 'base') and

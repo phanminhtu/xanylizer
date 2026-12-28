@@ -9,6 +9,7 @@ import unittest
 
 from csharp_preprocessor import condition, preprocess, symbol_names
 from csharp_type_catalog import type_catalog
+from csharp_type_uses import type_uses
 
 
 class PreprocessorTests(unittest.TestCase):
@@ -92,6 +93,26 @@ class PreprocessorTests(unittest.TestCase):
             export.write_text(json.dumps({'Properties': properties, 'Items': {'Compile': []}}), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'DefineConstants'):
                 type_catalog(project, export, configured=True)
+
+    @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                         importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+    def test_configured_type_uses_selects_active_base_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('namespace N;\nclass Base {}\n#if FEATURE\n'
+                                       'class A : Base {}\n#else\nclass B : Missing {}\n#endif\n',
+                                       encoding='utf-8')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                         'DefineConstants': 'FEATURE'},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            result = type_uses(project, export, configured=True)
+            self.assertEqual(result['issues'], [])
+            self.assertEqual([(u['owner'], u['text'], u['candidates']) for u in result['uses']],
+                             [('N.A', 'Base', ['N.Base'])])
+            self.assertTrue(result['configuration']['define_constants'])
 
 
 if __name__ == '__main__':

@@ -148,6 +148,7 @@ Export MSBuild properties and Compile items for the desired configuration, then 
 ```powershell
 dotnet msbuild PROJECT.csproj -nologo -p:Configuration=Debug -getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants -getItem:Compile > msbuild.json
 python xanylizer.py type-catalog PROJECT.csproj --evaluated msbuild.json --configured
+python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --configured --bases
 python xanylizer.py preprocess FILE.cs --define "DEBUG;FEATURE"
 ```
 

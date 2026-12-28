@@ -39,8 +39,9 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / 'A.cs').write_text('''#define LOCAL
 #undef UNUSED
 namespace N;
+public class Base {}
 #if FEATURE && LOCAL && !UNUSED
-public class Enabled {}
+public class Enabled : Base {}
 #if false
 invalid {
 #elif true
@@ -69,10 +70,16 @@ public class Disabled {}
                                         'type-catalog', str(project), '--evaluated', str(export), '--configured']))
             self.assertEqual(forwarded['types'], catalog['types'])
             actual = {row['key'] for row in catalog['types']}
-            indexed = {name for name in Index(root / 'analysis-out/index.json').data['TypeNames']
+            manifest = Index(root / 'analysis-out/index.json').data
+            indexed = {name for name in manifest['TypeNames']
                        if name.startswith('N.')}
             self.assertEqual(actual, indexed)
-            self.assertEqual(actual, {'N.Enabled', 'N.NestedBranch'})
+            self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch'})
+            usage = type_uses(project, export, configured=True)
+            self.assertEqual(usage['issues'], [], usage)
+            enabled = next(row for row in manifest['Types'] if row[0] == 'N.Enabled')
+            base = manifest['TypeNames'][enabled[2]]
+            self.assertEqual([u['candidates'] for u in usage['uses'] if u['owner'] == 'N.Enabled'], [[base]])
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):
