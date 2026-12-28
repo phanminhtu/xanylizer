@@ -38,7 +38,8 @@ public partial class A : Base, IThing {
     public void F<T>(T x) {}
     public void H(int x) {}
     public void H(string x) {}
-    public void Run() { this.F(1); this.F("x"); this.F<int>(1); this.H(1); this.H("x"); }
+    public void Run(int n, string s) { this.F(1); this.F("x"); this.F<int>(1);
+        this.H(1); this.H("x"); this.H(n); this.H(s); }
 }''', encoding='utf-8')
             (root / 'B.cs').write_text('namespace N; public partial class A { public void G() {} }', encoding='utf-8')
 
@@ -57,9 +58,9 @@ public partial class A : Base, IThing {
             index = Index(root / 'analysis-out/index.json')
             methods = method_candidates(project, export)
             result = compare_methods(methods, index, 'N.A')
-            self.assertEqual(result['counts'], {'selected_in_candidates': 5}, result)
-            self.assertEqual(result['identity_hints'], {'matched': 2}, result)
-            self.assertEqual([len(c['candidates']) for c in methods['calls']], [3, 3, 1, 2, 2])
+            self.assertEqual(result['counts'], {'selected_in_candidates': 7}, result)
+            self.assertEqual(result['identity_hints'], {'matched': 4}, result)
+            self.assertEqual([len(c['candidates']) for c in methods['calls']], [3, 3, 1, 2, 2, 2, 2])
             bases = compare_bases(type_uses(project, export, include_types=True), index.data, 'N.A')
             self.assertEqual(bases['missing'], [], bases)
             self.assertEqual(bases['extra'], [], bases)

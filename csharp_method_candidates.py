@@ -92,20 +92,47 @@ def method_candidates(project, evaluated, root=None):
                 types.append(text(type_name))
             return types
 
-        def literal_types(arguments):
+        def parameter_types(node):
+            while node.parent:
+                node = node.parent
+                if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+                    return {}
+                if node.type == 'method_declaration':
+                    parameters = node.child_by_field_name('parameters')
+                    result = {}
+                    for parameter in parameters.named_children if parameters else ():
+                        if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.children):
+                            continue
+                        name = parameter.child_by_field_name('name')
+                        type_name = parameter.child_by_field_name('type')
+                        if name and type_name and type_name.type == 'predefined_type' and text(type_name) in IDENTITY_TYPES:
+                            result[text(name).removeprefix('@')] = text(type_name)
+                    return result
+            return {}
+
+        def argument_types(arguments, invocation):
+            parameters = parameter_types(invocation)
             types = []
+            has_parameter = False
             for argument in arguments.named_children:
                 if argument.type == 'comment':
                     continue
                 if (argument.type != 'argument' or argument.child_by_field_name('name') or
                         any(c.type in ('ref', 'out', 'in') for c in argument.children)):
-                    return None
+                    return None, None
                 values = argument.named_children
                 if len(values) != 1:
-                    return None
+                    return None, None
                 value = values[0]
+                if value.type == 'identifier':
+                    kind = parameters.get(text(value).removeprefix('@'))
+                    if not kind:
+                        return None, None
+                    types.append(kind)
+                    has_parameter = True
+                    continue
                 if value.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal') and text(value).lower().endswith('u8'):
-                    return None
+                    return None, None
                 kind = {'string_literal': 'string', 'verbatim_string_literal': 'string',
                         'raw_string_literal': 'string', 'boolean_literal': 'bool',
                         'character_literal': 'char'}.get(value.type)
@@ -114,9 +141,9 @@ def method_candidates(project, evaluated, root=None):
                     if len(number) <= 10 and re.fullmatch(r'[0-9]+', number) and int(number) <= 2147483647:
                         kind = 'int'
                 if not kind:
-                    return None
+                    return None, None
                 types.append(kind)
-            return types
+            return types, None if has_parameter else types
 
         stack = [tree.root_node]
         while stack:
@@ -144,9 +171,10 @@ def method_candidates(project, evaluated, root=None):
                 name, arity = method_name(function)
                 if declaring and name:
                     arguments = node.child_by_field_name('arguments')
+                    types, literals = argument_types(arguments, node) if arguments else (None, None)
                     calls.append({'owner': declaring, 'name': text(name).removeprefix('@'), 'arity': arity,
                                   'receiver': receiver_kind, 'position': position(name), 'arguments': text(arguments),
-                                  'literal_types': literal_types(arguments) if arguments else None,
+                                  'argument_types': types, 'literal_types': literals,
                                   'preprocessor_present': entry['preprocessor_present']})
             stack.extend(reversed(node.named_children))
     for call in calls:
@@ -158,10 +186,10 @@ def method_candidates(project, evaluated, root=None):
             reason = 'unsupported_call'
         elif issues or call['owner'] in conditional_owners:
             reason = 'incomplete_catalog'
-        elif call['literal_types'] is None or not group or any(m['identity_parameters'] is None for m in group):
+        elif call['argument_types'] is None or not group or any(m['identity_parameters'] is None for m in group):
             reason = 'unsupported_types'
         else:
-            matches = [m for m in group if m['identity_parameters'] == call['literal_types']]
+            matches = [m for m in group if m['identity_parameters'] == call['argument_types']]
             if len(matches) == 1:
                 call['identity_hint'] = matches[0]['position']
                 reason = 'identity_match'
