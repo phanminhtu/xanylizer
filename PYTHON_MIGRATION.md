@@ -169,6 +169,10 @@ The method report also emits an `identity_hint` for a narrow subset of `this` ca
 
 `python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE --diff` produces insertion offsets and an optional diff for supported identity hints. It checks source hashes and preserves the original encoding and line endings. The target declaration may be in another partial-type file. The command never writes source and does not establish compiler binding. Existing named arguments, unsupported overloads and conditional types are skipped. The Roslyn `replace --named-arguments` path remains responsible for validated edits.
 
+### GetObjectValue preview
+
+`python xanylizer.py safe-cast-preview PROJECT.csproj --evaluated msbuild.json --index INDEX --file FILE --diff` uses a fresh semantic Roslyn index to check the invocation and the argument's object type. It supports direct string casts and an object local followed by a string-cast return of that same indexed local. Source declarations named RuntimeHelpers, conditional files, comments inside the call and unsupported shapes are skipped. The command produces byte offsets and never writes source. Index evidence does not validate the edited compilation. The Roslyn replacement remains available for applying edits.
+
 ## Verification and remaining work
 
 - [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. [Verify run 33](https://github.com/phanminhtu/xanylizer/actions/runs/52340457900) passed on Windows and Ubuntu for commit `50d8301`, including the Roslyn comparison and a build of the previewed fixture.

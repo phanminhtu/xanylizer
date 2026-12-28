@@ -12,6 +12,7 @@ import unittest
 from csharp_method_candidates import method_candidates
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
+from csharp_safe_cast_preview import safe_cast_preview
 from csharp_type_uses import type_uses
 from query_index import Index
 
@@ -31,7 +32,7 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
                                '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
-            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\n', encoding='utf-8')
+            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
             (root / 'A.cs').write_text('''namespace N;
 public interface IThing {}
 public class Base {}
@@ -46,6 +47,17 @@ public partial class A : Base, IThing {
     public int Echo(int value) { int copy = value; value = value + 1; return copy + value; }
 }''', encoding='utf-8')
             (root / 'B.cs').write_text('namespace N; public partial class A { public void G() {} }', encoding='utf-8')
+            (root / 'Safe.cs').write_text('''using System.Runtime.CompilerServices;
+namespace N;
+class Safe {
+    string A(object value) => (string)RuntimeHelpers.GetObjectValue(value);
+    string B(object value) {
+        object copy = RuntimeHelpers.GetObjectValue(value);
+        return (string)copy;
+    }
+    int C(object value) => (int)RuntimeHelpers.GetObjectValue(value);
+    object D(object value) => RuntimeHelpers.GetObjectValue(value);
+}''', encoding='utf-8')
 
             def run(args):
                 return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True).stdout
@@ -73,6 +85,15 @@ public partial class A : Base, IThing {
             self.assertEqual(bases['issues'], [], bases)
             parameters = compare_parameters(parameter_refs(project, export), index, 'N.A')
             self.assertEqual(parameters['counts'], {'matched': 6}, parameters)
+            safe_source = root / 'Safe.cs'
+            safe_original = safe_source.read_bytes()
+            safe = safe_cast_preview(project, export, index, safe_source)
+            self.assertEqual([e['shape'] for e in safe['edits']], ['cast', 'local_return'], safe)
+            safe_proposed = safe_original
+            for edit in reversed(safe['edits']):
+                safe_proposed = (safe_proposed[:edit['start_byte']] + edit['text'].encode('utf-8') +
+                                 safe_proposed[edit['end_byte']:])
+            self.assertEqual(safe_source.read_bytes(), safe_original)
 
             source = root / 'A.cs'
             original = source.read_bytes()
@@ -90,4 +111,11 @@ public partial class A : Base, IThing {
                 self.assertIn(call, proposed)
                 self.assertIn(call, roslyn)
             source.write_bytes(proposed.encode('utf-8'))
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
+            safe_command = ['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'replace',
+                            '--project', str(project), '--file', str(safe_source), '--safe-get-object-value']
+            output = run(safe_command + ['--preview'])
+            self.assertIn('Removed: 2', output)
+            run(safe_command + ['--apply', output.split('--apply ')[-1].strip()])
+            self.assertEqual(safe_source.read_bytes(), safe_proposed)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])

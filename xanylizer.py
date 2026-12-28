@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'safe-cast-preview': 'csharp_safe_cast_preview.py',
     'named-preview': 'csharp_named_preview.py',
     'parameter-refs': 'csharp_parameter_refs.py',
     'method-candidates': 'csharp_method_candidates.py',

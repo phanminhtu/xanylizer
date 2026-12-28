@@ -213,6 +213,15 @@ Lệnh chỉ xuất bản xem trước và SHA-256 của tệp, không ghi mã n
 được xác nhận bằng binding của trình biên dịch. Dùng `replace --named-arguments`
 khi cần chỉnh sửa có kiểm tra bằng Roslyn.
 
+Để xem trước một số trường hợp bỏ `RuntimeHelpers.GetObjectValue`
+
+```powershell
+python xanylizer.py safe-cast-preview Xanylizer.csproj --evaluated msbuild.json --index analysis-out/index.json --file Program.cs --diff
+```
+
+Lệnh cần index Roslyn còn mới. Nó chỉ xem trước phép ép sang `string` với
+đối số `object` là tham số hoặc biến cục bộ đã đối chiếu. Lệnh không ghi tệp.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.
