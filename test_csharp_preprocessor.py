@@ -1,0 +1,98 @@
+import codecs
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from csharp_preprocessor import condition, preprocess, symbol_names
+from csharp_type_catalog import type_catalog
+
+
+class PreprocessorTests(unittest.TestCase):
+    def test_expressions_and_precedence(self):
+        symbols = symbol_names('DEBUG;A,B')
+        for expression, expected in [('A && !C || false', True), ('false == false && A', True),
+                                     ('!A == false', True), ('A != B', False),
+                                     ('!(A || B) && true', False), ('false && A || true', True)]:
+            self.assertEqual(condition(expression, symbols), expected, expression)
+        for expression in ('', 'A & B', 'A ||', '(A', 'A B', 'A && (B + C)'):
+            with self.assertRaises(ValueError, msg=expression):
+                condition(expression, symbols)
+        with self.assertRaises(ValueError):
+            symbol_names('A;$(Other)')
+
+    def test_nested_branches_defines_and_byte_offsets(self):
+        source = ('#define LOCAL\r\n#undef DEBUG\r\n#if DEBUG\r\ninvalid {\r\n'
+                  '#elif LOCAL && !DEBUG\r\n#if OTHER\r\nclass Wrong {}\r\n'
+                  '#else // comment\r\nclass Đúng {}\r\n#endif\r\n'
+                  '#else\r\nclass Other {}\r\n#endif\r\n')
+        for codec, bom in [('utf-8', b''), ('utf-8', codecs.BOM_UTF8),
+                           ('utf-16-le', codecs.BOM_UTF16_LE), ('utf-16-be', codecs.BOM_UTF16_BE)]:
+            with self.subTest(codec=codec, bom=bom):
+                raw = bom + source.encode(codec)
+                projected, evidence = preprocess(raw, {'DEBUG'})
+                self.assertEqual(len(projected), len(raw))
+                self.assertEqual(projected.index('Đúng'.encode(codec)), raw.index('Đúng'.encode(codec)))
+                text = projected.decode(codec)
+                self.assertEqual(text.count('\r\n'), source.count('\r\n'))
+                self.assertIn('class Đúng', text)
+                self.assertNotIn('Wrong', text)
+                self.assertEqual(evidence['symbols'], ['DEBUG'])
+
+    def test_directive_text_in_active_comments_and_literals(self):
+        source = ('/* comment\n#if NO\n*/\n'
+                  'class A { string s = @"hello\n#else\nworld";\n'
+                  'string r = """\n#if NO\n"""; }\n'
+                  '#if YES\nclass B {}\n#endif\n')
+        projected, evidence = preprocess(source.encode(), {'YES'})
+        self.assertIn(b'#else', projected)
+        self.assertIn(b'#if NO', projected)
+        self.assertIn(b'class B', projected)
+        self.assertEqual([d['name'] for d in evidence['directives']], ['if', 'endif'])
+
+    def test_rejects_ambiguous_or_invalid_input(self):
+        for source in ('#else\n', '#if A\n', '#if A\n#else\n#elif B\n#endif\n',
+                       '#if A + B\n#endif\n', 'class A {}\n#define X\n',
+                       '#error broken\n', 'var s = $@"x";\n#if X\n#endif\n', '/* unclosed #'):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                preprocess(source.encode(), set())
+
+    def test_source_without_directives_needs_no_literal_scan(self):
+        raw = b'class A { string s = $@"value {1}"; }'
+        projected, evidence = preprocess(raw, set())
+        self.assertEqual(projected, raw)
+        self.assertEqual(evidence['directives'], [])
+
+    @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                         importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+    def test_configured_catalog_and_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('namespace N;\n#if FEATURE\nclass A {}\n'
+                                       '#else\nclass B {}\n#endif\n', encoding='utf-8')
+            export = root / 'msbuild.json'
+            properties = {'MSBuildProjectFullPath': str(project), 'DefineConstants': 'FEATURE'}
+            export.write_text(json.dumps({'Properties': properties, 'Items': {'Compile': [{'Identity': 'A.cs'}]}}),
+                              encoding='utf-8')
+            result = type_catalog(project, export, configured=True)
+            self.assertEqual([row['key'] for row in result['types']], ['N.A'])
+            self.assertEqual(result['issues'], [])
+            self.assertTrue(result['files'][0]['preprocessor_present'])
+            self.assertFalse(result['configuration']['compiler_options_verified'])
+            output = subprocess.check_output([sys.executable, str(Path(__file__).with_name('xanylizer.py')),
+                                              'type-catalog', str(project), '--evaluated', str(export),
+                                              '--configured'])
+            self.assertEqual(json.loads(output)['types'], result['types'])
+            del properties['DefineConstants']
+            export.write_text(json.dumps({'Properties': properties, 'Items': {'Compile': []}}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'DefineConstants'):
+                type_catalog(project, export, configured=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

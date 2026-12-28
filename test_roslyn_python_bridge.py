@@ -13,6 +13,7 @@ from csharp_method_candidates import method_candidates
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
 from csharp_safe_cast_preview import safe_cast_preview
+from csharp_type_catalog import type_catalog
 from csharp_type_uses import type_uses
 from query_index import Index
 
@@ -25,6 +26,55 @@ compare_parameters = runpy.run_path(str(Path(__file__).parent / 'tools/compare-c
                      importlib.util.find_spec('tree_sitter') and importlib.util.find_spec('tree_sitter_c_sharp'),
                      'Requires .NET, Git, Tree-sitter and XANYLIZER_TEST_DLL')
 class RoslynPythonBridgeTests(unittest.TestCase):
+    def test_configured_type_catalog_against_roslyn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'Fixture.csproj'
+            project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                               '<TargetFramework>net9.0</TargetFramework>'
+                               '<DefineConstants>$(DefineConstants);FEATURE</DefineConstants>'
+                               '</PropertyGroup></Project>', encoding='utf-8')
+            (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
+            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
+            (root / 'A.cs').write_text('''#define LOCAL
+#undef UNUSED
+namespace N;
+#if FEATURE && LOCAL && !UNUSED
+public class Enabled {}
+#if false
+invalid {
+#elif true
+public class NestedBranch {}
+#endif
+#else
+public class Disabled {}
+#endif
+''', encoding='utf-8')
+
+            def run(args):
+                return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True).stdout
+
+            run(['git', 'init', '-q'])
+            run(['git', 'add', '.'])
+            run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'])
+            run(['dotnet', 'restore', str(project), '--nologo'])
+            run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'index', str(project)])
+            export = root / 'msbuild.json'
+            export.write_text(run(['dotnet', 'msbuild', str(project), '-nologo',
+                                   '-getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants',
+                                   '-getItem:Compile']), encoding='utf-8')
+            catalog = type_catalog(project, export, configured=True)
+            self.assertEqual(catalog['issues'], [], catalog)
+            forwarded = json.loads(run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()),
+                                        'type-catalog', str(project), '--evaluated', str(export), '--configured']))
+            self.assertEqual(forwarded['types'], catalog['types'])
+            actual = {row['key'] for row in catalog['types']}
+            indexed = {name for name in Index(root / 'analysis-out/index.json').data['TypeNames']
+                       if name.startswith('N.')}
+            self.assertEqual(actual, indexed)
+            self.assertEqual(actual, {'N.Enabled', 'N.NestedBranch'})
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
+
     def test_overloaded_methods_and_bases_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

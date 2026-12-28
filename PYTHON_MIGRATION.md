@@ -139,7 +139,31 @@ The export is not a compiler invocation or a resolved assembly list. Requesting 
 
 `python xanylizer.py type-catalog PROJECT.csproj --evaluated msbuild.json --root ROOT` reads the supplied Compile items inside the root and catalogs lexical type declarations. Use `--type 'Namespace.Type'` for an exact key. Generic arity uses a backtick, nested types use `+`, and file-local keys include the relative file path. The catalog records partial declarations, duplicate conflicts, source hashes and byte locations.
 
-The catalog is not a semantic symbol table. It does not resolve references, aliases, inheritance, overloads or conditional compilation. Opaque branches, missing files and parser errors are reported as issues and make the CLI exit nonzero. A conflict in conditional code is only a candidate conflict. The MSBuild export and source freshness are unverified.
+The catalog is not a semantic symbol table. It does not resolve references, aliases, inheritance or overloads. By default it does not select conditional branches. Opaque branches, missing files and parser errors are reported as issues and make the CLI exit nonzero. A conflict in conditional code is only a candidate conflict. The MSBuild export and source freshness are unverified.
+
+### Conditional source projection
+
+Export MSBuild properties and Compile items for the desired configuration, then run
+
+```powershell
+dotnet msbuild PROJECT.csproj -nologo -p:Configuration=Debug -getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants -getItem:Compile > msbuild.json
+python xanylizer.py type-catalog PROJECT.csproj --evaluated msbuild.json --configured
+python xanylizer.py preprocess FILE.cs --define "DEBUG;FEATURE"
+```
+
+The configured catalog selects branches using the exported `DefineConstants`,
+including file-local `#define` and `#undef`. It preserves byte offsets and line
+endings. The standalone command reports directives and the source hash. Supported
+encodings are UTF-8 and BOM-marked UTF-16. Unsupported literals, directives and
+expressions produce an error for the affected file. Interpolated verbatim and
+raw literals and complex or multiline interpolation are currently unsupported.
+
+MSBuild evaluation can omit symbols added later by SDK targets. The export must
+match the compiler's actual symbols for the configuration and target framework.
+The catalog reports `compiler_options_verified: false`. Directives such as
+`#nullable`, `#line` and `#pragma` are removed from the syntax projection and
+their compiler effects are not modeled. This mode is read-only and does not
+authorize rewrites. See the [C# lexical specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/lexical-structure#65-pre-processing-directives).
 
 ### Type-use candidates
 

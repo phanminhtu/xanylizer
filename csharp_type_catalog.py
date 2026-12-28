@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from csharp_preprocessor import preprocess, symbol_names
 from csharp_syntax import TYPE_KINDS, analyze
 from project_evidence import local_path, msbuild_evidence
 
@@ -12,7 +13,7 @@ def identifier(name):
     return '.'.join(part.removeprefix('@') for part in name.split('.'))
 
 
-def type_catalog(project, evaluated, root=None):
+def type_catalog(project, evaluated, root=None, configured=False):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root) or not project.is_file():
@@ -20,6 +21,11 @@ def type_catalog(project, evaluated, root=None):
     evidence = msbuild_evidence(evaluated, project)
     if 'Compile' not in evidence['items']:
         raise ValueError('MSBuild evidence must include Compile items.')
+    symbols = None
+    if configured:
+        if 'DefineConstants' not in evidence['properties']:
+            raise ValueError('Configured projection requires evaluated DefineConstants.')
+        symbols = symbol_names(evidence['properties']['DefineConstants'])
     types, files, issues, seen = {}, [], [], set()
     for item in evidence['items']['Compile']:
         value = item.get('FullPath') or item['Identity']
@@ -34,14 +40,16 @@ def type_catalog(project, evaluated, root=None):
         file = path.relative_to(root).as_posix()
         try:
             raw = path.read_bytes()
-            syntax = analyze(raw)
+            projected, projection = preprocess(raw, symbols) if configured else (raw, None)
+            syntax = analyze(projected)
         except (OSError, ValueError) as error:
             issues.append({'file': file, 'reason': str(error)})
             continue
         if not syntax['parse_ok']:
             issues.append({'file': file, 'reason': 'parser_errors'})
             continue
-        conditional = any(d['kind'] == 'preprocessor' for d in syntax['declarations'])
+        conditional = (any(d['name'] == 'if' for d in projection['directives']) if projection else
+                       any(d['kind'] == 'preprocessor' for d in syntax['declarations']))
         if syntax['opaque_regions']:
             issues.append({'file': file, 'reason': 'opaque_preprocessor_branch',
                            'regions': syntax['opaque_regions']})
@@ -76,8 +84,12 @@ def type_catalog(project, evaluated, root=None):
         kinds = {d['kind'] for d in declarations}
         conflict = len(kinds) > 1 or len(declarations) > 1 and not all(d['partial'] for d in declarations)
         rows.append({'key': key, 'conflict': conflict, 'declarations': declarations})
-    return {'project': str(project), 'msbuild_sha256': evidence['sha256'], 'semantic': False,
-            'freshness_verified': False, 'files': files, 'issues': issues, 'types': rows}
+    result = {'project': str(project), 'msbuild_sha256': evidence['sha256'], 'semantic': False,
+              'freshness_verified': False, 'files': files, 'issues': issues, 'types': rows}
+    if configured:
+        result['configuration'] = {'define_constants': sorted(symbols), 'source': 'msbuild_evidence',
+                                   'compiler_options_verified': False}
+    return result
 
 
 if __name__ == '__main__':
@@ -85,6 +97,7 @@ if __name__ == '__main__':
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--configured', action='store_true', help='Project active branches using evaluated DefineConstants')
     parser.add_argument('--type', dest='type_key')
     parser.add_argument('--files', action='store_true', help='Include source file hashes')
     parser.add_argument('--limit', type=int, default=100)
@@ -93,7 +106,7 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = type_catalog(args.project, args.evaluated, args.root)
+        result = type_catalog(args.project, args.evaluated, args.root, args.configured)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Type catalog failed: ' + str(error) + '\n')
     rows = [row for row in result['types'] if not args.type_key or row['key'] == args.type_key]

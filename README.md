@@ -167,6 +167,9 @@ python xanylizer.py type-catalog Xanylizer.csproj --evaluated msbuild.json
 Dùng `--type` để lọc theo khóa kiểu. Danh mục giữ vị trí và arity, báo tệp thiếu
 hoặc nhánh tiền xử lý chưa đọc được. Kết quả chưa phân giải symbol.
 
+Thêm `--configured` khi bản xuất MSBuild có `DefineConstants` để chọn nhánh
+`#if` theo cấu hình. Xem giới hạn và cách xuất trong PYTHON_MIGRATION.md.
+
 Để xem các tên kiểu có thể khớp với khai báo, gồm cả danh sách kế thừa
 
 ```powershell
