@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from xanylizer import discover_projects, project_info
+import test_query_index
 
 
 class ProjectInfoTests(unittest.TestCase):
@@ -54,6 +56,21 @@ class ProjectInfoTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(cli), 'project-info', str(self.project)],
                                 capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), project_info(self.project))
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_partial_index_requires_explicit_opt_in(self):
+        fixture = test_query_index.QueryIndexTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.folder / 'types/b.json').unlink()
+        benchmark = runpy.run_path(str(Path(__file__).parent / 'tools/benchmark-python-index.py'))['benchmark']
+        with self.assertRaisesRegex(ValueError, 'Missing index shards'):
+            benchmark(fixture.path, 'members', 'Star.A', 1)
+        result = benchmark(fixture.path, 'members', 'Star.A', 1, allow_partial=True)
+        self.assertTrue(result['equal'])
+        self.assertIsNone(result['index_bytes'])
+        self.assertEqual(result['missing_shards'], 1)
 
 
 if __name__ == '__main__':

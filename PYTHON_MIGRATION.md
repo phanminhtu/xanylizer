@@ -89,7 +89,7 @@ Index sessions read the manifest once and cache at most 32 shards. Reopen after 
 
 ## Verification and remaining work
 
-- Linux Python suite on 2026-12-28 ran 122 tests with 9 skipped. The full run used the three existing requirements files.
+- Linux Python suite on 2026-12-28 ran 123 tests with 9 skipped. The full run used the three existing requirements files.
 - A synthetic V2 index with 503 types and 158,487 bytes was queried 100 times with `members Star.A`. Results matched. With tracemalloc enabled, one-shot queries took 0.363 s and the session took 0.136 s. These measurements include session setup and cover Python allocations only. They do not establish performance on Star or BMS.
 - Run `python tools/benchmark-python-index.py PATH_TO_INDEX members Fully.Qualified.Type --repetitions 100` to measure an actual index. Repeat in different orders to assess filesystem cache effects.
 - Targeted real-index runs used the manifest and one verified shard from [Star](https://github.com/phanminhtu/Star/tree/dbb14a7faa5be390af047b168fb374964856c1df/analysis-out) and [BMS](https://github.com/phanminhtu/BMS/tree/16ff62b9215264c1c0b3e9df99ae62d2bd4d8302/BMS/analysis-out). Both runs returned equal results for one-shot and session queries. With tracemalloc enabled, 30 `members Star.xGrid` queries took 2.48–2.51 s one-shot and 0.82–0.91 s in a session. For `members BMS.Desktop.FrmProcess`, times were 0.70–0.73 s and 0.39–0.43 s. Peak Python allocations were about 4.1 MB and 1.4 MB respectively in both modes.
