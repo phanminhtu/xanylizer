@@ -143,6 +143,8 @@ The catalog is not a semantic symbol table. It does not resolve references, alia
 
 ## Verification and remaining work
 
+On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the repository. It builds Release, runs Python and .NET integration tests, checks the forwarded commands and imports a real MSBuild export. Install the existing Python requirements first. The script reports the tested Git revision and restores its environment variables. It has not been executed on Windows in Cloud.
+
 - The Linux suite ran 146 tests with 9 skipped after adding project evidence. Tests cover synthetic PE32/PE32+ headers, malformed files, conditions, path bounds, hashes and CLI output. No Windows build or real assembly identity comparison was run.
 
 - The Linux suite ran 143 tests with 9 skipped after the syntax extractor and position comparator were added. The latest .NET forwarding and packaging changes still need a Windows build and integration test.
