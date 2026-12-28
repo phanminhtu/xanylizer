@@ -50,13 +50,12 @@ class Derived : Base {
             catalog['configuration'] = {'define_constants': []}
             class FakeIndex:
                 def __init__(self, path):
-                    self.data = {'TypeBases': {'N.Derived': 'N.Base', 'N.Base': 'System.Object',
-                                               'System.Object': None}}
+                    self.data = {'TypeBases': {'N.Derived': 'N.Base', 'N.Base': 'object', 'object': None}}
             with patch('csharp_method_candidates.type_catalog', return_value=catalog), patch('query_index.Index', FakeIndex):
                 result = method_candidates(project, export, index='index.json', scalar_hints=True)
             self.assertEqual([len(c['candidates']) for c in result['calls']], [2, 2, 0, 2, 2])
-            self.assertEqual(result['calls'][0]['base_chain'], ['N.Base', 'System.Object'])
-            self.assertEqual(result['calls'][0]['unavailable_source_bases'], ['System.Object'])
+            self.assertEqual(result['calls'][0]['base_chain'], ['N.Base', 'object'])
+            self.assertEqual(result['calls'][0]['unavailable_source_bases'], ['object'])
             self.assertTrue(all(c['identity_hint'] is None for c in result['calls']))
             self.assertEqual([c['scalar_hint'] is not None for c in result['calls']], [False, False, False, True, True])
             with self.assertRaisesRegex(ValueError, 'authorize edits'):

@@ -326,7 +326,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
             if (call['receiver'] == 'this' and call['arity'] is None and call['name'] not in OBJECT_METHODS and
                     call['base_chain_complete'] and
                     all(m['declaring_type'] == call['owner'] for m in group) and
-                    all(base == 'System.Object' for base in call['unavailable_source_bases'])):
+                    all(base in ('object', 'System.Object') for base in call['unavailable_source_bases'])):
                 winner = scalar_best(call['scalar_argument_types'], [m['scalar_parameters'] for m in group])
                 if winner is not None:
                     call['scalar_hint'] = group[winner]['position']

@@ -116,7 +116,8 @@ public class Disabled {}
             comparison = compare_methods(methods, Index(index_path), 'N.Enabled',
                                          include_inherited=True, scalar_hints=True)
             self.assertEqual(comparison['counts'], {'selected_in_candidates': 4}, comparison)
-            self.assertEqual(comparison['scalar_hints'], {'matched': 2}, comparison)
+            self.assertEqual(comparison['scalar_hints'], {'matched': 2},
+                             (comparison, manifest.get('TypeBases', {}).get('N.Enabled'), calls))
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):
