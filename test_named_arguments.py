@@ -69,5 +69,37 @@ class Test
             subprocess.run(["dotnet", "build", str(project)], check=True, capture_output=True)
 
 
+    def test_conditional_and_target_typed_calls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / "Test.csproj"
+            source = root / "Test.cs"
+            project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                               '<TargetFramework>net9.0</TargetFramework>'
+                               '</PropertyGroup></Project>', encoding="utf-8")
+            source.write_text("""class Node
+{
+    public Node(int value) {}
+    public int Read(int amount) => amount;
+    static void Run()
+    {
+        Node node = new(1);
+        int? conditional = node?.Read(2);
+        int direct = node.Read(3);
+        string name = nameof(Node);
+    }
+}
+""", encoding="utf-8")
+            subprocess.run(["dotnet", "restore", str(project)], check=True, capture_output=True)
+            command = ["dotnet", os.environ["XANYLIZER_TEST_DLL"], "replace",
+                       "--project", str(project), "--named-arguments", "add"]
+            preview = subprocess.run(command + ["--preview", "--diff"],
+                                     text=True, capture_output=True, check=True)
+            digest = preview.stdout.split("--apply ")[-1].strip()
+            subprocess.run(command + ["--apply", digest], text=True, capture_output=True, check=True)
+            self.assertIn("node.Read(amount: 3)", source.read_text(encoding="utf-8"))
+            subprocess.run(["dotnet", "build", str(project)], check=True, capture_output=True)
+
+
 if __name__ == "__main__":
     unittest.main()

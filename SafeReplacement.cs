@@ -81,6 +81,7 @@ internal static class SafeReplacement
         int total = 0, removed = 0;
         int named = 0, skipped = 0;
         var details = new List<string>();
+        var warnings = new List<string>();
         foreach (var tree in compilation.SyntaxTrees)
         {
             if (string.IsNullOrEmpty(tree.FilePath)) continue;
@@ -103,6 +104,7 @@ internal static class SafeReplacement
                 removed += result.Changed;
                 skipped += result.Skipped;
                 details.AddRange(result.Details);
+                warnings.AddRange(result.Warnings.Take(Math.Max(0, 10 - warnings.Count)));
             }
             else foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
@@ -144,6 +146,8 @@ internal static class SafeReplacement
             replacements.Add(tree, updated);
             if (options.NamedMode == null) removed += edits.Count;
         }
+        foreach (string warning in warnings)
+            Console.Error.WriteLine("C#: skipped named argument: " + warning);
         if (seen.Count != requested.Count)
             throw new ArgumentException("A requested file is outside the selected project or is not compiled.");
         if (changes.Count > 0)

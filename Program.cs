@@ -55,7 +55,7 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine(ex.Message);
+        Console.Error.WriteLine(ex);
         return 1;
     }
 }
