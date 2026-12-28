@@ -787,8 +787,9 @@ static int ExportIndex(Project project, Compilation compilation, string root,
     string fingerprint = IndexV2.FingerprintCompilation(root, compilation);
     double fingerprintSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
+    IndexCSharpOptions? csharpOptions = IndexV2.GetCSharpOptions(root, compilation);
     int exportResult = IndexV2.Write(root, Path.GetFileName(project.FilePath), fingerprint, symbols, files, kinds, references,
-        workspaceDiagnostics, compilerErrors, unresolved, stateSource, typeBases: typeBases);
+        workspaceDiagnostics, compilerErrors, unresolved, stateSource, typeBases: typeBases, csharpOptions: csharpOptions);
     double exportSeconds = phaseTimer.Elapsed.TotalSeconds;
     Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: declarations={declarationsSeconds:F3}, analysis={analysisSeconds:F3}, merge={mergeSeconds:F3}, metadata={metadataSeconds:F3}, fingerprint={fingerprintSeconds:F3}, export={exportSeconds:F3}"));
     return exportResult;

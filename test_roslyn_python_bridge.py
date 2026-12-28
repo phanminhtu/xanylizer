@@ -75,6 +75,12 @@ public class Disabled {}
             self.assertEqual(forwarded['types'], catalog['types'])
             actual = {row['key'] for row in catalog['types']}
             manifest = Index(root / 'analysis-out/index.json').data
+            index_path = root / 'analysis-out/index.json'
+            self.assertIn('FEATURE', manifest['CSharpOptions']['PreprocessorSymbols'])
+            verified = type_catalog(project, export, index=index_path)
+            self.assertEqual(verified['issues'], [], verified)
+            self.assertTrue(verified['configuration']['compiler_options_verified'])
+            self.assertEqual(verified['types'], catalog['types'])
             indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
             self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch', 'N.Qualified', 'N.Direct'})
@@ -90,7 +96,7 @@ public class Disabled {}
                 use = next(u for u in usage['uses'] if u['owner'] == owner)
                 candidates = use[field]['candidates'] if field == 'alias_hint' else use[field][0]['candidates']
                 self.assertEqual(candidates, [expected])
-            usage = type_uses(project, export, include_types=True, configured=True, aliases=True, scopes=True)
+            usage = type_uses(project, export, include_types=True, index=index_path, aliases=True, scopes=True)
             for owner in ('N.Enabled', 'N.Qualified', 'N.Direct'):
                 hints = compare_bases(usage, manifest, owner, use_hints=True)['hint_evaluation']
                 self.assertEqual(hints['missing_names'], [])

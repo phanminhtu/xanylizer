@@ -66,11 +66,13 @@ if __name__ == '__main__':
     parser.add_argument('--configured', action='store_true')
     parser.add_argument('--aliases', action='store_true')
     parser.add_argument('--scopes', action='store_true')
+    parser.add_argument('--compiler-options', action='store_true', help='Use this index for compiler symbols and source hashes')
     args = parser.parse_args()
     try:
         manifest = json.loads(args.index.read_text(encoding='utf-8-sig'))
         usage = type_uses(args.project, args.evaluated, args.root, include_types=True,
-                          configured=args.configured, aliases=args.aliases, scopes=args.scopes)
+                          configured=args.configured, aliases=args.aliases, scopes=args.scopes,
+                          index=args.index if args.compiler_options else None)
         result = compare_bases(usage, manifest, args.type, args.aliases or args.scopes)
     except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')

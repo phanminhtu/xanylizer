@@ -18,6 +18,9 @@ internal sealed record IndexSymbol(string Name, string Kind, string? Owner, int[
 }
 
 internal sealed record IndexSourceState(string Commit, string Fingerprint, bool IsDirty);
+internal sealed record IndexCSharpSource(string Path, string TextSha256);
+internal sealed record IndexCSharpOptions(string LanguageVersion, string DocumentationMode,
+    string SourceKind, string[] PreprocessorSymbols, IndexCSharpSource[] Sources, int UnmappedTrees);
 
 internal static class IndexV2
 {
@@ -44,7 +47,7 @@ internal static class IndexV2
         List<string> files, List<string> kinds, List<int[]> references, string[] workspaceDiagnostics,
         Array compilerErrors, List<IndexUnresolved> unresolved, IndexSourceState stateSource,
         string engine = "Roslyn", string level = "Semantic", string? scope = null,
-        IReadOnlyDictionary<string, string?>? typeBases = null)
+        IReadOnlyDictionary<string, string?>? typeBases = null, IndexCSharpOptions? csharpOptions = null)
     {
         string folder = OutputDirectory(root);
         string folderTypes = Path.Combine(folder, "types");
@@ -151,12 +154,13 @@ internal static class IndexV2
         var manifest = new
         {
             Format = 2,
-            Revision = 4,
+            Revision = 5,
             FingerprintMode = "project-tree-v2",
             SourceRoot = Path.GetRelativePath(folder, root).Replace('\\', '/'),
             SourceCommit = stateSource.Commit,
             SourceFingerprint = stateSource.Fingerprint,
             CompilationFingerprint = fingerprintCompilation,
+            CSharpOptions = csharpOptions,
             Engine = engine,
             AnalysisLevel = level,
             IsDirty = stateSource.IsDirty,
@@ -227,6 +231,22 @@ internal static class IndexV2
         return Hash(Encoding.UTF8.GetBytes(string.Join("\n", inputs.Order(StringComparer.Ordinal))));
     }
 
+    public static IndexCSharpOptions? GetCSharpOptions(string root, Compilation compilation)
+    {
+        var trees = compilation.SyntaxTrees.ToArray();
+        var options = trees.Select(t => t.Options as Microsoft.CodeAnalysis.CSharp.CSharpParseOptions).Distinct().ToArray();
+        if (options.Length != 1 || options[0] == null) return null;
+        var option = options[0]!;
+        var sources = trees.Where(t => !string.IsNullOrEmpty(t.FilePath)).Select(t => (Tree: t,
+            Path: Path.GetRelativePath(root, Path.GetFullPath(t.FilePath, root)).Replace('\\', '/')))
+            .Where(s => !Path.IsPathRooted(s.Path) && s.Path != ".." && !s.Path.StartsWith("../", StringComparison.Ordinal))
+            .Select(s => new IndexCSharpSource(s.Path, Hash(Encoding.UTF8.GetBytes(s.Tree.GetText().ToString()))))
+            .OrderBy(s => s.Path, StringComparer.Ordinal).ToArray();
+        return new IndexCSharpOptions(option.LanguageVersion.ToString(), option.DocumentationMode.ToString(),
+            option.Kind.ToString(), option.PreprocessorSymbolNames.Order(StringComparer.Ordinal).ToArray(),
+            sources, trees.Length - sources.Length);
+    }
+
     // Separate from the public compilation fingerprint: cache identity is deliberately stricter.
     public static string? CSharpCacheKey(string project, Compilation compilation, string[] arguments)
     {
@@ -236,7 +256,7 @@ internal static class IndexV2
         {
             var inputs = new List<string>
             {
-                "csharp-whole-v1", Path.GetFullPath(project),
+                "csharp-whole-v2", Path.GetFullPath(project),
                 typeof(IndexV2).Assembly.ManifestModule.ModuleVersionId.ToString(),
                 typeof(Compilation).Assembly.ManifestModule.ModuleVersionId.ToString(),
                 typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.ManifestModule.ModuleVersionId.ToString(),

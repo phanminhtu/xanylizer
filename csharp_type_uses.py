@@ -242,10 +242,11 @@ def source_type_uses(raw, keys, names=None, owners=None, aliases=False, scopes=F
 
 
 def type_uses(project, evaluated, root=None, file=None, include_types=False, configured=False, aliases=False,
-              scopes=False):
+              scopes=False, index=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
-    catalog = type_catalog(project, evaluated, root, configured)
+    configured = configured or index is not None
+    catalog = type_catalog(project, evaluated, root, configured, index)
     keys = {row['key'] for row in catalog['types'] if not row['conflict']}
     names = candidate_index(keys)
     spellings = spelling_index(keys) if aliases or scopes else None
@@ -304,6 +305,7 @@ if __name__ == '__main__':
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--configured', action='store_true', help='Project branches using evaluated DefineConstants')
+    parser.add_argument('--index', type=Path, help='Use compiler symbols and verify source hashes from a fresh Roslyn index')
     parser.add_argument('--aliases', action='store_true', help='Include hints for supported using aliases')
     parser.add_argument('--scopes', action='store_true', help='Include direct lexical scope candidates')
     parser.add_argument('--file', type=Path, help='Path relative to the evidence root')
@@ -316,7 +318,7 @@ if __name__ == '__main__':
         parser.error('Limit and offset must be non-negative.')
     try:
         result = type_uses(args.project, args.evaluated, args.root, args.file,
-                           configured=args.configured, aliases=args.aliases, scopes=args.scopes)
+                           configured=args.configured, aliases=args.aliases, scopes=args.scopes, index=args.index)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Type usage analysis failed: ' + str(error) + '\n')
     rows = [row for row in result['uses'] if (not args.bases or row['role'] == 'base') and

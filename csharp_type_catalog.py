@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from csharp_index_evidence import compiler_evidence, verify_compiler_source
 from csharp_preprocessor import preprocess, symbol_names
 from csharp_syntax import TYPE_KINDS, analyze
 from project_evidence import local_path, msbuild_evidence
@@ -13,7 +14,7 @@ def identifier(name):
     return '.'.join(part.removeprefix('@') for part in name.split('.'))
 
 
-def type_catalog(project, evaluated, root=None, configured=False):
+def type_catalog(project, evaluated, root=None, configured=False, index=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root) or not project.is_file():
@@ -21,12 +22,20 @@ def type_catalog(project, evaluated, root=None, configured=False):
     evidence = msbuild_evidence(evaluated, project)
     if 'Compile' not in evidence['items']:
         raise ValueError('MSBuild evidence must include Compile items.')
-    symbols = None
+    configured = configured or index is not None
+    symbols, sources, compiler = None, None, None
     if configured:
-        if 'DefineConstants' not in evidence['properties']:
-            raise ValueError('Configured projection requires evaluated DefineConstants.')
-        symbols = symbol_names(evidence['properties']['DefineConstants'])
+        if index is not None:
+            options, sources, fingerprint = compiler_evidence(index, project)
+            symbols = symbol_names(';'.join(options['PreprocessorSymbols']))
+            compiler = {'index': str(Path(index).resolve()), 'compilation_fingerprint': fingerprint,
+                        'language_version': options.get('LanguageVersion'), 'unmapped_trees': options.get('UnmappedTrees')}
+        else:
+            if 'DefineConstants' not in evidence['properties']:
+                raise ValueError('Configured projection requires evaluated DefineConstants.')
+            symbols = symbol_names(evidence['properties']['DefineConstants'])
     types, files, issues, seen = {}, [], [], set()
+    verified_sources = 0
     for item in evidence['items']['Compile']:
         value = item.get('FullPath') or item['Identity']
         path = local_path(value, project.parent)
@@ -40,6 +49,9 @@ def type_catalog(project, evaluated, root=None, configured=False):
         file = path.relative_to(root).as_posix()
         try:
             raw = path.read_bytes()
+            if sources is not None:
+                verify_compiler_source(path, raw, sources)
+                verified_sources += 1
             projected, projection = preprocess(raw, symbols) if configured else (raw, None)
             syntax = analyze(projected)
         except (OSError, ValueError) as error:
@@ -87,8 +99,13 @@ def type_catalog(project, evaluated, root=None, configured=False):
     result = {'project': str(project), 'msbuild_sha256': evidence['sha256'], 'semantic': False,
               'freshness_verified': False, 'files': files, 'issues': issues, 'types': rows}
     if configured:
-        result['configuration'] = {'define_constants': sorted(symbols), 'source': 'msbuild_evidence',
-                                   'compiler_options_verified': False}
+        result['configuration'] = {'define_constants': sorted(symbols),
+                                   'source': 'roslyn_index' if compiler else 'msbuild_evidence',
+                                   'compiler_options_verified': compiler is not None,
+                                   'compile_list_verified': False}
+        if compiler:
+            compiler['verified_source_files'] = verified_sources
+            result['configuration']['compiler'] = compiler
     return result
 
 
@@ -98,6 +115,7 @@ if __name__ == '__main__':
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--configured', action='store_true', help='Project active branches using evaluated DefineConstants')
+    parser.add_argument('--index', type=Path, help='Use compiler symbols and verify source hashes from a fresh Roslyn index')
     parser.add_argument('--type', dest='type_key')
     parser.add_argument('--files', action='store_true', help='Include source file hashes')
     parser.add_argument('--limit', type=int, default=100)
@@ -106,7 +124,7 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = type_catalog(args.project, args.evaluated, args.root, args.configured)
+        result = type_catalog(args.project, args.evaluated, args.root, args.configured, args.index)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Type catalog failed: ' + str(error) + '\n')
     rows = [row for row in result['types'] if not args.type_key or row['key'] == args.type_key]

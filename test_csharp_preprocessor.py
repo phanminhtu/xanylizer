@@ -1,4 +1,5 @@
 import codecs
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 from csharp_preprocessor import condition, preprocess, symbol_names
+from csharp_index_evidence import compiler_evidence, verify_compiler_source
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import type_uses
 
@@ -66,6 +68,49 @@ class PreprocessorTests(unittest.TestCase):
         projected, evidence = preprocess(raw, set())
         self.assertEqual(projected, raw)
         self.assertEqual(evidence['directives'], [])
+
+    @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                         importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+    def test_compiler_index_symbols_and_source_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = root / 'A.cs'
+            raw = '#if FEATURE\nclass A {}\n#else\nclass B {}\n#endif\n'.encode()
+            source.write_bytes(raw)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.DEVNULL).strip()
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            fingerprint = hashlib.sha256(git('ls-tree', '-r', 'HEAD', '--', '.')).hexdigest()
+            folder = root / 'analysis-out'
+            folder.mkdir()
+            index = folder / 'index.json'
+            manifest = {'Format': 2, 'Revision': 5, 'FingerprintMode': 'project-tree-v2',
+                        'SourceRoot': '..', 'SourceFingerprint': fingerprint, 'IsDirty': False,
+                        'Engine': 'Roslyn', 'AnalysisLevel': 'Semantic', 'Project': project.name, 'Types': [],
+                        'CompilationFingerprint': 'fixture', 'CSharpOptions': {'LanguageVersion': 'CSharp13',
+                        'PreprocessorSymbols': ['FEATURE'], 'UnmappedTrees': 0,
+                        'Sources': [{'Path': 'A.cs', 'TextSha256': hashlib.sha256(raw).hexdigest()}]}}
+            index.write_text(json.dumps(manifest), encoding='utf-8')
+            export = folder / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            result = type_catalog(project, export, index=index)
+            self.assertEqual([row['key'] for row in result['types']], ['A'])
+            self.assertTrue(result['configuration']['compiler_options_verified'])
+            self.assertFalse(result['configuration']['compile_list_verified'])
+            _, sources, _ = compiler_evidence(index, project)
+            verify_compiler_source(source, codecs.BOM_UTF8 + raw, sources)
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                verify_compiler_source(source, raw + b' ', sources)
+            with self.assertRaisesRegex(ValueError, 'different project'):
+                compiler_evidence(index, root / 'B.csproj')
+            source.write_bytes(raw + b' ')
+            with self.assertRaisesRegex(ValueError, 'fresh'):
+                compiler_evidence(index, project)
 
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')

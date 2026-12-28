@@ -166,6 +166,24 @@ The catalog reports `compiler_options_verified: false`. Directives such as
 their compiler effects are not modeled. This mode is read-only and does not
 authorize rewrites. See the [C# lexical specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/lexical-structure#65-pre-processing-directives).
 
+For compiler-backed symbols, first build a fresh semantic Roslyn index with
+`xanylizer index PROJECT.csproj`, then pass its manifest
+
+```powershell
+python xanylizer.py type-catalog PROJECT.csproj --evaluated msbuild.json --index analysis-out/index.json
+python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --index analysis-out/index.json --aliases --scopes
+```
+
+The index records uniform C# parse options and UTF-8 text hashes for source
+trees under the project root. The commands require a fresh semantic index for
+the same project and reject individual files whose text does not match.
+Older indexes and projects with differing parse options require a rebuild or
+the MSBuild-only mode. The number of verified files is reported in
+`configuration.compiler.verified_source_files`. The MSBuild Compile list may
+omit generated or configuration-specific files, so `compile_list_verified`
+remains false. The index does not establish that the supplied MSBuild export
+contains the entire compilation.
+
 ### Type-use candidates
 
 `python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --bases` lists base-list syntax with the declaring type and possible catalog matches. Omit `--bases` for other supported type contexts. Use `--owner` or `--file` to filter results. The file option limits usage analysis after the declaration catalog is built.
