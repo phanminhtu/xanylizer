@@ -158,6 +158,15 @@ Thêm `--evaluated msbuild.json` để nhập kết quả MSBuild đã xuất b�
 `-getProperty` và `-getItem`. Cần có `MSBuildProjectFullPath` trong kết quả.
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) để biết lệnh xuất và giới hạn.
 
+Để lập danh mục khai báo kiểu từ danh sách Compile đã xuất
+
+```powershell
+python xanylizer.py type-catalog Xanylizer.csproj --evaluated msbuild.json
+```
+
+Dùng `--type` để lọc theo khóa kiểu. Danh mục giữ vị trí và arity, báo tệp thiếu
+hoặc nhánh tiền xử lý chưa đọc được. Kết quả chưa phân giải symbol.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

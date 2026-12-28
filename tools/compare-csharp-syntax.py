@@ -42,6 +42,8 @@ def compare(index, target, source_root=None):
             continue
         if not result['parse_ok']:
             errors.append({'file': file, 'reason': 'parser_errors'})
+        if result['opaque_regions']:
+            errors.append({'file': file, 'reason': 'opaque_preprocessor_branch'})
         points = set()
         for declaration in result['declarations']:
             span = declaration['name_span']

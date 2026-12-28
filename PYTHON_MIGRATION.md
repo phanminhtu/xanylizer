@@ -109,7 +109,7 @@ Index sessions read the manifest once and cache at most 32 shards. Reopen after 
 
 ## Phase 3 — syntax foundation
 
-The `syntax` command and `csharp_syntax.analyze` inspect source using the existing Tree-sitter C# dependency. They emit lexical owners, declaration kinds, modifiers and byte spans. UTF-8 and BOM-marked UTF-16 are supported. Parsing preserves the original bytes and line endings. Preprocessor branches are reported without evaluating conditions. Symbol identity, binding, overloads and safe edits remain unimplemented. No index is published by this command.
+The `syntax` command and `csharp_syntax.analyze` inspect source using the existing Tree-sitter C# dependency. They emit lexical owners, declaration kinds, modifiers and byte spans. UTF-8 and BOM-marked UTF-16 are supported. Parsing preserves the original bytes and line endings. Preprocessor conditions are not evaluated. Opaque else/elif regions are reported separately and may contain declarations absent from the result. Symbol identity, binding, overloads and safe edits remain unimplemented. No index is published by this command.
 
 The parser was run on the eight Xanylizer C# files without Tree-sitter error nodes. This checks grammar acceptance of these files. It does not establish semantic equivalence or full declaration coverage. Tests cover nested declarations, BOMs, CRLF, invalid input, paging and parser errors.
 
@@ -134,6 +134,12 @@ python xanylizer.py project-evidence Xanylizer.csproj --evaluated msbuild.json
 ```
 
 The export is not a compiler invocation or a resolved assembly list. Requesting `ReferencePath` alone during evaluation may return no items.
+
+## Phase 5 — type declaration catalog foundation
+
+`python xanylizer.py type-catalog PROJECT.csproj --evaluated msbuild.json --root ROOT` reads the supplied Compile items inside the root and catalogs lexical type declarations. Use `--type 'Namespace.Type'` for an exact key. Generic arity uses a backtick, nested types use `+`, and file-local keys include the relative file path. The catalog records partial declarations, duplicate conflicts, source hashes and byte locations.
+
+The catalog is not a semantic symbol table. It does not resolve references, aliases, inheritance, overloads or conditional compilation. Opaque branches, missing files and parser errors are reported as issues and make the CLI exit nonzero. A conflict in conditional code is only a candidate conflict. The MSBuild export and source freshness are unverified.
 
 ## Verification and remaining work
 

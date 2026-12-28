@@ -29,6 +29,7 @@ DECLARATIONS = {
 SCOPES = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'delegate',
           'method', 'constructor', 'destructor', 'property', 'event', 'indexer',
           'operator', 'conversion_operator', 'local_function'}
+TYPE_KINDS = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'delegate'}
 
 
 def analyze(raw):
@@ -55,7 +56,7 @@ def analyze(raw):
     def qualified(owner, name):
         return owner + '.' + name if owner else name
 
-    declarations, diagnostics = [], []
+    declarations, diagnostics, opaque_regions = [], [], []
 
     def add(node, kind, name_node=None, name=None, owner='', **extra):
         name = text(name_node) if name_node else name
@@ -71,6 +72,8 @@ def analyze(raw):
                                 'syntax': node.type, 'span': span(node)})
         if not node.is_named:
             continue
+        if node.type in ('preproc_else', 'preproc_elif'):
+            opaque_regions.append({'kind': node.type, 'span': span(node)})
         kind = DECLARATIONS.get(node.type)
         if node.type in ('namespace_declaration', 'file_scoped_namespace_declaration'):
             name = add(node, 'namespace', node.child_by_field_name('name'), owner=owner)
@@ -120,6 +123,9 @@ def analyze(raw):
                     name = modifier + ' operator ' + type_name
             modifiers = [text(child) for child in node.named_children if child.type == 'modifier']
             extra = {}
+            if kind in TYPE_KINDS:
+                parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
+                extra['arity'] = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0
             if kind == 'method':
                 parameters = node.child_by_field_name('parameters')
                 first = next((c for c in parameters.named_children if c.type == 'parameter'), None) if parameters else None
@@ -140,7 +146,7 @@ def analyze(raw):
         stack.extend(reversed(children))
     return {'encoding': codec, 'bom': raw.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)),
             'parse_ok': not tree.root_node.has_error, 'semantic': False,
-            'diagnostics': diagnostics, 'declarations': declarations}
+            'diagnostics': diagnostics, 'opaque_regions': opaque_regions, 'declarations': declarations}
 
 
 def main():
@@ -164,6 +170,8 @@ def main():
     result['declarations'] = rows[args.offset:args.offset + args.limit] if args.limit else rows[args.offset:]
     result['diagnostics_total'] = len(result['diagnostics'])
     result['diagnostics'] = result['diagnostics'][:100]
+    result['opaque_regions_total'] = len(result['opaque_regions'])
+    result['opaque_regions'] = result['opaque_regions'][:100]
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     return int(not result['parse_ok'])
 
