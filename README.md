@@ -518,3 +518,15 @@ Whole index reuse is enabled by default after all 14 fixture invalidation cases 
 
 ### Unified cache layout (4.10.20)
 Local generated caches use the Git metadata directory: `.git/xanylizer-cache/csharp/manifest.json` and `.git/xanylizer-cache/cpp/*.json.gz`. Git pointer files (linked worktrees and submodules) are resolved with git rev-parse. Existing XANYLIZER_CPP_CACHE_DIR override is unchanged. Old cache directories/files are not migrated or deleted; the first run uses a cold cache. No iOS cache directory is created until an iOS cache is implemented. Published analysis-out files are unchanged.
+
+## Publish a project index
+
+The publishing script lives in this repository and runs against the selected project.
+
+```powershell
+& R:\xanylizer\tools\Publish-Index.ps1 -Project R:\Star\Star.csproj -NoPush
+```
+
+The script commits changed index files. Omit `-NoPush` to also push that commit. Source changes must already be committed.
+The former STAR-specific ForEach script is preserved in `tools/legacy/Invoke-StarForEach.ps1`.
+It requires the old StarAnalyzer source and is not supported by the current CLI.
