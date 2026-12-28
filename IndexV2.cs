@@ -43,7 +43,8 @@ internal static class IndexV2
     public static int Write(string root, string? project, string fingerprintCompilation, List<IndexSymbol> symbols,
         List<string> files, List<string> kinds, List<int[]> references, string[] workspaceDiagnostics,
         Array compilerErrors, List<IndexUnresolved> unresolved, IndexSourceState stateSource,
-        string engine = "Roslyn", string level = "Semantic", string? scope = null)
+        string engine = "Roslyn", string level = "Semantic", string? scope = null,
+        IReadOnlyDictionary<string, string?>? typeBases = null)
     {
         string folder = OutputDirectory(root);
         string folderTypes = Path.Combine(folder, "types");
@@ -173,6 +174,7 @@ internal static class IndexV2
                 .ToDictionary(g => g.Key, g => g.Count()),
             FileCount = files.Count, SymbolCount = symbols.Count, ReferenceCount = references.Count,
             TypeNames = typeNames,
+            TypeBases = typeBases,
             TypeColumns = new[] { "Type", "Path", "BaseId", "InterfaceIds", "OwnerId", "SHA256", "Members", "References", "DeclarationFiles" },
             MemberColumns = new[] { "Name", "Kind", "Declarations", "ValueTypeId", "Flags", "ContainingMember", "OverrideId", "ImplementsIds", "TypeKindId", "SourceSpans" },
             ForeignColumns = new[] { "TypeId", "Name", "Kind", "Discriminator" },

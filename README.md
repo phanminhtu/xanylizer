@@ -222,6 +222,17 @@ python xanylizer.py safe-cast-preview Xanylizer.csproj --evaluated msbuild.json 
 Lệnh cần index Roslyn còn mới. Nó chỉ xem trước phép ép sang `string` với
 đối số `object` là tham số hoặc biến cục bộ đã đối chiếu. Lệnh không ghi tệp.
 
+Để tìm control được tạo ngoài `InitializeComponent`
+
+```powershell
+python xanylizer.py designer-scan Demo.csproj --evaluated msbuild.json --index analysis-out/index.json --file Form.cs
+```
+
+Lệnh đối chiếu constructor và cây kế thừa trong index Roslyn. Hãy tạo lại index
+để có `TypeBases` cho các kiểu thư viện. Các kiểu chưa xác định được chuỗi
+kế thừa được ghi trong `unresolved`. Bỏ `--file` để quét cả project.
+Lệnh chỉ đọc. `designer-move` vẫn cần Roslyn để kiểm tra và áp dụng thay đổi.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

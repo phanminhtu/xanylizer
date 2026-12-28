@@ -37,6 +37,34 @@ internal static class IndexMetadata
         return type?.ToDisplayString(format);
     }
 
+    public static SortedDictionary<string, string?> GetTypeBases(IEnumerable<ISymbol> symbols)
+    {
+        var bases = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var symbol in symbols)
+        {
+            var type = symbol switch
+            {
+                INamedTypeSymbol named => named,
+                IMethodSymbol { MethodKind: MethodKind.Constructor } constructor => constructor.ContainingType,
+                _ => null
+            };
+            var current = type?.OriginalDefinition;
+            while (current is { TypeKind: TypeKind.Class or TypeKind.Delegate } && visited.Add(current))
+            {
+                string name = current.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                var parent = current.BaseType?.OriginalDefinition;
+                string? baseName = parent?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                if (bases.TryGetValue(name, out var previous) && previous != baseName)
+                    bases[name] = null;
+                else
+                    bases[name] = baseName;
+                current = parent;
+            }
+        }
+        return bases;
+    }
+
     public static int GetFlags(ISymbol symbol)
     {
         IndexFlags flags = symbol.DeclaredAccessibility switch

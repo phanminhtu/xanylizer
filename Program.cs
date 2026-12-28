@@ -15,7 +15,7 @@ if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
     Console.WriteLine("xanylizer deepfull [project] [--target Type]  Rebuild analysis from scratch. See deepfull --help.");
     Console.WriteLine("xanylizer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
     Console.WriteLine("Project: index, diagnostics, designer, designer-move, refs, members, inheritance");
-    Console.WriteLine("Python: syntax, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
+    Console.WriteLine("Python: syntax, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, designer-scan, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
     Console.WriteLine("Roslyn: replace --named-arguments add|check|remove --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff]");
     Console.WriteLine("Roslyn: replace --safe-get-object-value --project FILE.csproj [--preview | --apply SHA256]");
     Console.WriteLine("Roslyn templates: replace --list-rules | replace --template-rule RULE --project FILE.csproj [--file FILE | --directory DIR] [--preview | --apply SHA256]");
@@ -60,7 +60,7 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object
     }
 }
 
-if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
+if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
 {
     ProcessStartInfo start = PythonStartInfo();
     start.UseShellExecute = false;
@@ -777,13 +777,14 @@ static int ExportIndex(Project project, Compilation compilation, string root,
             TypeKind = (symbol as INamedTypeSymbol)?.TypeKind.ToString()
         };
     }
+    var typeBases = IndexMetadata.GetTypeBases(symbolsRaw);
     double metadataSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
     string fingerprint = IndexV2.FingerprintCompilation(root, compilation);
     double fingerprintSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
     int exportResult = IndexV2.Write(root, Path.GetFileName(project.FilePath), fingerprint, symbols, files, kinds, references,
-        workspaceDiagnostics, compilerErrors, unresolved, stateSource);
+        workspaceDiagnostics, compilerErrors, unresolved, stateSource, typeBases: typeBases);
     double exportSeconds = phaseTimer.Elapsed.TotalSeconds;
     Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: declarations={declarationsSeconds:F3}, analysis={analysisSeconds:F3}, merge={mergeSeconds:F3}, metadata={metadataSeconds:F3}, fingerprint={fingerprintSeconds:F3}, export={exportSeconds:F3}"));
     return exportResult;

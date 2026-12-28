@@ -4,32 +4,14 @@ import difflib
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 
+from csharp_index_evidence import semantic_index_root, verify_tracked_source
 from csharp_syntax import parse_source, source_position
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import TYPE_DECLARATIONS
 from query_index import Index
 
 RUNTIME_HELPERS = 'System.Runtime.CompilerServices.RuntimeHelpers'
-
-
-def verify_tracked_source(root, file, raw):
-    """Check the source against the indexed Git tree even with assume-unchanged set."""
-    def git(*args, data=None):
-        return subprocess.run(['git', '-C', str(root), '--literal-pathspecs', *args], input=data,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
-
-    try:
-        tracked = git('ls-files', '-z', '--full-name', '--error-unmatch', '--', file).decode().split('\0')
-        if len(tracked) != 2 or tracked[1]:
-            raise ValueError('Expected one tracked source file.')
-        expected = git('rev-parse', 'HEAD:' + tracked[0]).strip()
-        actual = git('hash-object', '--path=' + file, '--stdin', data=raw).strip()
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise ValueError('Source must be tracked in the index source tree.') from error
-    if expected != actual:
-        raise ValueError('Source differs from the indexed Git tree.')
 
 
 def safe_cast_preview(project, evaluated, index, file, root=None, diff=False):
@@ -39,11 +21,8 @@ def safe_cast_preview(project, evaluated, index, file, root=None, diff=False):
     if not path.is_relative_to(root):
         raise ValueError('File is outside the project root.')
     relative = path.relative_to(root).as_posix()
-    if (index.data.get('Format') != 2 or index.data.get('Engine') != 'Roslyn' or
-            index.data.get('AnalysisLevel') != 'Semantic' or not index.query('status')['fresh']):
-        raise ValueError('A fresh semantic Roslyn index is required.')
+    index_root = semantic_index_root(index)
     index_types = {row[0] for row in index.data['Types']}
-    index_root = (index.path.parent / index.data.get('SourceRoot', '..')).resolve()
     if not path.is_relative_to(index_root):
         raise ValueError('File is outside the index source root.')
     index_file = path.relative_to(index_root).as_posix()

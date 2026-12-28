@@ -173,9 +173,19 @@ The method report also emits an `identity_hint` for a narrow subset of `this` ca
 
 `python xanylizer.py safe-cast-preview PROJECT.csproj --evaluated msbuild.json --index INDEX --file FILE --diff` uses a fresh semantic Roslyn index to check the invocation and the argument's object type. It supports direct string casts and an object local followed by a string-cast return of that same indexed local. Source declarations named RuntimeHelpers, conditional files, comments inside the call and unsupported shapes are skipped. The command produces byte offsets and never writes source. Index evidence does not validate the edited compilation. The Roslyn replacement remains available for applying edits.
 
-## Verification and remaining work
+### Designer control scan
 
-- [Verify run 34](https://github.com/phanminhtu/xanylizer/actions/runs/52342775938) passed for `04d146a` on Windows and Ubuntu. Each ran 168 tests, with 3 and 1 skipped respectively. The Roslyn bridge compared the safe cast preview with the actual replacement and built the result.
+`python xanylizer.py designer-scan PROJECT.csproj --evaluated msbuild.json --index INDEX --file FILE`
+reports control creations outside parameterless `InitializeComponent` using the
+constructor binding and base-type chain in a fresh semantic Roslyn index. Source
+files used for indexed results must match the tracked Git tree. The scan reports
+unknown hierarchies and conditional source separately. New C# indexes include
+`TypeBases` for source types and referenced constructors, including external
+base chains. Older indexes may omit external ancestry. The scan can omit controls
+whose hierarchy is unknown. It never moves code. The Roslyn `designer-move`
+implementation retains its compilation checks and preview hash.
+
+## Verification and remaining work
 
 - [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. [Verify run 33](https://github.com/phanminhtu/xanylizer/actions/runs/52340457900) passed on Windows and Ubuntu for commit `50d8301`, including the Roslyn comparison and a build of the previewed fixture.
 
