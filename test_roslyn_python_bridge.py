@@ -39,8 +39,11 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / 'A.cs').write_text('''#define LOCAL
 #undef UNUSED
 using Parent = global::N.Base;
+using Ns = global::N;
 namespace N;
 public class Base {}
+public class Qualified : Ns::Base {}
+public class Direct : Base {}
 #if FEATURE && LOCAL && !UNUSED
 public class Enabled : Parent {}
 #if false
@@ -74,13 +77,25 @@ public class Disabled {}
             manifest = Index(root / 'analysis-out/index.json').data
             indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
-            self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch'})
-            usage = type_uses(project, export, configured=True, aliases=True)
+            self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch', 'N.Qualified', 'N.Direct'})
+            usage = type_uses(project, export, configured=True, aliases=True, scopes=True)
             self.assertEqual(usage['issues'], [], usage)
             enabled = next(row for row in manifest['Types'] if row[0] == 'N.Enabled')
             base = manifest['TypeNames'][enabled[2]]
             self.assertEqual([u['alias_hint']['candidates'] for u in usage['uses'] if u['owner'] == 'N.Enabled'],
                              [[base]])
+            for owner, field in [('N.Qualified', 'alias_hint'), ('N.Direct', 'scope_hints')]:
+                indexed_type = next(row for row in manifest['Types'] if row[0] == owner)
+                expected = manifest['TypeNames'][indexed_type[2]]
+                use = next(u for u in usage['uses'] if u['owner'] == owner)
+                candidates = use[field]['candidates'] if field == 'alias_hint' else use[field][0]['candidates']
+                self.assertEqual(candidates, [expected])
+            usage = type_uses(project, export, include_types=True, configured=True, aliases=True, scopes=True)
+            for owner in ('N.Enabled', 'N.Qualified', 'N.Direct'):
+                hints = compare_bases(usage, manifest, owner, use_hints=True)['hint_evaluation']
+                self.assertEqual(hints['missing_names'], [])
+                self.assertEqual(hints['extra_names'], [])
+                self.assertEqual([row['status'] for row in hints['rows']], ['in_expected'])
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):

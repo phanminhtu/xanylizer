@@ -176,10 +176,27 @@ Add `--configured --aliases` to select active branches and report
 `alias_hint` for supported file-local using aliases. Targets must be explicitly
 global and non-generic. Namespace blocks and file-scoped namespaces are checked
 from the use site outward. Potential type-name and type-parameter shadowing is
-skipped. Global using aliases, extern aliases, generic targets and `Alias::Name`
-are outside this check. The original `candidates` remain unchanged. An alias hint
+skipped. Global using aliases, extern aliases and generic targets are outside this check.
+`Alias::Name` is supported for namespace aliases. The original `candidates` remain unchanged. An alias hint
 can contain no source match or multiple matches and does not establish binding.
 See the [C# namespace specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/namespaces).
+
+Add `--scopes` to include ordered `scope_hints` for direct declarations in
+enclosing types and namespaces. For example,
+
+```powershell
+python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --configured --aliases --scopes --bases
+```
+
+The hints omit imported namespaces and inherited members. Type parameters and
+file-local aliases can suppress hints. A hint can list multiple declarations
+and does not establish compiler binding.
+
+`tools/compare-csharp-bases.py PROJECT INDEX TYPE --evaluated msbuild.json --configured --aliases --scopes`
+reports name-based hint comparisons with the indexed base types. It preserves
+the original candidate comparison in the output. A successful comparison
+establishes name agreement only. Conditional source still requires compiler
+configuration verification before an edit can be approved.
 
 `tools/compare-csharp-bases.py PROJECT INDEX TYPE --evaluated msbuild.json` compares direct base-list candidate names against a V2 manifest for a non-generic source type. It omits implicit framework bases and reports missing, extra and uncertain names. The source and index must be from the same revision. A name match does not establish binding.
 

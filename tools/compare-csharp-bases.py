@@ -11,7 +11,7 @@ from csharp_type_uses import type_uses
 IMPLICIT_BASES = {'object', 'System.Object', 'System.ValueType', 'System.Enum', 'System.MulticastDelegate'}
 
 
-def compare_bases(usage, manifest, target):
+def compare_bases(usage, manifest, target, use_hints=False):
     if manifest.get('Format') != 2 or 'TypeNames' not in manifest:
         raise ValueError('A V2 index with TypeNames is required.')
     entry = next((row for row in manifest['Types'] if row[0] == target), None)
@@ -30,12 +30,30 @@ def compare_bases(usage, manifest, target):
     rows = [row for row in usage['uses'] if row['owner'] == target and row['role'] == 'base']
     observed = {row['candidates'][0] for row in rows if len(row['candidates']) == 1}
     uncertain = [row for row in rows if len(row['candidates']) != 1 or row['preprocessor_present']]
-    return {'type': target, 'source_commit': manifest.get('SourceCommit'),
+    result = {'type': target, 'source_commit': manifest.get('SourceCommit'),
             'expected': sorted(expected), 'candidate_names': sorted(observed),
             'missing': sorted(expected - observed), 'extra': sorted(observed - expected),
             'uncertain': uncertain, 'preprocessor_present': target in usage.get('preprocessor_types', ()),
             'issues': usage['issues'], 'freshness_verified': False,
             'note': 'Name comparison only. Implicit framework bases are omitted. Binding is unverified.'}
+    if use_hints:
+        hints, names = [], set()
+        for row in rows:
+            if 'alias_hint' in row:
+                source, candidates = 'alias', row['alias_hint']['candidates']
+            elif row.get('scope_hints'):
+                source, candidates = 'scope', row['scope_hints'][0]['candidates']
+            else:
+                source, candidates = 'name', row['candidates']
+            status = ('unresolved' if len(candidates) != 1 else
+                      'in_expected' if candidates[0] in expected else 'outside_expected')
+            if len(candidates) == 1:
+                names.add(candidates[0])
+            hints.append({'file': row.get('file'), 'line': row.get('line'), 'source': source,
+                          'candidates': candidates, 'status': status})
+        result['hint_evaluation'] = {'rows': hints, 'missing_names': sorted(expected - names),
+                                     'extra_names': sorted(names - expected), 'binding_verified': False}
+    return result
 
 
 if __name__ == '__main__':
@@ -45,13 +63,20 @@ if __name__ == '__main__':
     parser.add_argument('type')
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--configured', action='store_true')
+    parser.add_argument('--aliases', action='store_true')
+    parser.add_argument('--scopes', action='store_true')
     args = parser.parse_args()
     try:
         manifest = json.loads(args.index.read_text(encoding='utf-8-sig'))
-        usage = type_uses(args.project, args.evaluated, args.root, include_types=True)
-        result = compare_bases(usage, manifest, args.type)
+        usage = type_uses(args.project, args.evaluated, args.root, include_types=True,
+                          configured=args.configured, aliases=args.aliases, scopes=args.scopes)
+        result = compare_bases(usage, manifest, args.type, args.aliases or args.scopes)
     except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
-    raise SystemExit(int(bool(result['missing'] or result['extra'] or result['uncertain'] or
-                              result['preprocessor_present'] or result['issues'])))
+    hints = result.get('hint_evaluation')
+    mismatch = (hints['missing_names'] or hints['extra_names'] or
+                any(row['status'] != 'in_expected' for row in hints['rows'])) if hints else (
+                    result['missing'] or result['extra'] or result['uncertain'])
+    raise SystemExit(int(bool(mismatch or result['preprocessor_present'] or result['issues'])))

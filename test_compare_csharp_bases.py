@@ -31,6 +31,19 @@ class CompareBasesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Generic base'):
             compare(self.usage, self.manifest, 'N.A')
 
+    def test_alias_and_scope_hint_evaluation(self):
+        self.usage['uses'][0]['candidates'] = []
+        self.usage['uses'][0]['alias_hint'] = {'candidates': ['N.Base']}
+        self.usage['uses'][1]['candidates'] = ['Other.IFoo', 'N.IFoo']
+        self.usage['uses'][1]['scope_hints'] = [{'scope': 'N', 'candidates': ['N.IFoo']}]
+        result = compare(self.usage, self.manifest, 'N.A', use_hints=True)
+        hints = result['hint_evaluation']
+        self.assertEqual([row['status'] for row in hints['rows']], ['in_expected', 'in_expected'])
+        self.assertEqual(hints['missing_names'], [])
+        self.assertEqual(hints['extra_names'], [])
+        self.assertFalse(hints['binding_verified'])
+        self.assertEqual(result['missing'], ['N.Base', 'N.IFoo'])
+
 
 if __name__ == '__main__':
     unittest.main()

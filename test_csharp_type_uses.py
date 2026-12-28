@@ -13,6 +13,43 @@ from csharp_type_uses import source_type_uses, type_uses
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class TypeUsesTests(unittest.TestCase):
+    def test_namespace_alias_qualifier(self):
+        raw = b'''using Ns = global::N;
+using T = global::N.Base;
+namespace N { class Base {} class Box<T> {} }
+class C : Ns::Base { Ns::Box<int> field; T::Nested invalid; }
+'''
+        uses = source_type_uses(raw, {'N.Base', 'N.Box`1', 'C'}, aliases=True)['uses']
+        self.assertEqual([u.get('alias_hint', {}).get('candidates') for u in uses],
+                         [['N.Base'], ['N.Box`1'], None])
+        self.assertTrue(all(not u['candidates'] for u in uses))
+        self.assertFalse(any(u['text'].startswith('Ns::') for u in
+                             source_type_uses(raw, {'N.Base', 'C'})['uses']))
+
+    def test_direct_lexical_scopes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace Outer {
+class Base {}
+namespace Inner {
+class Base {}
+class C { class Nested {} Base a; Nested b; }
+class Generic<Base> { Base value; }
+}
+}''', encoding='utf-8')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            uses = type_uses(project, export, scopes=True)['uses']
+            self.assertEqual(uses[0]['scope_hints'],
+                             [{'scope': 'Outer.Inner', 'candidates': ['Outer.Inner.Base']},
+                              {'scope': 'Outer', 'candidates': ['Outer.Base']}])
+            self.assertEqual(uses[1]['scope_hints'],
+                             [{'scope': 'Outer.Inner.C', 'candidates': ['Outer.Inner.C+Nested']}])
+            self.assertEqual(uses[2]['scope_hints'], [])
+
     def test_file_local_alias_hints_respect_namespace_scopes(self):
         raw = b'''using P = global::N.Base;
 namespace N { class Base {} class Other {} }

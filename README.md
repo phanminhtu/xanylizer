@@ -181,6 +181,7 @@ chưa kiểm tra phạm vi, alias, accessibility hoặc binding.
 
 Thêm `--configured --aliases` để xem gợi ý using alias theo cấu hình và phạm vi
 trong tệp. Gợi ý chưa xác nhận binding với compiler.
+Thêm `--scopes` để xem các khai báo trực tiếp trong kiểu và namespace bao ngoài.
 
 Để tra symbol tại một vị trí trong shard V2
 
