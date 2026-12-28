@@ -233,6 +233,22 @@ Lệnh đối chiếu constructor và cây kế thừa trong index Roslyn. Hãy 
 kế thừa được ghi trong `unresolved`. Bỏ `--file` để quét cả project.
 Lệnh chỉ đọc. `designer-move` vẫn cần Roslyn để kiểm tra và áp dụng thay đổi.
 
+Để chuyển một control bằng Python, tạo lại index C# rồi xuất các mục MSBuild
+vào thư mục `analysis-out`. Ví dụ trong PowerShell
+
+```powershell
+xanylizer Demo.csproj index
+dotnet msbuild Demo.csproj -nologo '-getProperty:MSBuildProjectFullPath,TargetFramework' '-getItem:Compile' | Set-Content -Encoding utf8 analysis-out/msbuild.json
+xanylizer designer-move-python Demo.csproj --evaluated analysis-out/msbuild.json --index analysis-out/index.json --form Demo.Form
+```
+
+Lệnh trả về `SHA256` sau khi kiểm tra biên dịch. Chạy lại với `--apply SHA256`
+để ghi hai tệp. Dự án phải có hai partial class, một constructor rỗng tham số
+và một chuỗi tạo control, gán thuộc tính literal, gọi `Controls.Add`.
+Python cần index còn mới, mã nguồn đã được Git theo dõi và .NET để xác minh.
+Khi chạy trực tiếp bằng Python, truyền thêm `--validator-dll` trỏ tới
+`Xanylizer.dll`. Lệnh `designer-move` hiện có vẫn khả dụng.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

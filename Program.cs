@@ -14,8 +14,8 @@ if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
 {
     Console.WriteLine("xanylizer deepfull [project] [--target Type]  Rebuild analysis from scratch. See deepfull --help.");
     Console.WriteLine("xanylizer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
-    Console.WriteLine("Project: index, diagnostics, designer, designer-move, refs, members, inheritance");
-    Console.WriteLine("Python: syntax, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, designer-scan, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
+    Console.WriteLine("Project: index, diagnostics, designer, designer-move, designer-validate, refs, members, inheritance");
+    Console.WriteLine("Python: syntax, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, designer-scan, designer-move-python, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
     Console.WriteLine("Roslyn: replace --named-arguments add|check|remove --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff]");
     Console.WriteLine("Roslyn: replace --safe-get-object-value --project FILE.csproj [--preview | --apply SHA256]");
     Console.WriteLine("Roslyn templates: replace --list-rules | replace --template-rule RULE --project FILE.csproj [--file FILE | --directory DIR] [--preview | --apply SHA256]");
@@ -60,10 +60,12 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object
     }
 }
 
-if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
+if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "designer-move-python" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
 {
     ProcessStartInfo start = PythonStartInfo();
     start.UseShellExecute = false;
+    if (args[0] == "designer-move-python")
+        start.Environment["XANYLIZER_VALIDATOR_DLL"] = System.Reflection.Assembly.GetExecutingAssembly().Location;
     if (args[0] is "deepfull" or "index-all")
         start.Environment["XANYLIZER_DLL"] = System.Reflection.Assembly.GetExecutingAssembly().Location;
     start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "xanylizer.py"));
@@ -80,7 +82,7 @@ if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "type
         return 1;
     }
 }
-if (args.Length > 0 && args[0] is "index" or "diagnostics" or "refs" or "members" or "inheritance" or "designer" or "designer-move")
+if (args.Length > 0 && args[0] is "index" or "diagnostics" or "refs" or "members" or "inheritance" or "designer" or "designer-move" or "designer-validate")
 {
     string[] projects = Directory.GetFiles(Environment.CurrentDirectory, "*.csproj").Concat(Directory.GetDirectories(Environment.CurrentDirectory, "*.xcodeproj")).ToArray();
     string cppProject = Path.Combine(Environment.CurrentDirectory, "platformio.ini");
@@ -134,7 +136,7 @@ static ProcessStartInfo PythonStartInfo()
 
 static async Task<int> Run(string[] args)
 {
-    if (args.Length < 2 || args[1] is not ("refs" or "members" or "inheritance" or "diagnostics" or "index" or "designer" or "designer-move"))
+    if (args.Length < 2 || args[1] is not ("refs" or "members" or "inheritance" or "diagnostics" or "index" or "designer" or "designer-move" or "designer-validate"))
     {
         Console.Error.WriteLine("Usage: Xanylizer <project.csproj|project.xcodeproj|platformio.ini|compile_commands.json> <refs|members|inheritance|diagnostics|index|designer|designer-move> [fully qualified type or member ...]");
         return 2;
@@ -196,6 +198,8 @@ static async Task<int> Run(string[] args)
         .Select(d => new { d.Id, Message = d.GetMessage(), Location = d.Location.ToString() }).ToArray();
 
     double diagnosticsSeconds = phaseTimer.Elapsed.TotalSeconds;
+    if (command == "designer-validate")
+        return DesignerValidation.Run(compilation, root, targets, diagnosticsCompiler.Length > 0 || !diagnosticsWorkspace.IsEmpty);
     if (command == "designer-move")
         return DesignerControls.Move(compilation, root, targets, diagnosticsCompiler.Length > 0 || !diagnosticsWorkspace.IsEmpty);
     if (command == "designer")
@@ -670,7 +674,7 @@ static int ExportIndex(Project project, Compilation compilation, string root,
                 continue;
             }
             if (!SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) &&
-                (symbol is not IMethodSymbol || symbol.ContainingAssembly == null)) continue;
+                (symbol is not (IMethodSymbol or IPropertySymbol) || symbol.ContainingAssembly == null)) continue;
             if (symbol is IMethodSymbol method && method.ReducedFrom != null) symbol = method.ReducedFrom;
             var expression = node;
             if (node.Parent is MemberAccessExpressionSyntax access && access.Name == node) expression = access;

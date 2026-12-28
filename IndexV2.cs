@@ -161,7 +161,7 @@ internal static class IndexV2
             AnalysisLevel = level,
             IsDirty = stateSource.IsDirty,
             Project = project,
-            Scope = scope ?? "Explicit source-bound symbols and resolved external method references in Debug configuration; dynamic, reflection, implicit and unresolved references are not complete.",
+            Scope = scope ?? "Explicit source-bound symbols and resolved external method and property references in Debug configuration; dynamic, reflection, implicit and unresolved references are not complete.",
             WorkspaceDiagnostics = workspaceDiagnostics.Order(StringComparer.Ordinal).ToArray(),
             CompilerErrors = compilerErrors,
             UnresolvedCandidates = unresolved.Count,

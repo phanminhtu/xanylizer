@@ -185,6 +185,19 @@ base chains. Older indexes may omit external ancestry. The scan can omit control
 whose hierarchy is unknown. It never moves code. The Roslyn `designer-move`
 implementation retains its compilation checks and preview hash.
 
+### Designer move
+
+`designer-move-python` plans the single-control move from the indexed form
+constructor to its separate Designer.cs partial class. The planner checks
+field, property, constructor and method bindings, tracked source hashes and
+the supported statement sequence. Rebuild the C# index to include external
+property references. The Roslyn validation command checks the compilation
+fingerprint and compiles the proposed two files in memory. Preview is the
+default. Applying requires the returned SHA-256 and repeats validation.
+Writes are staged and rolled back on failure when the files remain unchanged.
+UTF-8 files with consistent line endings are supported. The original Roslyn
+`designer-move` remains available.
+
 ## Verification and remaining work
 
 - [Verify run 36](https://github.com/phanminhtu/xanylizer/actions/runs/52345757079) passed for `35c2eb3` on Windows and Ubuntu. Both ran 170 tests with 1 skipped, including designer integration tests against source and external control types.

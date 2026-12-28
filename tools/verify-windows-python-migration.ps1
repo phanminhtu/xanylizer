@@ -36,6 +36,7 @@ try {
     Invoke-CheckedNative 'dotnet' @($dll, 'named-preview', '--help') | Out-Null
     Invoke-CheckedNative 'dotnet' @($dll, 'safe-cast-preview', '--help') | Out-Null
     Invoke-CheckedNative 'dotnet' @($dll, 'designer-scan', '--help') | Out-Null
+    Invoke-CheckedNative 'dotnet' @($dll, 'designer-move-python', '--help') | Out-Null
     $project = Join-Path $root 'Xanylizer.csproj'
     Invoke-CheckedNative 'dotnet' @('msbuild', $project, '-nologo',
         '-getProperty:MSBuildProjectFullPath,MSBuildVersion,Configuration,TargetFramework',
