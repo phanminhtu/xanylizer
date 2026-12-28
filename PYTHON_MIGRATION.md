@@ -187,6 +187,8 @@ implementation retains its compilation checks and preview hash.
 
 ## Verification and remaining work
 
+- [Verify run 35](https://github.com/phanminhtu/xanylizer/actions/runs/52344914176) passed for `8689c27` with 170 tests. Ubuntu skipped 1 test. Windows skipped 4, including the designer integration tests because the DLL lookup used the Debug path. The Windows test now uses the configured Release DLL.
+
 - [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. [Verify run 33](https://github.com/phanminhtu/xanylizer/actions/runs/52340457900) passed on Windows and Ubuntu for commit `50d8301`, including the Roslyn comparison and a build of the previewed fixture.
 
 - The Linux suite ran 161 tests with 9 skipped after adding method candidates and the comparison harness. Windows and compiler-level equivalence remain unverified.

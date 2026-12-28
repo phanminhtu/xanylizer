@@ -10,7 +10,8 @@ import unittest
 from csharp_designer_scan import designer_scan
 from query_index import Index
 
-DLL = Path(os.environ.get("XANYLIZER_DLL", Path(__file__).parent / "bin/Debug/net9.0/Xanylizer.dll")).resolve()
+DLL = Path(os.environ.get("XANYLIZER_DLL") or os.environ.get("XANYLIZER_TEST_DLL") or
+           Path(__file__).parent / "bin/Debug/net9.0/Xanylizer.dll").resolve()
 
 
 @unittest.skipUnless(shutil.which("dotnet") and DLL.is_file(), "Requires .NET SDK and built Xanylizer")
