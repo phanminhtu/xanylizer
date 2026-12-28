@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from csharp_method_candidates import method_candidates
+from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
 from csharp_type_uses import type_uses
 from query_index import Index
@@ -38,8 +39,8 @@ public partial class A : Base, IThing {
     public void F(int x) {}
     public void F(string x) {}
     public void F<T>(T x) {}
-    public void H(int x) {}
-    public void H(string x) {}
+    public void H(int number) {}
+    public void H(string text) {}
     public void Run(int n, string s) { this.F(1); this.F("x"); this.F<int>(1);
         this.H(1); this.H("x"); this.H(n); this.H(s); }
     public int Echo(int value) { int copy = value; value = value + 1; return copy + value; }
@@ -72,3 +73,21 @@ public partial class A : Base, IThing {
             self.assertEqual(bases['issues'], [], bases)
             parameters = compare_parameters(parameter_refs(project, export), index, 'N.A')
             self.assertEqual(parameters['counts'], {'matched': 6}, parameters)
+
+            source = root / 'A.cs'
+            original = source.read_bytes()
+            preview = named_preview(project, export, source)
+            self.assertEqual(len(preview['edits']), 4, preview)
+            proposed = apply_insertions(original, preview['edits'], 'utf-8').decode('utf-8')
+            self.assertEqual(source.read_bytes(), original)
+            command = ['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'replace',
+                       '--project', str(project), '--file', str(source), '--named-arguments', 'add']
+            output = run(command + ['--preview'])
+            run(command + ['--apply', output.split('--apply ')[-1].strip()])
+            roslyn = source.read_text(encoding='utf-8')
+            for call in ('this.H(number: 1)', 'this.H(text: "x")',
+                         'this.H(number: n)', 'this.H(text: s)'):
+                self.assertIn(call, proposed)
+                self.assertIn(call, roslyn)
+            source.write_bytes(proposed.encode('utf-8'))
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])

@@ -165,15 +165,19 @@ The method report also emits an `identity_hint` for a narrow subset of `this` ca
 
 `tools/compare-csharp-parameters.py PROJECT INDEX TYPE --evaluated msbuild.json` checks candidate declaration positions against the indexed Roslyn references. The scoped CreateModel sample matched 17 of 17 candidates. The comparison does not measure omitted references or verify source freshness.
 
+### Named argument preview
+
+`python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE --diff` produces insertion offsets and an optional diff for supported identity hints. It checks source hashes and preserves the original encoding and line endings. The target declaration may be in another partial-type file. The command never writes source and does not establish compiler binding. Existing named arguments, unsupported overloads and conditional types are skipped. The Roslyn `replace --named-arguments` path remains responsible for validated edits.
+
 ## Verification and remaining work
 
-- The Linux suite ran 164 tests with 10 skipped locally. [Verify run 31](https://github.com/phanminhtu/xanylizer/actions/runs/52338580369) passed on Windows and Ubuntu for commit `643b2c5`. Parameter reference integration tests are pending CI on the new revision.
+- [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. The new preview and its Roslyn comparison await CI.
 
 - The Linux suite ran 161 tests with 9 skipped after adding method candidates and the comparison harness. Windows and compiler-level equivalence remain unverified.
 
 - The Linux suite ran 155 tests with 9 skipped after adding type-use and base-list candidates. The scoped CreateModel source sample contained 19 type syntax occurrences and no matches against its single-type catalog. This does not validate semantic binding.
 
-On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the repository. It builds Release, runs Python and .NET integration tests, checks the forwarded commands and imports a real MSBuild export. Install the existing Python requirements first. The script reports the tested Git revision and restores its environment variables. It has not been executed on Windows in Cloud.
+On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the repository. It builds Release, runs Python and .NET integration tests, checks the forwarded commands and imports a real MSBuild export. Install the existing Python requirements first. The script reports the tested Git revision and restores its environment variables. Windows and Ubuntu execution is also covered by the Verify workflow.
 
 - The Linux suite ran 146 tests with 9 skipped after adding project evidence. Tests cover synthetic PE32/PE32+ headers, malformed files, conditions, path bounds, hashes and CLI output. No Windows build or real assembly identity comparison was run.
 

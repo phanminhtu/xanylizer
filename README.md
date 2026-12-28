@@ -203,6 +203,16 @@ python xanylizer.py parameter-refs Xanylizer.csproj --evaluated msbuild.json --o
 `tools/compare-csharp-parameters.py` đối chiếu vị trí khai báo với index Roslyn.
 Lambda, hàm lồng và ngữ cảnh chưa hỗ trợ được bỏ qua.
 
+Để xem trước tên đối số cho các lời gọi `this` có ứng viên kiểu nguyên thủy phù hợp
+
+```powershell
+python xanylizer.py named-preview Xanylizer.csproj --evaluated msbuild.json --file Program.cs --diff
+```
+
+Lệnh chỉ xuất bản xem trước và SHA-256 của tệp, không ghi mã nguồn. Kết quả chưa
+được xác nhận bằng binding của trình biên dịch. Dùng `replace --named-arguments`
+khi cần chỉnh sửa có kiểm tra bằng Roslyn.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

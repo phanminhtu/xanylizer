@@ -12,7 +12,7 @@ from csharp_type_uses import TYPE_DECLARATIONS
 IDENTITY_TYPES = {'int', 'string', 'bool', 'char'}
 
 
-def method_candidates(project, evaluated, root=None):
+def method_candidates(project, evaluated, root=None, include_edits=False):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     catalog = type_catalog(project, evaluated, root)
@@ -153,6 +153,10 @@ def method_candidates(project, evaluated, root=None):
                               'returns': text(node.child_by_field_name('returns')),
                               'identity_parameters': identity_parameters(node),
                               'position': position(name), 'preprocessor_present': entry['preprocessor_present']}
+                    if include_edits and method['identity_parameters'] is not None:
+                        method['parameter_names'] = [text(p.child_by_field_name('name'))
+                                                     for p in node.child_by_field_name('parameters').named_children
+                                                     if p.type == 'parameter']
                     methods.setdefault((declaring, method['name']), []).append(method)
             elif node.type == 'invocation_expression':
                 declaring = owner(node)
@@ -166,10 +170,13 @@ def method_candidates(project, evaluated, root=None):
                 if declaring and name:
                     arguments = node.child_by_field_name('arguments')
                     types, literals = argument_types(arguments, node) if arguments else (None, None)
-                    calls.append({'owner': declaring, 'name': text(name).removeprefix('@'), 'arity': arity,
-                                  'receiver': receiver_kind, 'position': position(name), 'arguments': text(arguments),
-                                  'argument_types': types, 'literal_types': literals,
-                                  'preprocessor_present': entry['preprocessor_present']})
+                    call = {'owner': declaring, 'name': text(name).removeprefix('@'), 'arity': arity,
+                            'receiver': receiver_kind, 'position': position(name), 'arguments': text(arguments),
+                            'argument_types': types, 'literal_types': literals,
+                            'preprocessor_present': entry['preprocessor_present']}
+                    if include_edits and arguments:
+                        call['argument_starts'] = [a.start_byte for a in arguments.named_children if a.type == 'argument']
+                    calls.append(call)
             stack.extend(reversed(node.named_children))
     for call in calls:
         candidates = methods.get((call['owner'], call['name']), ())
@@ -190,8 +197,11 @@ def method_candidates(project, evaluated, root=None):
             else:
                 reason = 'no_unique_identity'
         call['identity_reason'] = reason
-    return {'semantic': False, 'scope': 'Same-type methods for unqualified and this-qualified calls only.',
-            'msbuild_sha256': catalog['msbuild_sha256'], 'calls': calls, 'issues': issues}
+    result = {'semantic': False, 'scope': 'Same-type methods for unqualified and this-qualified calls only.',
+              'msbuild_sha256': catalog['msbuild_sha256'], 'calls': calls, 'issues': issues}
+    if include_edits:
+        result['source_hashes'] = {entry['file']: entry['sha256'] for entry in catalog['files']}
+    return result
 
 
 if __name__ == '__main__':

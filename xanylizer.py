@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'named-preview': 'csharp_named_preview.py',
     'parameter-refs': 'csharp_parameter_refs.py',
     'method-candidates': 'csharp_method_candidates.py',
     'type-uses': 'csharp_type_uses.py',
