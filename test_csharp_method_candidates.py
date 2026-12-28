@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from csharp_method_candidates import method_candidates
+from csharp_method_candidates import method_candidates, scalar_best
 from csharp_type_catalog import type_catalog
 
 
@@ -19,6 +19,14 @@ compare = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-metho
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class MethodCandidateTests(unittest.TestCase):
+    def test_scalar_better_conversion(self):
+        self.assertEqual(scalar_best(['int'], [['long'], ['float'], ['double']]), 0)
+        self.assertEqual(scalar_best(['float'], [['double'], ['float']]), 1)
+        self.assertIsNone(scalar_best(['int'], [['float'], ['decimal']]))
+        self.assertIsNone(scalar_best(['int', 'int'], [['int', 'long'], ['long', 'int']]))
+        self.assertIsNone(scalar_best(['int'], [['int'], None]))
+        self.assertIsNone(scalar_best(['string'], [['long']]))
+
     def test_indexed_source_base_methods_are_read_only_candidates(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -30,7 +38,10 @@ class Base {
     protected void F(string x) {}
     private void Hidden() {}
 }
-class Derived : Base { void Run() { this.F(1); this.F("x"); this.Hidden(); } }
+class Derived : Base {
+    void Num(long x) {} void Num(float x) {}
+    void Run() { this.F(1); this.F("x"); this.Hidden(); this.Num(1); this.Num(1.0f); }
+}
 ''', encoding='utf-8')
             export = root / 'msbuild.json'
             export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
@@ -42,11 +53,12 @@ class Derived : Base { void Run() { this.F(1); this.F("x"); this.Hidden(); } }
                     self.data = {'TypeBases': {'N.Derived': 'N.Base', 'N.Base': 'System.Object',
                                                'System.Object': None}}
             with patch('csharp_method_candidates.type_catalog', return_value=catalog), patch('query_index.Index', FakeIndex):
-                result = method_candidates(project, export, index='index.json')
-            self.assertEqual([len(c['candidates']) for c in result['calls']], [2, 2, 0])
+                result = method_candidates(project, export, index='index.json', scalar_hints=True)
+            self.assertEqual([len(c['candidates']) for c in result['calls']], [2, 2, 0, 2, 2])
             self.assertEqual(result['calls'][0]['base_chain'], ['N.Base', 'System.Object'])
             self.assertEqual(result['calls'][0]['unavailable_source_bases'], ['System.Object'])
             self.assertTrue(all(c['identity_hint'] is None for c in result['calls']))
+            self.assertEqual([c['scalar_hint'] is not None for c in result['calls']], [False, False, False, True, True])
             with self.assertRaisesRegex(ValueError, 'authorize edits'):
                 method_candidates(project, export, include_edits=True, index='index.json')
 

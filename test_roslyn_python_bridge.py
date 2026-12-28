@@ -50,7 +50,9 @@ public class Qualified : Ns::Base {}
 public class Direct : Base {}
 #if FEATURE && LOCAL && !UNUSED
 public class Enabled : Parent {
-    public void Run() { this.Inherited(1); this.Inherited("x"); }
+    public void Num(long x) {}
+    public void Num(float x) {}
+    public void Run() { this.Inherited(1); this.Inherited("x"); this.Num(1); this.Num(1.0f); }
 }
 #if false
 invalid {
@@ -108,11 +110,13 @@ public class Disabled {}
                 self.assertEqual(hints['missing_names'], [])
                 self.assertEqual(hints['extra_names'], [])
                 self.assertEqual([row['status'] for row in hints['rows']], ['in_expected'])
-            methods = method_candidates(project, export, index=index_path)
+            methods = method_candidates(project, export, index=index_path, scalar_hints=True)
             calls = [c for c in methods['calls'] if c['owner'] == 'N.Enabled']
-            self.assertEqual([len(c['candidates']) for c in calls], [2, 2])
-            comparison = compare_methods(methods, Index(index_path), 'N.Enabled', include_inherited=True)
-            self.assertEqual(comparison['counts'], {'selected_in_candidates': 2}, comparison)
+            self.assertEqual([len(c['candidates']) for c in calls], [2, 2, 2, 2])
+            comparison = compare_methods(methods, Index(index_path), 'N.Enabled',
+                                         include_inherited=True, scalar_hints=True)
+            self.assertEqual(comparison['counts'], {'selected_in_candidates': 4}, comparison)
+            self.assertEqual(comparison['scalar_hints'], {'matched': 2}, comparison)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):

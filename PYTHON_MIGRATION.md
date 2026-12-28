@@ -242,6 +242,12 @@ python tools/compare-csharp-methods.py PROJECT.csproj analysis-out/index.json Na
 The comparison checks whether the Roslyn-selected source declaration occurs
 among the candidates. External targets can remain outside the source catalog.
 
+Add `--scalar-hints` with `--index` to compare a restricted set of
+non-generic instance overloads using identity and supported numeric widening
+conversions. The comparison tool also accepts `--scalar-hints`. Unsupported
+parameter forms, inherited overload groups and ambiguous conversions produce no
+hint. These hints never authorize edits.
+
 ### Parameter reference candidates
 
 `python xanylizer.py parameter-refs PROJECT.csproj --evaluated msbuild.json --owner Namespace.Type` maps supported expression identifiers to a method parameter declaration by lexical name. Nested functions, lambdas and unsupported contexts are skipped. Conditional source is flagged. This is a candidate list and has no compiler binding.

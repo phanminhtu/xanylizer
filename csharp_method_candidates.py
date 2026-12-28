@@ -11,11 +11,39 @@ from csharp_type_catalog import type_catalog
 from csharp_type_uses import TYPE_DECLARATIONS
 
 IDENTITY_TYPES = {'int', 'string', 'bool', 'char'}
+SCALAR_TYPES = IDENTITY_TYPES | {'long', 'float', 'double', 'decimal'}
+WIDENING = {'char': {'int', 'long', 'float', 'double', 'decimal'},
+            'int': {'long', 'float', 'double', 'decimal'},
+            'long': {'float', 'double', 'decimal'}, 'float': {'double'}}
+OBJECT_METHODS = {'Equals', 'GetHashCode', 'ToString', 'GetType', 'MemberwiseClone', 'Finalize', 'ReferenceEquals'}
 
 
-def method_candidates(project, evaluated, root=None, include_edits=False, index=None):
+def scalar_best(arguments, signatures):
+    """Find a unique better scalar signature in a restricted, non-generic group."""
+    if arguments is None or not signatures or any(s is None for s in signatures):
+        return None
+
+    def converts(source, target):
+        return source == target or target in WIDENING.get(source, ())
+
+    applicable = [i for i, signature in enumerate(signatures)
+                  if len(signature) == len(arguments) and
+                  all(converts(a, p) for a, p in zip(arguments, signature))]
+
+    def better(left, right):
+        comparisons = [(a, p, q) for a, p, q in zip(arguments, signatures[left], signatures[right]) if p != q]
+        return bool(comparisons) and all(p == a or (q != a and converts(p, q) and not converts(q, p))
+                                         for a, p, q in comparisons)
+
+    winners = [i for i in applicable if all(i == j or better(i, j) for j in applicable)]
+    return winners[0] if len(winners) == 1 else None
+
+
+def method_candidates(project, evaluated, root=None, include_edits=False, index=None, scalar_hints=False):
     if index is not None and include_edits:
         raise ValueError('Indexed inheritance candidates cannot authorize edits.')
+    if scalar_hints and index is None:
+        raise ValueError('Scalar hints require a fresh compiler index.')
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     catalog = type_catalog(project, evaluated, root, index=index)
@@ -98,7 +126,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                 types.append(text(type_name))
             return types
 
-        def parameter_types(node):
+        def parameter_types(node, allowed=IDENTITY_TYPES):
             while node.parent:
                 node = node.parent
                 if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
@@ -111,7 +139,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                             continue
                         name = parameter.child_by_field_name('name')
                         type_name = parameter.child_by_field_name('type')
-                        if name and type_name and type_name.type == 'predefined_type' and text(type_name) in IDENTITY_TYPES:
+                        if name and type_name and type_name.type == 'predefined_type' and text(type_name) in allowed:
                             result[text(name).removeprefix('@')] = text(type_name)
                     return result
             return {}
@@ -151,6 +179,59 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                 types.append(kind)
             return types, None if has_parameter else types
 
+        def scalar_parameters(node):
+            if node.child_by_field_name('type_parameters') or any(
+                    text(c) == 'static' for c in node.named_children if c.type == 'modifier'):
+                return None
+            parameters = node.child_by_field_name('parameters')
+            if not parameters or any(c.type == 'params' for c in parameters.children):
+                return None
+            result = []
+            for parameter in parameters.named_children:
+                if parameter.type == 'comment':
+                    continue
+                if parameter.type != 'parameter' or any(c.type in ('modifier', '=') for c in parameter.children):
+                    return None
+                kind = parameter.child_by_field_name('type')
+                if not kind or kind.type != 'predefined_type' or text(kind) not in SCALAR_TYPES:
+                    return None
+                result.append(text(kind))
+            return result
+
+        def scalar_arguments(arguments, invocation):
+            parameters = parameter_types(invocation, SCALAR_TYPES)
+            result = []
+            for argument in arguments.named_children if arguments else ():
+                if argument.type == 'comment':
+                    continue
+                if (argument.type != 'argument' or argument.child_by_field_name('name') or
+                        any(c.type in ('ref', 'out', 'in') for c in argument.children) or
+                        len(argument.named_children) != 1):
+                    return None
+                value = argument.named_children[0]
+                spelling = text(value)
+                if value.type == 'identifier':
+                    kind = parameters.get(spelling.removeprefix('@'))
+                elif value.type == 'integer_literal' and len(spelling) <= 24 and re.fullmatch(
+                        r'[0-9]+[lL]?', spelling.replace('_', '')):
+                    spelling = spelling.replace('_', '')
+                    number = int(spelling.rstrip('lL'))
+                    kind = ('long' if number <= 9223372036854775807 else None) if spelling[-1] in 'lL' else (
+                        'int' if number <= 2147483647 else None)
+                elif value.type == 'real_literal' and re.fullmatch(
+                        r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdDmM]?', spelling):
+                    kind = {'f': 'float', 'm': 'decimal'}.get(spelling[-1].lower(), 'double')
+                else:
+                    kind = {'string_literal': 'string', 'verbatim_string_literal': 'string',
+                            'raw_string_literal': 'string', 'boolean_literal': 'bool',
+                            'character_literal': 'char'}.get(value.type)
+                    if kind == 'string' and spelling.lower().endswith('u8'):
+                        kind = None
+                if kind is None:
+                    return None
+                result.append(kind)
+            return result if arguments else None
+
         stack = [tree.root_node]
         while stack:
             node = stack.pop()
@@ -170,6 +251,8 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                         method['declaring_type'] = declaring
                         method['inherited_accessible'] = bool(modifiers & {'public', 'protected', 'internal'})
                         method['static'] = 'static' in modifiers
+                    if scalar_hints:
+                        method['scalar_parameters'] = scalar_parameters(node)
                     if include_edits and method['identity_parameters'] is not None:
                         method['parameter_names'] = [text(p.child_by_field_name('name'))
                                                      for p in node.child_by_field_name('parameters').named_children
@@ -191,6 +274,8 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                             'receiver': receiver_kind, 'position': position(name), 'arguments': text(arguments),
                             'argument_types': types, 'literal_types': literals,
                             'preprocessor_present': entry['preprocessor_present']}
+                    if scalar_hints:
+                        call['scalar_argument_types'] = scalar_arguments(arguments, node)
                     if include_edits and arguments:
                         call['argument_starts'] = [a.start_byte for a in arguments.named_children if a.type == 'argument']
                     calls.append(call)
@@ -235,6 +320,16 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
             else:
                 reason = 'no_unique_identity'
         call['identity_reason'] = reason
+        if scalar_hints:
+            call['scalar_hint'] = None
+            group = call['candidates']
+            if (call['receiver'] == 'this' and call['arity'] is None and call['name'] not in OBJECT_METHODS and
+                    call['base_chain_complete'] and
+                    all(m['declaring_type'] == call['owner'] for m in group) and
+                    all(base == 'System.Object' for base in call['unavailable_source_bases'])):
+                winner = scalar_best(call['scalar_argument_types'], [m['scalar_parameters'] for m in group])
+                if winner is not None:
+                    call['scalar_hint'] = group[winner]['position']
     result = {'semantic': False, 'scope': 'Same-type methods for unqualified and this-qualified calls only.',
               'msbuild_sha256': catalog['msbuild_sha256'], 'calls': calls, 'issues': issues}
     if index is not None:
@@ -252,6 +347,7 @@ if __name__ == '__main__':
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--index', type=Path, help='Include source base methods using a fresh Roslyn index')
+    parser.add_argument('--scalar-hints', action='store_true', help='Report restricted scalar overload hints')
     parser.add_argument('--owner')
     parser.add_argument('--name')
     parser.add_argument('--limit', type=int, default=100)
@@ -260,7 +356,7 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = method_candidates(args.project, args.evaluated, args.root, index=args.index)
+        result = method_candidates(args.project, args.evaluated, args.root, index=args.index, scalar_hints=args.scalar_hints)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Method candidate analysis failed: ' + str(error) + '\n')
     rows = [call for call in result['calls'] if (not args.owner or call['owner'] == args.owner) and
