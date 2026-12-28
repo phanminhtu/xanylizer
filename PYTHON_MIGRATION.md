@@ -151,7 +151,15 @@ Names are matched by spelling and generic arity. Global-qualified names require 
 
 Use `query at TYPE --path INDEX --file FILE --line N --column N` to inspect declarations and references at an exact indexed position in one type shard. Lines and UTF-16 columns are one-based. `Index.at` verifies the shard hash and returns indexed overload signatures where available. Foreign symbol IDs are unavailable in that shard. Source freshness remains unverified.
 
+### Method candidates
+
+`python xanylizer.py method-candidates PROJECT.csproj --evaluated msbuild.json --owner Namespace.Type` lists same-type methods for unqualified and `this`-qualified calls. Explicit generic arity filters candidates. Inherited, extension, receiver-qualified and local-function binding are outside the scope. Argument conversions and overload selection are not implemented.
+
+`tools/compare-csharp-methods.py PROJECT INDEX TYPE --evaluated msbuild.json` checks whether the indexed Roslyn declaration is present among candidates. This measures candidate recall, not selection accuracy. Source paths and positions must match the indexed revision. The scoped CreateModel sample matched 8 of 8 indexed calls, each with one candidate. Synthetic tests cover overloads and partial declarations.
+
 ## Verification and remaining work
+
+- The Linux suite ran 161 tests with 9 skipped after adding method candidates and the comparison harness. Windows and compiler-level equivalence remain unverified.
 
 - The Linux suite ran 155 tests with 9 skipped after adding type-use and base-list candidates. The scoped CreateModel source sample contained 19 type syntax occurrences and no matches against its single-type catalog. This does not validate semantic binding.
 

@@ -185,6 +185,15 @@ python xanylizer.py query at Namespace.Type --path analysis-out/index.json --fil
 Dòng và cột UTF-16 bắt đầu từ 1. Lệnh chỉ tra shard của kiểu đã chỉ định.
 Xem `tools/compare-csharp-bases.py` để đối chiếu tên kiểu kế thừa với index.
 
+Để xem các overload ứng viên trong cùng kiểu
+
+```powershell
+python xanylizer.py method-candidates Xanylizer.csproj --evaluated msbuild.json --owner Namespace.Type
+```
+
+`tools/compare-csharp-methods.py` kiểm tra ứng viên có chứa khai báo Roslyn đã
+chọn hay không. Kết quả chưa chọn overload theo kiểu đối số.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

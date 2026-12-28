@@ -1,0 +1,62 @@
+"""Check whether same-type method candidates contain the indexed Roslyn target."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from csharp_method_candidates import method_candidates
+from query_index import Index
+
+
+def compare_methods(candidates, index, owner, limit=20):
+    if limit < 0:
+        raise ValueError('Limit must be non-negative.')
+    counts, examples = Counter(), []
+    for call in candidates['calls']:
+        if call['owner'] != owner:
+            continue
+        pos = call['position']
+        refs = [row for row in index.at(owner, pos['file'], pos['line'], pos['column'], limit=0)['items']
+                if row['relation'] == 'reference' and row['kind'] == 'Invocation' and
+                row['symbol'] and row['symbol']['kind'] == 'Method']
+        if not refs:
+            status = 'no_indexed_invocation'
+        elif len({(r['symbol']['type'], r['symbol']['name']) for r in refs}) != 1:
+            status = 'multiple_indexed_targets'
+        elif refs[0]['symbol']['type'] != owner or not refs[0]['symbol']['id']:
+            status = 'outside_owner'
+        else:
+            symbols = index.query('symbol', refs[0]['symbol']['id'], limit=0)
+            declarations = {tuple(p) for symbol in symbols for p in symbol['declarations']}
+            positions = {(m['position']['file'], m['position']['line'], m['position']['column'])
+                         for m in call['candidates']}
+            status = ('selected_in_candidates' if declarations & positions else
+                      'selected_missing' if declarations else 'missing_declaration')
+        counts[status] += 1
+        if status != 'selected_in_candidates' and (not limit or len(examples) < limit):
+            examples.append({'position': pos, 'name': call['name'], 'status': status})
+    return {'type': owner, 'counts': dict(counts), 'examples': examples, 'issues': candidates['issues'],
+            'freshness_verified': False,
+            'note': 'Candidate recall only. This does not select an overload or verify binding.'}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('project', type=Path)
+    parser.add_argument('index', type=Path)
+    parser.add_argument('owner')
+    parser.add_argument('--evaluated', type=Path, required=True)
+    parser.add_argument('--root', type=Path)
+    parser.add_argument('--limit', type=int, default=20)
+    args = parser.parse_args()
+    try:
+        result = compare_methods(method_candidates(args.project, args.evaluated, args.root),
+                                 Index(args.index), args.owner, args.limit)
+    except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
+        parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
+    print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+    counts = result['counts']
+    raise SystemExit(int(bool(result['issues'] or not counts or
+                              any(key != 'selected_in_candidates' for key in counts))))
