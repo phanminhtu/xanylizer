@@ -20,7 +20,10 @@ try {
         xanylizer index $Project
         if ($LASTEXITCODE -ne 0) { throw 'Xanylizer index failed.' }
         xanylizer query status
-        if ($LASTEXITCODE -ne 0) { throw 'Generated index is not fresh.' }
+        if ($LASTEXITCODE -ne 0) {
+            xanylizer query diagnostics
+            throw 'Generated index is not fresh. Resolve the reported diagnostics before publishing.'
+        }
     }
     xanylizer query build-lookup
     if ($LASTEXITCODE -ne 0) { throw 'Lookup generation failed.' }

@@ -259,22 +259,17 @@ The query tool also reads V2.0, Format 1 and references.json. V2.1 keeps Format=
 V2 symbol IDs are snapshot-local Type#number; do not persist them across index builds.
 
 ## Generate and publish (Windows)
-Commit source changes first. Restore Star.csproj dependencies and install the SDK in global.json.
 
-    cd R:\Star\tools\Xanylizer
-    dotnet run -- ../../Star.csproj index
-    cd R:\Star
-    powershell -NoProfile -File tools/Publish-Index.ps1
+Commit source changes first and restore the project dependencies. From the project directory, run the script in the Xanylizer checkout with the project path:
 
-Optional repository-local Git alias (run from the repository root):
+    powershell -NoProfile -File R:\xanylizer\tools\Publish-Index.ps1 -Project R:\Star\Star.csproj
 
-    git config --local alias.publish '!powershell -NoProfile -File tools/Publish-Index.ps1'
-    git publish
+The script verifies the committed source fingerprint and shard hashes, regenerates if needed,
+rejects compiler/workspace errors, commits generated index files only and pushes. Use -NoPush to skip pushing.
+If generation reports diagnostics, inspect them from the project directory with `xanylizer query diagnostics`.
+No Git hook is installed. The script does not commit source changes or alter Git settings.
 
-After pulling, run query_index.py status. Reuse a fresh V2 index; if stale regenerate locally.
-The publish script verifies the committed source fingerprint and shard hashes, regenerates if needed,
-rejects compiler/workspace errors, commits generated index files only and pushes. -NoPush skips the push.
-No Git hook is installed. It does not commit source changes or alter user Git settings.
+Indexing leaves AGENTS.md unchanged by default. To explicitly enable the generated Xanylizer section for an invocation, set `XANYLIZER_UPDATE_AGENTS=1` in the environment. Deepfull and index-all runs still leave it unchanged.
 
 ## Format
 - analysis-out/index.json: manifest, source/compilation fingerprints, diagnostics, counts, type-to-shard mapping and SHA256 per shard.

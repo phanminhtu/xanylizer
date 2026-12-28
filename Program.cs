@@ -477,6 +477,8 @@ static void BuildLookup(string root)
 
 static void UpdateAgents(string root, string language, string projectPath)
 {
+    // Project guidance is managed by the project. Only write it when explicitly requested.
+    if (Environment.GetEnvironmentVariable("XANYLIZER_UPDATE_AGENTS") != "1") return;
     if (Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1" ||
         Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") != null) return;
     const string begin = "<!-- Xanylizer:begin -->";
