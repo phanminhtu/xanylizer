@@ -55,7 +55,8 @@ partial class Form
 
         class FakeIndex:
             path = self.root / 'analysis-out/index.json'
-            data = {'Format': 2, 'Engine': 'Roslyn', 'AnalysisLevel': 'Semantic', 'SourceRoot': '..', 'Project': 'Demo.csproj',
+            data = {'Format': 2, 'Engine': 'Roslyn', 'AnalysisLevel': 'Semantic', 'SourceRoot': '..',
+                    'Project': 'Demo.csproj', 'CompilationFingerprint': 'fixture',
                     'TypeNames': [CONTROL], 'TypeBases': {'Demo.Form': CONTROL, 'System.Windows.Forms.Button': CONTROL},
                     'Types': [['Demo.Form', '', 0, [], None, '', 0, 0, ['Form.cs', 'Form.Designer.cs']]]}
 

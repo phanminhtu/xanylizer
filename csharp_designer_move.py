@@ -85,8 +85,13 @@ def plan_move(project, evaluated, index, form):
     project = Path(project).resolve()
     root = project.parent
     index_root = semantic_index_root(index)
-    if root != index_root or index.data.get('Project') != project.name:
-        raise ValueError('Use the semantic index for this project.')
+    if root != index_root:
+        raise ValueError(f'Index source root {index_root} does not match project root {root}.')
+    indexed_project = index.data.get('Project')
+    if indexed_project and Path(indexed_project).name not in (project.name, project.stem):
+        raise ValueError(f'Index project {indexed_project} does not match {project.name}.')
+    if not index.data.get('CompilationFingerprint'):
+        raise ValueError('Index compilation fingerprint is missing. Regenerate the index.')
     catalog = type_catalog(project, evaluated, root)
     rows = [t for t in catalog['types'] if t['key'] == form and not t['conflict']]
     entries = {t[0]: t for t in index.data['Types']}
