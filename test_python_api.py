@@ -57,6 +57,16 @@ class ProjectInfoTests(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), project_info(self.project))
 
+    def test_files_cli_pages_results(self):
+        (self.root / 'A.cs').touch()
+        (self.root / 'B.cs').touch()
+        cli = Path(__file__).with_name('xanylizer.py')
+        result = subprocess.run([sys.executable, str(cli), 'files', str(self.root), '--suffix', '.cs',
+                                 '--limit', '1', '--offset', '1'], capture_output=True, text=True, check=True)
+        data = json.loads(result.stdout)
+        self.assertEqual(data['total'], 2)
+        self.assertEqual(data['files'], ['B.cs'])
+
 
 class BenchmarkTests(unittest.TestCase):
     def test_partial_index_requires_explicit_opt_in(self):

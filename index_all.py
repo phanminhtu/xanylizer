@@ -16,6 +16,52 @@ EXCLUDED = {'.git', '.vs', '.idea', '.pio', '.gradle', '.venv', 'venv', '__pycac
             'pods', 'analysis-out', 'graphify-out'}
 
 
+def discover_files(root, suffixes=()):
+    """List source candidates, honoring Git ignores when a worktree is available."""
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise ValueError('Directory not found: ' + str(root))
+    suffixes = {suffix.casefold() for suffix in suffixes}
+    if any(not suffix.startswith('.') for suffix in suffixes):
+        raise ValueError('Suffixes must start with a dot.')
+    errors, paths = [], []
+    try:
+        result = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--others',
+                                 '--exclude-standard', '--', '.'], capture_output=True)
+        git_files = result.stdout.split(b'\0') if result.returncode == 0 else None
+    except FileNotFoundError:
+        git_files = None
+
+    if git_files is not None:
+        mode = 'git'
+        paths = [Path(os.fsdecode(name)) for name in git_files if name]
+    else:
+        mode = 'filesystem'
+
+        def on_error(error):
+            errors.append(str(error))
+
+        for directory, dirs, files in os.walk(root, onerror=on_error, followlinks=False):
+            parent = Path(directory)
+            dirs[:] = [name for name in dirs if name.casefold() not in EXCLUDED
+                       and not (parent / name).is_symlink()
+                       and not getattr(os.path, 'isjunction', lambda _: False)(parent / name)]
+            paths.extend((parent / name).relative_to(root) for name in files)
+
+    files = []
+    for path in paths:
+        try:
+            resolved = (root / path).resolve()
+        except (OSError, RuntimeError) as error:
+            errors.append(str(error))
+            continue
+        if (any(part.casefold() in EXCLUDED for part in path.parts) or not resolved.is_relative_to(root)
+                or not resolved.is_file() or suffixes and path.suffix.casefold() not in suffixes):
+            continue
+        files.append(path.as_posix())
+    return {'root': str(root), 'mode': mode, 'files': sorted(set(files)), 'errors': errors}
+
+
 def discover(root, excluded=()):
     projects, errors = [], []
     ignored = EXCLUDED | {name.casefold() for name in excluded}

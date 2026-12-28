@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from context_index import capabilities, context
-from index_all import discover
+from index_all import discover, discover_files
 from query_index import Index, query_index
 
 
@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'files': None,
     'projects': None,
     'project-info': None,
     'deepfull': 'deepfull.py',
@@ -55,6 +56,28 @@ if __name__ == '__main__':
         print('Usage: python xanylizer.py {' + ','.join(commands) + '} [options]')
         sys.exit(0 if sys.argv[1:] in (['--help'], ['-h']) else 2)
     command = sys.argv.pop(1)
+    if command == 'files':
+        import argparse
+        import json
+
+        parser = argparse.ArgumentParser(description='Discover source candidates without a compiler.')
+        parser.add_argument('root', nargs='?', default='.')
+        parser.add_argument('--suffix', action='append', default=[])
+        parser.add_argument('--limit', type=int, default=100)
+        parser.add_argument('--offset', type=int, default=0)
+        args = parser.parse_args()
+        if min(args.limit, args.offset) < 0:
+            parser.error('Limit and offset must be non-negative.')
+        try:
+            result = discover_files(args.root, args.suffix)
+        except (OSError, ValueError) as error:
+            parser.exit(1, 'File discovery failed: ' + str(error) + '\n')
+        result['total'] = len(result['files'])
+        result['offset'] = args.offset
+        result['files'] = (result['files'][args.offset:args.offset + args.limit] if args.limit else
+                           result['files'][args.offset:])
+        print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        sys.exit(int(bool(result['errors'])))
     if command == 'projects':
         import argparse
         import json

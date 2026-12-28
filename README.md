@@ -107,9 +107,34 @@ Dùng `xanylizer deepfull --help` để xem cú pháp.
 
 ## Lệnh Python cho Cloud và Local
 
+Đọc các dòng khai báo theo symbol ID từ index V2 bằng lệnh sau.
+
+```powershell
+python xanylizer.py query source 'Star.xGrid#0' --path analysis-out/index.json --limit 20
+```
+
+`--source-root` cho phép chỉ định thư mục source khi index đã được sao chép.
+Kết quả giữ nguyên dòng, chuẩn hóa dấu xuống dòng và báo khi thiếu span hoặc tệp.
+Độ mới của source cần được kiểm tra riêng bằng `query status`.
+
+Truy vấn phụ thuộc giữa các type bằng tên đầy đủ trong index V2.
+
+```powershell
+python xanylizer.py query dependencies Star.xGrid --path analysis-out/index.json --direction out --depth 2 --limit 20
+```
+
+`--direction in` tìm các type tham chiếu đến type đã chọn. Mỗi cạnh có loại
+tham chiếu, số lượng và một vị trí mẫu. Type ngoài index được báo và không được
+duyệt tiếp. `--limit 0` bỏ giới hạn số cạnh. Kiểm tra `query status` trước khi
+dùng kết quả làm bằng chứng thay đổi source.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.
+
+Để tìm tệp nguồn ứng viên, dùng `files . --suffix .cs`. Lệnh tuân theo Git
+ignore khi có Git và dùng hệ thống tệp khi không có Git. Danh sách này không
+thay thế các mục Compile đã được MSBuild đánh giá.
 
 Chạy `python ./xanylizer.py` kèm một trong các lệnh sau.
 

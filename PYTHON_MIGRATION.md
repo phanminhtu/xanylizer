@@ -9,6 +9,7 @@ The C# entry point is Program.cs. It dispatches Python commands to xanylizer.py 
 | Command or API | Input and output | Current implementation and dependency | Migration and acceptance |
 |---|---|---|---|
 | projects, project-info | Root or project and optional index path → JSON project paths or index status | xanylizer.py, index_all.discover, deepfull.project_path, query_index | Python implemented. Test exclusions, missing index and wrong-project index |
+| files | Root, suffixes and paging → source candidates | index_all.discover_files uses Git or filesystem discovery | Python implemented. This does not evaluate MSBuild Compile items |
 | index-all | Root, dry-run, skip-fresh, exclude, report → project report | index_all.py discovers projects and launches .NET for indexing | Discovery and reporting in Python. Index generation still depends on the selected backend |
 | deepfull | Project, optional target → rebuilt index and report | deepfull.py orchestrates .NET, lookup generation and diagnostics | Orchestration in Python. Verify generated artifacts and cleanup with a built DLL |
 | index | csproj, xcodeproj, platformio.ini or compile_commands.json → V2 manifest and shards | Program.cs, IndexV2.cs. C# uses Roslyn and MSBuild. C/C++ uses LibClang via analyze_cpp.py. iOS uses analyze_ios.py and optional LSP or Xcode index store | C# semantic generation remains Roslyn. Preserve schema and compare identical input and configuration |
@@ -22,6 +23,8 @@ The C# entry point is Program.cs. It dispatches Python commands to xanylizer.py 
 | query status, stats, diagnostics | Index path → freshness, counts or diagnostics | query_index.py, Git and shard hashes | Python implemented. Check dirty sources and missing or changed shards |
 | query lookup, tim, lookup-path, build-lookup | Symbol name, kind, extension or Vietnamese matching → paged matches or lookup pages | query_index.py, SHA-256 buckets and JSON | Python implemented. Preserve bucket format and index digest checks |
 | query search, symbol, typed, members, inheritance, derived, refs, calls | Target, paging and filters → indexed symbols or edges | query_index.py, V2 shards and manifest | Python implemented for available index levels. Coverage is limited by producer diagnostics and unresolved references |
+| query source | Symbol ID, index, optional source root, paging → bounded declaration lines | Index.source uses V2 source spans without Git | Python implemented. Missing spans, files and paths outside the source root are reported. Verify source freshness separately |
+| query dependencies | Exact type, direction, depth and edge limit → cross-type reference graph | Index.dependencies traverses existing V2 shards | Python implemented. External types are reported without traversal. Cycles are visited once and truncation is explicit |
 | query strings | Root, encoding-errors and paging → suspected encoding problems | query_index.py scans tracked text | Python implemented. Candidate repairs require review |
 | context, capabilities | JSON plan, budget, paging, index path → bounded context or protocol description | context_index.py, markdown_index.py, Index | Python implemented. Preserve source bounds, warnings and omitted rules |
 | replace | Search pattern, replacement, types and file scope → preview or hash-checked edits | replace_pattern.py, Tree-sitter C#; optional exported type snapshot | Python structural matching. Do not treat syntax or supplied types as full semantic binding |
@@ -84,7 +87,7 @@ These are initial source and documentation findings. No alternative has been sho
 The public Python entry point is xanylizer.py. It uses the existing index format and query implementation. No MCP, .NET or third-party packages are needed to read an existing C# index.
 
 ```python
-from xanylizer import Index, context, discover_projects, project_info
+from xanylizer import Index, context, discover_files, discover_projects, project_info
 
 projects = discover_projects("path/to/root")
 info = project_info("path/to/project.csproj")
@@ -92,6 +95,8 @@ if info["status"]["fresh"]:
     index = Index(info["index"])
     print(index.query("members", "Example.Type"))
     print(index.query("refs", "Example.Type.Method", limit=20))
+    print(index.source("Example.Type#1", limit=20))
+    print(index.dependencies("Example.Type", direction="out", depth=2, limit=20))
 ```
 
 ```powershell
@@ -104,6 +109,8 @@ Index sessions read the manifest once and cache at most 32 shards. Reopen after 
 
 ## Verification and remaining work
 
+- The Linux suite ran 134 tests with 9 skipped after adding file discovery, source extraction and dependency traversal. A CreateModel source snapshot at `b5dba45f` verified indexed source lines and a bounded dependency query. The dependency sample used one shard and does not establish complete graph coverage.
+- The Windows Release build was reported successful by the user. The Windows test suite and the new `files` .NET forwarding path still need verification.
 - Linux Python suite on 2026-12-28 ran 123 tests with 9 skipped. The full run used the three existing requirements files.
 - A synthetic V2 index with 503 types and 158,487 bytes was queried 100 times with `members Star.A`. Results matched. With tracemalloc enabled, one-shot queries took 0.363 s and the session took 0.136 s. These measurements include session setup and cover Python allocations only. They do not establish performance on Star or BMS.
 - Run `python tools/benchmark-python-index.py PATH_TO_INDEX members Fully.Qualified.Type --repetitions 100` to measure an actual index. Repeat in different orders to assess filesystem cache effects.

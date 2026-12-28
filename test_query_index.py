@@ -77,6 +77,82 @@ class QueryIndexTests(unittest.TestCase):
         self.assertFalse(status['complete'])
         self.assertIn('source_status_unavailable', status['reasons'])
 
+    def source_span(self, file='a.cs', span=None):
+        path = self.folder / 'types/a.json'
+        shard = json.loads(path.read_text(encoding='utf-8'))
+        shard['Strings'] = []
+        shard['Files'][0] = file
+        shard['Members'][2] += [None, 0, None, None, [], None, span or [[0, 3, 1, 5, 1]]]
+        raw = json.dumps(shard).encode()
+        path.write_bytes(raw)
+        self.entries[0][5] = hashlib.sha256(raw).hexdigest()
+        self.save()
+
+    def test_source_paging_and_cli(self):
+        self.source_span()
+        (self.root / 'a.cs').write_text('one\ntwo\nthree\nfour\nfive\n', encoding='utf-8')
+        result = Index(self.path).source('Star.A#2', limit=1, offset=1)
+        self.assertEqual(result['total_lines'], 2)
+        self.assertEqual(result['items'], [dict(symbol='Star.A#2', file='a.cs', start=4, end=4, content='four')])
+        self.assertEqual(result['freshness'], 'unverified')
+        self.assertEqual(result['warnings'], [])
+        command = [sys.executable, str(Path(__file__).with_name('query_index.py')), 'source', 'Star.A#2',
+                   '--path', str(self.path), '--limit', '1', '--offset', '1']
+        self.assertEqual(json.loads(subprocess.check_output(command)), result)
+
+    def test_source_rejects_outside_root(self):
+        self.source_span('../outside.cs')
+        result = Index(self.path).source('Star.A#2')
+        self.assertEqual(result['items'], [])
+        self.assertEqual(result['warnings'][0]['reason'], 'outside_source_root')
+
+    def test_source_reports_missing_spans_and_files(self):
+        self.assertEqual(Index(self.path).source('Star.A#2')['warnings'][0]['reason'], 'missing_source_spans')
+        self.source_span()
+        self.assertTrue(Index(self.path).source('Star.A#2')['warnings'])
+
+    def test_source_reports_truncated_file(self):
+        self.source_span()
+        (self.root / 'a.cs').write_text('one\ntwo\nthree\n', encoding='utf-8')
+        result = Index(self.path).source('Star.A#2')
+        self.assertEqual(result['warnings'][0]['reason'], 'source_span_out_of_range')
+
+    def add_dependency(self, other='Star.B'):
+        path = self.folder / 'types/a.json'
+        shard = json.loads(path.read_text(encoding='utf-8'))
+        shard['Types'][0] = other
+        shard['References'].append([-1, 0, 6, 2, 2, 4])
+        raw = json.dumps(shard).encode()
+        path.write_bytes(raw)
+        self.entries[0][5] = hashlib.sha256(raw).hexdigest()
+        self.save()
+
+    def test_dependencies_traverse_both_directions_and_cycles(self):
+        self.add_dependency()
+        session = Index(self.path)
+        result = session.dependencies('Star.A', depth=3, limit=0)
+        self.assertEqual([(e['from'], e['to'], e['depth']) for e in result['items']],
+                         [('Star.A', 'Star.B', 1), ('Star.B', 'Star.A', 2)])
+        incoming = session.dependencies('Star.A', direction='in')['items']
+        self.assertEqual([(e['from'], e['to']) for e in incoming], [('Star.B', 'Star.A')])
+        self.assertTrue(session.dependencies('Star.A', depth=2, limit=1)['truncated'])
+        with self.assertRaisesRegex(ValueError, 'exact indexed type'):
+            session.dependencies('A')
+
+    def test_dependencies_do_not_traverse_external_types(self):
+        self.add_dependency('External.X')
+        result = Index(self.path).dependencies('Star.A', depth=5)
+        self.assertEqual(len(result['items']), 1)
+        self.assertFalse(result['items'][0]['indexed'])
+        self.assertFalse(result['truncated'])
+
+    def test_dependencies_cli(self):
+        self.add_dependency()
+        command = [sys.executable, str(Path(__file__).with_name('query_index.py')), 'dependencies', 'Star.A',
+                   '--path', str(self.path), '--direction', 'in', '--depth', '2']
+        result = json.loads(subprocess.check_output(command))
+        self.assertEqual(result, Index(self.path).dependencies('Star.A', direction='in', depth=2))
+
     def test_references(self):
         rows = self.query('refs', 'A.P', detail=True)[0]['items']
         self.assertEqual([r['member'] for r in rows], ['Star.A.Run()', 'Star.B.Use()'])

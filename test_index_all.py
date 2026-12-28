@@ -41,6 +41,27 @@ class IndexAllTests(unittest.TestCase):
                          {'App/A.csproj', 'App/B.CSPROJ', 'Firmware/platformio.ini',
                           'Native/compile_commands.json', 'Phone/Phone.xcodeproj'})
 
+    def test_source_discovery_without_git(self):
+        self.file('src/A.cs')
+        self.file('src/B.CS')
+        self.file('src/C.txt')
+        self.file('obj/Generated.cs')
+        result = index_all.discover_files(self.root, ['.cs'])
+        self.assertEqual(result['mode'], 'filesystem')
+        self.assertEqual(result['files'], ['src/A.cs', 'src/B.CS'])
+        with self.assertRaises(ValueError):
+            index_all.discover_files(self.root, ['cs'])
+
+    def test_source_discovery_honors_git_ignores(self):
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        self.file('.gitignore', 'Ignored.cs\n')
+        self.file('src/A.cs')
+        self.file('src/Ignored.cs')
+        self.file('src/obj/Generated.cs')
+        result = index_all.discover_files(self.root / 'src', ['.cs'])
+        self.assertEqual(result['mode'], 'git')
+        self.assertEqual(result['files'], ['A.cs'])
+
     def test_dry_run_writes_nothing(self):
         self.file('A.csproj')
         with patch.object(sys, 'argv', ['index-all', str(self.root), '--dry-run']), \

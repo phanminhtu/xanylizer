@@ -3,6 +3,7 @@ import sys
 import unicodedata
 import hashlib
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 import json
 from collections import Counter
@@ -628,14 +629,109 @@ class Index:
             raise ValueError('Index changed. Reopen the index session.')
         if limit < 0 or offset < 0:
             raise ValueError('Limit and offset must be non-negative.')
+        if command == 'source':
+            return self.source(target, limit=limit, offset=offset)
+        if command == 'dependencies':
+            if offset:
+                raise ValueError('Dependencies does not support offset.')
+            return self.dependencies(target, limit=limit)
         if command == 'lookup':
             return lookup(self.path, target, limit, offset, detail, kind)
         return query_data(self.path, self.data, command, target, limit, offset, detail,
                           group, kind, transitive, include_interfaces, self.read_shard)
 
+    def source(self, target, root=None, limit=20, offset=0):
+        """Read indexed declaration lines without Git. Spans are full lines, not columns."""
+        if not target or limit < 0 or offset < 0:
+            raise ValueError('A target and non-negative limit and offset are required.')
+        root = Path(root).resolve() if root else (self.path.parent / self.data.get('SourceRoot', '..')).resolve()
+        spans, warnings = [], []
+        symbols = self.query('symbol', target, 0, 0, True)
+        if not symbols:
+            warnings.append({'target': target, 'reason': 'symbol_not_found'})
+        for row in symbols:
+            if not row.get('source_spans'):
+                warnings.append({'symbol': row['id'], 'reason': 'missing_source_spans'})
+            for file, start, _, end, end_column in row.get('source_spans', []):
+                end -= int(end_column == 1)
+                if start < 1 or end < start:
+                    warnings.append({'symbol': row['id'], 'reason': 'invalid_source_span'})
+                    continue
+                spans.append((row['id'], file, start, end))
+        total = sum(end - start + 1 for _, _, start, end in spans)
+        items, position = [], 0
+        for symbol, file, start, end in spans:
+            count = end - start + 1
+            first = max(offset - position, 0)
+            last = min(count, offset + limit - position) if limit else count
+            position += count
+            if first >= last:
+                continue
+            path = (root / file).resolve()
+            if not path.is_relative_to(root):
+                warnings.append({'symbol': symbol, 'file': file, 'reason': 'outside_source_root'})
+                continue
+            try:
+                with path.open(encoding='utf-8-sig') as stream:
+                    lines = list(islice(stream, start + first - 1, start + last - 1))
+            except (OSError, UnicodeError) as error:
+                warnings.append({'symbol': symbol, 'file': file, 'reason': str(error)})
+                continue
+            if len(lines) != last - first:
+                warnings.append({'symbol': symbol, 'file': file, 'reason': 'source_span_out_of_range'})
+                continue
+            items.append({'symbol': symbol, 'file': file, 'start': start + first,
+                          'end': start + last - 1, 'content': '\n'.join(line.rstrip('\r\n') for line in lines)})
+        return {'total_lines': total, 'offset': offset, 'items': items,
+                'warnings': warnings, 'freshness': 'unverified'}
+
+    def dependencies(self, target, direction='out', depth=1, limit=20):
+        """Traverse indexed cross-type references. External types are not traversed."""
+        if self._stamp() != self.stamp:
+            raise ValueError('Index changed. Reopen the index session.')
+        if self.data.get('Format') != 2:
+            raise ValueError('Dependencies requires a V2 index.')
+        if direction not in ('out', 'in') or depth < 1 or limit < 0:
+            raise ValueError('Direction must be out or in, depth positive and limit non-negative.')
+        entries = {row[0]: row for row in self.data['Types']}
+        if target not in entries:
+            raise ValueError('Use an exact indexed type name: ' + target)
+        meta = {'analysis_level': self.data.get('AnalysisLevel', 'Semantic'),
+                'scope': self.data.get('Scope'), 'freshness': 'unverified'}
+        queue, seen, edges = deque([(target, 0)]), {target}, []
+        while queue:
+            owner, level = queue.popleft()
+            shard = self.read_shard(self.path.parent / entries[owner][1])
+            if shard['Type'] != owner:
+                raise ValueError('Shard type mismatch: ' + entries[owner][1])
+            neighbors = {}
+            for sid, fid, line, col, oid, kid in shard['References']:
+                local, foreign = (oid, sid) if direction == 'out' else (sid, oid)
+                if local is None or local < 0 or foreign is None or foreign >= 0:
+                    continue
+                other = shard['Types'][shard['Foreign'][-1 - foreign][0]]
+                if other == owner:
+                    continue
+                if other not in neighbors:
+                    neighbors[other] = {'kinds': Counter(), 'location': [shard['Files'][fid], line, col]}
+                neighbors[other]['kinds'][self.data['Kinds'][kid]] += 1
+            for other, evidence in sorted(neighbors.items()):
+                if limit and len(edges) == limit:
+                    return {**meta, 'items': edges, 'truncated': True}
+                source, dest = (owner, other) if direction == 'out' else (other, owner)
+                edges.append({'from': source, 'to': dest, 'depth': level + 1,
+                              'kinds': dict(evidence['kinds']), 'location': evidence['location'],
+                              'indexed': other in entries})
+                if level + 1 < depth and other in entries and other not in seen:
+                    seen.add(other)
+                    queue.append((other, level + 1))
+        return {**meta, 'items': edges, 'truncated': False}
+
 
 def query_index(path, command='stats', target='', limit=20, offset=0, detail=False,
                 group='member', kind=None, transitive=False, include_interfaces=False):
+    if command in ('source', 'dependencies'):
+        return Index(path).query(command, target, limit=limit, offset=offset)
     if command == 'lookup':
         return lookup(path, target, limit, offset, detail, kind)
     if command == 'status' and not Path(path).is_file():
@@ -749,7 +845,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Query STAR semantic index without printing raw index data.')
-    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'strings'])
+    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings'])
     parser.add_argument('target', nargs='?', default='')
     parser.add_argument('--path', default='analysis-out/index.json')
     parser.add_argument('--limit', type=int, default=20)
@@ -764,6 +860,9 @@ if __name__ == '__main__':
     parser.add_argument('--extension', action='store_true')
     parser.add_argument('--encoding-errors', action='store_true')
     parser.add_argument('--root', default='.')
+    parser.add_argument('--source-root', help='Override the indexed source root for source queries')
+    parser.add_argument('--direction', choices=['out', 'in'], help='Dependency traversal direction')
+    parser.add_argument('--depth', type=int, help='Maximum dependency depth, default 1')
     args = parser.parse_args()
     if args.derived_from is not None:
         if args.command or args.target or not args.derived_from:
@@ -786,6 +885,12 @@ if __name__ == '__main__':
         parser.error('--vi chỉ dùng với lookup, lookup-path hoặc tim')
     if args.extension and args.command not in ('lookup', 'tim'):
         parser.error('--extension requires lookup')
+    if args.source_root and args.command != 'source':
+        parser.error('--source-root requires source')
+    if (args.direction is not None or args.depth is not None) and args.command != 'dependencies':
+        parser.error('--direction and --depth require dependencies')
+    if args.command == 'dependencies' and (args.offset or args.kind):
+        parser.error('dependencies does not support --offset or --kind')
     if args.command == 'lookup-path':
         key = symbol_key(args.target)
         bucket = symbol_bucket(vietnamese_key(key) if args.vi else key)
@@ -796,6 +901,17 @@ if __name__ == '__main__':
         try:
             result = lookup(args.path, args.target, args.limit, args.offset, args.detail, args.kind, args.extension, args.vi)
         except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.command == 'source':
+        try:
+            result = Index(args.path).source(args.target, args.source_root, args.limit, args.offset)
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+    elif args.command == 'dependencies':
+        try:
+            result = Index(args.path).dependencies(args.target, args.direction or 'out',
+                                                   args.depth if args.depth is not None else 1, args.limit)
+        except (OSError, ValueError, KeyError) as error:
             parser.error(str(error))
     elif args.command == 'strings':
         if not args.encoding_errors:

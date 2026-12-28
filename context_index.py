@@ -64,8 +64,8 @@ def validate_plan(plan):
 def capabilities():
     return {'protocol':1,
             'deepfull':'xanylizer deepfull [project] [--target Type] (requires .NET tool)',
-            'python_cli':'python xanylizer.py {deepfull,index-all,projects,project-info,query,context,capabilities,replace,literal,align,codex-audit}',
-            'python_api':'from xanylizer import Index, context, capabilities, discover_projects, project_info',
+            'python_cli':'python xanylizer.py {deepfull,index-all,files,projects,project-info,query,context,capabilities,replace,literal,align,codex-audit}',
+            'python_api':'from xanylizer import Index, context, capabilities, discover_files, discover_projects, project_info',
             'codex_audit':'xanylizer codex-audit [--session latest | --days N] [--causes] [--recommend] [--detail] [--json] or --compare PREVIOUS CURRENT',
             'align':'align [--file PATH | --all-tracked] [--tab-size 4] [--preview | --apply SHA256]',
             'replace':'replace --search PATTERN [--replace TEMPLATE] [--file PATH | --all-tracked] [--type NAME=TYPE] [--preview | --apply SHA256]',
@@ -92,7 +92,9 @@ def capabilities():
                 'accessibility':'search/typed accessibility flag',
                 'match':'search: exact or partial','include_source':'boolean, default false',
                 'path_prefix':'text: repository-relative directory'},
-            'standalone_queries':{'strings':'xanylizer query strings --encoding-errors --limit 0 (current source; no index required)'},
+            'standalone_queries':{'strings':'xanylizer query strings --encoding-errors --limit 0 (current source; no index required)',
+                                  'source':'xanylizer query source TYPE#ID --path INDEX [--source-root ROOT] [--limit N] [--offset N]',
+                                  'dependencies':'xanylizer query dependencies TYPE --path INDEX [--direction out|in] [--depth N] [--limit N]'},
             'defaults':{'limit':20,'budget':DEFAULT_CONTEXT_BUDGET},
             'unbounded':'Use --limit 0 without --budget only when full context is explicitly required.',
             'example':{'status':'ready','normalized_request':'Find methods returning DataTable',
@@ -282,7 +284,8 @@ def context(plan, directory='.', budget=None, limit=20, offset=0, index=None):
                     if not spans:
                         out['warnings'].append('Exact source span unavailable: ' + str(row.get('id',target)) + '; regenerate index.')
                     for file,start,_,end,end_column in spans:
-                        source = (index_path.parent.parent / file).resolve()
+                        source_root = (index_path.parent / session.data.get('SourceRoot', '..')).resolve()
+                        source = (source_root / file).resolve()
                         if source.is_relative_to(root):
                             ranges.setdefault(source.relative_to(root).as_posix(),[]).append((start,max(start,end-(end_column==1))))
                         else:
