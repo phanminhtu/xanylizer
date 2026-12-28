@@ -1,6 +1,6 @@
 # Python migration
 
-Baseline 2026-12-28, main at f1a4291e, package version 4.13.6. The source and current tests define the contracts below. The Cloud environment has Python 3.12 and Git, but no .NET SDK or Windows toolchain. Roslyn output equivalence and Windows behavior remain unverified here.
+Baseline 2026-12-28, main at f1a4291e, package version 4.13.6. The source and current tests define the contracts below. Cloud has Python 3.12 and Git. GitHub Actions runs .NET integration tests on Windows and Ubuntu. Full Roslyn output equivalence remains unverified.
 
 ## Phase 0 — inventory
 
@@ -159,7 +159,15 @@ Use `query at TYPE --path INDEX --file FILE --line N --column N` to inspect decl
 
 The method report also emits an `identity_hint` for a narrow subset of `this` calls with literal or enclosing-method parameter arguments and non-generic instance overloads using `int`, `string`, `bool` or `char` parameters. Optional, named, by-reference, static, generic, conditional and unsupported cases are skipped. The comparison harness reports matched, mismatched and unverified hints against Roslyn declaration positions. The hint never authorizes a rewrite. The [C# specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#126445-better-conversion-from-expression) describes the broader conversion rules.
 
+### Parameter reference candidates
+
+`python xanylizer.py parameter-refs PROJECT.csproj --evaluated msbuild.json --owner Namespace.Type` maps supported expression identifiers to a method parameter declaration by lexical name. Nested functions, lambdas and unsupported contexts are skipped. Conditional source is flagged. This is a candidate list and has no compiler binding.
+
+`tools/compare-csharp-parameters.py PROJECT INDEX TYPE --evaluated msbuild.json` checks candidate declaration positions against the indexed Roslyn references. The scoped CreateModel sample matched 17 of 17 candidates. The comparison does not measure omitted references or verify source freshness.
+
 ## Verification and remaining work
+
+- The Linux suite ran 164 tests with 10 skipped locally. [Verify run 31](https://github.com/phanminhtu/xanylizer/actions/runs/52338580369) passed on Windows and Ubuntu for commit `643b2c5`. Parameter reference integration tests are pending CI on the new revision.
 
 - The Linux suite ran 161 tests with 9 skipped after adding method candidates and the comparison harness. Windows and compiler-level equivalence remain unverified.
 

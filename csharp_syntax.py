@@ -32,8 +32,8 @@ SCOPES = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'de
 TYPE_KINDS = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'delegate'}
 
 
-def analyze(raw):
-    """Return source-byte spans with exclusive ends. Accept UTF-8 and BOM-marked UTF-16."""
+def parse_source(raw):
+    """Parse original source bytes and return their codec and syntax tree."""
     if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         raise ValueError('UTF-32 is unsupported.')
     if raw.startswith(codecs.BOM_UTF16_LE):
@@ -43,7 +43,20 @@ def analyze(raw):
     else:
         codec, encoding = 'utf-8', 'utf8'
     raw.decode(codec)
-    tree = create_parser().parse(raw, encoding=encoding)
+    return codec, create_parser().parse(raw, encoding=encoding)
+
+
+def source_position(raw, node, codec, file):
+    start = node.start_byte - node.start_point.column
+    prefix = raw[start:node.start_byte].decode(codec)
+    if node.start_point.row == 0:
+        prefix = prefix.removeprefix('\ufeff')
+    return {'file': file, 'line': node.start_point.row + 1, 'column': len(prefix.encode('utf-16-le')) // 2 + 1}
+
+
+def analyze(raw):
+    """Return source-byte spans with exclusive ends. Accept UTF-8 and BOM-marked UTF-16."""
+    codec, tree = parse_source(raw)
 
     def text(node):
         return raw[node.start_byte:node.end_byte].decode(codec) if node else None

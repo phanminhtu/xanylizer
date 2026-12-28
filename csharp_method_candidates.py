@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from csharp_syntax import analyze, create_parser
+from csharp_syntax import analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import TYPE_DECLARATIONS
 
@@ -41,20 +41,14 @@ def method_candidates(project, evaluated, root=None):
             issues.append({'file': entry['file'], 'reason': str(error)})
             continue
         codec = syntax['encoding']
-        encoding = {'utf-8': 'utf8', 'utf-16-le': 'utf16le', 'utf-16-be': 'utf16be'}[codec]
-        tree = create_parser().parse(raw, encoding=encoding)
+        _, tree = parse_source(raw)
         file = entry['file']
 
         def text(node):
             return raw[node.start_byte:node.end_byte].decode(codec) if node else None
 
         def position(node):
-            start = node.start_byte - node.start_point.column
-            prefix = raw[start:node.start_byte].decode(codec)
-            if node.start_point.row == 0:
-                prefix = prefix.removeprefix('\ufeff')
-            return {'file': file, 'line': node.start_point.row + 1,
-                    'column': len(prefix.encode('utf-16-le')) // 2 + 1}
+            return source_position(raw, node, codec, file)
 
         def owner(node):
             while node.parent:

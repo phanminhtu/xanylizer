@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from csharp_syntax import create_parser
+from csharp_syntax import parse_source
 from csharp_type_catalog import type_catalog
 
 TYPE_DECLARATIONS = {'class_declaration', 'struct_declaration', 'interface_declaration',
@@ -33,8 +33,7 @@ def source_type_uses(raw, keys, names=None, owners=None):
     if not syntax['parse_ok']:
         raise ValueError('Source contains parser errors.')
     codec = syntax['encoding']
-    parser_encoding = {'utf-8': 'utf8', 'utf-16-le': 'utf16le', 'utf-16-be': 'utf16be'}[codec]
-    tree = create_parser().parse(raw, encoding=parser_encoding)
+    _, tree = parse_source(raw)
     names = candidate_index(keys) if names is None else names
 
     def text(node):

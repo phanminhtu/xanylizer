@@ -194,6 +194,15 @@ python xanylizer.py method-candidates Xanylizer.csproj --evaluated msbuild.json 
 `tools/compare-csharp-methods.py` kiểm tra ứng viên có chứa khai báo Roslyn đã
 chọn hay không. Kết quả chưa chọn overload theo kiểu đối số.
 
+Để xem các tham chiếu tham số theo cú pháp
+
+```powershell
+python xanylizer.py parameter-refs Xanylizer.csproj --evaluated msbuild.json --owner Namespace.Type
+```
+
+`tools/compare-csharp-parameters.py` đối chiếu vị trí khai báo với index Roslyn.
+Lambda, hàm lồng và ngữ cảnh chưa hỗ trợ được bỏ qua.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

@@ -10,11 +10,13 @@ import tempfile
 import unittest
 
 from csharp_method_candidates import method_candidates
+from csharp_parameter_refs import parameter_refs
 from csharp_type_uses import type_uses
 from query_index import Index
 
 compare_methods = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-methods.py'))['compare_methods']
 compare_bases = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-bases.py'))['compare_bases']
+compare_parameters = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-parameters.py'))['compare_parameters']
 
 
 @unittest.skipUnless(shutil.which('dotnet') and shutil.which('git') and os.environ.get('XANYLIZER_TEST_DLL') and
@@ -40,6 +42,7 @@ public partial class A : Base, IThing {
     public void H(string x) {}
     public void Run(int n, string s) { this.F(1); this.F("x"); this.F<int>(1);
         this.H(1); this.H("x"); this.H(n); this.H(s); }
+    public int Echo(int value) { int copy = value; value = value + 1; return copy + value; }
 }''', encoding='utf-8')
             (root / 'B.cs').write_text('namespace N; public partial class A { public void G() {} }', encoding='utf-8')
 
@@ -67,3 +70,5 @@ public partial class A : Base, IThing {
             self.assertEqual(bases['uncertain'], [], bases)
             self.assertFalse(bases['preprocessor_present'], bases)
             self.assertEqual(bases['issues'], [], bases)
+            parameters = compare_parameters(parameter_refs(project, export), index, 'N.A')
+            self.assertEqual(parameters['counts'], {'matched': 6}, parameters)
