@@ -107,6 +107,10 @@ Dùng `xanylizer deepfull --help` để xem cú pháp.
 
 ## Lệnh Python cho Cloud và Local
 
+Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
+Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
+chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.
+
 Chạy `python ./xanylizer.py` kèm một trong các lệnh sau.
 
 | Lệnh | Mục đích |

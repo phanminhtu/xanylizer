@@ -155,7 +155,7 @@ def query_v1(path, command='stats', target='', limit=20, offset=0, detail=False,
              **summarize(results[i])} for i in ids]
 
 def query_v2(path, data, command, target, limit, offset, detail, group, kind,
-             transitive=False, include_interfaces=False):
+             transitive=False, include_interfaces=False, read_shard=None):
     from pathlib import Path
     root = Path(path).parent
     entries = data['Types']
@@ -182,8 +182,8 @@ def query_v2(path, data, command, target, limit, offset, detail, group, kind,
         return kind is None or k.casefold() == kind.casefold()
 
     def load(entry):
-        with (root / entry[1]).open(encoding='utf-8') as f:
-            shard = json.load(f)
+        shard = (read_shard(root / entry[1]) if read_shard else
+                 json.loads((root / entry[1]).read_text(encoding='utf-8')))
         if shard['Type'] != entry[0]:
             raise ValueError('Shard type mismatch: ' + entry[1])
         return shard
@@ -385,27 +385,31 @@ def index_status(path, data):
     root = (folder / data.get('SourceRoot', '..')).resolve()
 
     def git(*args):
-        return subprocess.check_output(['git', '-C', str(root), *args]).decode('utf-8').replace('\r\n', '\n').strip()
+        return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode('utf-8').replace('\r\n', '\n').strip()
 
     mode = data.get('FingerprintMode')
     paths = ['.', ':(exclude,glob)**/analysis-out/**'] if mode in ('project-tree-v1', 'project-tree-v2') else PATHS_SOURCE
     if mode == 'project-tree-v2':
         paths.append(':(exclude)AGENTS.md')
-    if mode in ('project-tree-v1', 'project-tree-v2'):
-        tree = '\n'.join(line for line in git('-c', 'core.quotePath=true', 'ls-tree', '-r', 'HEAD', '--', '.').split('\n')
-                         if not line.split('\t')[-1].strip('"').startswith('analysis-out/')
-                         and not (mode == 'project-tree-v2' and line.split('\t')[-1].strip('"') == 'AGENTS.md'))
-    else:
-        tree = git('-c', 'core.quotePath=true', 'ls-tree', '-r', 'HEAD', '--', *paths)
-    fingerprint = hashlib.sha256(tree.encode()).hexdigest()
-    dirty = bool(git('status', '--porcelain', '--untracked-files=normal', '--', *paths))
     reasons = []
+    try:
+        if mode in ('project-tree-v1', 'project-tree-v2'):
+            tree = '\n'.join(line for line in git('-c', 'core.quotePath=true', 'ls-tree', '-r', 'HEAD', '--', '.').split('\n')
+                             if not line.split('\t')[-1].strip('"').startswith('analysis-out/')
+                             and not (mode == 'project-tree-v2' and line.split('\t')[-1].strip('"') == 'AGENTS.md'))
+        else:
+            tree = git('-c', 'core.quotePath=true', 'ls-tree', '-r', 'HEAD', '--', *paths)
+        fingerprint = hashlib.sha256(tree.encode()).hexdigest()
+        dirty = bool(git('status', '--porcelain', '--untracked-files=normal', '--', *paths))
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        fingerprint, dirty = None, False
+        reasons.append('source_status_unavailable')
     if data.get('Format') != 2:
         reasons.append('format')
     else:
         if data.get('Revision', 0) < 1:
             reasons.append('revision')
-        if data.get('SourceFingerprint') != fingerprint:
+        if fingerprint is not None and data.get('SourceFingerprint') != fingerprint:
             reasons.append('source_changed')
         if data.get('IsDirty') or dirty:
             reasons.append('dirty_source')
@@ -601,20 +605,54 @@ def lookup(path, target, limit=20, offset=0, detail=False, kind=None, extension=
             **({'by_file': {data['files'][f]: n for f, n in counts.most_common()}} if detail else {})}
 
 
+class Index:
+    """Read-only index session with a bounded shard cache. Reopen after publication."""
+
+    def __init__(self, path='analysis-out/index.json'):
+        self.path = Path(path).resolve()
+        self.stamp = self._stamp()
+        self.data = json.loads(self.path.read_text(encoding='utf-8-sig'))
+        self.read_shard = lru_cache(maxsize=32)(self._read_shard)
+
+    def _stamp(self):
+        stat = self.path.stat()
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    @staticmethod
+    def _read_shard(path):
+        return json.loads(path.read_text(encoding='utf-8'))
+
+    def query(self, command='stats', target='', limit=20, offset=0, detail=False,
+              group='member', kind=None, transitive=False, include_interfaces=False):
+        if self._stamp() != self.stamp:
+            raise ValueError('Index changed. Reopen the index session.')
+        if limit < 0 or offset < 0:
+            raise ValueError('Limit and offset must be non-negative.')
+        if command == 'lookup':
+            return lookup(self.path, target, limit, offset, detail, kind)
+        return query_data(self.path, self.data, command, target, limit, offset, detail,
+                          group, kind, transitive, include_interfaces, self.read_shard)
+
+
 def query_index(path, command='stats', target='', limit=20, offset=0, detail=False,
                 group='member', kind=None, transitive=False, include_interfaces=False):
-    from pathlib import Path
     if command == 'lookup':
         return lookup(path, target, limit, offset, detail, kind)
     if command == 'status' and not Path(path).is_file():
         return {'fresh': False, 'reasons': ['missing_index']}
     with open(path, encoding='utf-8-sig') as f:
         data = json.load(f)
+    return query_data(path, data, command, target, limit, offset, detail, group, kind,
+                      transitive, include_interfaces)
+
+
+def query_data(path, data, command, target, limit, offset, detail, group, kind,
+               transitive, include_interfaces, read_shard=None):
     if command == 'status':
         return index_status(path, data)
     if data.get('Format') == 2:
         return query_v2(path, data, command, target, limit, offset, detail, group, kind,
-                        transitive, include_interfaces)
+                        transitive, include_interfaces, read_shard)
     if command == 'derived':
         if data.get('Format') != 1 or 'Symbols' not in data:
             raise ValueError('derived requires a semantic index; regenerate the index.')

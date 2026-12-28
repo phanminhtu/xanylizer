@@ -1,0 +1,103 @@
+# Python migration
+
+Baseline 2026-12-28, main at f1a4291e, package version 4.13.6. The source and current tests define the contracts below. The Cloud environment has Python 3.12 and Git, but no .NET SDK or Windows toolchain. Roslyn output equivalence and Windows behavior remain unverified here.
+
+## Phase 0 — inventory
+
+The C# entry point is Program.cs. It dispatches Python commands to xanylizer.py and loads C# projects through MSBuild evaluation and Roslyn compilations. IndexV2.cs writes the existing V2 manifest, type shards and cache records. query_index.py consumes the published format. context_index.py combines queries, source excerpts and Markdown rules. Preserve these contracts while migrating.
+
+| Command or API | Input and output | Current implementation and dependency | Migration and acceptance |
+|---|---|---|---|
+| projects, project-info | Root or project and optional index path → JSON project paths or index status | xanylizer.py, index_all.discover, deepfull.project_path, query_index | Python implemented. Test exclusions, missing index and wrong-project index |
+| index-all | Root, dry-run, skip-fresh, exclude, report → project report | index_all.py discovers projects and launches .NET for indexing | Discovery and reporting in Python. Index generation still depends on the selected backend |
+| deepfull | Project, optional target → rebuilt index and report | deepfull.py orchestrates .NET, lookup generation and diagnostics | Orchestration in Python. Verify generated artifacts and cleanup with a built DLL |
+| index | csproj, xcodeproj, platformio.ini or compile_commands.json → V2 manifest and shards | Program.cs, IndexV2.cs. C# uses Roslyn and MSBuild. C/C++ uses LibClang via analyze_cpp.py. iOS uses analyze_ios.py and optional LSP or Xcode index store | C# semantic generation remains Roslyn. Preserve schema and compare identical input and configuration |
+| diagnostics | Project → compiler and workspace diagnostics | Program.cs, Compilation.GetDiagnostics | Keep Roslyn until independent diagnostics are verified |
+| refs, members, inheritance | Project and target names → JSON declarations, references or hierarchy | Program.cs, SymbolFinder.FindReferencesAsync, INamedTypeSymbol and SemanticModel | Direct commands use Roslyn. Indexed equivalents are read-only and have snapshot coverage limits |
+| designer, designer-move | Project, form and optional apply hash → control inventory or validated edits | DesignerMining.cs, DesignerControls.cs, semantic model, symbols and compilation diagnostics | Retain Roslyn. Compare detected controls and exact edits on Windows fixtures |
+| replace --named-arguments add/check/remove | Project, file, preview/apply and diff options → bound argument edits | NamedArguments.cs, IArgumentOperation, GetSymbolInfo, SymbolEqualityComparer | Keep Roslyn. Differential tests must cover overloads, optional, params and ref arguments |
+| replace --safe-get-object-value | Project and preview/apply options → validated edits | SafeReplacement.cs, GetTypeInfo, GetDeclaredSymbol, GetSymbolInfo, compilation diagnostics | Keep Roslyn. Require equivalent binding and clean compilation |
+| replace --list-rules / --template-rule | Rule, project, file or directory, preview/apply and diff → edits | TemplateReplacement.cs, semantic type and property checks | Keep Roslyn. Validate source encoding, conflicts and compilation |
+| query | Path, target, paging, kind and detail → JSON | query_index.py reads V1/V2, lookup pages and shards | Python implemented. Index.query shares a bounded session cache. Test parity with one-shot queries |
+| query status, stats, diagnostics | Index path → freshness, counts or diagnostics | query_index.py, Git and shard hashes | Python implemented. Check dirty sources and missing or changed shards |
+| query lookup, tim, lookup-path, build-lookup | Symbol name, kind, extension or Vietnamese matching → paged matches or lookup pages | query_index.py, SHA-256 buckets and JSON | Python implemented. Preserve bucket format and index digest checks |
+| query search, symbol, typed, members, inheritance, derived, refs, calls | Target, paging and filters → indexed symbols or edges | query_index.py, V2 shards and manifest | Python implemented for available index levels. Coverage is limited by producer diagnostics and unresolved references |
+| query strings | Root, encoding-errors and paging → suspected encoding problems | query_index.py scans tracked text | Python implemented. Candidate repairs require review |
+| context, capabilities | JSON plan, budget, paging, index path → bounded context or protocol description | context_index.py, markdown_index.py, Index | Python implemented. Preserve source bounds, warnings and omitted rules |
+| replace | Search pattern, replacement, types and file scope → preview or hash-checked edits | replace_pattern.py, Tree-sitter C#; optional exported type snapshot | Python structural matching. Do not treat syntax or supplied types as full semantic binding |
+| literal | JSON edit plan, root, apply hash → preview or checked writes | replace_code.py, standard library | Python implemented. Preserve encoding and reject stale previews |
+| align | File scope, tab size, preview/apply → alignment edits | align.py | Python implemented. Preserve existing formatting behavior and apply safeguards |
+| codex-audit | Session, days, compare, detail, causes and format → usage report | codex_audit.py, local JSONL logs | Python implemented. Retain unknown values and avoid exposing raw prompts |
+| C/C++ analysis | Compilation database or PlatformIO, compiler and headers → V2 index | analyze_cpp.py, LibClang, optional orjson, toolchain | Python backend exists. Compare translation units and diagnostics with cache disabled |
+| iOS analysis | Xcode project, optional LSP or index store → V2 index | analyze_ios.py, ios_lsp.py, ios_indexstore.py, Tree-sitter and Apple tools | Partial Python backend. Validate on macOS with Xcode |
+
+The V2 index stores snapshot-local IDs, source positions, type hierarchy and reference edges. The manifest records source and compilation fingerprints, engine, analysis level, diagnostics and unresolved candidates. IndexV2.cs manages C# cache identity using source, compiler arguments, references and runtime identity. The Git-local cache must not be mistaken for incremental compilation. query_index.index_status verifies Git state and shard hashes. A fresh index can still be incomplete.
+
+### C# dependency map
+
+| Source | Roslyn or build dependency | Replacement difficulty |
+|---|---|---|
+| Program.cs LoadProject | MSBuild evaluation, compiler arguments, references, AdhocWorkspace, Project.GetCompilationAsync | High. XML alone cannot evaluate conditional projects, imports and generated files |
+| Program.cs index analysis | SyntaxTree, GetDeclaredSymbol, GetSymbolInfo, GetSemanticModel, GetOperation, SymbolEqualityComparer | High. Declaration syntax does not resolve overloads, conversions or external symbols |
+| Program.cs refs | SymbolFinder.FindReferencesAsync, GetEnclosingSymbol, operation kinds | High. Compare implicit and external references separately |
+| IndexMetadata.cs | ISymbol, INamedTypeSymbol, OriginalDefinition, FindImplementationForInterfaceMember | High for semantic identity and interface mapping |
+| IndexV2.cs | Compilation syntax trees and metadata references, PE file hashes | Medium for storage and hashing, high for compiler input equivalence |
+| DesignerControls.cs, DesignerMining.cs | Syntax nodes, GetTypeInfo, GetDeclaredSymbol, GetSymbolInfo, inheritance | High for safe control identification |
+| NamedArguments.cs, SafeReplacement.cs, TemplateReplacement.cs | IArgumentOperation, IMethodSymbol, IPropertySymbol, conversions and GetDiagnostics | High. Preserve binding and reject uncertain rewrites |
+
+## Technology assessment
+
+These are initial source and documentation findings. No alternative has been shown equivalent to Roslyn on the target repositories. Recheck licenses and supported versions before distributing dependencies.
+
+| Technology | Scope and decision |
+|---|---|
+| [Tree-sitter](https://github.com/tree-sitter/py-tree-sitter) and [C# grammar](https://github.com/tree-sitter/tree-sitter-c-sharp) | Existing Python integration provides incremental concrete syntax trees and byte spans. Grammar documents differences from C#. No compiler symbol, overload or conversion resolution. Native wheels are required. Existing requirements pin versions. Test syntax coverage before extending |
+| [ANTLR C# grammar](https://github.com/antlr/grammars-v4/tree/master/csharp) | Grammar and generated parsers can provide syntax. Runtime and generated code add dependencies. No semantic binding is supplied. Inspect grammar-specific licenses. No replacement justified yet |
+| [dnfile](https://github.com/malwarefrank/dnfile) | MIT Python PE/CLR metadata reader with pefile dependency. Candidate for assembly tables and signatures. Does not evaluate projects or resolve C# expressions |
+| [dncil](https://github.com/mandiant/dncil) | Python CIL disassembly for method bodies. Useful for optional IL inspection. Does not replace source binding or project evaluation |
+| [Python.NET](https://pythonnet.github.io/) | Interoperates with CLR. Useful for a transitional adapter with a runtime installed. Does not remove the .NET dependency |
+| [SQLite](https://docs.python.org/3/library/sqlite3.html) | Standard-library access to local relational storage. Can support indexed queries and transactions. Keep current shards until measurements show a storage bottleneck |
+| [Serena](https://github.com/oraios/serena) | LSP-based navigation and editing orchestration. Server capabilities and runtime determine accuracy. Study its workflow; review GPL terms before reusing code |
+| [Sourcegraph SCIP](https://github.com/scip-code/scip) and [LSIF](https://microsoft.github.io/language-server-protocol/) | Exchange formats for indexed navigation. Neither produces C# semantics. Consider adapters after contract tests. LSIF is described alongside LSP in the linked specification |
+| [Code Property Graph](https://github.com/joernio/joern) | Joern demonstrates graph-based analysis with additional language frontends and infrastructure. Graphs need trustworthy extracted facts. Defer until concrete flow queries justify the cost |
+| [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) | Defines navigation, references and rename requests. A server supplies semantics and may require .NET. Report backend and coverage explicitly |
+| [MSBuild](https://learn.microsoft.com/en-us/visualstudio/msbuild/evaluate-items-and-properties) | Evaluated items and properties depend on imports, conditions and targets. Consume exported build evidence where available. Fail explicitly when inputs cannot be evaluated |
+| Other Python static analysis | Existing structural matching and source audit are useful for bounded tasks. Python analysis tools do not automatically provide C# binding. Benchmark candidates against Roslyn before adopting |
+
+## Phase 1 and 2
+
+The public Python entry point is xanylizer.py. It uses the existing index format and query implementation. No MCP, .NET or third-party packages are needed to read an existing C# index.
+
+```python
+from xanylizer import Index, context, discover_projects, project_info
+
+projects = discover_projects("path/to/root")
+info = project_info("path/to/project.csproj")
+if info["status"]["fresh"]:
+    index = Index(info["index"])
+    print(index.query("members", "Example.Type"))
+    print(index.query("refs", "Example.Type.Method", limit=20))
+```
+
+```powershell
+python xanylizer.py projects R:\Projects --exclude build
+python xanylizer.py project-info R:\Star\Star.csproj
+python xanylizer.py query status --path R:\Star\analysis-out\index.json
+```
+
+Index sessions read the manifest once and cache at most 32 shards. Reopen after a manifest change. Do not run publication concurrently with queries. A status of fresh describes source and shard checks, and does not guarantee complete semantic coverage. Project discovery follows the same exclusions as index-all. project-info prefers a project-specific batch index when present and checks the project name.
+
+## Verification and remaining work
+
+- Linux Python suite on 2026-12-28 ran 122 tests with 9 skipped. The full run used the three existing requirements files.
+- A synthetic V2 index with 503 types and 158,487 bytes was queried 100 times with `members Star.A`. Results matched. With tracemalloc enabled, one-shot queries took 0.363 s and the session took 0.136 s. These measurements include session setup and cover Python allocations only. They do not establish performance on Star or BMS.
+- Run `python tools/benchmark-python-index.py PATH_TO_INDEX members Fully.Qualified.Type --repetitions 100` to measure an actual index. Repeat in different orders to assess filesystem cache effects.
+- When Git or the source checkout is unavailable, status reports `source_status_unavailable` and cannot certify freshness. Existing index queries remain available.
+- Python unit and integration suite on Linux with requirements-pattern.txt, requirements-cpp.txt and requirements-ios.txt installed. Tests include session parity, cache reuse, changed manifests, discovery and missing indexes.
+- .NET build, Roslyn integration tests, Windows tests and real-project comparisons remain pending. The Python suite skips tests requiring those tools.
+- Phase 1 and 2 still need real published index trials, measured query and memory baselines, Windows packaging checks and additional API contract coverage.
+- Phase 3 should add syntax extraction only after span, encoding and error-node tests. Phase 4 should collect project and assembly evidence. Phases 5–7 require independently tested symbol resolution and safe rewrites.
+- Phase 8 compares normalized symbols, references, types, overloads and edits against Roslyn. Classify false positives, false negatives, unsupported cases and incorrect edits. Never apply unresolved edits.
+- Phase 9 requires benchmarks on Star, BMS and smaller projects. Phase 10 requires a real Cloud run on a published index. Phase 11 keeps explicit engine selection and reports any fallback. Phase 12 requires user approval before removing Roslyn.
+
+The existing Roslyn engine remains available. No semantic equivalence or performance improvement on production projects is claimed from the synthetic tests.

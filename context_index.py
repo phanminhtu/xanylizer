@@ -4,7 +4,7 @@ import sys
 import json
 import subprocess
 from pathlib import Path
-from query_index import query_index
+from query_index import Index
 from markdown_index import load_markdown
 
 def git(root, *args):
@@ -64,7 +64,8 @@ def validate_plan(plan):
 def capabilities():
     return {'protocol':1,
             'deepfull':'xanylizer deepfull [project] [--target Type] (requires .NET tool)',
-            'python_cli':'python xanylizer.py {deepfull,query,context,capabilities,replace,literal,align,codex-audit}',
+            'python_cli':'python xanylizer.py {deepfull,index-all,projects,project-info,query,context,capabilities,replace,literal,align,codex-audit}',
+            'python_api':'from xanylizer import Index, context, capabilities, discover_projects, project_info',
             'codex_audit':'xanylizer codex-audit [--session latest | --days N] [--causes] [--recommend] [--detail] [--json] or --compare PREVIOUS CURRENT',
             'align':'align [--file PATH | --all-tracked] [--tab-size 4] [--preview | --apply SHA256]',
             'replace':'replace --search PATTERN [--replace TEMPLATE] [--file PATH | --all-tracked] [--type NAME=TYPE] [--preview | --apply SHA256]',
@@ -192,6 +193,7 @@ def context(plan, directory='.', budget=None, limit=20, offset=0, index=None):
         elif len(candidates) > 1:
             out['warnings'].append('Multiple indexes; specify --path.')
     ranges = {}
+    session = None
     for q in plan['queries']:
         operation, target = q['operation'], q['target']
         if operation == 'rules':
@@ -241,9 +243,11 @@ def context(plan, directory='.', budget=None, limit=20, offset=0, index=None):
             out['warnings'].append('Missing repository semantic index')
             continue
         try:
+            if session is None:
+                session = Index(index_path)
             if 'index_status' not in out:
-                out['index_status'] = query_index(index_path, 'status')
-            result = query_index(index_path, operation, target, 0, 0, True, kind=q.get('kind'))
+                out['index_status'] = session.query('status')
+            result = session.query(operation, target, 0, 0, True, kind=q.get('kind'))
             if isinstance(result, dict) and 'items' in result:
                 rows = result['items']
                 if operation == 'search' and q.get('match','exact') == 'exact':
@@ -273,7 +277,7 @@ def context(plan, directory='.', budget=None, limit=20, offset=0, index=None):
                     spans = row.get('source_spans',[])
                     if not spans and row.get('id') is not None:
                         sid = row['id'] if isinstance(row['id'],str) else '#' + str(row['id'])
-                        for detail in query_index(index_path,'symbol',sid,0,0,True):
+                        for detail in session.query('symbol',sid,0,0,True):
                             spans.extend(detail.get('source_spans',[]))
                     if not spans:
                         out['warnings'].append('Exact source span unavailable: ' + str(row.get('id',target)) + '; regenerate index.')

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from query_index import query_index, query_strings, PATHS_SOURCE
+from query_index import Index, query_index, query_strings, PATHS_SOURCE
 
 
 class QueryIndexTests(unittest.TestCase):
@@ -51,6 +51,31 @@ class QueryIndexTests(unittest.TestCase):
 
     def query(self, command, target='', **kwargs):
         return query_index(self.path, command, target, **kwargs)
+
+    def test_index_session_reuses_shards(self):
+        session = Index(self.path)
+        for _ in range(2):
+            self.assertEqual(session.query('members', 'A'), self.query('members', 'A'))
+        self.assertGreater(session.read_shard.cache_info().hits, 0)
+        self.assertLessEqual(session.read_shard.cache_info().currsize, 32)
+
+    def test_index_session_rejects_changed_manifest(self):
+        session = Index(self.path)
+        with self.path.open('a', encoding='utf-8') as stream:
+            stream.write(' ')
+        with self.assertRaisesRegex(ValueError, 'Reopen'):
+            session.query('stats')
+        self.assertEqual(Index(self.path).query('stats'), self.query('stats'))
+
+    def test_index_session_rejects_negative_paging(self):
+        with self.assertRaises(ValueError):
+            Index(self.path).query('stats', offset=-1)
+
+    def test_status_without_git_reports_unavailable(self):
+        status = self.query('status')
+        self.assertFalse(status['fresh'])
+        self.assertFalse(status['complete'])
+        self.assertIn('source_status_unavailable', status['reasons'])
 
     def test_references(self):
         rows = self.query('refs', 'A.P', detail=True)[0]['items']

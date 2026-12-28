@@ -1,9 +1,44 @@
 """Python entry point for Cloud and local Xanylizer commands."""
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 
+from context_index import capabilities, context
+from index_all import discover
+from query_index import Index, query_index
+
+
+def discover_projects(root='.', excluded=()):
+    """Discover supported project files using the existing batch index rules."""
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise ValueError('Directory not found: ' + str(root))
+    projects, errors = discover(root, excluded)
+    return {'root': str(root), 'projects': [str(path) for path in projects], 'errors': errors}
+
+
+def project_info(project=None, index=None):
+    """Locate an existing project index without invoking a compiler."""
+    from deepfull import project_path
+
+    path = project_path(project)
+    batch = path.parent / 'analysis-out' / 'projects' / path.name / 'index.json'
+    regular = path.parent / 'analysis-out' / 'index.json'
+    selected = Path(index).resolve() if index else batch if batch.is_file() else regular
+    if selected.is_file():
+        session = Index(selected)
+        if session.data.get('Project') not in (None, path.name):
+            raise ValueError('Index belongs to a different project: ' + str(selected))
+        status = session.query('status')
+    else:
+        status = query_index(selected, 'status')
+    return {'project': str(path), 'index': str(selected), 'status': status}
+
+
 commands = {
+    'projects': None,
+    'project-info': None,
     'deepfull': 'deepfull.py',
     'index-all': 'index_all.py',
     'query': 'query_index.py',
@@ -20,6 +55,33 @@ if __name__ == '__main__':
         print('Usage: python xanylizer.py {' + ','.join(commands) + '} [options]')
         sys.exit(0 if sys.argv[1:] in (['--help'], ['-h']) else 2)
     command = sys.argv.pop(1)
+    if command == 'projects':
+        import argparse
+        import json
+
+        parser = argparse.ArgumentParser(description='Discover projects without invoking a compiler.')
+        parser.add_argument('root', nargs='?', default='.')
+        parser.add_argument('--exclude', action='append', default=[])
+        args = parser.parse_args()
+        try:
+            result = discover_projects(args.root, args.exclude)
+            print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        except (OSError, ValueError) as error:
+            parser.exit(1, 'Project discovery failed: ' + str(error) + '\n')
+        sys.exit(int(bool(result['errors'])))
+    if command == 'project-info':
+        import argparse
+        import json
+
+        parser = argparse.ArgumentParser(description='Locate and inspect an existing project index.')
+        parser.add_argument('project', nargs='?')
+        parser.add_argument('--index', help='Explicit index path')
+        args = parser.parse_args()
+        try:
+            print(json.dumps(project_info(args.project, args.index), ensure_ascii=False, separators=(',', ':')))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            parser.exit(1, 'Project info failed: ' + str(error) + '\n')
+        sys.exit(0)
     if command == 'capabilities':
         sys.argv.insert(1, '--capabilities')
     runpy.run_path(str(Path(__file__).with_name(commands[command])), run_name='__main__')
