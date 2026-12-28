@@ -16,6 +16,11 @@ ITEMS = {'Compile', 'Reference', 'ProjectReference', 'PackageReference', 'Framew
          'Analyzer', 'AdditionalFiles'}
 METADATA = {'HintPath', 'Version', 'Aliases', 'Private', 'ReferenceOutputAssembly',
             'Link', 'DependentUpon', 'IncludeAssets', 'ExcludeAssets', 'PrivateAssets'}
+EVALUATED_PROPERTIES = PROPERTIES | {'MSBuildProjectFullPath', 'MSBuildVersion', 'Configuration',
+                                     'Platform', 'TargetPath', 'OutDir'}
+EVALUATED_ITEMS = ITEMS | {'ReferencePath'}
+EVALUATED_METADATA = METADATA | {'Identity', 'FullPath', 'DefiningProjectFullPath', 'FusionName',
+                                 'ResolvedFrom', 'NuGetPackageId', 'NuGetPackageVersion'}
 
 
 def pe_info(data):
@@ -102,7 +107,34 @@ def local_path(value, base):
     return (base / value.replace('\\', '/')).resolve()
 
 
-def project_evidence(project, root=None, assemblies=()):
+def msbuild_evidence(path, project):
+    raw = Path(path).read_bytes()
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get('Properties'), dict) or not isinstance(data.get('Items'), dict):
+        raise ValueError('Expected MSBuild Properties and Items objects.')
+    properties = data['Properties']
+    project_path = properties.get('MSBuildProjectFullPath')
+    if not isinstance(project_path, str) or not Path(project_path).is_absolute():
+        raise ValueError('MSBuildProjectFullPath must be an absolute path.')
+    if Path(project_path).resolve() != project:
+        raise ValueError('MSBuild evidence belongs to a different project.')
+    items = {}
+    for kind, rows in data['Items'].items():
+        if kind not in EVALUATED_ITEMS:
+            continue
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('Identity'), str)
+                                             for row in rows):
+            raise ValueError('Invalid MSBuild items: ' + kind)
+        items[kind] = [{key: value for key, value in row.items()
+                        if key in EVALUATED_METADATA and isinstance(value, str)} for row in rows]
+    return {'sha256': hashlib.sha256(raw).hexdigest(),
+            'properties': {key: value for key, value in properties.items()
+                           if key in EVALUATED_PROPERTIES and isinstance(value, str)},
+            'items': items, 'has_target_results': 'TargetResults' in data,
+            'freshness_verified': False}
+
+
+def project_evidence(project, root=None, assemblies=(), evaluated=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root):
@@ -145,11 +177,14 @@ def project_evidence(project, root=None, assemblies=()):
         path = local_path(str(value), project.parent)
         references.append(assembly_evidence(path, root) if path else
                           {'path': str(value), 'status': 'unevaluated'})
-    return {'project': project.relative_to(root).as_posix(), 'sdk': document.get('Sdk'),
+    result = {'project': project.relative_to(root).as_posix(), 'sdk': document.get('Sdk'),
             'evaluated': False, 'properties': properties, 'items': items, 'imports': imports,
             'assemblies': references,
             'limitations': ['Imports, conditions, globs and properties are not evaluated.',
                             'Assembly identity, dependency resolution and compiler inputs are not verified.']}
+    if evaluated:
+        result['msbuild_evidence'] = msbuild_evidence(evaluated, project)
+    return result
 
 
 if __name__ == '__main__':
@@ -157,9 +192,10 @@ if __name__ == '__main__':
     parser.add_argument('project', type=Path)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--assembly', action='append', default=[])
+    parser.add_argument('--evaluated', type=Path, help='MSBuild getProperty/getItem JSON from this machine')
     args = parser.parse_args()
     try:
-        result = project_evidence(args.project, args.root, args.assembly)
+        result = project_evidence(args.project, args.root, args.assembly, args.evaluated)
     except (OSError, ValueError, ET.ParseError) as error:
         parser.exit(1, 'Project evidence failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

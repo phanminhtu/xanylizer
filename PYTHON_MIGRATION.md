@@ -123,6 +123,18 @@ The CreateModel snapshot at `b5dba45f` matched 46 of 46 indexed declaration posi
 
 The report is explicitly unevaluated. Imports, SDK defaults, conditions, globs, property expansion, package resolution and assembly identities still require build evidence. Header recognition does not validate a complete CLR assembly or resolve dependencies.
 
+An optional `--evaluated msbuild.json` imports selected properties and items from MSBuild JSON. Include `MSBuildProjectFullPath` to verify the project path. The report records the export hash and whether target results are present. It cannot verify when or under which toolchain the export was produced. The static section remains unevaluated.
+
+MSBuild 17.8 and later support [getProperty and getItem](https://learn.microsoft.com/en-us/visualstudio/msbuild/evaluate-items-and-properties). Without a target these options return evaluation values. Evaluation may still execute MSBuild property functions, so run it only for trusted projects. For example in PowerShell
+
+```powershell
+dotnet msbuild Xanylizer.csproj -nologo '-getProperty:MSBuildProjectFullPath,MSBuildVersion,Configuration,TargetFramework' '-getItem:Compile,Reference,ProjectReference,PackageReference' | Set-Content -Encoding utf8 msbuild.json
+if ($LASTEXITCODE -ne 0) { throw 'MSBuild evaluation failed.' }
+python xanylizer.py project-evidence Xanylizer.csproj --evaluated msbuild.json
+```
+
+The export is not a compiler invocation or a resolved assembly list. Requesting `ReferencePath` alone during evaluation may return no items.
+
 ## Verification and remaining work
 
 - The Linux suite ran 146 tests with 9 skipped after adding project evidence. Tests cover synthetic PE32/PE32+ headers, malformed files, conditions, path bounds, hashes and CLI output. No Windows build or real assembly identity comparison was run.

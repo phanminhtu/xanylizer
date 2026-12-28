@@ -84,6 +84,35 @@ class ProjectEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'outside'):
                 project_evidence(project, root / 'other')
 
+    def test_msbuild_evidence_matches_project_without_claiming_freshness(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            export = root / 'msbuild.json'
+            data = {'Properties': {'MSBuildProjectFullPath': str(project), 'Configuration': 'Debug',
+                                   'Unrelated': 'ignored'},
+                    'Items': {'Compile': [{'Identity': 'A.cs', 'FullPath': str(root / 'A.cs'),
+                                           'Unrelated': 'ignored'}]}}
+            export.write_text(json.dumps(data), encoding='utf-8-sig')
+            result = project_evidence(project, root, evaluated=export)['msbuild_evidence']
+            self.assertFalse(result['freshness_verified'])
+            self.assertNotIn('Unrelated', result['properties'])
+            self.assertNotIn('Unrelated', result['items']['Compile'][0])
+            self.assertEqual(result['items']['Compile'][0]['Identity'], 'A.cs')
+            data['Properties']['MSBuildProjectFullPath'] = str(root / 'B.csproj')
+            export.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'different project'):
+                project_evidence(project, evaluated=export)
+            data['Properties']['MSBuildProjectFullPath'] = str(project)
+            data['Items']['Compile'] = [{}]
+            export.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Invalid MSBuild items'):
+                project_evidence(project, evaluated=export)
+            export.write_text('{}', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Properties and Items'):
+                project_evidence(project, evaluated=export)
+
 
 if __name__ == '__main__':
     unittest.main()
