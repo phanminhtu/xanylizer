@@ -23,12 +23,16 @@ def measure(run, repetitions):
     return result, {'seconds': round(seconds, 6), 'peak_python_bytes': peak}
 
 
-def benchmark(path, command, target, repetitions):
+def benchmark(path, command, target, repetitions, allow_partial=False):
     if repetitions < 1:
         raise ValueError('Repetitions must be positive.')
     path = Path(path).resolve()
     manifest = json.loads(path.read_text(encoding='utf-8-sig'))
-    size = path.stat().st_size + sum((path.parent / row[1]).stat().st_size for row in manifest['Types'])
+    shards = [path.parent / row[1] for row in manifest['Types']]
+    missing = sum(not shard.is_file() for shard in shards)
+    if missing and not allow_partial:
+        raise ValueError('Missing index shards. Use --partial for a targeted query.')
+    size = path.stat().st_size + sum(shard.stat().st_size for shard in shards if shard.is_file())
     one, one_time = measure(lambda: query_index(path, command, target), repetitions)
     session, setup_seconds = None, 0
 
@@ -41,7 +45,8 @@ def benchmark(path, command, target, repetitions):
         return session.query(command, target)
 
     cached, cached_time = measure(run_session, repetitions)
-    return {'command': command, 'repetitions': repetitions, 'index_bytes': size,
+    return {'command': command, 'repetitions': repetitions, 'index_bytes': None if missing else size,
+            'available_bytes': size, 'missing_shards': missing,
             'equal': one == cached, 'one_shot': one_time,
             'session': dict(cached_time, setup_seconds=round(setup_seconds, 6)),
             'note': 'Python allocations only. Filesystem cache and run order affect timings.'}
@@ -53,9 +58,10 @@ if __name__ == '__main__':
     parser.add_argument('command')
     parser.add_argument('target')
     parser.add_argument('--repetitions', type=int, default=20)
+    parser.add_argument('--partial', action='store_true', help='Allow a manifest with only the shards needed by the query')
     args = parser.parse_args()
     try:
-        result = benchmark(args.index, args.command, args.target, args.repetitions)
+        result = benchmark(args.index, args.command, args.target, args.repetitions, args.partial)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, 'Benchmark failed: ' + str(error) + '\n')
     print(json.dumps(result, separators=(',', ':')))
