@@ -71,8 +71,7 @@ public class Disabled {}
             self.assertEqual(forwarded['types'], catalog['types'])
             actual = {row['key'] for row in catalog['types']}
             manifest = Index(root / 'analysis-out/index.json').data
-            indexed = {name for name in manifest['TypeNames']
-                       if name.startswith('N.')}
+            indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
             self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch'})
             usage = type_uses(project, export, configured=True)
