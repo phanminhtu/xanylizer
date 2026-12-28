@@ -200,6 +200,8 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 
 ## Verification and remaining work
 
+- [Verify run 38](https://github.com/phanminhtu/xanylizer/actions/runs/52349814656) passed for `5e8378d` on Windows and Ubuntu. Both ran 173 tests with 1 skipped. Integration tests compared the Python move byte-for-byte with Roslyn, validated compilation, and built the resulting source. The move requires a fresh C# index and .NET validation.
+
 - [Verify run 36](https://github.com/phanminhtu/xanylizer/actions/runs/52345757079) passed for `35c2eb3` on Windows and Ubuntu. Both ran 170 tests with 1 skipped, including designer integration tests against source and external control types.
 
 - [Verify run 35](https://github.com/phanminhtu/xanylizer/actions/runs/52344914176) passed for `8689c27` with 170 tests. Ubuntu skipped 1 test. Windows skipped 4, including the designer integration tests because the DLL lookup used the Debug path. The Windows test now uses the configured Release DLL.
