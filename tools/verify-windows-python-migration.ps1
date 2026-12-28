@@ -2,7 +2,7 @@ param([string]$Python = 'python')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$pythonPath = (Get-Command $Python -CommandType Application).Source
+$pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
 $previousDll = $env:XANYLIZER_TEST_DLL
 $previousPython = $env:XANYLIZER_PYTHON
 $export = [System.IO.Path]::GetTempFileName()
