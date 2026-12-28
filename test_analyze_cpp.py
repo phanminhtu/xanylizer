@@ -312,6 +312,7 @@ class CppIndexTests(unittest.TestCase):
                     check(0)
 
     def test_whole_cache_dependency_invalidation(self):
+        import os
         from analyze_cpp import whole_cache_read, whole_cache_write
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -321,7 +322,9 @@ class CppIndexTests(unittest.TestCase):
             result = dict(Engine='LibClang', Symbols=[dict(Name='a')], References=[(1, 2, 3)])
             whole_cache_write(path, result, {str(source): file_digest(source)})
             self.assertEqual(whole_cache_read(path), result)
+            previous = source.stat()
             source.write_text('int b;')
+            os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
             self.assertIsNone(whole_cache_read(path))
 
     def test_cache_dependency_invalidation(self):

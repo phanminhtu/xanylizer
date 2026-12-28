@@ -79,6 +79,7 @@ def pe_info(data):
 
 
 def assembly_evidence(path, root):
+    root = Path(root).resolve()
     path = path.resolve()
     if not path.is_relative_to(root):
         return {'path': str(path), 'status': 'outside_root'}

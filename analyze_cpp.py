@@ -509,13 +509,10 @@ def parse_assembly_evidence(text, source=None, directory=None):
             calls.add(match.group(1))
     return dict(labels=sorted(labels), exports=sorted(exports), direct_calls=sorted(calls))
 
-@lru_cache(maxsize=32768)
-def digest_cached(path, size, mtime, ctime):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
 def file_digest(path):
-    stat = path.stat()
-    return digest_cached(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    # Windows can retain the same timestamps after a same-size rewrite.
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 def cache_namespace(library):
     # Explicit native library is required until default library resolution is fingerprinted.
@@ -577,7 +574,7 @@ def resolved_compiler(executable, directory):
 
 def batch_cache_key(task, namespace):
     root, entries = task[:2]
-    commands = []
+    commands, compiler_digests = [], {}
     for ordinal, entry, directory, source in entries:
         executable = command_args(entry)[0]
         resolved = resolved_compiler(executable, str(directory))
@@ -588,8 +585,10 @@ def batch_cache_key(task, namespace):
         if args is None:
             return None
         topology = [(path, directory_topology(path)) for path in include_roots(args, directory, source)]
+        if resolved not in compiler_digests:
+            compiler_digests[resolved] = file_digest(resolved)
         commands.append([ordinal, entry, str(directory), str(source),
-                         file_digest(resolved), source.is_file(), args, topology])
+                         compiler_digests[resolved], source.is_file(), args, topology])
     return hashlib.sha256(json.dumps([namespace, str(root), commands], sort_keys=True).encode()).hexdigest()
 
 def prune_cache(cache_dir, active_paths, started):
@@ -802,7 +801,6 @@ def analyze(database, workers=None):
     phase = time.perf_counter()
     parsed = failures = error_units = done = 0
     parse_seconds = walk_seconds = 0.0
-    digest_cached.cache_clear()
     directory_topology.cache_clear()
     resolved_include.cache_clear()
     resolved_compiler.cache_clear()
