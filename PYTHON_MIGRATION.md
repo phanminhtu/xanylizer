@@ -289,6 +289,8 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 
 ## Verification and remaining work
 
+- [Verify run 53](https://github.com/phanminhtu/xanylizer/actions/runs/52359203784) passed for `5dd73af` on Windows and Ubuntu. Both ran 190 tests with 1 skipped. The fixture compared inherited candidates and restricted scalar hints with Roslyn.
+
 - [Verify run 51](https://github.com/phanminhtu/xanylizer/actions/runs/52357569288) passed for `0793e77` on Windows and Ubuntu. Both ran 189 tests with 1 skipped, including compiler-source verification and inherited method candidates.
 
 - [Verify run 49](https://github.com/phanminhtu/xanylizer/actions/runs/52355928783) passed for `efb2615` on Windows and Ubuntu. Both ran 186 tests with 1 skipped, including namespace alias and direct scope comparisons.
