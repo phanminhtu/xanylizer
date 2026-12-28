@@ -614,6 +614,7 @@ class Index:
         self.stamp = self._stamp()
         self.data = json.loads(self.path.read_text(encoding='utf-8-sig'))
         self.read_shard = lru_cache(maxsize=32)(self._read_shard)
+        self.verified_shard = lru_cache(maxsize=8)(self._verified_shard)
 
     def _stamp(self):
         stat = self.path.stat()
@@ -622,6 +623,13 @@ class Index:
     @staticmethod
     def _read_shard(path):
         return json.loads(path.read_text(encoding='utf-8'))
+
+    @staticmethod
+    def _verified_shard(path, digest):
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Shard hash mismatch: ' + str(path))
+        return json.loads(raw)
 
     def query(self, command='stats', target='', limit=20, offset=0, detail=False,
               group='member', kind=None, transitive=False, include_interfaces=False):
@@ -639,6 +647,48 @@ class Index:
             return lookup(self.path, target, limit, offset, detail, kind)
         return query_data(self.path, self.data, command, target, limit, offset, detail,
                           group, kind, transitive, include_interfaces, self.read_shard)
+
+    def at(self, owner, file, line, column, limit=20, offset=0):
+        """Find declarations and references at an exact indexed position in one type shard."""
+        if self._stamp() != self.stamp:
+            raise ValueError('Index changed. Reopen the index session.')
+        if self.data.get('Format') != 2 or not owner or not file or min(line, column) < 1 or min(limit, offset) < 0:
+            raise ValueError('V2 index, exact type, file, positive line and column, and non-negative paging required.')
+        entry = next((row for row in self.data['Types'] if row[0] == owner), None)
+        if not entry:
+            raise ValueError('Unknown type: ' + owner)
+        path = (self.path.parent / entry[1]).resolve()
+        if not path.is_relative_to(self.path.parent):
+            raise ValueError('Shard is outside the index directory.')
+        shard = self.verified_shard(path, entry[5])
+        if shard['Type'] != owner:
+            raise ValueError('Shard type mismatch.')
+        file = str(file).replace('\\', '/')
+        file_ids = {i for i, name in enumerate(shard['Files']) if name.replace('\\', '/') == file}
+
+        def endpoint(index):
+            if index is None:
+                return None
+            if index >= 0:
+                row = shard['Members'][index]
+                return {'id': owner + '#' + str(index), 'type': owner,
+                        'name': owner + row[0] if row[0].startswith('.') else row[0], 'kind': row[1]}
+            row = shard['Foreign'][-1-index]
+            other = shard['Types'][row[0]]
+            return {'id': None, 'type': other, 'name': other + row[1] if row[1].startswith('.') else row[1],
+                    'kind': row[2]}
+
+        items = []
+        for i, row in enumerate(shard['Members']):
+            if any(fid in file_ids and ln == line and col == column for fid, ln, col in row[2]):
+                items.append({'relation': 'declaration', 'symbol': endpoint(i)})
+        for sid, fid, ln, col, oid, kid in shard['References']:
+            if fid in file_ids and ln == line and col == column:
+                items.append({'relation': 'reference', 'symbol': endpoint(sid), 'owner': endpoint(oid),
+                              'kind': self.data['Kinds'][kid]})
+        return {'type': owner, 'file': file, 'line': line, 'column': column, 'total': len(items),
+                'offset': offset, 'items': items[offset:offset + limit] if limit else items[offset:],
+                'source_freshness': 'unverified', 'analysis_level': self.data.get('AnalysisLevel')}
 
     def source(self, target, root=None, limit=20, offset=0):
         """Read indexed declaration lines without Git. Spans are full lines, not columns."""
@@ -845,7 +895,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Query STAR semantic index without printing raw index data.')
-    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings'])
+    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings', 'at'])
     parser.add_argument('target', nargs='?', default='')
     parser.add_argument('--path', default='analysis-out/index.json')
     parser.add_argument('--limit', type=int, default=20)
@@ -861,6 +911,9 @@ if __name__ == '__main__':
     parser.add_argument('--encoding-errors', action='store_true')
     parser.add_argument('--root', default='.')
     parser.add_argument('--source-root', help='Override the indexed source root for source queries')
+    parser.add_argument('--file', help='Exact indexed source path for at')
+    parser.add_argument('--line', type=int, help='One-based source line for at')
+    parser.add_argument('--column', type=int, help='One-based UTF-16 column for at')
     parser.add_argument('--direction', choices=['out', 'in'], help='Dependency traversal direction')
     parser.add_argument('--depth', type=int, help='Maximum dependency depth, default 1')
     args = parser.parse_args()
@@ -887,6 +940,10 @@ if __name__ == '__main__':
         parser.error('--extension requires lookup')
     if args.source_root and args.command != 'source':
         parser.error('--source-root requires source')
+    if args.command == 'at' and (not args.file or args.line is None or args.column is None):
+        parser.error('at requires --file, --line and --column')
+    if args.command != 'at' and any(value is not None for value in (args.file, args.line, args.column)):
+        parser.error('--file, --line and --column require at')
     if (args.direction is not None or args.depth is not None) and args.command != 'dependencies':
         parser.error('--direction and --depth require dependencies')
     if args.command == 'dependencies' and (args.offset or args.kind):
@@ -901,6 +958,11 @@ if __name__ == '__main__':
         try:
             result = lookup(args.path, args.target, args.limit, args.offset, args.detail, args.kind, args.extension, args.vi)
         except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.command == 'at':
+        try:
+            result = Index(args.path).at(args.target, args.file, args.line, args.column, args.limit, args.offset)
+        except (OSError, ValueError, KeyError, IndexError) as error:
             parser.error(str(error))
     elif args.command == 'source':
         try:

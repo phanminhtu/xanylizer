@@ -141,7 +141,19 @@ The export is not a compiler invocation or a resolved assembly list. Requesting 
 
 The catalog is not a semantic symbol table. It does not resolve references, aliases, inheritance, overloads or conditional compilation. Opaque branches, missing files and parser errors are reported as issues and make the CLI exit nonzero. A conflict in conditional code is only a candidate conflict. The MSBuild export and source freshness are unverified.
 
+### Type-use candidates
+
+`python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --bases` lists base-list syntax with the declaring type and possible catalog matches. Omit `--bases` for other supported type contexts. Use `--owner` or `--file` to filter results. The file option limits usage analysis after the declaration catalog is built.
+
+Names are matched by spelling and generic arity. Global-qualified names require an exact catalog key. Other names can match multiple declarations. Empty candidates can mean external or unsupported types. Scope, aliases, accessibility, type parameters, active preprocessor branches and compiler binding are not resolved. File-local types are excluded from candidate matching. The output does not authorize edits.
+
+`tools/compare-csharp-bases.py PROJECT INDEX TYPE --evaluated msbuild.json` compares direct base-list candidate names against a V2 manifest for a non-generic source type. It omits implicit framework bases and reports missing, extra and uncertain names. The source and index must be from the same revision. A name match does not establish binding.
+
+Use `query at TYPE --path INDEX --file FILE --line N --column N` to inspect declarations and references at an exact indexed position in one type shard. Lines and UTF-16 columns are one-based. `Index.at` verifies the shard hash and returns indexed overload signatures where available. Foreign symbol IDs are unavailable in that shard. Source freshness remains unverified.
+
 ## Verification and remaining work
+
+- The Linux suite ran 155 tests with 9 skipped after adding type-use and base-list candidates. The scoped CreateModel source sample contained 19 type syntax occurrences and no matches against its single-type catalog. This does not validate semantic binding.
 
 On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the repository. It builds Release, runs Python and .NET integration tests, checks the forwarded commands and imports a real MSBuild export. Install the existing Python requirements first. The script reports the tested Git revision and restores its environment variables. It has not been executed on Windows in Cloud.
 

@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'type-uses': 'csharp_type_uses.py',
     'type-catalog': 'csharp_type_catalog.py',
     'project-evidence': 'project_evidence.py',
     'syntax': 'csharp_syntax.py',

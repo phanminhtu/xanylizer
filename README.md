@@ -167,6 +167,24 @@ python xanylizer.py type-catalog Xanylizer.csproj --evaluated msbuild.json
 Dùng `--type` để lọc theo khóa kiểu. Danh mục giữ vị trí và arity, báo tệp thiếu
 hoặc nhánh tiền xử lý chưa đọc được. Kết quả chưa phân giải symbol.
 
+Để xem các tên kiểu có thể khớp với khai báo, gồm cả danh sách kế thừa
+
+```powershell
+python xanylizer.py type-uses Xanylizer.csproj --evaluated msbuild.json --bases
+```
+
+Bỏ `--bases` để xem các vị trí dùng kiểu được hỗ trợ. Kết quả ghép tên và arity,
+chưa kiểm tra phạm vi, alias, accessibility hoặc binding.
+
+Để tra symbol tại một vị trí trong shard V2
+
+```powershell
+python xanylizer.py query at Namespace.Type --path analysis-out/index.json --file src/File.cs --line 12 --column 8
+```
+
+Dòng và cột UTF-16 bắt đầu từ 1. Lệnh chỉ tra shard của kiểu đã chỉ định.
+Xem `tools/compare-csharp-bases.py` để đối chiếu tên kiểu kế thừa với index.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

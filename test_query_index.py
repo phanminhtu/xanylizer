@@ -71,6 +71,36 @@ class QueryIndexTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Index(self.path).query('stats', offset=-1)
 
+    def test_at_exact_position_and_foreign_overload(self):
+        path = self.folder / 'types/a.json'
+        shard = json.loads(path.read_bytes())
+        shard['References'].append([-1, 0, 8, 4, 2, 4])
+        raw = json.dumps(shard).encode()
+        path.write_bytes(raw)
+        self.entries[0][5] = hashlib.sha256(raw).hexdigest()
+        self.save()
+        index = Index(self.path)
+        declaration = index.at('Star.A', 'a.cs', 3, 1)['items'][0]
+        self.assertEqual(declaration['symbol']['id'], 'Star.A#2')
+        reference = index.at('Star.A', 'a.cs', 8, 4)['items'][0]
+        self.assertEqual(reference['symbol']['name'], 'Star.B.Use()')
+        self.assertEqual(reference['owner']['id'], 'Star.A#2')
+        self.assertEqual(reference['kind'], 'Invocation')
+        self.assertEqual(index.at('Star.A', 'a.cs', 8, 5)['total'], 0)
+        command = [sys.executable, str(Path(__file__).with_name('query_index.py')), 'at', 'Star.A',
+                   '--path', str(self.path), '--file', 'a.cs', '--line', '8', '--column', '4']
+        self.assertEqual(json.loads(subprocess.check_output(command))['items'][0], reference)
+
+    def test_at_rejects_corrupt_shards_and_invalid_positions(self):
+        index = Index(self.path)
+        with self.assertRaises(ValueError):
+            index.at('Star.A', 'a.cs', 0, 1)
+        with self.assertRaises(ValueError):
+            index.at('Missing', 'a.cs', 1, 1)
+        (self.folder / 'types/a.json').write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            index.at('Star.A', 'a.cs', 1, 1)
+
     def test_status_without_git_reports_unavailable(self):
         status = self.query('status')
         self.assertFalse(status['fresh'])
