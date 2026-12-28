@@ -38,7 +38,8 @@ def compiler_evidence(index_path, project):
     root = semantic_index_root(index)
     project = Path(project).resolve()
     if root != project.parent or index.data.get('Project') != project.name:
-        raise ValueError('Compiler index belongs to a different project.')
+        raise ValueError('Compiler index belongs to a different project: ' +
+                         str(root / (index.data.get('Project') or '<unknown>')) + ' != ' + str(project))
     options = index.data.get('CSharpOptions')
     if (not isinstance(options, dict) or not isinstance(options.get('PreprocessorSymbols'), list) or
             any(not isinstance(name, str) for name in options['PreprocessorSymbols'])):

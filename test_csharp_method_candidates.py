@@ -7,8 +7,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from csharp_method_candidates import method_candidates
+from csharp_type_catalog import type_catalog
 
 
 compare = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-methods.py'))['compare_methods']
@@ -17,6 +19,37 @@ compare = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-metho
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class MethodCandidateTests(unittest.TestCase):
+    def test_indexed_source_base_methods_are_read_only_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace N;
+class Base {
+    public void F(int x) {}
+    protected void F(string x) {}
+    private void Hidden() {}
+}
+class Derived : Base { void Run() { this.F(1); this.F("x"); this.Hidden(); } }
+''', encoding='utf-8')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            catalog = type_catalog(project, export)
+            catalog['configuration'] = {'define_constants': []}
+            class FakeIndex:
+                def __init__(self, path):
+                    self.data = {'TypeBases': {'N.Derived': 'N.Base', 'N.Base': 'System.Object',
+                                               'System.Object': None}}
+            with patch('csharp_method_candidates.type_catalog', return_value=catalog), patch('query_index.Index', FakeIndex):
+                result = method_candidates(project, export, index='index.json')
+            self.assertEqual([len(c['candidates']) for c in result['calls']], [2, 2, 0])
+            self.assertEqual(result['calls'][0]['base_chain'], ['N.Base', 'System.Object'])
+            self.assertEqual(result['calls'][0]['unavailable_source_bases'], ['System.Object'])
+            self.assertTrue(all(c['identity_hint'] is None for c in result['calls']))
+            with self.assertRaisesRegex(ValueError, 'authorize edits'):
+                method_candidates(project, export, include_edits=True, index='index.json')
+
     def test_overloads_partial_types_and_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -54,6 +87,23 @@ partial class A {
 
 
 class CompareMethodTests(unittest.TestCase):
+    def test_inherited_index_target_uses_declaring_type(self):
+        class FakeIndex:
+            def at(self, owner, file, line, column, limit):
+                return {'items': [{'relation': 'reference', 'kind': 'Invocation',
+                                   'symbol': {'type': 'N.Base', 'name': 'N.Base.F(int)',
+                                              'kind': 'Method', 'id': None}}]}
+
+            def query(self, command, target, limit):
+                return [{'id': 'N.Base#1', 'symbol': 'N.Base.F(int)', 'declarations': [['base.cs', 2, 3]]}]
+
+        usage = {'issues': [], 'calls': [{'owner': 'N.Derived', 'name': 'F',
+                 'position': {'file': 'a.cs', 'line': 5, 'column': 2},
+                 'candidates': [{'position': {'file': 'base.cs', 'line': 2, 'column': 3}}]}]}
+        self.assertEqual(compare(usage, FakeIndex(), 'N.Derived')['counts'], {'outside_owner': 1})
+        self.assertEqual(compare(usage, FakeIndex(), 'N.Derived', include_inherited=True)['counts'],
+                         {'selected_in_candidates': 1})
+
     def test_selected_declaration_and_missing_target(self):
         class FakeIndex:
             def at(self, owner, file, line, column, limit):

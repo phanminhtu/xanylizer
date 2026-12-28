@@ -209,7 +209,7 @@ static async Task<int> Run(string[] args)
     if (command == "index")
     {
         Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: source_state={stateSeconds:F3}, load={loadSeconds:F3}, compilation={compilationSeconds:F3}, diagnostics={diagnosticsSeconds:F3}"));
-        int result = ExportIndex(project, compilation, root, diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!);
+        int result = ExportIndex(compilation, root, path, diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!);
         if (result == 0)
         {
             if (cacheKey != null && diagnosticsCompiler.Length == 0 && diagnosticsWorkspace.IsEmpty &&
@@ -582,7 +582,7 @@ static string GetKind(IOperation? operation)
     return "Read";
 }
 
-static int ExportIndex(Project project, Compilation compilation, string root,
+static int ExportIndex(Compilation compilation, string root, string projectPath,
     string[] workspaceDiagnostics, Array compilerErrors, IndexSourceState stateSource)
 {
     var phaseTimer = Stopwatch.StartNew();
@@ -788,7 +788,7 @@ static int ExportIndex(Project project, Compilation compilation, string root,
     double fingerprintSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
     IndexCSharpOptions? csharpOptions = IndexV2.GetCSharpOptions(root, compilation);
-    int exportResult = IndexV2.Write(root, Path.GetFileName(project.FilePath), fingerprint, symbols, files, kinds, references,
+    int exportResult = IndexV2.Write(root, Path.GetFileName(projectPath), fingerprint, symbols, files, kinds, references,
         workspaceDiagnostics, compilerErrors, unresolved, stateSource, typeBases: typeBases, csharpOptions: csharpOptions);
     double exportSeconds = phaseTimer.Elapsed.TotalSeconds;
     Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: declarations={declarationsSeconds:F3}, analysis={analysisSeconds:F3}, merge={mergeSeconds:F3}, metadata={metadataSeconds:F3}, fingerprint={fingerprintSeconds:F3}, export={exportSeconds:F3}"));

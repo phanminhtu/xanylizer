@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from csharp_preprocessor import preprocess
 from csharp_syntax import analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import TYPE_DECLARATIONS
@@ -12,10 +13,19 @@ from csharp_type_uses import TYPE_DECLARATIONS
 IDENTITY_TYPES = {'int', 'string', 'bool', 'char'}
 
 
-def method_candidates(project, evaluated, root=None, include_edits=False):
+def method_candidates(project, evaluated, root=None, include_edits=False, index=None):
+    if index is not None and include_edits:
+        raise ValueError('Indexed inheritance candidates cannot authorize edits.')
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
-    catalog = type_catalog(project, evaluated, root)
+    catalog = type_catalog(project, evaluated, root, index=index)
+    source_types = {row['key'] for row in catalog['types'] if not row['conflict']}
+    bases = {}
+    if index is not None:
+        from query_index import Index
+        bases = Index(index).data.get('TypeBases')
+        if not isinstance(bases, dict):
+            raise ValueError('Index lacks type inheritance metadata. Rebuild the index.')
     owners = {}
     conditional_owners = set()
     for row in catalog['types']:
@@ -34,6 +44,8 @@ def method_candidates(project, evaluated, root=None, include_edits=False):
             raw = path.read_bytes()
             if hashlib.sha256(raw).hexdigest() != entry['sha256']:
                 raise ValueError('Source changed after catalog creation.')
+            if index is not None:
+                raw, _ = preprocess(raw, catalog['configuration']['define_constants'])
             syntax = analyze(raw)
             if not syntax['parse_ok']:
                 raise ValueError('Source contains parser errors.')
@@ -153,6 +165,11 @@ def method_candidates(project, evaluated, root=None, include_edits=False):
                               'returns': text(node.child_by_field_name('returns')),
                               'identity_parameters': identity_parameters(node),
                               'position': position(name), 'preprocessor_present': entry['preprocessor_present']}
+                    if index is not None:
+                        modifiers = {text(c) for c in node.named_children if c.type == 'modifier'}
+                        method['declaring_type'] = declaring
+                        method['inherited_accessible'] = bool(modifiers & {'public', 'protected', 'internal'})
+                        method['static'] = 'static' in modifiers
                     if include_edits and method['identity_parameters'] is not None:
                         method['parameter_names'] = [text(p.child_by_field_name('name'))
                                                      for p in node.child_by_field_name('parameters').named_children
@@ -179,11 +196,32 @@ def method_candidates(project, evaluated, root=None, include_edits=False):
                     calls.append(call)
             stack.extend(reversed(node.named_children))
     for call in calls:
-        candidates = methods.get((call['owner'], call['name']), ())
+        candidates = list(methods.get((call['owner'], call['name']), ()))
+        if index is not None:
+            if call['receiver'] == 'this':
+                candidates = [m for m in candidates if not m['static']]
+            chain, seen, current = [], {call['owner']}, call['owner']
+            while re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', current) and current in bases:
+                parent = bases[current]
+                if not parent or parent in seen:
+                    break
+                seen.add(parent)
+                chain.append(parent)
+                if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', parent) or parent not in bases:
+                    break
+                current = parent
+            for parent in chain:
+                candidates.extend(m for m in methods.get((parent, call['name']), ())
+                                  if m['inherited_accessible'] and not (call['receiver'] == 'this' and m['static']))
+            call['base_chain'] = chain
+            call['base_chain_complete'] = bool(current in bases and bases[current] is None)
+            call['unavailable_source_bases'] = [parent for parent in chain if parent not in source_types]
         call['candidates'] = [m for m in candidates if call['arity'] is None or m['arity'] == call['arity']]
         call['identity_hint'] = None
         group = call['candidates']
-        if call['receiver'] != 'this' or call['arity'] is not None:
+        if index is not None:
+            reason = 'indexed_candidates_only'
+        elif call['receiver'] != 'this' or call['arity'] is not None:
             reason = 'unsupported_call'
         elif issues or call['owner'] in conditional_owners:
             reason = 'incomplete_catalog'
@@ -199,6 +237,10 @@ def method_candidates(project, evaluated, root=None, include_edits=False):
         call['identity_reason'] = reason
     result = {'semantic': False, 'scope': 'Same-type methods for unqualified and this-qualified calls only.',
               'msbuild_sha256': catalog['msbuild_sha256'], 'calls': calls, 'issues': issues}
+    if index is not None:
+        result['scope'] = ('Source methods in indexed base types for unqualified and this-qualified calls. '
+                           'Accessibility, hiding, generic substitution and overload binding are unverified.')
+        result['configuration'] = catalog['configuration']
     if include_edits:
         result['source_hashes'] = {entry['file']: entry['sha256'] for entry in catalog['files']}
     return result
@@ -209,6 +251,7 @@ if __name__ == '__main__':
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--index', type=Path, help='Include source base methods using a fresh Roslyn index')
     parser.add_argument('--owner')
     parser.add_argument('--name')
     parser.add_argument('--limit', type=int, default=100)
@@ -217,7 +260,7 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = method_candidates(args.project, args.evaluated, args.root)
+        result = method_candidates(args.project, args.evaluated, args.root, index=args.index)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Method candidate analysis failed: ' + str(error) + '\n')
     rows = [call for call in result['calls'] if (not args.owner or call['owner'] == args.owner) and

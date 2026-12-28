@@ -10,7 +10,7 @@ from csharp_method_candidates import method_candidates
 from query_index import Index
 
 
-def compare_methods(candidates, index, owner, limit=20):
+def compare_methods(candidates, index, owner, limit=20, include_inherited=False):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
     counts, hints, examples = Counter(), Counter(), []
@@ -26,6 +26,15 @@ def compare_methods(candidates, index, owner, limit=20):
             status = 'no_indexed_invocation'
         elif len({(r['symbol']['type'], r['symbol']['name']) for r in refs}) != 1:
             status = 'multiple_indexed_targets'
+        elif include_inherited and refs[0]['symbol']['type'] != owner:
+            symbol = refs[0]['symbol']
+            matches = index.query('symbol', symbol['name'], limit=0)
+            declarations = {tuple(p) for match in matches if match['symbol'] == symbol['name']
+                            and match['id'].startswith(symbol['type'] + '#') for p in match['declarations']}
+            positions = {(m['position']['file'], m['position']['line'], m['position']['column'])
+                         for m in call['candidates']}
+            status = ('selected_in_candidates' if declarations & positions else
+                      'selected_missing' if declarations else 'outside_owner')
         elif refs[0]['symbol']['type'] != owner or not refs[0]['symbol']['id']:
             status = 'outside_owner'
         else:
@@ -54,11 +63,13 @@ if __name__ == '__main__':
     parser.add_argument('owner')
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--include-inherited', action='store_true', help='Compare source base methods using this index')
     parser.add_argument('--limit', type=int, default=20)
     args = parser.parse_args()
     try:
-        result = compare_methods(method_candidates(args.project, args.evaluated, args.root),
-                                 Index(args.index), args.owner, args.limit)
+        result = compare_methods(method_candidates(args.project, args.evaluated, args.root,
+                                                   index=args.index if args.include_inherited else None),
+                                 Index(args.index), args.owner, args.limit, args.include_inherited)
     except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

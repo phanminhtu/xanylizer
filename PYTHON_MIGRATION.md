@@ -228,6 +228,20 @@ Use `query at TYPE --path INDEX --file FILE --line N --column N` to inspect decl
 
 The method report also emits an `identity_hint` for a narrow subset of `this` calls with literal or enclosing-method parameter arguments and non-generic instance overloads using `int`, `string`, `bool` or `char` parameters. Optional, named, by-reference, static, generic, conditional and unsupported cases are skipped. The comparison harness reports matched, mismatched and unverified hints against Roslyn declaration positions. The hint never authorizes a rewrite. The [C# specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#126445-better-conversion-from-expression) describes the broader conversion rules.
 
+Pass `--index analysis-out/index.json` to `method-candidates` to include
+accessible-looking source methods from indexed base types. The report lists
+`base_chain`, `base_chain_complete` and `unavailable_source_bases`. External
+methods, generic substitution, hiding and exact accessibility are unverified.
+Indexed mode disables identity hints and cannot be used for edits.
+
+```powershell
+python xanylizer.py method-candidates PROJECT.csproj --evaluated msbuild.json --index analysis-out/index.json --owner Namespace.Derived
+python tools/compare-csharp-methods.py PROJECT.csproj analysis-out/index.json Namespace.Derived --evaluated msbuild.json --include-inherited
+```
+
+The comparison checks whether the Roslyn-selected source declaration occurs
+among the candidates. External targets can remain outside the source catalog.
+
 ### Parameter reference candidates
 
 `python xanylizer.py parameter-refs PROJECT.csproj --evaluated msbuild.json --owner Namespace.Type` maps supported expression identifiers to a method parameter declaration by lexical name. Nested functions, lambdas and unsupported contexts are skipped. Conditional source is flagged. This is a candidate list and has no compiler binding.
@@ -268,6 +282,8 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 `designer-move` remains available.
 
 ## Verification and remaining work
+
+- [Verify run 49](https://github.com/phanminhtu/xanylizer/actions/runs/52355928783) passed for `efb2615` on Windows and Ubuntu. Both ran 186 tests with 1 skipped, including namespace alias and direct scope comparisons.
 
 - [Verify run 47](https://github.com/phanminhtu/xanylizer/actions/runs/52354036500) passed for `10f51ff` on Windows and Ubuntu. Both ran 183 tests with 1 skipped. The fixture compared a file-local alias base candidate with Roslyn.
 
