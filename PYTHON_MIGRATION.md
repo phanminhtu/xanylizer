@@ -170,7 +170,16 @@ authorize rewrites. See the [C# lexical specification](https://learn.microsoft.c
 
 `python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --bases` lists base-list syntax with the declaring type and possible catalog matches. Omit `--bases` for other supported type contexts. Use `--owner` or `--file` to filter results. The file option limits usage analysis after the declaration catalog is built.
 
-Names are matched by spelling and generic arity. Global-qualified names require an exact catalog key. Other names can match multiple declarations. Empty candidates can mean external or unsupported types. Scope, aliases, accessibility, type parameters, active preprocessor branches and compiler binding are not resolved. File-local types are excluded from candidate matching. The output does not authorize edits.
+Names are matched by spelling and generic arity. Global-qualified names require an exact catalog key. Other names can match multiple declarations. Empty candidates can mean external or unsupported types. Scope, aliases, accessibility, type parameters, active preprocessor branches and compiler binding are not resolved by default. File-local types are excluded from candidate matching. The output does not authorize edits.
+
+Add `--configured --aliases` to select active branches and report
+`alias_hint` for supported file-local using aliases. Targets must be explicitly
+global and non-generic. Namespace blocks and file-scoped namespaces are checked
+from the use site outward. Potential type-name and type-parameter shadowing is
+skipped. Global using aliases, extern aliases, generic targets and `Alias::Name`
+are outside this check. The original `candidates` remain unchanged. An alias hint
+can contain no source match or multiple matches and does not establish binding.
+See the [C# namespace specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/namespaces).
 
 `tools/compare-csharp-bases.py PROJECT INDEX TYPE --evaluated msbuild.json` compares direct base-list candidate names against a V2 manifest for a non-generic source type. It omits implicit framework bases and reports missing, extra and uncertain names. The source and index must be from the same revision. A name match does not establish binding.
 

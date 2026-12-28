@@ -27,7 +27,7 @@ def candidate_index(keys):
     return index
 
 
-def source_type_uses(raw, keys, names=None, owners=None):
+def source_type_uses(raw, keys, names=None, owners=None, aliases=False):
     from csharp_syntax import analyze
 
     syntax = analyze(raw)
@@ -36,6 +36,8 @@ def source_type_uses(raw, keys, names=None, owners=None):
     codec = syntax['encoding']
     _, tree = parse_source(raw)
     names = candidate_index(keys) if names is None else names
+    declared_names = {key.split('+')[-1].split('.')[-1].split('`')[0] for key in keys} if aliases else set()
+    alias_scopes = {}
 
     def text(node):
         return raw[node.start_byte:node.end_byte].decode(codec)
@@ -102,6 +104,50 @@ def source_type_uses(raw, keys, names=None, owners=None):
                 found.add(key)
         return sorted(found)
 
+    def alias_hint(node, segments):
+        # Restrict targets to explicitly global, non-generic names in this file.
+        alias = segments[0][0]
+        if segments[0][1] or alias in declared_names:
+            return None
+        current = node.parent
+        while current:
+            parameters = (next((c for c in current.named_children if c.type == 'type_parameter_list'), None)
+                          if current.type in TYPE_DECLARATIONS or current.type in
+                          ('method_declaration', 'local_function_statement') else None)
+            if parameters and any(text(c.child_by_field_name('name')).removeprefix('@') == alias
+                                  for c in parameters.named_children
+                                  if c.type == 'type_parameter' and c.child_by_field_name('name')):
+                return None
+            if current.type in ('compilation_unit', 'namespace_declaration', 'file_scoped_namespace_declaration'):
+                body = current.child_by_field_name('body')
+                scope = body if body and body.type == 'declaration_list' else current
+                if scope.id not in alias_scopes:
+                    entries = {}
+                    for child in scope.named_children:
+                        if child.type != 'using_directive' or any(c.type == 'global' for c in child.children):
+                            continue
+                        name = child.child_by_field_name('name')
+                        if name:
+                            entries.setdefault(text(name).removeprefix('@'), []).append(child.named_children[-1])
+                    alias_scopes[scope.id] = entries
+                targets = alias_scopes[scope.id].get(alias, [])
+                matches = []
+                for target in targets:
+                    target_parts = parts(target)
+                    if not target_parts or not global_name(target) or any(a for _, a, _ in target_parts):
+                        return None
+                    matches.append(target_parts)
+                if matches:
+                    if len(matches) != 1:
+                        return None
+                    combined = matches[0] + segments[1:]
+                    spelling = '.'.join(name + ('`' + str(arity) if arity else '')
+                                        for name, arity, _ in combined)
+                    found = sorted(key for key in keys if key.replace('+', '.') == spelling)
+                    return {'alias': alias, 'target': '.'.join(p[0] for p in matches[0]), 'candidates': found}
+            current = current.parent
+        return None
+
     result, stack = [], [tree.root_node]
     while stack:
         node = stack.pop()
@@ -113,16 +159,21 @@ def source_type_uses(raw, keys, names=None, owners=None):
                 segments = parts(node)
                 if segments:
                     name = segments[-1][2]
-                    result.append({'text': text(node), 'line': name.start_point.row + 1,
+                    row = {'text': text(node), 'line': name.start_point.row + 1,
                                    'byte_column': name.start_point.column, 'start_byte': name.start_byte,
                                    'end_byte': name.end_byte, 'global_qualified': global_name(node),
                                    'role': role, 'owner': owner(node),
-                                   'candidates': candidates(segments, global_name(node))})
+                                   'candidates': candidates(segments, global_name(node))}
+                    if aliases and not global_name(node):
+                        hint = alias_hint(node, segments)
+                        if hint:
+                            row['alias_hint'] = hint
+                    result.append(row)
         stack.extend(reversed(node.named_children))
     return {'uses': result, 'opaque_regions': syntax['opaque_regions'], 'semantic': False}
 
 
-def type_uses(project, evaluated, root=None, file=None, include_types=False, configured=False):
+def type_uses(project, evaluated, root=None, file=None, include_types=False, configured=False, aliases=False):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     catalog = type_catalog(project, evaluated, root, configured)
@@ -151,7 +202,7 @@ def type_uses(project, evaluated, root=None, file=None, include_types=False, con
                 raise ValueError('Source changed after catalog creation.')
             if configured:
                 raw, _ = preprocess(raw, catalog['configuration']['define_constants'])
-            result = source_type_uses(raw, keys, names, owners.get(entry['file']))
+            result = source_type_uses(raw, keys, names, owners.get(entry['file']), aliases)
         except (OSError, ValueError) as error:
             issues.append({'file': entry['file'], 'reason': str(error)})
             continue
@@ -163,6 +214,8 @@ def type_uses(project, evaluated, root=None, file=None, include_types=False, con
               'msbuild_sha256': catalog['msbuild_sha256'], 'uses': rows, 'issues': issues}
     if configured:
         result['configuration'] = catalog['configuration']
+    if aliases:
+        result['alias_scope'] = 'File-local using aliases with explicitly global, non-generic targets. Binding is unverified.'
     if include_types:
         result['type_keys'] = sorted(keys)
         result['preprocessor_types'] = sorted({row['key'] for row in catalog['types']
@@ -176,6 +229,7 @@ if __name__ == '__main__':
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--configured', action='store_true', help='Project branches using evaluated DefineConstants')
+    parser.add_argument('--aliases', action='store_true', help='Include hints for supported using aliases')
     parser.add_argument('--file', type=Path, help='Path relative to the evidence root')
     parser.add_argument('--bases', action='store_true', help='Show base-list candidates only')
     parser.add_argument('--owner', help='Filter by the declaring type key')
@@ -185,7 +239,8 @@ if __name__ == '__main__':
     if min(args.limit, args.offset) < 0:
         parser.error('Limit and offset must be non-negative.')
     try:
-        result = type_uses(args.project, args.evaluated, args.root, args.file, configured=args.configured)
+        result = type_uses(args.project, args.evaluated, args.root, args.file,
+                           configured=args.configured, aliases=args.aliases)
     except (ImportError, OSError, ValueError) as error:
         parser.exit(1, 'Type usage analysis failed: ' + str(error) + '\n')
     rows = [row for row in result['uses'] if (not args.bases or row['role'] == 'base') and

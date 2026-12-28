@@ -38,10 +38,11 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
             (root / 'A.cs').write_text('''#define LOCAL
 #undef UNUSED
+using Parent = global::N.Base;
 namespace N;
 public class Base {}
 #if FEATURE && LOCAL && !UNUSED
-public class Enabled : Base {}
+public class Enabled : Parent {}
 #if false
 invalid {
 #elif true
@@ -74,11 +75,12 @@ public class Disabled {}
             indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
             self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch'})
-            usage = type_uses(project, export, configured=True)
+            usage = type_uses(project, export, configured=True, aliases=True)
             self.assertEqual(usage['issues'], [], usage)
             enabled = next(row for row in manifest['Types'] if row[0] == 'N.Enabled')
             base = manifest['TypeNames'][enabled[2]]
-            self.assertEqual([u['candidates'] for u in usage['uses'] if u['owner'] == 'N.Enabled'], [[base]])
+            self.assertEqual([u['alias_hint']['candidates'] for u in usage['uses'] if u['owner'] == 'N.Enabled'],
+                             [[base]])
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):

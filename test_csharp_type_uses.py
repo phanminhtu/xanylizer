@@ -13,6 +13,28 @@ from csharp_type_uses import source_type_uses, type_uses
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class TypeUsesTests(unittest.TestCase):
+    def test_file_local_alias_hints_respect_namespace_scopes(self):
+        raw = b'''using P = global::N.Base;
+namespace N { class Base {} class Other {} }
+namespace X { using P = global::N.Other; class C : P {} }
+namespace Y { class D : P {} }
+namespace Z { class C<P> { P value; } }
+'''
+        uses = source_type_uses(raw, {'N.Base', 'N.Other', 'X.C', 'Y.D', 'Z.C`1'}, aliases=True)['uses']
+        self.assertEqual([u['alias_hint']['candidates'] for u in uses if 'alias_hint' in u],
+                         [['N.Other'], ['N.Base']])
+        self.assertNotIn('alias_hint', uses[-1])
+        self.assertFalse(any('alias_hint' in u for u in source_type_uses(raw, {'N.Base'})['uses']))
+
+    def test_alias_hints_skip_unsupported_and_shadowed_targets(self):
+        raw = b'''using P = N.Base;
+using Q = global::N.Base;
+namespace N { class Base {} }
+class C<Q> { P a; Q b; }
+'''
+        uses = source_type_uses(raw, {'N.Base', 'C`1'}, aliases=True)['uses']
+        self.assertFalse(any('alias_hint' in u for u in uses))
+
     def test_explicit_names_and_type_contexts(self):
         source = b'''using global::N;
 class A : global::N.Base<int> {

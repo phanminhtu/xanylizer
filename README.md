@@ -179,6 +179,9 @@ python xanylizer.py type-uses Xanylizer.csproj --evaluated msbuild.json --bases
 Bỏ `--bases` để xem các vị trí dùng kiểu được hỗ trợ. Kết quả ghép tên và arity,
 chưa kiểm tra phạm vi, alias, accessibility hoặc binding.
 
+Thêm `--configured --aliases` để xem gợi ý using alias theo cấu hình và phạm vi
+trong tệp. Gợi ý chưa xác nhận binding với compiler.
+
 Để tra symbol tại một vị trí trong shard V2
 
 ```powershell
