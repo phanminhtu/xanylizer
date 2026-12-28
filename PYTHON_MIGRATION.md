@@ -117,7 +117,15 @@ Use `python tools/compare-csharp-syntax.py INDEX TYPE --source-root ROOT` to com
 
 The CreateModel snapshot at `b5dba45f` matched 46 of 46 indexed declaration positions for `CreateModel.CSharpClassReplacement`. This sample exposed missing local declarations, which were added to the syntax extractor. Broader coverage and semantic comparison remain open.
 
+## Phase 4 — project evidence foundation
+
+`python xanylizer.py project-evidence PROJECT.csproj --root ROOT` reports selected MSBuild properties, items, imports and their conditions as written in the project. Literal local reference hint paths are fingerprinted with SHA-256. Additional files can be supplied with `--assembly PATH`. Paths are resolved relative to the project and must remain within the evidence root. PE/CLI headers provide machine and metadata version information without loading the assembly.
+
+The report is explicitly unevaluated. Imports, SDK defaults, conditions, globs, property expansion, package resolution and assembly identities still require build evidence. Header recognition does not validate a complete CLR assembly or resolve dependencies.
+
 ## Verification and remaining work
+
+- The Linux suite ran 146 tests with 9 skipped after adding project evidence. Tests cover synthetic PE32/PE32+ headers, malformed files, conditions, path bounds, hashes and CLI output. No Windows build or real assembly identity comparison was run.
 
 - The Linux suite ran 143 tests with 9 skipped after the syntax extractor and position comparator were added. The latest .NET forwarding and packaging changes still need a Windows build and integration test.
 - The Linux suite ran 134 tests with 9 skipped after adding file discovery, source extraction and dependency traversal. A CreateModel source snapshot at `b5dba45f` verified indexed source lines and a bounded dependency query. The dependency sample used one shard and does not establish complete graph coverage.

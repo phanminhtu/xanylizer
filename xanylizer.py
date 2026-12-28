@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'project-evidence': 'project_evidence.py',
     'syntax': 'csharp_syntax.py',
     'files': None,
     'projects': None,

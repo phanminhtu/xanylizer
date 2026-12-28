@@ -144,6 +144,16 @@ symbol và chưa đánh giá điều kiện tiền xử lý. Lệnh trả mã l�
 `python tools/compare-csharp-syntax.py INDEX TYPE --source-root ROOT`.
 Nguồn phải cùng phiên bản với index. Kết quả chỉ kiểm tra vị trí khai báo.
 
+Để xem khai báo project và dấu vân tay assembly cục bộ
+
+```powershell
+python xanylizer.py project-evidence Xanylizer.csproj --root .
+```
+
+Có thể thêm `--assembly PATH`. Kết quả giữ điều kiện MSBuild ở dạng khai báo và
+chưa đánh giá import, thuộc tính, glob hoặc dependency. Thêm `--root` để giới hạn
+vùng đọc khi tham chiếu nằm ngoài thư mục project.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.
