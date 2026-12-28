@@ -31,6 +31,21 @@ The C# entry point is Program.cs. It dispatches Python commands to xanylizer.py 
 | C/C++ analysis | Compilation database or PlatformIO, compiler and headers → V2 index | analyze_cpp.py, LibClang, optional orjson, toolchain | Python backend exists. Compare translation units and diagnostics with cache disabled |
 | iOS analysis | Xcode project, optional LSP or index store → V2 index | analyze_ios.py, ios_lsp.py, ios_indexstore.py, Tree-sitter and Apple tools | Partial Python backend. Validate on macOS with Xcode |
 
+### Existing test coverage and risk
+
+| Feature | Existing tests | Migration risk |
+|---|---|---|
+| Discovery, batch and deepfull | test_index_all.py, test_deepfull.py, test_python_api.py | Low for discovery, high for build orchestration |
+| Index export and cache | test_index_metadata.py, test_external_methods.py, test-csharp-cache.ps1 | High for C# semantics and cache invalidation |
+| Query, lookup and context | test_query_index.py, test_lookup.py, test_context_index.py | Low for format-preserving reads, high if producer coverage changes |
+| Guidance and encoding | test_agent_guidance.py, test_query_index.py | Medium for path and encoding differences |
+| Designer and semantic replacements | test_designer_controls.py, test_named_arguments.py, test_safe_replacement.py | High. Tests require a built .NET tool. Validate binding and edits on fixtures |
+| Structural and text edits | test_replace_pattern.py, test_replace_code.py, test_align.py | Medium to high. Preserve bytes and reject stale previews |
+| Audit | test_codex_audit.py | Medium for evolving log formats |
+| C/C++ and iOS | test_analyze_cpp.py, test_analyze_ios.py, test_ios_lsp.py | High for platform and compiler-specific coverage |
+
+The existing tests exercise specific behavior. They do not establish full Roslyn equivalence. Add differential fixtures for each new semantic capability before changing its default engine.
+
 The V2 index stores snapshot-local IDs, source positions, type hierarchy and reference edges. The manifest records source and compilation fingerprints, engine, analysis level, diagnostics and unresolved candidates. IndexV2.cs manages C# cache identity using source, compiler arguments, references and runtime identity. The Git-local cache must not be mistaken for incremental compilation. query_index.index_status verifies Git state and shard hashes. A fresh index can still be incomplete.
 
 ### C# dependency map
