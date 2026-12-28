@@ -142,13 +142,15 @@ internal static class IndexV2
             var declaration = ids.Select(i => symbols[i]).FirstOrDefault(s => s.Kind == "NamedType" && s.Name == type);
             entries.Add(new object?[] { type, "types/" + file, TypeId(declaration?.Base),
                 declaration?.Interfaces?.Order(StringComparer.Ordinal).Select(TypeId).ToArray() ?? [],
-                TypeId(declaration?.Owner), Hash(bytes), members.Length, rows.Length });
+                TypeId(declaration?.Owner), Hash(bytes), members.Length, rows.Length,
+                declaration?.Declarations.Select(d => files[d[0]]).Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal).ToArray() ?? [] });
         }
 
         var manifest = new
         {
             Format = 2,
-            Revision = 3,
+            Revision = 4,
             FingerprintMode = "project-tree-v2",
             SourceRoot = Path.GetRelativePath(folder, root).Replace('\\', '/'),
             SourceCommit = stateSource.Commit,
@@ -171,7 +173,7 @@ internal static class IndexV2
                 .ToDictionary(g => g.Key, g => g.Count()),
             FileCount = files.Count, SymbolCount = symbols.Count, ReferenceCount = references.Count,
             TypeNames = typeNames,
-            TypeColumns = new[] { "Type", "Path", "BaseId", "InterfaceIds", "OwnerId", "SHA256", "Members", "References" },
+            TypeColumns = new[] { "Type", "Path", "BaseId", "InterfaceIds", "OwnerId", "SHA256", "Members", "References", "DeclarationFiles" },
             MemberColumns = new[] { "Name", "Kind", "Declarations", "ValueTypeId", "Flags", "ContainingMember", "OverrideId", "ImplementsIds", "TypeKindId", "SourceSpans" },
             ForeignColumns = new[] { "TypeId", "Name", "Kind", "Discriminator" },
             ReferenceColumns = new[] { "Target", "FileId", "Line", "Column", "Owner", "KindId" },

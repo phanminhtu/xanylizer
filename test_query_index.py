@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -67,6 +68,53 @@ class QueryIndexTests(unittest.TestCase):
         self.assertIn('Nested', [r['name'] for r in self.query('members', 'A')[0]['items']])
         self.assertEqual(self.query('search', 'Use')['total'], 1)
         self.assertEqual(self.query('stats')['references'], 3)
+
+    def test_derived_legacy_and_paging(self):
+        self.assertEqual(self.query('derived', 'Star.A')[0]['derived']['items'],
+                         [{'type': 'Star.B', 'depth': 1, 'files': ['b.cs']}])
+        self.write_shard('Star.C', 'c', [['Star.C', 'NamedType', [[0, 8, 1]]]],
+                         [], [], [], base='Star.B')
+        self.save()
+        result = self.query('derived', 'A', transitive=True, limit=1, offset=1)[0]['derived']
+        self.assertEqual(result, {'total': 2, 'offset': 1,
+                                  'items': [{'type': 'Star.C', 'depth': 2, 'files': ['a.cs']}]})
+
+    def test_derived_manifest_only(self):
+        self.write_shard('Star.C', 'c', [], [], [], [], base='Star.B')
+        self.write_shard('Other.B', 'other', [], [], [], [], base='External.I')
+        names = ['Star.A', 'Star.B', 'External.I']
+        for entry in self.entries:
+            entry[2] = names.index(entry[2]) if entry[2] else None
+            entry[3] = []
+            entry[4] = names.index(entry[4]) if entry[4] else None
+            entry.append([entry[0] + '.cs'])
+        self.entries[1][3] = [2]
+        self.data.update(Revision=4, TypeNames=names)
+        self.save()
+        for shard in (self.folder / 'types').glob('*.json'):
+            shard.unlink()
+        rows = self.query('derived', 'Star.A', transitive=True, limit=0)[0]['derived']['items']
+        self.assertEqual([(r['type'], r['depth']) for r in rows], [('Star.B', 1), ('Star.C', 2)])
+        self.assertEqual(self.query('derived', 'External.I')[0]['derived']['total'], 1)
+        self.assertEqual(self.query('derived', 'External.I', include_interfaces=True)[0]
+                         ['derived']['total'], 2)
+        self.assertEqual(len(self.query('derived', 'B')), 2)
+
+    def test_derived_cli(self):
+        script = Path(__file__).with_name('query_index.py')
+        command = [sys.executable, str(script), '--derived-from', 'Star.A', '--path', str(self.path)]
+        result = json.loads(subprocess.check_output(command, text=True))
+        self.assertEqual(result[0]['derived']['items'][0]['type'], 'Star.B')
+        invalid = subprocess.run(command + ['inheritance', 'A'], capture_output=True)
+        self.assertNotEqual(invalid.returncode, 0)
+
+    def test_derived_v1(self):
+        self.path.write_text(json.dumps(dict(Format=1, Files=['a.cs', 'b.cs'], Kinds=[], References=[],
+            Symbols=[dict(Name='One.A', Kind='NamedType', Declarations=[[0, 1, 1]]),
+                     dict(Name='One.B', Kind='NamedType', Base='One.A', Declarations=[[1, 1, 1]])])),
+            encoding='utf-8')
+        self.assertEqual(self.query('derived', 'One.A')[0]['derived']['items'],
+                         [{'type': 'One.B', 'depth': 1, 'files': ['b.cs']}])
 
     def test_status(self):
         def git(*args):

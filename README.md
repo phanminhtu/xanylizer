@@ -245,6 +245,8 @@ Roslyn remains the semantic engine. From the repository root:
     python ./query_index.py refs xGrid.DDE --kind Write --detail
     python ./query_index.py calls DataEngine.Save
     python ./query_index.py inheritance ON
+    xanylizer query --derived-from KingStar.Connection.ON
+    xanylizer query --derived-from KingStar.Connection.ON --transitive --limit 0
     python ./query_index.py search BindGrid
     python ./query_index.py symbol DataEngine.Table
     python ./query_index.py typed Table --kind Field --detail
@@ -253,6 +255,7 @@ Roslyn remains the semantic engine. From the repository root:
     python ./query_index.py diagnostics
 
 The query tool also reads V2.0, Format 1 and references.json. V2.1 keeps Format=2 and adds Revision=1. status requests regeneration for older revisions. Use --path to select another report.
+`--derived-from` returns direct descendants with declaration files. Use `--transitive` for indirect descendants and `--include-interfaces` for implementations. Short names can match multiple roots. Revision 4 stores declaration paths in the manifest, so this query does not open type shards. Older V2 indexes open only shards for the returned page. Use `--limit` and `--offset` to page results.
 V2 symbol IDs are snapshot-local Type#number; do not persist them across index builds.
 
 ## Generate and publish (Windows)

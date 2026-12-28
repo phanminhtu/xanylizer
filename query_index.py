@@ -6,6 +6,42 @@ from functools import lru_cache
 from pathlib import Path
 import json
 from collections import Counter
+from collections import defaultdict, deque
+
+
+def derived_types(entries, target, limit, offset, transitive, include_interfaces, files_for):
+    """Query inheritance from manifest metadata without opening unrelated type shards."""
+    children = defaultdict(set)
+    names = set()
+    for entry in entries:
+        name, _, base, interfaces, *_ = entry
+        names.add(name)
+        parents = ([base] if base else []) + ((interfaces or []) if include_interfaces else [])
+        for parent in parents:
+            names.add(parent)
+            children[parent].add(name)
+    exact = sorted(n for n in names if n.casefold() == target.casefold())
+    roots = exact or sorted(n for n in names if n.casefold().endswith('.' + target.casefold()))
+    output = []
+    for root in roots:
+        seen = {root}
+        queue = deque([(root, 0)])
+        rows = []
+        while queue:
+            parent, depth = queue.popleft()
+            for child in sorted(children[parent]):
+                if child in seen:
+                    continue
+                seen.add(child)
+                rows.append((child, depth + 1))
+                if transitive:
+                    queue.append((child, depth + 1))
+        rows.sort(key=lambda row: (row[1], row[0]))
+        selected = rows[offset:offset + limit] if limit else rows[offset:]
+        output.append({'type': root, 'derived': {'total': len(rows), 'offset': offset,
+                       'items': [{'type': name, 'depth': depth, 'files': files_for(name)}
+                                 for name, depth in selected]}})
+    return output
 
 
 def query_v1(path, command='stats', target='', limit=20, offset=0, detail=False,
@@ -118,11 +154,12 @@ def query_v1(path, command='stats', target='', limit=20, offset=0, detail=False,
     return [{'id': i, 'symbol': symbols[i]['Name'], 'declarations': locations(symbols[i]),
              **summarize(results[i])} for i in ids]
 
-def query_v2(path, data, command, target, limit, offset, detail, group, kind):
+def query_v2(path, data, command, target, limit, offset, detail, group, kind,
+             transitive=False, include_interfaces=False):
     from pathlib import Path
     root = Path(path).parent
     entries = data['Types']
-    if 'TypeNames' in data and command in ('inheritance', 'members'):
+    if 'TypeNames' in data and command in ('inheritance', 'members', 'derived'):
         names = data['TypeNames']
         def resolve(value):
             return None if value is None else names[value]
@@ -150,6 +187,21 @@ def query_v2(path, data, command, target, limit, offset, detail, group, kind):
         if shard['Type'] != entry[0]:
             raise ValueError('Shard type mismatch: ' + entry[1])
         return shard
+
+    if command == 'derived':
+        by_name = {entry[0]: entry for entry in entries}
+
+        def files_for(name):
+            entry = by_name[name]
+            if len(entry) > 8:
+                return entry[8]
+            shard = load(entry)
+            row = next((r for r in shard['Members']
+                        if r[1] == 'NamedType' and
+                        (name + r[0] if r[0].startswith('.') else r[0]) == name), None)
+            return sorted({shard['Files'][d[0]] for d in row[2]}) if row else []
+
+        return derived_types(entries, target, limit, offset, transitive, include_interfaces, files_for)
 
     def full_name(owner, name):
         return owner + name if name.startswith('.') else name
@@ -550,7 +602,7 @@ def lookup(path, target, limit=20, offset=0, detail=False, kind=None, extension=
 
 
 def query_index(path, command='stats', target='', limit=20, offset=0, detail=False,
-                group='member', kind=None):
+                group='member', kind=None, transitive=False, include_interfaces=False):
     from pathlib import Path
     if command == 'lookup':
         return lookup(path, target, limit, offset, detail, kind)
@@ -561,7 +613,19 @@ def query_index(path, command='stats', target='', limit=20, offset=0, detail=Fal
     if command == 'status':
         return index_status(path, data)
     if data.get('Format') == 2:
-        return query_v2(path, data, command, target, limit, offset, detail, group, kind)
+        return query_v2(path, data, command, target, limit, offset, detail, group, kind,
+                        transitive, include_interfaces)
+    if command == 'derived':
+        if data.get('Format') != 1 or 'Symbols' not in data:
+            raise ValueError('derived requires a semantic index; regenerate the index.')
+        symbols = [s for s in data['Symbols'] if s['Kind'] == 'NamedType']
+        entries = [(s['Name'], None, s.get('Base'), s.get('Interfaces') or []) for s in symbols]
+        by_name = {s['Name']: s for s in symbols}
+
+        def files_for(name):
+            return sorted({data['Files'][d[0]] for d in by_name[name]['Declarations']})
+
+        return derived_types(entries, target, limit, offset, transitive, include_interfaces, files_for)
     if command in ('typed', 'symbol'):
         raise ValueError(command + ' requires V2; regenerate the index.')
     return query_v1(path, command, target, limit, offset, detail, group, kind)
@@ -647,7 +711,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Query STAR semantic index without printing raw index data.')
-    parser.add_argument('command', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'refs', 'calls', 'status', 'typed', 'symbol', 'strings'])
+    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'strings'])
     parser.add_argument('target', nargs='?', default='')
     parser.add_argument('--path', default='analysis-out/index.json')
     parser.add_argument('--limit', type=int, default=20)
@@ -655,11 +719,22 @@ if __name__ == '__main__':
     parser.add_argument('--detail', action='store_true')
     parser.add_argument('--group', choices=['file', 'class', 'member'], default='member')
     parser.add_argument('--kind')
+    parser.add_argument('--derived-from', metavar='TYPE', help='Find types directly derived from TYPE')
+    parser.add_argument('--transitive', action='store_true', help='Include indirect descendants')
+    parser.add_argument('--include-interfaces', action='store_true', help='Include interface implementations')
     parser.add_argument('--vi', action='store_true', help='Tìm tên có dấu hoặc không dấu')
     parser.add_argument('--extension', action='store_true')
     parser.add_argument('--encoding-errors', action='store_true')
     parser.add_argument('--root', default='.')
     args = parser.parse_args()
+    if args.derived_from is not None:
+        if args.command or args.target or not args.derived_from:
+            parser.error('--derived-from requires a type and no positional command')
+        args.command, args.target = 'derived', args.derived_from
+    if args.command is None:
+        parser.error('a command or --derived-from is required')
+    if (args.transitive or args.include_interfaces) and args.command != 'derived':
+        parser.error('--transitive and --include-interfaces require derived or --derived-from')
     if args.command not in ('build-lookup', 'stats', 'diagnostics', 'status', 'strings') and not args.target:
         parser.error('target is required')
     if min(args.offset, args.limit) < 0:
@@ -690,7 +765,8 @@ if __name__ == '__main__':
         result = query_strings(args.root, args.limit, args.offset)
     else:
         result = query_index(args.path, args.command, args.target, args.limit,
-                             args.offset, args.detail, args.group, args.kind)
+                             args.offset, args.detail, args.group, args.kind,
+                             args.transitive, args.include_interfaces)
     if args.command == 'tim':
         summary = ('Nhiều tên gần giống nhau, xem từng dòng bên dưới.' if result['ambiguous'] else
                    f"{result['references']} tham chiếu trong {result['files']} tệp")
