@@ -171,7 +171,7 @@ The method report also emits an `identity_hint` for a narrow subset of `this` ca
 
 ## Verification and remaining work
 
-- [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. The new preview and its Roslyn comparison await CI.
+- [Verify run 32](https://github.com/phanminhtu/xanylizer/actions/runs/52339352184) passed on Windows and Ubuntu for commit `cf18706`, including parameter reference integration tests. The local suite with the named preview ran 166 tests with 10 skipped. [Verify run 33](https://github.com/phanminhtu/xanylizer/actions/runs/52340457900) passed on Windows and Ubuntu for commit `50d8301`, including the Roslyn comparison and a build of the previewed fixture.
 
 - The Linux suite ran 161 tests with 9 skipped after adding method candidates and the comparison harness. Windows and compiler-level equivalence remain unverified.
 
