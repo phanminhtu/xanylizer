@@ -128,6 +128,22 @@ tham chiếu, số lượng và một vị trí mẫu. Type ngoài index đượ
 duyệt tiếp. `--limit 0` bỏ giới hạn số cạnh. Kiểm tra `query status` trước khi
 dùng kết quả làm bằng chứng thay đổi source.
 
+### Cú pháp C# bằng Python
+
+```powershell
+python -m pip install -r requirements-pattern.txt
+python xanylizer.py syntax Program.cs --kind method --limit 20
+```
+
+`csharp_syntax.analyze(raw_bytes)` đọc UTF-8 và UTF-16 có BOM. Span dùng byte
+offset từ 0, điểm kết thúc loại trừ, dòng từ 1 và cột tính bằng byte từ 0.
+`parse_ok` phản ánh lỗi cú pháp mà Tree-sitter phát hiện. Kết quả chưa phân giải
+symbol và chưa đánh giá điều kiện tiền xử lý. Lệnh trả mã lỗi khi parser báo lỗi.
+
+Đối chiếu vị trí khai báo với một kiểu trong index V2 bằng lệnh
+`python tools/compare-csharp-syntax.py INDEX TYPE --source-root ROOT`.
+Nguồn phải cùng phiên bản với index. Kết quả chỉ kiểm tra vị trí khai báo.
+
 Xem [PYTHON_MIGRATION.md](PYTHON_MIGRATION.md) cho danh mục chức năng, phạm vi
 Python hiện tại và các bước kiểm chứng còn lại. `projects` và `project-info`
 chạy trực tiếp bằng Python để tìm project và kiểm tra index hiện có.

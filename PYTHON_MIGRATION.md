@@ -107,8 +107,19 @@ python xanylizer.py query status --path R:\Star\analysis-out\index.json
 
 Index sessions read the manifest once and cache at most 32 shards. Reopen after a manifest change. Do not run publication concurrently with queries. A status of fresh describes source and shard checks, and does not guarantee complete semantic coverage. Project discovery follows the same exclusions as index-all. project-info prefers a project-specific batch index when present and checks the project name.
 
+## Phase 3 — syntax foundation
+
+The `syntax` command and `csharp_syntax.analyze` inspect source using the existing Tree-sitter C# dependency. They emit lexical owners, declaration kinds, modifiers and byte spans. UTF-8 and BOM-marked UTF-16 are supported. Parsing preserves the original bytes and line endings. Preprocessor branches are reported without evaluating conditions. Symbol identity, binding, overloads and safe edits remain unimplemented. No index is published by this command.
+
+The parser was run on the eight Xanylizer C# files without Tree-sitter error nodes. This checks grammar acceptance of these files. It does not establish semantic equivalence or full declaration coverage. Tests cover nested declarations, BOMs, CRLF, invalid input, paging and parser errors.
+
+Use `python tools/compare-csharp-syntax.py INDEX TYPE --source-root ROOT` to compare declaration positions against one verified V2 type shard. The source must correspond to the indexed revision. The comparison checks positions only and exits nonzero for missing positions or read errors. A match does not verify symbol identity or binding.
+
+The CreateModel snapshot at `b5dba45f` matched 46 of 46 indexed declaration positions for `CreateModel.CSharpClassReplacement`. This sample exposed missing local declarations, which were added to the syntax extractor. Broader coverage and semantic comparison remain open.
+
 ## Verification and remaining work
 
+- The Linux suite ran 143 tests with 9 skipped after the syntax extractor and position comparator were added. The latest .NET forwarding and packaging changes still need a Windows build and integration test.
 - The Linux suite ran 134 tests with 9 skipped after adding file discovery, source extraction and dependency traversal. A CreateModel source snapshot at `b5dba45f` verified indexed source lines and a bounded dependency query. The dependency sample used one shard and does not establish complete graph coverage.
 - The Windows Release build was reported successful by the user. The Windows test suite and the new `files` .NET forwarding path still need verification.
 - Linux Python suite on 2026-12-28 ran 123 tests with 9 skipped. The full run used the three existing requirements files.
@@ -122,7 +133,7 @@ Index sessions read the manifest once and cache at most 32 shards. Reopen after 
 - Python unit and integration suite on Linux with requirements-pattern.txt, requirements-cpp.txt and requirements-ios.txt installed. Tests include session parity, cache reuse, changed manifests, discovery and missing indexes.
 - .NET build, Roslyn integration tests, Windows tests and real-project comparisons remain pending. The Python suite skips tests requiring those tools.
 - Phase 1 and 2 still need Windows packaging checks and additional API contract coverage. Full Star and BMS measurements remain pending.
-- Phase 3 should add syntax extraction only after span, encoding and error-node tests. Phase 4 should collect project and assembly evidence. Phases 5–7 require independently tested symbol resolution and safe rewrites.
+- Phase 3 still needs wider grammar and source-span differential coverage, including conditional compilation and modern C# forms. Phase 4 should collect project and assembly evidence. Phases 5–7 require independently tested symbol resolution and safe rewrites.
 - Phase 8 compares normalized symbols, references, types, overloads and edits against Roslyn. Classify false positives, false negatives, unsupported cases and incorrect edits. Never apply unresolved edits.
 - Phase 9 requires benchmarks on Star, BMS and smaller projects. Phase 10 requires a real Cloud run on a published index. Phase 11 keeps explicit engine selection and reports any fallback. Phase 12 requires user approval before removing Roslyn.
 

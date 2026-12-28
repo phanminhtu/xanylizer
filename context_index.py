@@ -64,8 +64,9 @@ def validate_plan(plan):
 def capabilities():
     return {'protocol':1,
             'deepfull':'xanylizer deepfull [project] [--target Type] (requires .NET tool)',
-            'python_cli':'python xanylizer.py {deepfull,index-all,files,projects,project-info,query,context,capabilities,replace,literal,align,codex-audit}',
+            'python_cli':'python xanylizer.py {deepfull,index-all,syntax,files,projects,project-info,query,context,capabilities,replace,literal,align,codex-audit}',
             'python_api':'from xanylizer import Index, context, capabilities, discover_files, discover_projects, project_info',
+            'syntax':'python xanylizer.py syntax FILE.cs [--kind KIND] [--limit N] [--offset N]; from csharp_syntax import analyze',
             'codex_audit':'xanylizer codex-audit [--session latest | --days N] [--causes] [--recommend] [--detail] [--json] or --compare PREVIOUS CURRENT',
             'align':'align [--file PATH | --all-tracked] [--tab-size 4] [--preview | --apply SHA256]',
             'replace':'replace --search PATTERN [--replace TEMPLATE] [--file PATH | --all-tracked] [--type NAME=TYPE] [--preview | --apply SHA256]',

@@ -10,15 +10,14 @@ import sys
 import xml.etree.ElementTree as ET
 
 from replace_code import apply, preview, source
+from csharp_syntax import create_parser
 
 try:
-    from tree_sitter import Language, Parser
-    import tree_sitter_c_sharp
+    parser = create_parser()
 except ImportError:
     sys.exit('Install dependencies: python -m pip install -r "' +
              str(Path(__file__).with_name('requirements-pattern.txt')) + '"')
 
-parser = Parser(Language(tree_sitter_c_sharp.language()))
 hole = re.compile(r'\$([A-Za-z_]\w*)\$')
 prefix = '__star_pattern_'
 atomic = {'identifier', 'invocation_expression', 'element_access_expression',
