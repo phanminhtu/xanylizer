@@ -26,7 +26,9 @@ class MethodCandidateTests(unittest.TestCase):
 partial class A {
     void F(int x) {}
     void F(string x) {}
-    void G() { F(1); this.F("x"); F<int>(1); other.F(2); }
+    void H(int x) {}
+    void H(string x) {}
+    void G() { F(1); this.F("x"); F<int>(1); other.F(2); this.H(1); this.H("x"); this.H(1 + 2); }
 }'''
             (root / 'a.cs').write_bytes(codecs.BOM_UTF16_LE + source.encode('utf-16-le'))
             (root / 'b.cs').write_text('namespace N; partial class A { void F<T>(T x) {} }', encoding='utf-8')
@@ -36,8 +38,11 @@ partial class A {
                               encoding='utf-8')
             result = method_candidates(project, export)
             self.assertEqual(result['issues'], [])
-            self.assertEqual([len(c['candidates']) for c in result['calls']], [3, 3, 1])
+            self.assertEqual([len(c['candidates']) for c in result['calls']], [3, 3, 1, 2, 2, 2])
             self.assertEqual(result['calls'][2]['candidates'][0]['arity'], 1)
+            self.assertEqual([c['identity_reason'] for c in result['calls'][3:]],
+                             ['identity_match', 'identity_match', 'unsupported_types'])
+            self.assertNotEqual(result['calls'][3]['identity_hint'], result['calls'][4]['identity_hint'])
             self.assertTrue(all(c['owner'] == 'N.A' for c in result['calls']))
             self.assertFalse(result['semantic'])
             output = subprocess.check_output([sys.executable, str(Path(__file__).with_name('xanylizer.py')),

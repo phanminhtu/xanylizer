@@ -13,11 +13,12 @@ from query_index import Index
 def compare_methods(candidates, index, owner, limit=20):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
-    counts, examples = Counter(), []
+    counts, hints, examples = Counter(), Counter(), []
     for call in candidates['calls']:
         if call['owner'] != owner:
             continue
         pos = call['position']
+        declarations = set()
         refs = [row for row in index.at(owner, pos['file'], pos['line'], pos['column'], limit=0)['items']
                 if row['relation'] == 'reference' and row['kind'] == 'Invocation' and
                 row['symbol'] and row['symbol']['kind'] == 'Method']
@@ -35,9 +36,13 @@ def compare_methods(candidates, index, owner, limit=20):
             status = ('selected_in_candidates' if declarations & positions else
                       'selected_missing' if declarations else 'missing_declaration')
         counts[status] += 1
+        hint = call.get('identity_hint')
+        if hint:
+            location = (hint['file'], hint['line'], hint['column'])
+            hints['matched' if location in declarations else 'mismatched' if declarations else 'unverified'] += 1
         if status != 'selected_in_candidates' and (not limit or len(examples) < limit):
             examples.append({'position': pos, 'name': call['name'], 'status': status})
-    return {'type': owner, 'counts': dict(counts), 'examples': examples, 'issues': candidates['issues'],
+    return {'type': owner, 'counts': dict(counts), 'identity_hints': dict(hints), 'examples': examples, 'issues': candidates['issues'],
             'freshness_verified': False,
             'note': 'Candidate recall only. This does not select an overload or verify binding.'}
 
@@ -58,5 +63,5 @@ if __name__ == '__main__':
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     counts = result['counts']
-    raise SystemExit(int(bool(result['issues'] or not counts or
+    raise SystemExit(int(bool(result['issues'] or result['identity_hints'].get('mismatched') or not counts or
                               any(key != 'selected_in_candidates' for key in counts))))

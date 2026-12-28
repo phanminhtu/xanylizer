@@ -30,6 +30,8 @@ try {
     Invoke-CheckedNative 'dotnet' @($dll, 'files', '.', '--suffix', '.cs', '--limit', '1') | Out-Null
     Invoke-CheckedNative 'dotnet' @($dll, 'syntax', 'Program.cs', '--limit', '1') | Out-Null
     Invoke-CheckedNative 'dotnet' @($dll, 'project-evidence', 'Xanylizer.csproj') | Out-Null
+    Invoke-CheckedNative 'dotnet' @($dll, 'type-uses', '--help') | Out-Null
+    Invoke-CheckedNative 'dotnet' @($dll, 'method-candidates', '--help') | Out-Null
     $project = Join-Path $root 'Xanylizer.csproj'
     Invoke-CheckedNative 'dotnet' @('msbuild', $project, '-nologo',
         '-getProperty:MSBuildProjectFullPath,MSBuildVersion,Configuration,TargetFramework',
