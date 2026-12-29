@@ -486,3 +486,23 @@ unambiguous and accessible. Simple type receivers in derived scopes remain
 conservative. Use `--classify-misses` with the invocation comparison tool to
 group missed positions by receiver syntax. Classification verifies source
 hashes and reports unmatched forms as `other`.
+
+### Declaration comparisons on published project snapshots
+
+On 2026-12-29, the position comparator was run against source files for
+the queried shards at their recorded source commits. It distinguishes
+implicit accessor parameters, expression-bodied getters and lambda methods
+from unmatched declarations. The comparison covers one type per project.
+
+| Type | Indexed positions | Syntax positions matched | Implicit or generated | Unmatched |
+|---|---:|---:|---:|---:|
+| Star.xGrid | 913 | 796 | 117 | 0 |
+| BMS.Desktop.FrmProcess | 18 | 17 | 1 | 0 |
+| CreateModel.CSharpClassReplacement | 46 | 36 | 10 | 0 |
+
+The Star generated group contains 86 implicit accessor values, 7
+expression-bodied getters and 24 lambda methods. The BMS group contains one
+implicit accessor value. The CreateModel group contains 10 lambda methods.
+No parser errors were reported for these files. These counts establish
+position agreement for the selected declarations, not symbol binding,
+reference accuracy or full-project coverage.

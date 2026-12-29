@@ -71,6 +71,18 @@ public static implicit operator int(A x) => 1; }''')
         self.assertIn(('conversion_operator', 'implicit operator int'), rows)
         self.assertFalse(result['semantic'])
 
+    def test_accessor_and_expression_getter_positions(self):
+        source = b'class A { int P { get; private set; } int this[int i] => Rows[i]; int Q => (1 + 2); }'
+        result = analyze(source)
+        self.assertTrue(result['parse_ok'], result['diagnostics'])
+        rows = [(d['kind'], d['name'], d['owner'], source[d['name_span']['start_byte']:d['name_span']['end_byte']])
+                for d in result['declarations'] if d['kind'] in ('accessor', 'expression_accessor', 'indexer')]
+        self.assertIn(('accessor', 'get', 'A.P', b'get'), rows)
+        self.assertIn(('accessor', 'set', 'A.P', b'set'), rows)
+        self.assertIn(('indexer', 'this', 'A', b'this'), rows)
+        self.assertIn(('expression_accessor', 'get', 'A.this', b'Rows'), rows)
+        self.assertIn(('expression_accessor', 'get', 'A.Q', b'('), rows)
+
     def test_local_declarations(self):
         result = analyze(b'''class A { void M() { int a=1,b=2;
 for(int i=0;i<2;i++) {} foreach(var item in xs) {}

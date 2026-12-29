@@ -19,6 +19,7 @@ DECLARATIONS = {
     'method_declaration': 'method', 'constructor_declaration': 'constructor',
     'destructor_declaration': 'destructor', 'property_declaration': 'property',
     'event_declaration': 'event', 'indexer_declaration': 'indexer',
+    'accessor_declaration': 'accessor',
     'operator_declaration': 'operator', 'conversion_operator_declaration': 'conversion_operator',
     'enum_member_declaration': 'enum_member', 'local_function_statement': 'local_function',
     'lambda_expression': 'lambda', 'anonymous_method_expression': 'anonymous_method',
@@ -28,7 +29,7 @@ DECLARATIONS = {
 }
 SCOPES = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'delegate',
           'method', 'constructor', 'destructor', 'property', 'event', 'indexer',
-          'operator', 'conversion_operator', 'local_function'}
+          'operator', 'conversion_operator', 'local_function', 'accessor'}
 TYPE_KINDS = {'class', 'struct', 'interface', 'record', 'record_struct', 'enum', 'delegate'}
 
 
@@ -118,6 +119,13 @@ def analyze(raw):
             name_node = node.child_by_field_name('left' if node.type == 'foreach_statement' else 'name')
             if name_node and name_node.type == 'identifier':
                 add(name_node, 'local', name_node, owner=owner, declaration_span=span(node))
+        elif node.type == 'arrow_expression_clause' and node.parent.type in ('property_declaration', 'indexer_declaration'):
+            expression = next((child for child in node.named_children if child.type != 'comment'), None)
+            if expression:
+                while expression.children:
+                    expression = expression.children[0]
+                add(node, 'expression_accessor', expression, owner=owner)
+                declarations[-1]['name'] = 'get'
         elif node.type.startswith('preproc_') and node.type != 'preproc_arg':
             add(node, 'preprocessor', name=node.type.removeprefix('preproc_'), owner=owner)
         elif kind:
@@ -128,6 +136,8 @@ def analyze(raw):
                 name_node = node
             if kind == 'operator':
                 name_node = node.child_by_field_name('operator')
+            if kind == 'indexer':
+                name_node = next((child for child in node.children if child.type == 'this'), None)
             name = 'this' if kind == 'indexer' else None
             if kind == 'conversion_operator':
                 modifier = next((child.type for child in node.children if child.type in ('implicit', 'explicit')), None)

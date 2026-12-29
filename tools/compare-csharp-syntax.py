@@ -1,5 +1,6 @@
 """Compare C# declaration positions with a published V2 type shard."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -27,7 +28,7 @@ def compare(index, target, source_root=None):
     if shard['Type'] != target:
         raise ValueError('Shard type mismatch.')
     root = Path(source_root).resolve() if source_root else (index.parent / manifest.get('SourceRoot', '..')).resolve()
-    positions, errors = {}, []
+    positions, accessors, errors = {}, {}, []
     for fid in sorted({d[0] for row in shard['Members'] for d in row[2]}):
         file = shard['Files'][fid]
         path = (root / file).resolve()
@@ -44,7 +45,7 @@ def compare(index, target, source_root=None):
             errors.append({'file': file, 'reason': 'parser_errors'})
         if result['opaque_regions']:
             errors.append({'file': file, 'reason': 'opaque_preprocessor_branch'})
-        points = set()
+        points, accessor_points = set(), {}
         for declaration in result['declarations']:
             span = declaration['name_span']
             if span:
@@ -53,19 +54,32 @@ def compare(index, target, source_root=None):
                 if span['start_line'] == 1:
                     prefix = prefix.removeprefix('\ufeff')
                 column = len(prefix.encode('utf-16-le')) // 2 + 1
-                points.add((span['start_line'], column))
+                point = span['start_line'], column
+                points.add(point)
+                if declaration['kind'] == 'accessor':
+                    accessor_points[point] = declaration['name']
+                elif declaration['kind'] == 'expression_accessor':
+                    accessor_points[point] = 'expression_getter'
         positions[fid] = points
-    total, matched, unmatched = 0, 0, []
+        accessors[fid] = accessor_points
+    total, matched, unmatched, generated = 0, 0, [], Counter()
     for name, kind, declarations, *_ in shard['Members']:
         for fid, line, column in declarations:
             total += 1
-            if (line, column) in positions.get(fid, ()):
+            accessor = accessors.get(fid, {}).get((line, column))
+            if kind == 'Parameter' and name.endswith(' value') and accessor in ('set', 'init', 'add', 'remove'):
+                generated['implicit_accessor_value'] += 1
+            elif kind == 'Method' and name == 'lambda expression':
+                generated['lambda_method'] += 1
+            elif kind == 'Method' and name.endswith('.get') and accessor == 'expression_getter':
+                generated['expression_bodied_getter'] += 1
+            elif (line, column) in positions.get(fid, ()):
                 matched += 1
             else:
                 unmatched.append({'symbol': name, 'kind': kind, 'file': shard['Files'][fid],
                                   'line': line, 'column': column})
     return {'type': target, 'indexed_positions': total, 'matched_positions': matched,
-            'unmatched': unmatched, 'errors': errors,
+            'compiler_generated': dict(generated), 'unmatched': unmatched, 'errors': errors,
             'note': 'Position agreement only. Source freshness and semantic binding are unverified.'}
 
 

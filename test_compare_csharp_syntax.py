@@ -14,6 +14,30 @@ compare = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-synta
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class CompareCSharpSyntaxTests(unittest.TestCase):
+    def test_accessor_symbols_are_accounted_for_separately(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = 'class A { int P { get; set; } int Q => 1; }'
+            (root / 'a.cs').write_text(source, encoding='utf-8')
+            point = lambda text: [0, 1, source.index(text) + 1]
+            shard = {'Type': 'A', 'Files': ['a.cs'], 'Members': [
+                ['A.P.get', 'Method', [point('get')]],
+                ['A.P.set', 'Method', [point('set')]],
+                ['int value', 'Parameter', [point('set')]],
+                ['A.Q.get', 'Method', [point('1')]],
+                ['lambda expression', 'Method', [point('P')]],
+                ['A.Unknown', 'Method', [point('class')]]]}
+            raw = json.dumps(shard).encode()
+            (root / 'a.json').write_bytes(raw)
+            index = {'Format': 2, 'Types': [
+                ['A', 'a.json', None, [], None, hashlib.sha256(raw).hexdigest()]]}
+            (root / 'index.json').write_text(json.dumps(index), encoding='utf-8')
+            result = compare(root / 'index.json', 'A', root)
+            self.assertEqual(result['matched_positions'], 2)
+            self.assertEqual(result['compiler_generated'], {
+                'implicit_accessor_value': 1, 'expression_bodied_getter': 1, 'lambda_method': 1})
+            self.assertEqual(len(result['unmatched']), 1)
+
     def test_positions_and_hash_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
