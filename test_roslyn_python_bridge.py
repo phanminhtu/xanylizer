@@ -22,6 +22,7 @@ compare_methods = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csha
 compare_bases = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-bases.py'))['compare_bases']
 compare_parameters = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-parameters.py'))['compare_parameters']
 compare_catalog = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-catalog.py'))['compare_catalog']
+compare_syntax = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-syntax-index.py'))['compare_indexes']
 
 
 @unittest.skipUnless(shutil.which('dotnet') and shutil.which('git') and os.environ.get('XANYLIZER_TEST_DLL') and
@@ -141,6 +142,8 @@ public class Disabled {}
             self.assertFalse(syntax.query('status')['complete'])
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
+            edges = compare_syntax(syntax.path, index_path)
+            self.assertEqual(edges['counts'], {'matched': 1}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'

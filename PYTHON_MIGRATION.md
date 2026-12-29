@@ -134,6 +134,16 @@ inheritance and compiler diagnostics are unavailable. A fresh
 syntax index always reports `complete: false`. Keep Roslyn indexes for
 semantic queries and validated edits.
 
+Compare emitted invocation candidates against a fresh Roslyn index from the
+same project and Git tree with
+
+```powershell
+python tools/compare-csharp-syntax-index.py PROJECT_DIR/analysis-out/python-syntax/index.json PROJECT_DIR/analysis-out/index.json
+```
+
+The comparison checks target declaration positions. It fails for mismatched
+or unverified edges and for an empty result. It measures emitted edges only.
+
 The `syntax` command and `csharp_syntax.analyze` inspect source using the existing Tree-sitter C# dependency. They emit lexical owners, declaration kinds, modifiers and byte spans. UTF-8 and BOM-marked UTF-16 are supported. Parsing preserves the original bytes and line endings. Preprocessor conditions are not evaluated. Opaque else/elif regions are reported separately and may contain declarations absent from the result. Symbol identity, binding, overloads and safe edits remain unimplemented. No index is published by this command.
 
 The parser was run on the eight Xanylizer C# files without Tree-sitter error nodes. This checks grammar acceptance of these files. It does not establish semantic equivalence or full declaration coverage. Tests cover nested declarations, BOMs, CRLF, invalid input, paging and parser errors.
