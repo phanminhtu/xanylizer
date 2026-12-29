@@ -21,7 +21,16 @@ class SyntaxIndexTests(unittest.TestCase):
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'a.cs').write_text('''namespace N;
+            (root / 'a.cs').write_text('''using U = global::N.Util;
+namespace N;
+class Util {
+    public static void S(int x) {}
+    private static void Hidden() {}
+}
+class StaticCaller {
+    void Run() { Util.S(1); global::N.Util.S(2); U.S(3); Util.Hidden(); }
+    void Shadow() { var Util = new Base(); Util.S(1); }
+}
 class Base {
     protected void G(long x) {} protected void G(float x) {}
     public void H(int x) {}
@@ -66,6 +75,8 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.Leaf.Fields'), ['N.Base.H', 'N.Base.H'])
             self.assertEqual(calls('N.Leaf.Typed'), ['N.Base.H'])
             self.assertEqual(calls('N.Leaf.Shadow'), [])
+            self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
+            self.assertEqual(calls('N.StaticCaller.Shadow'), [])
             self.assertEqual(calls('N.Unknown.Run'), [])
 
     def test_syntax_index_dependencies_are_packaged(self):

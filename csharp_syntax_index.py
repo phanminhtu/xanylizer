@@ -219,7 +219,15 @@ def build_index(project, evaluated, replace=False):
                     key = parent.id, 'receivers'
                     if key not in shadows:
                         shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
-                    target_owner = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
+                    spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+                    if spelling not in shadows[key]:
+                        implicit = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
+                        reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                        target_owner = ('name', (owner, spelling, reference, bool(implicit)))
+                elif not target_owner and receiver.type == 'member_access_expression':
+                    spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec)
+                    if re.fullmatch(r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling):
+                        target_owner = ('static_type', (owner, spelling))
                 if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -252,6 +260,21 @@ def build_index(project, evaluated, replace=False):
                 if target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
+                elif target_owner[0] in ('name', 'static_type'):
+                    if target_owner[0] == 'name':
+                        owner_key, spelling, reference, instance = target_owner[1]
+                        if (owner_key, '.' + spelling) in nonmethods:
+                            target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
+                        elif (owner_key in bindings.base_types or (owner_key, '.' + spelling) in methods):
+                            target_owner = None
+                        else:
+                            target_owner = bindings.resolve(reference)
+                            lookup_mode = 'static_type'
+                    else:
+                        target_owner = bindings.resolve(target_owner[1])
+                        lookup_mode = 'static_type'
+                    if lookup_mode == 'static_type' and target_owner:
+                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
                     target_owner = bindings.resolve_receiver(target_owner)
                     if is_base and target_owner and (target_owner, target) not in methods:
@@ -275,6 +298,8 @@ def build_index(project, evaluated, replace=False):
                        target_owner != owner and not info.get('inherited') or
                        lookup_mode == 'typed' and not info.get('public') or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
+                       lookup_mode == 'static_type' and (not info.get('static') or
+                           target_owner != owner and not info.get('public')) or
                        static_context and not info.get('static') for info in infos):
                     continue
                 candidate_signatures = all_signatures

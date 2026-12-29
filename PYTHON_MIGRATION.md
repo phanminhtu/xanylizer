@@ -479,3 +479,10 @@ The manifests record source commits `680b379a`, `895849fc` and
 `b5dba45f` respectively. These partial query measurements do not verify
 current source freshness, full-index size, or Python binding accuracy on the
 three projects.
+
+Source static calls through simple type names, global aliases and
+`global::` type names can produce candidates when the method group is
+unambiguous and accessible. Simple type receivers in derived scopes remain
+conservative. Use `--classify-misses` with the invocation comparison tool to
+group missed positions by receiver syntax. Classification verifies source
+hashes and reports unmatched forms as `other`.

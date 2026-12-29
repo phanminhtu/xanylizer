@@ -39,7 +39,9 @@ class RoslynPythonBridgeTests(unittest.TestCase):
                                '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
-            (root / 'A.cs').write_text('''namespace N;
+            (root / 'A.cs').write_text('''using U = global::N.Util;
+namespace N;
+public static class Util { public static void S(int x) {} }
 public class Base {
     protected void G(long x) {} protected void G(float x) {}
     public void H(int x) {}
@@ -60,6 +62,7 @@ public partial class Leaf : Mid {
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
+class StaticCaller { void StaticTypes() { Util.S(1); global::N.Util.S(2); U.S(3); } }
 ''', encoding='utf-8')
 
             def run(args):
@@ -78,7 +81,7 @@ public partial class Leaf : Mid {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 9}, result)
+            self.assertEqual(result['counts'], {'matched': 12}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
@@ -281,7 +284,8 @@ class Pair {
             result = compare_methods(methods, index, 'N.A')
             self.assertEqual(result['counts'], {'selected_in_candidates': 7}, result)
             self.assertEqual(result['identity_hints'], {'matched': 4}, result)
-            self.assertEqual([len(c['candidates']) for c in methods['calls']], [3, 3, 1, 2, 2, 2, 2])
+            self.assertEqual([len(c['candidates']) for c in methods['calls'] if c['owner'] == 'N.A'],
+                             [3, 3, 1, 2, 2, 2, 2])
             bases = compare_bases(type_uses(project, export, include_types=True), index.data, 'N.A')
             self.assertEqual(bases['missing'], [], bases)
             self.assertEqual(bases['extra'], [], bases)
