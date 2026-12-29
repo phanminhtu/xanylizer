@@ -315,8 +315,11 @@ hint. Explicitly typed scalar locals in enclosing blocks and method parameters
 are supported. Inferred locals and nested functions are skipped. Compiler or
 workspace diagnostics prevent scalar hints. These hints never authorize edits.
 
-Parenthesized scalar expressions and explicit casts to supported scalar types
-are also recognized. To compare all emitted hints across the project, run
+Parenthesized scalar expressions, explicit casts to supported scalar types,
+and signed numeric literals are also recognized. Integer literals may use
+decimal, hexadecimal or binary notation. Values requiring unsupported unsigned
+types and unary expressions on variables are skipped. To compare all emitted
+hints across the project, run
 
 ```powershell
 python tools/compare-csharp-methods.py PROJECT.csproj analysis-out/index.json --evaluated msbuild.json --all-scalar-hints

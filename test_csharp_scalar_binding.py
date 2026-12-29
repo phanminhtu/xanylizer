@@ -5,6 +5,28 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_numeric_literals_are_conservative(self):
+        raw = b'''class A {
+            void F(long x) {} void F(float x) {}
+            void Run(int value) {
+                this.F(-1); this.F(+2); this.F(0xFF); this.F(0b1010);
+                this.F(0x100000000L); this.F(-1.0f); this.F(+2.0m);
+                this.F(0xFFFFFFFF); this.F(-2147483648); this.F(-value); this.F(~1);
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, calls, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        self.assertEqual([scalar_arguments(c, methods[-1], raw, codec) for c in calls],
+                         [['int'], ['int'], ['int'], ['int'], ['long'], ['float'], ['decimal'],
+                          None, None, None, None])
+
     def test_explicit_locals_follow_block_scope(self):
         raw = b'''class A {
             void F(long x) {} void F(float x) {}

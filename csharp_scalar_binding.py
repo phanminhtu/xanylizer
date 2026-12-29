@@ -83,10 +83,21 @@ def scalar_arguments(invocation, method, raw, codec):
         spelling = text(node, raw, codec)
         if node.type == 'identifier':
             return names.get(spelling.removeprefix('@'))
-        if node.type == 'integer_literal' and len(spelling) <= 24 and re.fullmatch(r'[0-9]+[lL]?', spelling.replace('_', '')):
+        if node.type == 'prefix_unary_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if (node.children[0].type not in ('+', '-') or len(children) != 1 or
+                    children[0].type not in ('integer_literal', 'real_literal')):
+                return None
+            return expression(children[0])
+        if node.type == 'integer_literal' and len(spelling) <= 32:
             spelling = spelling.replace('_', '')
-            number = int(spelling.rstrip('lL'))
-            return ('long' if number <= 9223372036854775807 else None) if spelling[-1] in 'lL' else (
+            match = re.fullmatch(r'(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)([lL]?)', spelling)
+            if not match:
+                return None
+            digits, suffix = match.groups()
+            base = 16 if digits[:2].lower() == '0x' else 2 if digits[:2].lower() == '0b' else 10
+            number = int(digits[2:] if base != 10 else digits, base)
+            return ('long' if number <= 9223372036854775807 else None) if suffix else (
                 'int' if number <= 2147483647 else None)
         if node.type == 'real_literal' and re.fullmatch(
                 r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdDmM]?', spelling):

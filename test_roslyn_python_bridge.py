@@ -66,6 +66,8 @@ public class Enabled : Parent {
         this.Inherited(1); this.Inherited("x"); this.Num(1); this.Num(1.0f);
         this.Num(local); this.Num(fraction); this.Num(parameter); this.Num(inferred);
         this.Num((long)1); this.Num((float)(1)); this.Num((int)parameter);
+        this.Num(-1); this.Num(+2); this.Num(0xFF); this.Num(0b1010);
+        this.Num(-1.0f); this.Num(0x100000000L);
         this.Only(new object());
     }
 }
@@ -132,10 +134,10 @@ public class Disabled {}
                 self.assertEqual([row['status'] for row in hints['rows']], ['in_expected'])
             methods = method_candidates(project, export, index=index_path, scalar_hints=True)
             calls = [c for c in methods['calls'] if c['owner'] == 'N.Enabled']
-            self.assertEqual([len(c['candidates']) for c in calls], [2] * 11 + [1])
+            self.assertEqual([len(c['candidates']) for c in calls], [2] * 17 + [1])
             comparison = compare_methods(methods, Index(index_path), 'N.Enabled',
                                          include_inherited=True, scalar_hints=True)
-            self.assertEqual(comparison['counts'], {'selected_in_candidates': 12}, comparison)
+            self.assertEqual(comparison['counts'], {'selected_in_candidates': 18}, comparison)
             self.assertEqual(comparison['scalar_hints'], {'matched': 8},
                              (comparison, manifest.get('TypeBases', {}).get('N.Enabled'), calls))
             all_hints = compare_methods(methods, Index(index_path), None, include_inherited=True,
@@ -151,7 +153,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 10}, edges)
+            self.assertEqual(edges['counts'], {'matched': 16}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'
