@@ -1,5 +1,7 @@
 # Xanylizer
 
+Hướng dẫn cho phiên làm việc và agent nằm trong [WORK_SESSION_GUIDE.md](WORK_SESSION_GUIDE.md). Quy tắc repo nằm trong [AGENTS.md](AGENTS.md).
+
 Xanylizer 4.13.2 cung cấp công cụ phân tích mã nguồn và tra cứu chỉ mục ngữ nghĩa.
 
 ## Build và kiểm thử
