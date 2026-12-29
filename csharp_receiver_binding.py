@@ -47,19 +47,30 @@ class ReceiverBindings:
         self.kinds = {}
 
     def aliases(self, tree, raw, codec):
-        names = re.findall(r'\busing\s+(@?\w+)\s*=', raw.decode(codec))
-        aliases = {name.removeprefix('@'): None for name in names}
-        for node in tree.root_node.named_children:
-            if node.type != 'using_directive':
-                continue
-            spelling = raw[node.start_byte:node.end_byte].decode(codec)
-            match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*(global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
-            if match and names.count(match[1]) == 1:
-                aliases[match[1].removeprefix('@')] = match[2]
-            global_alias = re.match(r'global\s+using\s+(@?\w+)\s*=', spelling)
-            if global_alias:
-                name = global_alias[1].removeprefix('@')
-                self.global_aliases[name] = match[2] if match and name not in self.global_aliases else None
+        aliases, pending = {}, [tree.root_node]
+        while pending:
+            scope = pending.pop()
+            for node in scope.named_children:
+                if node.type in ('namespace_declaration', 'file_scoped_namespace_declaration', 'declaration_list'):
+                    pending.append(node)
+                    continue
+                if node.type != 'using_directive':
+                    continue
+                spelling = raw[node.start_byte:node.end_byte].decode(codec)
+                alias = re.match(r'(?:global\s+)?using\s+(@?\w+)\s*=', spelling)
+                if not alias:
+                    continue
+                name = alias[1].removeprefix('@')
+                match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*(global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                if not match and scope.type == 'compilation_unit':
+                    match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                value = match[2] if match else None
+                if value and not value.startswith('global::'):
+                    value = 'global::' + value
+                local = aliases.setdefault(scope.id, {})
+                local[name] = value if name not in local else None
+                if re.match(r'global\s+using\b', spelling):
+                    self.global_aliases[name] = value if name not in self.global_aliases else None
         return aliases
 
     def reference(self, node, owner, context, raw, codec, aliases):
@@ -68,15 +79,20 @@ class ReceiverBindings:
         spelling = raw[node.start_byte:node.end_byte].decode(codec)
         if GLOBAL_TYPE.fullmatch(spelling):
             return owner, spelling
-        if not SIMPLE_TYPE.fullmatch(spelling) or '+' in owner or '\x60' in owner:
+        qualified = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)', spelling)
+        if not (SIMPLE_TYPE.fullmatch(spelling) or qualified) or '+' in owner or '\x60' in owner:
             return None
         current = context
+        alias_name = qualified[1] if qualified else spelling
+        alias = None
         while current:
             if any(c.type == 'type_parameter_list' for c in current.named_children):
                 return None
+            if alias is None and alias_name in aliases.get(current.id, {}):
+                alias = (aliases[current.id][alias_name],)
             current = current.parent
-        if spelling in aliases:
-            return (owner, aliases[spelling]) if aliases[spelling] else None
+        if alias is not None:
+            return (owner, alias[0] + ('.' + qualified[2] if qualified else '')) if alias[0] else None
         return owner, spelling
 
     def resolve(self, reference, base=False):
@@ -84,6 +100,13 @@ class ReceiverBindings:
             return None
         owner, spelling = reference
         absolute = GLOBAL_TYPE.fullmatch(spelling)
+        qualified = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)', spelling)
+        if not absolute and qualified:
+            alias = self.global_aliases.get(qualified[1])
+            if not alias:
+                return None
+            spelling = alias + '.' + qualified[2]
+            absolute = GLOBAL_TYPE.fullmatch(spelling)
         if not absolute and spelling in self.global_aliases:
             spelling = self.global_aliases[spelling]
             if not spelling:

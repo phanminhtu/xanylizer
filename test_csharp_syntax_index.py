@@ -16,6 +16,41 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_alias_scopes_and_namespace_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'Aliases.cs').write_text('global using NS = global::N;', encoding='utf-8')
+            (root / 'A.cs').write_text('''using Root = N.B;
+namespace N {
+    public class B { public void F(int x) {} }
+    public class C { public void G(int x) {} }
+}
+namespace X {
+    using Root = global::N.C;
+    class A { void Run(Root x, NS::B y, NS.C z) { x.G(1); y.F(2); z.G(3); } }
+}
+namespace Y {
+    class A { void Run(Root x) { x.F(1); } }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': f} for f in ('A.cs', 'Aliases.cs')]}}),
+                              encoding='utf-8')
+            index = Index(build_index(project, export))
+            def calls(method):
+                return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
+                        for item in row['items']]
+            self.assertCountEqual(calls('X.A.Run'), ['N.C.G', 'N.B.F', 'N.C.G'])
+            self.assertEqual(calls('Y.A.Run'), ['N.B.F'])
+
     def test_typed_member_chains_require_readable_accessible_members(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

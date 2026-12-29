@@ -79,6 +79,16 @@ class UnknownBase : System.Exception {
     }
 }
 ''', encoding='utf-8')
+            (root / 'Aliases.cs').write_text('''global using NS = global::N;
+using Root = N.Mid;
+namespace X {
+    using Root = global::N.Link;
+    class A { void Run(Root r, NS::Mid m, NS.Mid n) { r.Child.H(1); m.H(2); n.H(3); } }
+}
+namespace Y {
+    class A { void Run(Root r) { r.H(1); } }
+}
+''', encoding='utf-8')
 
             def run(args):
                 result = subprocess.run(args, cwd=root, capture_output=True, text=True)
@@ -96,7 +106,7 @@ class UnknownBase : System.Exception {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 21}, result)
+            self.assertEqual(result['counts'], {'matched': 25}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
@@ -274,6 +284,11 @@ class Safe {
     }
     int C(object value) => (int)RuntimeHelpers.GetObjectValue(value);
     object D(object value) => RuntimeHelpers.GetObjectValue(value);
+    int[] E(object value) => (int[])RuntimeHelpers.GetObjectValue(value);
+    string[,] F(object value) {
+        object copy = RuntimeHelpers.GetObjectValue(value);
+        return (string[,])copy;
+    }
 }
 class Pair {
     void F(int first, int second) {}
@@ -312,7 +327,7 @@ class Pair {
             safe_source = root / 'Safe.cs'
             safe_original = safe_source.read_bytes()
             safe = safe_cast_preview(project, export, index, safe_source)
-            self.assertEqual([e['shape'] for e in safe['edits']], ['cast', 'local_return'], safe)
+            self.assertEqual([e['shape'] for e in safe['edits']], ['cast', 'local_return', 'cast', 'local_return'], safe)
             safe_proposed = safe_original
             for edit in reversed(safe['edits']):
                 safe_proposed = (safe_proposed[:edit['start_byte']] + edit['text'].encode('utf-8') +
@@ -374,7 +389,7 @@ class Pair {
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
             safe_source.write_bytes(safe_original)
             output = run(safe_command + ['--preview'])
-            self.assertIn('Removed: 2', output)
+            self.assertIn('Removed: 4', output)
             run(safe_command + ['--apply', output.split('--apply ')[-1].strip()])
             self.assertEqual(safe_source.read_bytes(), safe_proposed)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])

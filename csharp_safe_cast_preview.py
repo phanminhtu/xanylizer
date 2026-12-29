@@ -62,13 +62,15 @@ def safe_cast_preview(project, evaluated, index, file, root=None, diff=False):
                 r['symbol'] and r['symbol']['kind'] in kinds and r['symbol']['id']]
         return rows[0] if len(rows) == 1 else None
 
-    def string_cast(node):
-        return (node and node.type == 'cast_expression' and
-                text(node.child_by_field_name('type')) == 'string')
+    def reference_cast(node):
+        if not node or node.type != 'cast_expression':
+            return False
+        kind = node.child_by_field_name('type')
+        return kind.type == 'array_type' or text(kind) == 'string'
 
     def shape(call, declaring):
         parent = call.parent
-        if string_cast(parent) and parent.child_by_field_name('value') == call:
+        if reference_cast(parent) and parent.child_by_field_name('value') == call:
             return 'cast'
         if not parent or parent.type != 'variable_declarator':
             return None
@@ -87,7 +89,7 @@ def safe_cast_preview(project, evaluated, index, file, root=None, diff=False):
         if i + 1 >= len(statements) or statements[i + 1].type != 'return_statement':
             return None
         returned = statements[i + 1].named_children
-        if len(returned) != 1 or not string_cast(returned[0]):
+        if len(returned) != 1 or not reference_cast(returned[0]):
             return None
         use = returned[0].child_by_field_name('value')
         if not use or use.type != 'identifier' or text(use) != text(name):

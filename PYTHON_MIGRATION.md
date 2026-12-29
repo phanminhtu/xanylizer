@@ -520,7 +520,7 @@ read-only candidates and cannot authorize edits.
 `safe-cast-apply-python` extends the read-only preview with an explicit
 `--apply SHA256` step. It requires a clean semantic index and a matching
 compilation fingerprint. The validator checks each replacement against the
-Roslyn-bound RuntimeHelpers call and the supported string cast shape, then
+Roslyn-bound RuntimeHelpers call and the supported string or array cast shape, then
 compiles the updated tree in memory. The Python writer preserves UTF-8 BOM
 and line endings and rejects changed sources or preview hashes. Roslyn
 remains required for this operation.

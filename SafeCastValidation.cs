@@ -62,7 +62,8 @@ internal static class SafeCastValidation
                 cast = index >= 0 && index + 1 < block.Statements.Count
                     ? (block.Statements[index + 1] as ReturnStatementSyntax)?.Expression as CastExpressionSyntax : null;
             }
-            if (cast == null || model.GetTypeInfo(cast.Type).Type?.SpecialType != SpecialType.System_String) continue;
+            if (cast == null || cast.Type is not ArrayTypeSyntax &&
+                model.GetTypeInfo(cast.Type).Type?.SpecialType != SpecialType.System_String) continue;
             if (call.DescendantTrivia(descendIntoTrivia: true).Any(t => !identifier.Span.Contains(t.Span) &&
                 !t.IsKind(SyntaxKind.WhitespaceTrivia) && !t.IsKind(SyntaxKind.EndOfLineTrivia))) continue;
             allowed.Add((call.SpanStart, call.Span.Length, "(" + identifier.Identifier.Text + ")"));

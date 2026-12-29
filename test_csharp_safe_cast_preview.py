@@ -50,6 +50,8 @@ class T {
     int C(object value) => (int)RuntimeHelpers.GetObjectValue(value);
     string D(object value) => (string)Other.GetObjectValue(value);
     string E(object value) => (string)RuntimeHelpers.GetObjectValue(/* keep */ value);
+    int[] F(object value) => (int[])RuntimeHelpers.GetObjectValue(value);
+    string[,] G(object value) => (string[,])RuntimeHelpers.GetObjectValue(value);
 }'''
             path = root / 'T.cs'
             path.write_text(source, encoding='utf-8')
@@ -86,12 +88,12 @@ class T {
 
             index = FakeIndex()
             result = safe_cast_preview(project, export, index, path, diff=True)
-            self.assertEqual([e['shape'] for e in result['edits']], ['cast', 'local_return'])
+            self.assertEqual([e['shape'] for e in result['edits']], ['cast', 'local_return', 'cast', 'cast'])
             self.assertEqual(len(result['skipped']), 3)
             self.assertIn('(value)', result['diff'])
             self.assertEqual(path.read_text(encoding='utf-8'), source)
             index.same_local = False
-            self.assertEqual(len(safe_cast_preview(project, export, index, path)['edits']), 1)
+            self.assertEqual(len(safe_cast_preview(project, export, index, path)['edits']), 3)
             index.bound = False
             self.assertEqual(safe_cast_preview(project, export, index, path)['edits'], [])
             index.fresh = False
