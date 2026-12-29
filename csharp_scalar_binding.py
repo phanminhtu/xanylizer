@@ -8,8 +8,9 @@ def text(node, raw, codec):
     return raw[node.start_byte:node.end_byte].decode(codec)
 
 
-def scalar_signature(method, raw, codec, allow_static=False):
-    if any(c.type in ('type_parameter_list', 'explicit_interface_specifier') or
+def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False):
+    if any(c.type in ('explicit_interface_specifier', 'type_parameter_constraints_clause') or
+           c.type == 'type_parameter_list' and not allow_generic or
            not allow_static and c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children):
         return None
     parameters = method.child_by_field_name('parameters')

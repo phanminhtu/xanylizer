@@ -82,7 +82,7 @@ def build_index(project, evaluated, replace=False):
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, signatures, base_signatures = {}, {}, {}, [], {}, {}
-    method_info, all_signatures = {}, {}
+    method_info, all_signatures, generic_signatures = {}, {}, {}
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
         key = row['key']
@@ -176,6 +176,8 @@ def build_index(project, evaluated, replace=False):
                     key = (min(owners)[1], file, at['line'], at['column'])
                     signature = scalar_signature(node, projected, codec)
                     signatures[key] = signature
+                    parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
+                    arity = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0
                     modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                  for c in node.named_children if c.type == 'modifier'}
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
@@ -187,15 +189,25 @@ def build_index(project, evaluated, replace=False):
                                      'private' not in modifiers,
                         'supported': not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
                                              for c in node.named_children),
+                        'arity': arity,
                     }
                     all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True)
+                    if arity:
+                        generic_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True)
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')
-            if not function or function.type not in ('identifier', 'member_access_expression'):
+            if not function or function.type not in ('identifier', 'generic_name', 'member_access_expression'):
                 continue
             receiver = function.child_by_field_name('expression') if function.type == 'member_access_expression' else None
             name = function.child_by_field_name('name') if receiver else function
+            arity = None
+            if name and name.type == 'generic_name':
+                if receiver and receiver.type != 'this':
+                    continue
+                arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+                arity = 1 + sum(c.type == ',' for c in arguments.children) if arguments else None
+                name = next((c for c in name.named_children if c.type == 'identifier'), None)
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
                     'this', 'base', 'identifier', 'member_access_expression'):
                 continue
@@ -222,6 +234,8 @@ def build_index(project, evaluated, replace=False):
                 static = any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'static'
                              for c in parent.named_children)
                 target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static))
+            elif receiver.type == 'this' and arity is not None:
+                target_owner = ('lookup', (owner, None, 'this', False))
             elif receiver.type == 'base':
                 target_owner = ('base', owner)
             elif receiver.type != 'this':
@@ -266,7 +280,7 @@ def build_index(project, evaluated, replace=False):
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
-                          receiver_kind))
+                          receiver_kind, arity))
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
@@ -284,24 +298,29 @@ def build_index(project, evaluated, replace=False):
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
-        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind in calls:
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity in calls:
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):
                 if target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
-                    if (not target_owner and lookup_mode == 'unqualified' and
+                    if (not target_owner and lookup_mode in ('unqualified', 'this') and
                             (owner_key, target) not in nonmethods):
                         own = methods.get((owner_key, target), [])
+                        if arity is not None:
+                            own = [i for i in own if method_info.get((owner_key, *rows_by_owner[owner_key][i][2:5]), {}).get('arity') == arity]
                         own_signatures = {}
                         for i in own:
                             row = rows_by_owner[owner_key][i]
                             key = owner_key, row[2], row[3], row[4]
                             info = method_info.get(key, {})
-                            if not info.get('supported') or static_context and not info.get('static'):
+                            signature = generic_signatures.get(key) if arity is not None else all_signatures.get(key)
+                            if ((arity is None and not info.get('supported')) or
+                                    lookup_mode == 'this' and info.get('static') or
+                                    static_context and not info.get('static')):
                                 break
-                            own_signatures[i] = all_signatures.get(key)
+                            own_signatures[i] = signature
                         else:
                             if own and select_overload(arguments, own, own_signatures, require_scalar=True) is not None:
                                 target_owner = owner_key
@@ -332,6 +351,9 @@ def build_index(project, evaluated, replace=False):
                 if not target_owner:
                     continue
             targets = methods.get((target_owner, target), [])
+            if arity is not None:
+                targets = [i for i in targets if method_info.get(
+                    (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('arity') == arity]
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if not targets and not lookup_mode and not is_base:
                 lookup_mode = 'this' if receiver_kind == 'this' else 'typed'
@@ -343,7 +365,7 @@ def build_index(project, evaluated, replace=False):
                     return target_owner, row[2], row[3], row[4]
 
                 infos = [method_info.get(info_key(i), {}) for i in targets]
-                if any(not info.get('supported') or
+                if any((arity is None and not info.get('supported')) or
                        target_owner != owner and not info.get('inherited') or
                        lookup_mode == 'typed' and not info.get('public') or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
@@ -351,13 +373,13 @@ def build_index(project, evaluated, replace=False):
                            target_owner != owner and not info.get('public')) or
                        static_context and not info.get('static') for info in infos):
                     continue
-                candidate_signatures = all_signatures
+                candidate_signatures = generic_signatures if arity is not None else all_signatures
             else:
-                candidate_signatures = base_signatures if is_base else signatures
+                candidate_signatures = generic_signatures if arity is not None else base_signatures if is_base else signatures
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=is_base and not lookup_mode)
+                for i in targets}, require_scalar=arity is not None or is_base and not lookup_mode)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column))
         edge_groups = {owner: [] for owner in groups}

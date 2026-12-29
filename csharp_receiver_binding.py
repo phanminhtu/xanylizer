@@ -20,6 +20,9 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
         if node.type != 'identifier' or node == own_name:
             continue
         parent = node.parent
+        if parent and parent.type == 'generic_name' and parent.child_by_field_name('name') is None:
+            parent = parent.parent
+            node = node.parent
         if parent and ((parent.type == 'invocation_expression' and
                         parent.child_by_field_name('function') == node) or
                        (parent.type == 'member_access_expression' and

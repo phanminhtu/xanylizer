@@ -548,3 +548,11 @@ These counts cover calls to the selected type's methods in the available
 files only. The synthetic compile list omits other project files and does
 not reproduce MSBuild configuration. Zero unmatched emissions in these
 samples does not establish correctness on the full projects.
+
+The syntax index can resolve an own scalar method when the base is unknown
+and a unique applicable overload is established. Explicit generic calls
+through a simple name or `this` are also considered when the method has no
+constraints and its parameter types are supported scalars independent of
+the type arguments. Generic inference, constrained methods and generic
+receiver chains remain unsupported. The benchmark reports missed receiver
+forms using the same classifier as the full-index comparison.

@@ -99,6 +99,12 @@ class Unknown : System.Exception {
     void Own() {} void Num(long x) {} void Num(float x) {}
     void Unsupported(object x) {}
     void Run() { Own(); Num(1); Num(1.0f); Unsupported(null); ToString(); }
+    void Gen<T>(int x) {} void Gen<T>(long x) {}
+    void Generic<T>(T x) {} void Constraint<T>(int x) where T : class {}
+    void GenericRun() {
+        Gen<string>(1); this.Gen<string>(1L); Gen<string>(1L);
+        Generic<int>(1); Constraint<string>(1);
+    }
 }
 ''', encoding='utf-8')
             def git(*args):
@@ -122,6 +128,7 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
             self.assertEqual(calls('N.StaticCaller.Shadow'), [])
             self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own'])
+            self.assertEqual(calls('N.Unknown.GenericRun'), ['N.Unknown.Gen'] * 3)
 
     def test_syntax_index_dependencies_are_packaged(self):
         root = Path(__file__).resolve().parent

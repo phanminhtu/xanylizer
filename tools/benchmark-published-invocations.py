@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,8 @@ import tracemalloc
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from csharp_syntax_index import build_index
 from query_index import Index
+
+classify_misses = runpy.run_path(str(Path(__file__).with_name('compare-csharp-syntax-index.py')))['classify_misses']
 
 
 def collect(shard, kinds, kind, files):
@@ -95,6 +98,7 @@ def benchmark(index_path, target, source_root, defines='', memory=False):
                 'define_constants': defines, 'expected_positions': len(expected),
                 'emitted_positions': len(actual), 'matched_positions': len(matched),
                 'unmatched_emissions': len(set(actual) - matched), 'missed_positions': len(set(expected) - matched),
+                'missed_forms': classify_misses(index, set(expected) - matched),
                 'python_build_seconds': elapsed, 'peak_python_bytes': peak,
                 'scope': 'Partial source compilation with supplied defines. Source freshness and full binding are unverified.'}
 

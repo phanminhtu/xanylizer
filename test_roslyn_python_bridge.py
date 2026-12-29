@@ -71,6 +71,12 @@ class UnknownBase : System.Exception {
     void Own() {} void Num(long x) {} void Num(float x) {}
     void Unsupported(object x) {}
     void Run() { Own(); Num(1); Num(1.0f); Unsupported(null); ToString(); }
+    void Gen<T>(int x) {} void Gen<T>(long x) {}
+    void Generic<T>(T x) {} void Constraint<T>(int x) where T : class {}
+    void GenericRun() {
+        Gen<string>(1); this.Gen<string>(1L); Gen<string>(1L);
+        Generic<int>(1); Constraint<string>(1);
+    }
 }
 ''', encoding='utf-8')
 
@@ -90,7 +96,7 @@ class UnknownBase : System.Exception {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 18}, result)
+            self.assertEqual(result['counts'], {'matched': 21}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
