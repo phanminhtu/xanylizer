@@ -1,6 +1,7 @@
 """Compare inferred Python C# invocation edges with a fresh Roslyn index."""
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from query_index import Index
 
 
-def compare_indexes(syntax_path, roslyn_path, limit=20):
+def classify_misses(index, missed):
+    """Classify missed positions using only their verified source files."""
+    from csharp_syntax import parse_source, source_position
+
+    root = (index.path.parent / index.data['SourceRoot']).resolve()
+    by_file = {}
+    for file, line, column in missed:
+        by_file.setdefault(file, set()).add((line, column))
+    counts = Counter()
+    for file, positions in by_file.items():
+        path = (root / file).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError('Source is outside the index root.')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != index.data['PythonSyntaxSources'][file]:
+            raise ValueError('Source changed: ' + file)
+        codec, tree = parse_source(raw)
+        forms, pending = {}, [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type != 'invocation_expression':
+                continue
+            function = node.child_by_field_name('function')
+            if not function:
+                continue
+            receiver = None
+            if function.type == 'member_access_expression':
+                receiver = function.child_by_field_name('expression')
+                name = function.child_by_field_name('name')
+            else:
+                name = function
+            if not name:
+                continue
+            generic = name.type == 'generic_name'
+            if generic:
+                name = next((c for c in name.named_children if c.type == 'identifier'), None)
+            if not name or name.type != 'identifier':
+                continue
+            pos = source_position(raw, name, codec, file)
+            form = 'unqualified' if not receiver else 'member_' + receiver.type
+            forms[(pos['line'], pos['column'])] = form + ('_generic' if generic else '')
+        counts.update(forms.get(position, 'other') for position in positions)
+    return dict(counts)
+
+
+def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
     syntax, roslyn = Index(syntax_path), Index(roslyn_path)
@@ -70,13 +117,16 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
             if status != 'matched' and (not limit or len(examples) < limit):
                 examples.append({'owner': owner, 'file': file, 'line': line, 'column': column, 'status': status})
     missed = set(expected) - matched
-    return {'counts': dict(counts), 'examples': examples,
+    result = {'counts': dict(counts), 'examples': examples,
             'recall': {'roslyn_positions': len(expected), 'matched_positions': len(matched),
                        'missed_positions': len(missed),
                        'excluded_non_source_targets': excluded,
                        'ratio': len(matched) / len(expected) if expected else None,
                        'examples': [list(key) for key in sorted(missed)[:limit or None]]},
             'scope': 'Source-declared method invocation positions. Unsupported forms count as missed.'}
+    if classify:
+        result['recall']['missed_forms'] = classify_misses(syntax, missed)
+    return result
 
 
 if __name__ == '__main__':
@@ -84,9 +134,10 @@ if __name__ == '__main__':
     parser.add_argument('syntax', type=Path)
     parser.add_argument('roslyn', type=Path)
     parser.add_argument('--limit', type=int, default=20)
+    parser.add_argument('--classify-misses', action='store_true', help='Classify missed positions from verified source')
     args = parser.parse_args()
     try:
-        result = compare_indexes(args.syntax, args.roslyn, args.limit)
+        result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses)
     except (OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

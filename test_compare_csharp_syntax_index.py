@@ -1,13 +1,36 @@
 import runpy
+import hashlib
+import importlib.util
 from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 module = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-syntax-index.py'))
 compare = module['compare_indexes']
+classify = module['classify_misses']
 
 
 class CompareSyntaxIndexTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                         importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+    def test_classifies_only_verified_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = 'class A { void M() { F(); this.G(); x.H<int>(); } }'
+            raw = source.encode()
+            (root / 'a.cs').write_bytes(raw)
+            index = SimpleNamespace(path=root / 'analysis-out/index.json',
+                                    data={'SourceRoot': '..', 'PythonSyntaxSources': {
+                                        'a.cs': hashlib.sha256(raw).hexdigest()}})
+            positions = {('a.cs', 1, source.index(name) + 1) for name in ('F()', 'G()', 'H<int>')}
+            self.assertEqual(classify(index, positions),
+                             {'unqualified': 1, 'member_this': 1, 'member_identifier_generic': 1})
+            (root / 'a.cs').write_bytes(raw + b' ')
+            with self.assertRaisesRegex(ValueError, 'Source changed'):
+                classify(index, positions)
+
     def test_matches_mismatches_unverified_and_recall(self):
         class FakeIndex:
             def __init__(self, path):

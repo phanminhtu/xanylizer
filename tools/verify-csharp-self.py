@@ -63,7 +63,7 @@ def main():
         if not status['fresh'] or status['complete'] or named != result['matched_positions']:
             raise ValueError('Python syntax index failed self-check.')
         compare_edges = runpy.run_path(str(root / 'tools/compare-csharp-syntax-index.py'))['compare_indexes']
-        edges = compare_edges(syntax.path, output / 'index.json')
+        edges = compare_edges(syntax.path, output / 'index.json', classify=True)
         (output / 'csharp-invocation-comparison.json').write_text(json.dumps(edges, indent=2), encoding='utf-8')
         print(json.dumps({'invocations': edges['counts'], 'recall': edges['recall'],
                           'examples': edges['examples'][:10],
