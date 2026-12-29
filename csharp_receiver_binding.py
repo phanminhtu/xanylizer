@@ -52,7 +52,15 @@ def local_names(method, raw, codec):
             continue
         if node.type in ('query_expression', 'recursive_pattern', 'var_pattern',
                          'tuple_pattern', 'single_variable_designation'):
-            return None
+            # Complex scopes can introduce names in several syntax forms.
+            # Treat every identifier in the scope as a possible shadow.
+            scoped = [node]
+            while scoped:
+                part = scoped.pop()
+                if part.type in ('identifier', 'implicit_parameter'):
+                    names.add(raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
+                scoped.extend(part.named_children)
+            continue
         if node.type in ('parameter', 'variable_declarator', 'type_parameter', 'catch_declaration',
                          'declaration_expression', 'declaration_pattern', 'local_function_statement',
                          'foreach_statement'):

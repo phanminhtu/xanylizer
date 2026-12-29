@@ -140,6 +140,8 @@ class Implicit {
     }
     void ForeachShadow(int[] values) { foreach (var Value in values) { int x = Value; } }
     void PatternShadow(object obj) { if (obj is int Value) { int x = Value; } }
+    void Complex(object obj) { if (obj is string { Length: > 0 } text) {} Value++; }
+    void ComplexShadow(object obj) { if (obj is string { Length: > 0 } Value) { var x = Value; } }
 }
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}

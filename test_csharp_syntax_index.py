@@ -98,6 +98,8 @@ class Counter {
     }
     void ForeachShadow(int[] values) { foreach (var Value in values) { int x = Value; } }
     void PatternShadow(object obj) { if (obj is int Value) { int x = Value; } }
+    void Complex(object obj) { if (obj is string { Length: > 0 } text) {} Value++; }
+    void ComplexShadow(object obj) { if (obj is string { Length: > 0 } Value) { var x = Value; } }
     void LocalCalls() {
         Pick(1);
         void Pick(int x) { if (x > 0) Pick(x - 1); }
@@ -222,6 +224,9 @@ record Pair(int Number) {
                              [('N.Counter.Value', 'SyntaxReadWrite')] * 4)
             for method in ('ForeachShadow', 'PatternShadow'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
+            complex_ = index.query('calls', 'N.Counter.Complex', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in complex_], [('N.Counter.Value', 'SyntaxReadWrite')])
+            self.assertEqual(index.query('calls', 'N.Counter.ComplexShadow', detail=True, limit=0)[0]['items'], [])
             locals_ = index.query('calls', 'N.Counter.LocalCalls', detail=True, limit=0)[0]['items']
             self.assertCountEqual([r['member'] for r in locals_], ['N.Counter.Pick', 'N.Counter.Other'])
             other = index.query('calls', 'N.Counter.OtherCalls', detail=True, limit=0)[0]['items']

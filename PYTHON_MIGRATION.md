@@ -594,7 +594,9 @@ when no parameter or local declaration can shadow the name. Loop variables,
 catch variables and declaration patterns are included in the shadow check.
 Own instance members of structs and records are also considered, including
 supported positional record properties.
-Local function bodies, query expressions and complex patterns are skipped.
+Query expressions and complex patterns conservatively mark their identifiers
+as possible shadows. Other member accesses in the enclosing body can still
+be indexed.
 This remains syntax inference and requires Roslyn comparison.
 
 Public instance fields and properties inherited through known source classes
