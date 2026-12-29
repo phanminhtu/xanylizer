@@ -72,6 +72,12 @@ class Lambdas {
         System.Action<Mid> anon = delegate(Mid target) { target.H(4); };
         System.Action<Mid> unknown = target => target.H(5);
     }
+    void Loop(Mid[] items) {
+        foreach (var item in items) { items[0].H(1); Items[0].Child.H(2); }
+    }
+    void LoopShadow(Mid[] items) {
+        foreach (var Items in items) { Items.H(3); }
+    }
 }
 public class Arrays {
     public Link[] Links;
@@ -194,7 +200,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 50}, result)
+            self.assertEqual(result['counts'], {'matched': 52}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

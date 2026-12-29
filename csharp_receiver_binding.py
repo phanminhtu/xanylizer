@@ -332,6 +332,10 @@ class ReceiverBindings:
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
                         ref = self.reference(parameter.child_by_field_name('type'), owner, method, raw, codec, aliases)
                         return ('type', ref) if ref else None
+            elif current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if not variable or variable.type != 'identifier' or text(variable) == name:
+                    return None
             elif current.type in SCOPED_EXPRESSIONS:
                 return None
             if current.type == 'block':
@@ -377,12 +381,19 @@ class ReceiverBindings:
     def implicit_member(self, node, method, owner, raw, codec, shadows):
         if node.type != 'identifier':
             return None
+        name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
         current = node.parent
         while current != method:
-            if not current or current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
+            if not current:
+                return None
+            if current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if (not variable or variable.type != 'identifier' or
+                        raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == name):
+                    return None
+            elif current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
                 return None
             current = current.parent
-        name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
         scoped = anonymous_shadows(node, method, raw, codec)
         if scoped is None or name in scoped or name in shadows or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                                   for c in method.named_children):

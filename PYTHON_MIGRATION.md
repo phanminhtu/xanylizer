@@ -630,7 +630,9 @@ are attributed to the enclosing method or property for supported calls and
 member accesses. Parameters and local declarations in the enclosing anonymous
 functions are checked for shadowing. Captured explicitly typed locals,
 parameters and instance members, along with explicitly typed anonymous
-parameters, can serve as receivers. Implicit anonymous parameter types and
+parameters, can serve as receivers. A simple `foreach` scope permits access
+to captured receivers when its iteration variable does not shadow the name.
+Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 
 Top-level local functions are grouped under the synthesized `Program` type

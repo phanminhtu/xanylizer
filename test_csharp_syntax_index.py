@@ -156,6 +156,14 @@ class Lambdas {
         System.Func<Child, int> anon = delegate(Child target) { return target.Count; };
         System.Func<Child, int> unknown = target => target.Count;
     }
+    void Loop(Child[] children) {
+        foreach (var child in children) {
+            int count = children[0].Count + Items[0].Child.Count;
+        }
+    }
+    void LoopShadow(Child[] children) {
+        foreach (var Items in children) { int count = Items.Count; }
+    }
 }
 ''', encoding='utf-8')
             (root / 'ZImports.cs').write_text('global using System.Collections.Generic;', encoding='utf-8')
@@ -222,6 +230,9 @@ class Lambdas {
             self.assertEqual(index.query('calls', 'N.Lambdas.Shadow', detail=True, limit=0)[0]['items'], [])
             captured = index.query('calls', 'N.Lambdas.Captured', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in captured), 4, captured)
+            loop = index.query('calls', 'N.Lambdas.Loop', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in loop), 2, loop)
+            self.assertEqual(index.query('calls', 'N.Lambdas.LoopShadow', detail=True, limit=0)[0]['items'], [])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
