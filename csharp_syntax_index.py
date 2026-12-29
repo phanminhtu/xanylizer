@@ -164,6 +164,13 @@ def build_index(project, evaluated, replace=False):
         _, tree = parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
+
+        def element_target(receiver, parent, owner):
+            key = parent.id, 'receivers'
+            if key not in shadows:
+                shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+            return bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
@@ -264,12 +271,14 @@ def build_index(project, evaluated, replace=False):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression') and name and name.type == 'identifier' and access and not is_call:
+                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
                         if receiver.type in ('this', 'base'):
                             target = ('owner' if receiver.type == 'this' else 'base', owner)
+                        elif receiver.type == 'element_access_expression':
+                            target = element_target(receiver, parent, owner)
                         elif receiver.type == 'member_access_expression':
                             key = parent.id, 'member_chain'
                             if key not in shadows:
@@ -336,7 +345,8 @@ def build_index(project, evaluated, replace=False):
                 arity = 1 + sum(c.type == ',' for c in arguments.children) if arguments else None
                 name = next((c for c in name.named_children if c.type == 'identifier'), None)
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
-                    'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name'):
+                    'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
+                    'element_access_expression'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -372,7 +382,9 @@ def build_index(project, evaluated, replace=False):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
-                if not target_owner and receiver.type == 'identifier':
+                if not target_owner and receiver.type == 'element_access_expression':
+                    target_owner = element_target(receiver, parent, owner)
+                elif not target_owner and receiver.type == 'identifier':
                     key = parent.id, 'receivers'
                     if key not in shadows:
                         shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
@@ -407,6 +419,8 @@ def build_index(project, evaluated, replace=False):
                                 if root_receiver and reference:
                                     spelling = projected[current.start_byte:current.end_byte].decode(codec).removeprefix('@')
                                     target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference))
+                        elif current and current.type == 'element_access_expression':
+                            root_receiver = element_target(current, parent, owner)
                         if root_receiver and names:
                             target_owner = target_owner or ('chain', (root_receiver, tuple(reversed(names)), owner))
                 if not target_owner:
@@ -494,7 +508,7 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
-                    if target_owner[0] == 'chain':
+                    if target_owner[0] in ('chain', 'element'):
                         lookup_mode = 'typed'
                     target_owner = bindings.resolve_receiver(target_owner)
                     if lookup_mode == 'typed' and target_owner:

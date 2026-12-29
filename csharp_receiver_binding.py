@@ -27,6 +27,8 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
             node = node.parent
         if parent and ((parent.type == 'invocation_expression' and
                         parent.child_by_field_name('function') == node) or
+                       (ignore_receivers and parent.type == 'element_access_expression' and
+                        parent.child_by_field_name('expression') == node) or
                        (parent.type == 'member_access_expression' and
                         (parent.child_by_field_name('name') == node or
                          ignore_receivers and parent.child_by_field_name('expression') == node))):
@@ -96,6 +98,13 @@ class ReceiverBindings:
         return aliases
 
     def reference(self, node, owner, context, raw, codec, aliases):
+        if node and node.type == 'array_type':
+            rank = node.child_by_field_name('rank')
+            element = node.child_by_field_name('type')
+            if not rank or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]' or not element or element.type == 'array_type':
+                return None
+            reference = self.reference(element, owner, context, raw, codec, aliases)
+            return (reference[0], reference[1] + '[]') if reference else None
         if not node or node.type not in ('identifier', 'qualified_name', 'alias_qualified_name', 'member_access_expression'):
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec)
@@ -307,9 +316,46 @@ class ReceiverBindings:
             root = self.receiver(current, method, owner, raw, codec, aliases)
             if not root:
                 root = self.implicit_member(current, method, owner, raw, codec, shadows)
+        elif current.type == 'element_access_expression':
+            root = self.element_receiver(current, method, owner, raw, codec, aliases, shadows)
         else:
             return None
         return ('chain', (root, tuple(reversed(names)), owner)) if root and names else None
+
+    def element_receiver(self, node, method, owner, raw, codec, aliases, shadows):
+        """Resolve one-dimensional source arrays without assuming indexer semantics."""
+        subscript = node.child_by_field_name('subscript')
+        arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        if len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+            return None
+        expression = node.child_by_field_name('expression')
+        if not expression:
+            return None
+        root = self.receiver(expression, method, owner, raw, codec, aliases)
+        if not root and expression.type == 'identifier':
+            root = self.implicit_member(expression, method, owner, raw, codec, shadows)
+        elif not root and expression.type == 'member_access_expression':
+            root = self.chain_receiver(expression, method, owner, raw, codec, aliases, shadows)
+        return ('element', (root, owner)) if root else None
+
+    def receiver_reference(self, receiver, owner):
+        kind, value = receiver
+        if kind == 'type':
+            return value
+        if kind == 'member':
+            return self.members.get(value) if value in self.instance_members else None
+        if kind == 'chain':
+            root, names, _ = value
+            target = self.resolve_receiver(root)
+            for i, name in enumerate(names):
+                key = target, name
+                if not target or key not in self.instance_members or target != owner and key not in self.public_members:
+                    return None
+                reference = self.members.get(key)
+                if i == len(names) - 1:
+                    return reference
+                target = self.resolve(reference)
+        return None
 
     def resolve_receiver(self, receiver):
         if not receiver:
@@ -320,6 +366,12 @@ class ReceiverBindings:
             return target if target in self.classes else None
         if kind == 'owner':
             return value
+        if kind == 'element':
+            root, owner = value
+            reference = self.receiver_reference(root, owner)
+            if not reference or not reference[1].endswith('[]'):
+                return None
+            return self.resolve((reference[0], reference[1][:-2]))
         if kind == 'chain':
             root, names, owner = value
             target = self.resolve_receiver(root)

@@ -51,6 +51,18 @@ public class Base {
 public class Mid : Base {}
 public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
+public class Arrays {
+    public Link[] Links;
+    public Mid[] Items { get; set; }
+    public System.Collections.Generic.List<Mid> List;
+    public Mid[][] Jagged;
+    void Run(Mid[] items, Link[] links, int i) {
+        items[i].H(1); this.Items[i].H(2); Items[i].H(3);
+        links[i].Child.H(4); this.Links[i].Child.H(5);
+        int a = links[i].Count + this.Links[i].Count;
+        int skipped = List[i].Field + Jagged[i][0].Field;
+    }
+}
 public record Point(int X);
 public class Container {
     public record Options(int Count);
@@ -134,7 +146,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 28}, result)
+            self.assertEqual(result['counts'], {'matched': 33}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

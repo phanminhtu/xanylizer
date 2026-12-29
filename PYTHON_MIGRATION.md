@@ -604,6 +604,13 @@ a typed local or parameter, or an unshadowed instance member. Each
 intermediate member must have a known source type and be readable from the
 calling type.
 
+One-dimensional arrays of known source types also support element receivers
+such as `items[i].Name` and `this.Items[i].Run()`, including subsequent
+field and property chains. The array itself must have an explicit type.
+Jagged arrays, multidimensional arrays, inferred locals and arbitrary
+indexers such as `List<T>` remain unresolved. These references are syntax
+candidates and require comparison with Roslyn.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

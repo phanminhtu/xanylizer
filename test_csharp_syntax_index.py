@@ -53,6 +53,17 @@ class Hidden : Parent {
     public new int Value { get; set; }
     void Own() { Value++; int x = base.Value; var item = new Parent { Value = this.Value }; }
 }
+class Arrays {
+    public Link[] Links;
+    public Child[] Items { get; set; }
+    public System.Collections.Generic.List<Child> List;
+    public Child[][] Jagged;
+    void Run(Child[] children, Link[] links, int i) {
+        int a = children[i].Count + this.Items[i].Count + Items[i].Count;
+        int b = links[i].Child.Count + this.Links[i].Child.Count;
+        int skipped = List[i].Count + Jagged[i][0].Count;
+    }
+}
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -92,6 +103,9 @@ class Hidden : Parent {
             self.assertCountEqual([(r['member'], r['kind']) for r in hidden],
                                   [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead'),
                                    ('N.Hidden.Value', 'SyntaxRead')])
+            arrays = index.query('calls', 'N.Arrays.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in arrays), 5, arrays)
+            self.assertEqual(sum(r['member'] == 'N.Link.Child' for r in arrays), 2, arrays)
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
