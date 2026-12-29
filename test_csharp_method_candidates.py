@@ -96,6 +96,37 @@ partial class A {
                                               '--name', 'F'])
             self.assertEqual(json.loads(output)['total'], 3)
 
+    def test_scalar_locals_use_enclosing_blocks_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''class A {
+    void Num(long x) {} void Num(float x) {}
+    void Run(int parameter) {
+        int outer = 1;
+        { float inner = 1f; this.Num(inner); this.Num(outer); }
+        { int inner = 1; this.Num(inner); }
+        var inferred = 1;
+        this.Num(parameter); this.Num(inferred);
+        System.Action action = () => this.Num(outer);
+    }
+}''', encoding='utf-8')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            catalog = type_catalog(project, export)
+            catalog['configuration'] = {'define_constants': []}
+            class FakeIndex:
+                def __init__(self, path):
+                    self.data = {'TypeBases': {'A': 'object', 'object': None}}
+            with patch('csharp_method_candidates.type_catalog', return_value=catalog), patch('query_index.Index', FakeIndex):
+                result = method_candidates(project, export, index='index.json', scalar_hints=True)
+            self.assertEqual([c['scalar_argument_types'] for c in result['calls']],
+                             [['float'], ['int'], ['int'], ['int'], None, None])
+            self.assertEqual([c['scalar_hint'] is not None for c in result['calls']],
+                             [True, True, True, True, False, False])
+
 
 class CompareMethodTests(unittest.TestCase):
     def test_inherited_index_target_uses_declaring_type(self):

@@ -265,7 +265,9 @@ Add `--scalar-hints` with `--index` to compare a restricted set of
 non-generic instance overloads using identity and supported numeric widening
 conversions. The comparison tool also accepts `--scalar-hints`. Unsupported
 parameter forms, inherited overload groups and ambiguous conversions produce no
-hint. These hints never authorize edits.
+hint. Explicitly typed scalar locals in enclosing blocks and method parameters
+are supported. Inferred locals and nested functions are skipped. Compiler or
+workspace diagnostics prevent scalar hints. These hints never authorize edits.
 
 ### Parameter reference candidates
 

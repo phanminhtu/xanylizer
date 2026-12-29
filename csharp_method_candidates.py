@@ -51,7 +51,10 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
     bases = {}
     if index is not None:
         from query_index import Index
-        bases = Index(index).data.get('TypeBases')
+        manifest = Index(index).data
+        if scalar_hints and (manifest.get('CompilerErrors') or manifest.get('WorkspaceDiagnostics')):
+            raise ValueError('Scalar hints require an index without compiler or workspace errors.')
+        bases = manifest.get('TypeBases')
         if not isinstance(bases, dict):
             raise ValueError('Index lacks type inheritance metadata. Rebuild the index.')
     owners = {}
@@ -144,6 +147,44 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                     return result
             return {}
 
+        def scalar_variables(node):
+            """Resolve explicitly typed locals in enclosing blocks and method parameters."""
+            parameters = parameter_types(node, SCALAR_TYPES)
+            blocks, current = [], node
+            while current.parent:
+                current = current.parent
+                if current.type in ('lambda_expression', 'anonymous_method_expression',
+                                    'local_function_statement', 'switch_statement', 'for_statement',
+                                    'foreach_statement', 'using_statement', 'catch_clause'):
+                    return {}
+                if current.type == 'block':
+                    blocks.append(current)
+                if current.type == 'method_declaration':
+                    break
+            else:
+                return {}
+            locals_seen = {}
+            for block in blocks:
+                for statement in block.named_children:
+                    if statement.type != 'local_declaration_statement':
+                        continue
+                    declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
+                    if not declaration:
+                        continue
+                    kind = declaration.named_children[0]
+                    supported = (kind.type == 'predefined_type' and text(kind) in SCALAR_TYPES and
+                                 all(c.type in ('variable_declaration', ';') for c in statement.children))
+                    for variable in declaration.named_children:
+                        if variable.type != 'variable_declarator':
+                            continue
+                        name = variable.child_by_field_name('name')
+                        if name:
+                            key = text(name).removeprefix('@')
+                            if key not in locals_seen:
+                                locals_seen[key] = text(kind) if supported and statement.end_byte <= node.start_byte else None
+            return {**{key: value for key, value in parameters.items() if key not in locals_seen},
+                    **{key: value for key, value in locals_seen.items() if value}}
+
         def argument_types(arguments, invocation):
             parameters = parameter_types(invocation)
             types = []
@@ -199,7 +240,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
             return result
 
         def scalar_arguments(arguments, invocation):
-            parameters = parameter_types(invocation, SCALAR_TYPES)
+            parameters = scalar_variables(invocation)
             result = []
             for argument in arguments.named_children if arguments else ():
                 if argument.type == 'comment':
@@ -323,7 +364,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
         if scalar_hints:
             call['scalar_hint'] = None
             group = call['candidates']
-            if (call['receiver'] == 'this' and call['arity'] is None and call['name'] not in OBJECT_METHODS and
+            if (not issues and call['receiver'] == 'this' and call['arity'] is None and call['name'] not in OBJECT_METHODS and
                     call['base_chain_complete'] and
                     all(m['declaring_type'] == call['owner'] for m in group) and
                     all(base in ('object', 'System.Object') for base in call['unavailable_source_bases'])):
