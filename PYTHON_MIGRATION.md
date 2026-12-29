@@ -362,6 +362,10 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 
 ## Verification and remaining work
 
+- [Verify run 64](https://github.com/phanminhtu/xanylizer/actions/runs/52458681997) passed on Windows and Ubuntu for `8caba05`. Both ran 202 tests with 1 skipped. The Roslyn fixture compared two inferred invocation edges, including one cross-type call.
+- [Verify run 63](https://github.com/phanminhtu/xanylizer/actions/runs/52454621886) passed on both platforms for `35e6918`. The Python index CLI and verified rebuild were exercised.
+- Current readiness: Python can publish a separate syntax index with declarations and restricted invocation candidates. It cannot certify full binding, overload resolution, inheritance, references, or semantic edits. The default remains Roslyn. No full Star or BMS semantic parity has been established.
+
 - [Verify run 57](https://github.com/phanminhtu/xanylizer/actions/runs/52440060357) passed for `9783ead` on Windows and Ubuntu. Both ran 194 tests with 1 skipped. The strict self-check matched 27 explicit type declarations across 9 files, classified 4 compiler-generated positions separately, and reported no declaration differences or catalog issues.
 
 - [Verify run 53](https://github.com/phanminhtu/xanylizer/actions/runs/52359203784) passed for `5dd73af` on Windows and Ubuntu. Both ran 190 tests with 1 skipped. The fixture compared inherited candidates and restricted scalar hints with Roslyn.
