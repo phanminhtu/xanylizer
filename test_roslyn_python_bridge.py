@@ -10,7 +10,8 @@ import tempfile
 import unittest
 
 from csharp_method_candidates import method_candidates
-from csharp_named_apply import run as apply_named
+from csharp_named_apply import run as apply_named, validate as validate_named, validation_plan
+from csharp_designer_move import Document
 from csharp_syntax_index import build_index
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
@@ -255,6 +256,10 @@ class Safe {
     }
     int C(object value) => (int)RuntimeHelpers.GetObjectValue(value);
     object D(object value) => RuntimeHelpers.GetObjectValue(value);
+}
+class Pair {
+    void F(int first, int second) {}
+    void Run() { this.F(1, 2); }
 }''', encoding='utf-8')
 
             def run(args):
@@ -302,8 +307,19 @@ class Safe {
             proposed = apply_insertions(original, preview['edits'], 'utf-8').decode('utf-8')
             self.assertEqual(source.read_bytes(), original)
             dll = Path(os.environ['XANYLIZER_TEST_DLL']).resolve()
-            validated = apply_named(project, export, index.path, source, dll)
+            validated = json.loads(run(['dotnet', str(dll), 'named-apply-python', str(project),
+                                        '--evaluated', str(export), '--index', str(index.path), '--file', str(source)]))
             self.assertTrue(validated['Validated'])
+            plan = validation_plan(Document(source, root), preview['edits'], index.data['CompilationFingerprint'])
+            plan['Edits'][0]['Text'] = 'wrongName: '
+            with self.assertRaisesRegex(ValueError, 'Compiler validation failed'):
+                validate_named(project, plan, dll)
+            pair = named_preview(project, export, safe_source)
+            self.assertEqual(len(pair['edits']), 2)
+            incomplete = validation_plan(Document(safe_source, root), pair['edits'][:1],
+                                         index.data['CompilationFingerprint'])
+            with self.assertRaisesRegex(ValueError, 'All positional arguments'):
+                validate_named(project, incomplete, dll)
             with self.assertRaisesRegex(ValueError, 'Preview hash changed'):
                 apply_named(project, export, index.path, source, dll, '0' * 64)
             apply_named(project, export, index.path, source, dll, validated['SHA256'])

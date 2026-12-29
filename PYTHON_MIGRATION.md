@@ -450,6 +450,8 @@ the Roslyn index for Xanylizer itself. It writes
 unverified candidates or an empty match set. The report also counts missed
 source-declared method invocation positions, including unsupported forms.
 The resulting recall is a position-based measure for the selected compilation.
+Targets without declarations in the evaluated source set are excluded and
+reported separately. Earlier runs counted external targets in the denominator.
 The reported timings include the Roslyn CLI process and, separately, the Python
 index build with an existing MSBuild export. They are not directly equivalent
 end-to-end benchmarks.

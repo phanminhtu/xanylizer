@@ -24,10 +24,12 @@ class CompareSyntaxIndexTests(unittest.TestCase):
                 return {'fresh': True}
 
             def verified_shard(self, path, digest):
-                members = [['.F', 'Method', [[0, 2, 3]]], ['.G', 'Method', [[0, 3, 3]]]]
+                members = [['.F', 'Method', [[0, 2, 3]]], ['.G', 'Method', [[0, 3, 3]]],
+                           ['.External', 'Method', []]]
                 refs = ([[0, 0, 5, 1, 0, 0], [0, 0, 6, 1, 0, 0], [0, 0, 7, 1, 0, 0]]
                         if self.syntax else
-                        [[0, 0, 5, 1, 0, 0], [1, 0, 6, 1, 0, 0], [1, 0, 8, 1, 0, 0]])
+                        [[0, 0, 5, 1, 0, 0], [1, 0, 6, 1, 0, 0], [1, 0, 8, 1, 0, 0],
+                         [2, 0, 9, 1, 0, 0]])
                 return {'Files': ['a.cs'], 'Members': members, 'References': refs}
 
         with patch.dict(compare.__globals__, {'Index': FakeIndex}):
@@ -37,6 +39,7 @@ class CompareSyntaxIndexTests(unittest.TestCase):
         self.assertEqual(result['recall']['matched_positions'], 1)
         self.assertEqual(result['recall']['missed_positions'], 2)
         self.assertEqual(result['recall']['ratio'], 1 / 3)
+        self.assertEqual(result['recall']['excluded_non_source_targets'], 1)
 
     def test_rejects_negative_limit(self):
         with self.assertRaises(ValueError):

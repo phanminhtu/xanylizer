@@ -34,7 +34,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
                          for f, line, column in shard['Members'][target][2])
 
     sources = set(syntax.data.get('PythonSyntaxSources', {}))
-    expected, matched = {}, set()
+    expected, matched, excluded = {}, set(), 0
     for owner, shard in shards(roslyn):
         for target, file_id, line, column, _, kind in shard['References']:
             if target is None or target < 0 or roslyn.data['Kinds'][kind] != 'Invocation':
@@ -44,8 +44,12 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
             file = shard['Files'][file_id].replace('\\', '/')
             if sources and file not in sources:
                 continue
+            target_declarations = declarations(shard, target)
+            if not target_declarations or sources and not any(d[0] in sources for d in target_declarations):
+                excluded += 1
+                continue
             key = file, line, column
-            expected.setdefault(key, set()).add(declarations(shard, target))
+            expected.setdefault(key, set()).add(target_declarations)
 
     counts, examples = Counter(), []
     for owner, shard in shards(syntax):
@@ -69,6 +73,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
     return {'counts': dict(counts), 'examples': examples,
             'recall': {'roslyn_positions': len(expected), 'matched_positions': len(matched),
                        'missed_positions': len(missed),
+                       'excluded_non_source_targets': excluded,
                        'ratio': len(matched) / len(expected) if expected else None,
                        'examples': [list(key) for key in sorted(missed)[:limit or None]]},
             'scope': 'Source-declared method invocation positions. Unsupported forms count as missed.'}

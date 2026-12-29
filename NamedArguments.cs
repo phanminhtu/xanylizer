@@ -53,6 +53,15 @@ internal static class NamedArguments
             changes.Add(new TextChange(new TextSpan(edit.Start, 0), edit.Text));
         }
         if (changes.Count == 0) throw new InvalidOperationException("The plan has no insertions.");
+        var rootNode = tree.GetRoot();
+        foreach (var edit in plan.Edits)
+        {
+            var argument = rootNode.FindToken(edit.Start).Parent?.AncestorsAndSelf()
+                .OfType<ArgumentSyntax>().FirstOrDefault(a => a.SpanStart == edit.Start);
+            if (argument?.Parent is not ArgumentListSyntax list ||
+                list.Arguments.Any(a => a.NameColon == null && !starts.Contains(a.SpanStart)))
+                throw new InvalidOperationException("All positional arguments in a call must be named together.");
+        }
         var updated = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(tree.GetText().WithChanges(changes)));
         var errors = updated.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Take(10).ToArray();
         if (errors.Length > 0)
