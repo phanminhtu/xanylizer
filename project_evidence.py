@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 PROPERTIES = {'TargetFramework', 'TargetFrameworks', 'TargetFrameworkVersion', 'OutputType',
               'AssemblyName', 'RootNamespace', 'DefineConstants', 'LangVersion', 'Nullable',
-              'ImplicitUsings', 'RuntimeIdentifier', 'RuntimeIdentifiers', 'PlatformTarget',
+              'ImplicitUsings', 'UsingMicrosoftNETSdk', 'RuntimeIdentifier', 'RuntimeIdentifiers', 'PlatformTarget',
               'AllowUnsafeBlocks', 'EnableDefaultCompileItems'}
 ITEMS = {'Compile', 'Reference', 'ProjectReference', 'PackageReference', 'FrameworkReference',
          'Analyzer', 'AdditionalFiles'}

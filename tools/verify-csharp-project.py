@@ -44,7 +44,7 @@ def main():
         if dirty.strip():
             raise ValueError('A clean project checkout is required.')
         msbuild = ['dotnet', 'msbuild', str(project), '-nologo',
-                   '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants', '-getItem:Compile']
+                   '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk', '-getItem:Compile']
         export = run(msbuild)
         properties = json.loads(export)['Properties']
         if properties.get('TargetFrameworks'):

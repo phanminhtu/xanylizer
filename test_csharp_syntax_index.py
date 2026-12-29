@@ -10,18 +10,46 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from csharp_syntax_index import build_index
+from csharp_receiver_binding import ReceiverBindings
+from csharp_syntax import parse_source
 from query_index import Index
 
 
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_collection_imports_and_shadowing(self):
+        def reference(source, types=('N.Child',), implicit=False):
+            raw = source.encode('utf-8')
+            _, tree = parse_source(raw)
+            bindings = ReceiverBindings(types, implicit)
+            aliases = bindings.aliases(tree, raw, 'utf-8')
+            pending = [tree.root_node]
+            while pending:
+                node = pending.pop()
+                if node.type == 'variable_declaration':
+                    return bindings.reference(node.child_by_field_name('type'), 'N.C', node,
+                                              raw, 'utf-8', aliases)
+                pending.extend(node.named_children)
+
+        body = 'namespace N { class C { %s field; } }'
+        self.assertIsNone(reference(body % 'List<Child>'))
+        self.assertEqual(reference('using System.Collections.Generic; ' + body % 'List<Child>'), ('N.C', 'Child[]'))
+        self.assertEqual(reference(body % 'List<Child>', implicit=True), ('N.C', 'Child[]'))
+        self.assertIsNone(reference('using System.Collections.Generic; ' + body % 'List<Child>',
+                                    types=('N.Child', 'N.List\x601')))
+        self.assertIsNone(reference('using List = global::N.Child; using System.Collections.Generic; ' +
+                                    body % 'List<Child>'))
+        self.assertEqual(reference(body % 'global::System.Collections.Generic.List<Child>'), ('N.C', 'Child[]'))
+        self.assertIsNone(reference(body % 'System.Collections.Generic.List<Child>'))
+
     def test_positional_record_properties(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'A.cs').write_text('''namespace N;
+            (root / 'A.cs').write_text('''using System.Collections.Generic;
+namespace N;
 public record Point(int X, string Name);
 public record Custom(int X) { public int X { get; init; } = X; }
 public record Derived(int X) : Point(X, "d");
@@ -71,11 +99,15 @@ class Arrays {
     public Link[] Links;
     public Child[] Items { get; set; }
     public System.Collections.Generic.List<Child> List;
+    public global::System.Collections.Generic.List<Child> Qualified;
     public Child[][] Jagged;
     void Run(Child[] children, Link[] links, int i) {
         int a = children[i].Count + this.Items[i].Count + Items[i].Count;
         int b = links[i].Child.Count + this.Links[i].Child.Count;
         int skipped = List[i].Count + Jagged[i][0].Count;
+    }
+    void Collections(List<Child> items, Dictionary<int, Link> links, int i) {
+        int a = items[i].Count + links[i].Child.Count + Qualified[i].Count;
     }
 }
 ''', encoding='utf-8')
@@ -129,6 +161,9 @@ class Arrays {
             arrays = index.query('calls', 'N.Arrays.Run', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in arrays), 5, arrays)
             self.assertEqual(sum(r['member'] == 'N.Link.Child' for r in arrays), 2, arrays)
+            collections = index.query('calls', 'N.Arrays.Collections', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in collections), 3, collections)
+            self.assertEqual(sum(r['member'] == 'N.Link.Child' for r in collections), 1, collections)
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:

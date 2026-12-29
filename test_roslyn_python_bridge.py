@@ -40,7 +40,8 @@ class RoslynPythonBridgeTests(unittest.TestCase):
                                '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
-            (root / 'A.cs').write_text('''using U = global::N.Util;
+            (root / 'A.cs').write_text('''using System.Collections.Generic;
+using U = global::N.Util;
 namespace N;
 public static class Util { public static void S(int x) {} }
 public class Base {
@@ -61,6 +62,10 @@ public class Arrays {
         links[i].Child.H(4); this.Links[i].Child.H(5);
         int a = links[i].Count + this.Links[i].Count;
         int skipped = List[i].Field + Jagged[i][0].Field;
+    }
+    void Collections(List<Mid> items, Dictionary<int, Link> links, global::System.Collections.Generic.IReadOnlyList<Mid> readOnly, int i) {
+        items[i].H(1); links[i].Child.H(2); readOnly[i].H(3);
+        int count = links[i].Count;
     }
 }
 public record Point(int X);
@@ -159,7 +164,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 37}, result)
+            self.assertEqual(result['counts'], {'matched': 40}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

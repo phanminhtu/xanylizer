@@ -20,7 +20,7 @@ def index_project(project=None, evaluated=None, configuration=None, framework=No
             raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
         return build_index(project, evaluated, replace)
     command = [os.environ.get('DOTNET_HOST_PATH') or 'dotnet', 'msbuild', str(project), '-nologo',
-               '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants',
+               '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk',
                '-getItem:Compile']
     if configuration:
         command.append('-p:Configuration=' + configuration)

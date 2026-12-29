@@ -608,9 +608,14 @@ calling type.
 One-dimensional arrays of known source types also support element receivers
 such as `items[i].Name` and `this.Items[i].Run()`, including subsequent
 field and property chains. The array itself must have an explicit type.
-Jagged arrays, multidimensional arrays, inferred locals and arbitrary
-indexers such as `List<T>` remain unresolved. These references are syntax
-candidates and require comparison with Roslyn.
+The same receiver handling supports `List<T>`, `IList<T>`,
+`IReadOnlyList<T>`, `Dictionary<K,V>`, `IDictionary<K,V>` and
+`IReadOnlyDictionary<K,V>` when the source value type is known. The
+collection must be fully qualified with `global::System.Collections.Generic`,
+or imported in the current scope, or covered by evaluated SDK implicit usings.
+Source type and alias conflicts are skipped. Jagged arrays, multidimensional
+arrays, inferred locals and other indexers remain unresolved. These references
+are syntax candidates and require comparison with Roslyn.
 
 Local functions declared in a block are indexed as methods of the containing
 type for navigation. Unqualified calls are resolved by the nearest enclosing

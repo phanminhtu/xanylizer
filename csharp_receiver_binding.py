@@ -62,8 +62,9 @@ def local_names(method, raw, codec):
 
 
 class ReceiverBindings:
-    def __init__(self, types):
+    def __init__(self, types, implicit_collections=False):
         self.types = set(types)
+        self.simple_type_names = {name.rsplit('.', 1)[-1].rsplit('+', 1)[-1].split('`')[0] for name in self.types}
         self.nested_names = {(name.rsplit('+', 1)[0], name.rsplit('+', 1)[1].split('`')[0])
                              for name in self.types if '+' in name}
         self.members = {}
@@ -76,9 +77,12 @@ class ReceiverBindings:
         self.bases = {}
         self.global_aliases = {}
         self.kinds = {}
+        self.implicit_collections = implicit_collections
+        self.collection_scopes = set()
 
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
+        self.collection_scopes = set()
         while pending:
             scope = pending.pop()
             for node in scope.named_children:
@@ -88,6 +92,8 @@ class ReceiverBindings:
                 if node.type != 'using_directive':
                     continue
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
+                if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
+                    self.collection_scopes.add(scope.id)
                 alias = re.match(r'(?:global\s+)?using\s+(@?\w+)\s*=', spelling)
                 if not alias:
                     continue
@@ -105,6 +111,31 @@ class ReceiverBindings:
         return aliases
 
     def reference(self, node, owner, context, raw, codec, aliases):
+        if node and node.type in ('generic_name', 'qualified_name'):
+            name = node if node.type == 'generic_name' else node.child_by_field_name('name')
+            if name and name.type == 'generic_name':
+                identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+                arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+                spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec) if identifier else ''
+                prefix = raw[node.start_byte:name.start_byte].decode(codec)
+                arities = {'List': 1, 'IList': 1, 'IReadOnlyList': 1, 'Dictionary': 2,
+                           'IDictionary': 2, 'IReadOnlyDictionary': 2}
+                if spelling not in arities or not arguments or len(arguments.named_children) != arities[spelling]:
+                    return None
+                if prefix not in ('', 'global::System.Collections.Generic.'):
+                    return None
+                current, imported = context, self.implicit_collections
+                while current:
+                    if any(c.type == 'type_parameter_list' for c in current.named_children):
+                        return None
+                    if not prefix and spelling in aliases.get(current.id, {}):
+                        return None
+                    imported = imported or current.id in self.collection_scopes
+                    current = current.parent
+                if not prefix and (not imported or spelling in self.simple_type_names):
+                    return None
+                reference = self.reference(arguments.named_children[-1], owner, context, raw, codec, aliases)
+                return (reference[0], reference[1] + '[]') if reference else None
         if node and node.type == 'array_type':
             rank = node.child_by_field_name('rank')
             element = node.child_by_field_name('type')

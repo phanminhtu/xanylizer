@@ -15,6 +15,7 @@ from csharp_scalar_binding import scalar_arguments, scalar_signature, select_ove
 from csharp_receiver_binding import ReceiverBindings, local_names, possible_shadows
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
+from project_evidence import msbuild_evidence
 
 MEMBER_KINDS = {
     'method': 'Method', 'constructor': 'Method', 'destructor': 'Method',
@@ -123,7 +124,10 @@ def build_index(project, evaluated, replace=False):
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
-    bindings = ReceiverBindings(row['key'] for row in catalog['types'])
+    properties = msbuild_evidence(evaluated, project)['properties']
+    implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
+                            properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
+    bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections)
     for row in catalog['types']:
         key = row['key']
         groups[key] = []
