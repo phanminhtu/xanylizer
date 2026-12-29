@@ -24,8 +24,9 @@ class SyntaxIndexTests(unittest.TestCase):
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
             (root / 'Program.cs').write_text('''First();
-static void First() { Second(); void Nested() { Second(); } Nested(); }
+static void First() { Second(); GlobalUtil.Run(); void Nested() { Second(); } Nested(); }
 static void Second() {}
+class GlobalUtil { internal static void Run() {} }
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -38,7 +39,7 @@ static void Second() {}
             index = Index(build_index(project, export))
             first = index.query('calls', 'Program.First', detail=True, limit=0)[0]['items']
             nested = index.query('calls', 'Program.Nested', detail=True, limit=0)[0]['items']
-            self.assertCountEqual([r['member'] for r in first], ['Program.Second', 'Program.Nested'])
+            self.assertCountEqual([r['member'] for r in first], ['Program.Second', 'Program.Nested', 'GlobalUtil.Run'])
             self.assertEqual([r['member'] for r in nested], ['Program.Second'])
 
     def test_collection_imports_and_shadowing(self):
@@ -107,10 +108,11 @@ class Counter {
     }
     void OtherCalls() { void Pick() {} Pick(); }
     void LocalMembers(int Value) {
-        void Nested() { this.Value++; Value++; Unique(); }
+        void Nested() { this.Value++; Value++; Unique(); Counter.StaticOnly(); }
         Nested();
     }
     void Unique() {}
+    static void StaticOnly() {}
 }
 class Parent { public int Value { get; set; } public int Count; }
 class Middle : Parent {}
@@ -233,7 +235,8 @@ record Pair(int Number) {
             self.assertEqual([r['member'] for r in other], ['N.Counter.Pick'])
             nested = index.query('calls', 'N.Counter.Nested', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in nested],
-                                  [('N.Counter.Value', 'SyntaxReadWrite'), ('N.Counter.Unique', 'SyntaxInvocation')])
+                                  [('N.Counter.Value', 'SyntaxReadWrite'), ('N.Counter.Unique', 'SyntaxInvocation'),
+                                   ('N.Counter.StaticOnly', 'SyntaxInvocation')])
             mirror = index.query('calls', 'N.Counter.Mirror', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in mirror],
                                   [('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxWrite')])

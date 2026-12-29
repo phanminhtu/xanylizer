@@ -315,6 +315,8 @@ def build_index(project, evaluated, replace=False):
                     method_info[key] = {
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
+                        'assembly_accessible': ('public' in modifiers or
+                                                'internal' in modifiers and 'private' not in modifiers),
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
                                      'private' not in modifiers,
                         'supported': not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
@@ -442,7 +444,8 @@ def build_index(project, evaluated, replace=False):
                     target_owner = ('local', local_target[:4])
                 elif found_local:
                     continue
-            elif parent.type == 'local_function_statement' and receiver.type not in ('this', 'base'):
+            elif parent.type == 'local_function_statement' and receiver.type not in (
+                    'this', 'base', 'identifier', 'alias_qualified_name'):
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)
@@ -452,12 +455,13 @@ def build_index(project, evaluated, replace=False):
                 continue
             if receiver is None:
                 if parent.id not in shadows:
-                    shadows[parent.id] = possible_shadows(parent, projected, codec)
+                    names = possible_shadows(parent, projected, codec)
                     if parent.type == 'local_function_statement':
                         outer = enclosing_shadows(parent, projected, codec)
                         if outer is None:
                             continue
-                        shadows[parent.id].update(outer)
+                        names.update(outer)
+                    shadows[parent.id] = names
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 if spelling in shadows[parent.id]:
                     continue
@@ -479,7 +483,13 @@ def build_index(project, evaluated, replace=False):
                 elif not target_owner and receiver.type == 'identifier':
                     key = parent.id, 'receivers'
                     if key not in shadows:
-                        shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                        names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                        if parent.type == 'local_function_statement':
+                            outer = enclosing_shadows(parent, projected, codec)
+                            if outer is None:
+                                continue
+                            names.update(outer)
+                        shadows[key] = names
                     spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                     if spelling not in shadows[key]:
                         implicit = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
@@ -640,7 +650,7 @@ def build_index(project, evaluated, replace=False):
                        lookup_mode == 'typed' and not info.get('public') or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
-                           target_owner != owner and not info.get('public')) or
+                           target_owner != owner and not info.get('assembly_accessible')) or
                        static_context and not info.get('static') for info in infos):
                     continue
                 candidate_signatures = generic_signatures if arity is not None else all_signatures

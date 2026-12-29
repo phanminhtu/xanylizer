@@ -43,7 +43,7 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
             (root / 'A.cs').write_text('''using U = global::N.Util;
 namespace N;
-public static class Util { public static void S(int x) {} }
+public static class Util { public static void S(int x) {} internal static void Internal(int x) {} }
 public class Base {
     protected void G(long x) {} protected void G(float x) {}
     public void H(int x) {}
@@ -66,7 +66,7 @@ class Lambdas {
         System.Func<int, int> g = Value => Value;
     }
     void LocalMembers(int Value) {
-        void Nested() { this.Value++; Value++; Unique(1); }
+        void Nested() { this.Value++; Value++; Unique(1); Util.Internal(1); }
         Nested();
     }
     void Captured(Mid[] items) {
@@ -188,8 +188,9 @@ class UnknownBase : System.Exception {
 }
 ''', encoding='utf-8')
             (root / 'Program.cs').write_text('''First();
-static void First() { Second(); }
+static void First() { Second(); GlobalUtil.Run(); }
 static void Second() {}
+class GlobalUtil { internal static void Run() {} }
 ''', encoding='utf-8')
             (root / 'Aliases.cs').write_text('''global using System.Collections.Generic;
 global using NS = global::N;
@@ -223,7 +224,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 61}, result)
+            self.assertEqual(result['counts'], {'matched': 63}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

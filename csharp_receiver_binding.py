@@ -93,6 +93,30 @@ def enclosing_shadows(method, raw, codec):
     names, current = set(), method.parent
     while current and current.type not in ('class_declaration', 'struct_declaration',
                                            'record_declaration', 'interface_declaration'):
+        if current.type == 'compilation_unit':
+            pending = [c for c in current.named_children if c.type == 'global_statement']
+            while pending:
+                node = pending.pop()
+                if node.type in ('local_function_statement', 'lambda_expression', 'anonymous_method_expression'):
+                    if node.type == 'local_function_statement':
+                        name = node.child_by_field_name('name')
+                        if name:
+                            names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+                    continue
+                if node.type in ('variable_declarator', 'declaration_expression', 'declaration_pattern'):
+                    name = node.child_by_field_name('name')
+                    if name:
+                        names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+                if node.type in ('query_expression', 'recursive_pattern', 'var_pattern', 'tuple_pattern',
+                                 'single_variable_designation'):
+                    parts = [node]
+                    while parts:
+                        part = parts.pop()
+                        if part.type == 'identifier':
+                            names.add(raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
+                        parts.extend(part.named_children)
+                    continue
+                pending.extend(node.named_children)
         if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
                             'property_declaration'):
             scoped = local_names(current, raw, codec)
