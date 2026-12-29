@@ -52,6 +52,18 @@ public class Mid : Base {}
 public class Alternative { public void H(int x) {} }
 public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
+class Lambdas {
+    int Value;
+    int Unique(int x) => x;
+    void Run() {
+        System.Func<int, int> f = x => Unique(x) + Value + this.Value;
+        System.Func<int, int> anon = delegate(int x) { return Unique(x) + Value; };
+    }
+    void Shadow() {
+        System.Func<System.Func<int>, int> f = Unique => Unique();
+        System.Func<int, int> g = Value => Value;
+    }
+}
 public class Arrays {
     public Link[] Links;
     public Mid[] Items { get; set; }
@@ -169,7 +181,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 43}, result)
+            self.assertEqual(result['counts'], {'matched': 45}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

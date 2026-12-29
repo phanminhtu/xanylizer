@@ -115,6 +115,18 @@ class Arrays {
         int count = a.Count + b.Count + unknown.Count;
     }
 }
+class Lambdas {
+    int Value;
+    int Unique(int x) => x;
+    void Run() {
+        System.Func<int, int> f = x => Unique(x) + Value + this.Value;
+        System.Func<int, int> anon = delegate(int x) { return Unique(x) + Value; };
+    }
+    void Shadow() {
+        System.Func<System.Func<int>, int> f = Unique => Unique();
+        System.Func<int, int> g = Value => Value;
+    }
+}
 ''', encoding='utf-8')
             (root / 'ZImports.cs').write_text('global using System.Collections.Generic;', encoding='utf-8')
             def git(*args):
@@ -174,6 +186,10 @@ class Arrays {
             inferred = index.query('calls', 'N.Arrays.Inferred', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in inferred if r['kind'] == 'SyntaxRead'],
                              ['N.Parent.Count'] * 2, inferred)
+            lambdas = index.query('calls', 'N.Lambdas.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Lambdas.Unique' for r in lambdas), 2, lambdas)
+            self.assertEqual(sum(r['member'] == 'N.Lambdas.Value' for r in lambdas), 3, lambdas)
+            self.assertEqual(index.query('calls', 'N.Lambdas.Shadow', detail=True, limit=0)[0]['items'], [])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -464,11 +480,11 @@ partial class A {
             self.assertEqual(status['analysis_level'], 'Syntax')
             members = index.query('members', 'N.A', limit=0, detail=True)[0]['items']
             self.assertEqual(sorted(m['name'] for m in members), ['Enabled', 'F', 'F', 'Nested', 'P', 'Run', 'other'])
-            self.assertEqual(index.query('stats')['references'], 3)
+            self.assertEqual(index.query('stats')['references'], 4)
             overloaded = index.query('refs', 'N.A.F', detail=True, limit=0)
             self.assertEqual(sum(len(row['items']) for row in overloaded), 1)
             refs = index.query('refs', 'N.A.Enabled', detail=True, limit=0)
-            self.assertEqual(len(refs[0]['items']), 2)
+            self.assertEqual(len(refs[0]['items']), 3)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             self.assertEqual(refs[0]['reference_confidence'], 'inferred')
             calls = index.query('calls', 'N.A.Run', detail=True, limit=0)

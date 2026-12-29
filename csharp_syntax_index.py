@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_preprocessor import preprocess
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
-from csharp_receiver_binding import ReceiverBindings, local_names, possible_shadows
+from csharp_receiver_binding import ReceiverBindings, anonymous_shadows, local_names, possible_shadows
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -49,8 +49,7 @@ def access_kind(node):
 def member_context(node, types, raw, codec):
     parent, property_body = node.parent, False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-            'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
-            'property_declaration'):
+            'local_function_statement', 'property_declaration'):
         if parent.type in ('accessor_declaration', 'arrow_expression_clause'):
             property_body = True
         if node.type == 'identifier' and parent.type in (
@@ -366,7 +365,9 @@ def build_index(project, evaluated, replace=False):
                                 names.add('value')
                             locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]
-                        if names is not None and spelling not in names and owner in bindings.classes and '`' not in owner:
+                        scoped = anonymous_shadows(node, parent, projected, codec)
+                        if (names is not None and scoped is not None and spelling not in names and spelling not in scoped
+                                and owner in bindings.classes and '`' not in owner):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             accesses.append((('owner', owner), spelling, owner, file, at['line'], at['column'],
@@ -391,8 +392,7 @@ def build_index(project, evaluated, replace=False):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-                    'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
-                    'property_declaration', 'accessor_declaration'):
+                    'local_function_statement', 'property_declaration', 'accessor_declaration'):
                 parent = parent.parent
             if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'local_function_statement'):
                 continue

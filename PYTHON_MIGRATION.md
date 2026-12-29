@@ -592,7 +592,7 @@ implicit setter parameter `value` is treated as a possible shadow.
 Unqualified accesses in simple class methods and constructors are considered
 when no parameter or local declaration can shadow the name. Loop variables,
 catch variables and declaration patterns are included in the shadow check.
-Nested function bodies, query expressions and complex patterns are skipped.
+Local function bodies, query expressions and complex patterns are skipped.
 This remains syntax inference and requires Roslyn comparison.
 
 Public instance fields and properties inherited through known source classes
@@ -625,8 +625,12 @@ Local functions declared in a block are indexed as methods of the containing
 type for navigation. Unqualified calls are resolved by the nearest enclosing
 block, including forward calls and recursion. Local functions are excluded
 from type method lookup. Calls inside local functions are currently limited
-to other lexically resolved local functions. Lambda bodies and local functions
-outside a block remain unresolved.
+to other lexically resolved local functions. Lambda and anonymous-method bodies
+are attributed to the enclosing method or property for supported calls and
+member accesses. Parameters and local declarations in the enclosing anonymous
+functions are checked for shadowing. Typed receiver inference and overloads
+inside anonymous functions remain limited. Local functions outside a block
+remain unresolved.
 
 ### Whole-project verification
 

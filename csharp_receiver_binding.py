@@ -17,6 +17,9 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
     while pending:
         node = pending.pop()
         pending.extend(node.named_children)
+        if node.type == 'implicit_parameter':
+            names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
+            continue
         if node.type != 'identifier' or node == own_name:
             continue
         parent = node.parent
@@ -44,6 +47,9 @@ def local_names(method, raw, codec):
         node = pending.pop()
         if node != method and node.type in ('lambda_expression', 'anonymous_method_expression'):
             continue
+        if node.type == 'implicit_parameter':
+            names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
+            continue
         if node.type in ('query_expression', 'recursive_pattern', 'var_pattern',
                          'tuple_pattern', 'single_variable_designation'):
             return None
@@ -58,6 +64,19 @@ def local_names(method, raw, codec):
         if node != method and node.type == 'local_function_statement':
             continue
         pending.extend(node.named_children)
+    return names
+
+
+def anonymous_shadows(node, method, raw, codec):
+    """Collect declarations in the anonymous functions enclosing this expression."""
+    names, current = set(), node.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression'):
+            scoped = local_names(current, raw, codec)
+            if scoped is None:
+                return None
+            names.update(scoped)
+        current = current.parent
     return names
 
 
