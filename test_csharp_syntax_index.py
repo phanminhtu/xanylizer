@@ -24,12 +24,18 @@ class SyntaxIndexTests(unittest.TestCase):
             (root / 'Aliases.cs').write_text('global using NS = global::N;', encoding='utf-8')
             (root / 'A.cs').write_text('''using Root = N.B;
 namespace N {
-    public class B { public void F(int x) {} }
+    public class B { public void F(int x) {} public static void S(int x) {} }
     public class C { public void G(int x) {} }
+    public class Instance { public void S(int x) {} }
+    public class Wrapper { public Instance B; }
 }
 namespace X {
     using Root = global::N.C;
-    class A { void Run(Root x, NS::B y, NS.C z) { x.G(1); y.F(2); z.G(3); } }
+    class A {
+        void Run(Root x, NS::B y, NS.C z) { x.G(1); y.F(2); z.G(3); }
+        void Static() { NS.B.S(1); NS::B.S(2); }
+        void Shadow(global::N.Wrapper NS) { NS.B.S(1); }
+    }
 }
 namespace Y {
     class A { void Run(Root x) { x.F(1); } }
@@ -47,9 +53,11 @@ namespace Y {
             index = Index(build_index(project, export))
             def calls(method):
                 return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
-                        for item in row['items']]
+                        for item in row['items'] if item['kind'] == 'SyntaxInvocation']
             self.assertCountEqual(calls('X.A.Run'), ['N.C.G', 'N.B.F', 'N.C.G'])
             self.assertEqual(calls('Y.A.Run'), ['N.B.F'])
+            self.assertEqual(calls('X.A.Static'), ['N.B.S', 'N.B.S'])
+            self.assertEqual(calls('X.A.Shadow'), ['N.Instance.S'])
 
     def test_typed_member_chains_require_readable_accessible_members(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -78,6 +86,8 @@ class Caller {
         param.WriteOnly.Run(6);
         param.Hidden.Run(7);
         param.Shared.Run(8);
+        this.branch = param;
+        var label = nameof(this.branch);
     }
 }
 ''', encoding='utf-8')
@@ -91,7 +101,9 @@ class Caller {
                                           'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.Caller.Test', detail=True, limit=0)[0]['items']
-            self.assertEqual([c['member'] for c in calls], ['N.Leaf.Run'] * 4)
+            self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'], ['N.Leaf.Run'] * 4)
+            self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxRead'],
+                                  ['N.Branch.Child', 'N.Caller.Property', 'N.Caller.branch'])
 
     def test_simple_and_inherited_method_groups(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -153,7 +165,7 @@ class Unknown : System.Exception {
             index = Index(build_index(project, export))
             def calls(method):
                 return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
-                        for item in row['items']]
+                        for item in row['items'] if item['kind'] == 'SyntaxInvocation']
             self.assertEqual(calls('N.Leaf.Run'), ['N.Base.G', 'N.Base.G', 'N.Base.G'])
             self.assertEqual(calls('N.Leaf.StaticRun'), ['N.Leaf.F', 'N.Leaf.F'])
             self.assertEqual(calls('N.Leaf.Other'), ['N.Leaf.F'])
@@ -229,11 +241,13 @@ class Derived : A {
                                           'Items': {'Compile': [{'Identity': 'a.cs'}, {'Identity': 'b.cs'}]}}),
                               encoding='utf-8')
             index = Index(build_index(project, export))
-            calls = index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
+            calls = [c for c in index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
+                     if c['kind'] == 'SyntaxInvocation']
             self.assertEqual(len(calls), 7, calls)
-            derived = index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
+            derived = [c for c in index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
+                       if c['kind'] == 'SyntaxInvocation']
             self.assertEqual(len(derived), 5, derived)
-            self.assertEqual(index.query('stats')['references'], 12)
+            self.assertEqual(index.query('stats')['references'], 16)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -20,6 +20,8 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
         if node.type != 'identifier' or node == own_name:
             continue
         parent = node.parent
+        if parent and parent.type == 'alias_qualified_name':
+            continue
         if parent and parent.type == 'generic_name' and parent.child_by_field_name('name') is None:
             parent = parent.parent
             node = node.parent
@@ -40,6 +42,7 @@ class ReceiverBindings:
                              for name in self.types if '+' in name}
         self.members = {}
         self.public_members = set()
+        self.instance_members = set()
         self.base_types = set()
         self.classes = set()
         self.bases = {}
@@ -74,7 +77,7 @@ class ReceiverBindings:
         return aliases
 
     def reference(self, node, owner, context, raw, codec, aliases):
-        if not node or node.type not in ('identifier', 'qualified_name', 'alias_qualified_name'):
+        if not node or node.type not in ('identifier', 'qualified_name', 'alias_qualified_name', 'member_access_expression'):
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec)
         if GLOBAL_TYPE.fullmatch(spelling):
@@ -135,11 +138,13 @@ class ReceiverBindings:
             target = (namespace + '.' if namespace else '') + spelling
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 
-    def add_member(self, owner, name, reference, public=False):
+    def add_member(self, owner, name, reference, public=False, readable_instance=False):
         key = owner, name
         self.members[key] = reference if key not in self.members else None
         if public:
             self.public_members.add(key)
+        if readable_instance:
+            self.instance_members.add(key)
 
     def add_type(self, owner, kind, base_list, reference):
         self.kinds[owner] = kind

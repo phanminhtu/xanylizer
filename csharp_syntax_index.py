@@ -81,7 +81,7 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls, signatures, base_signatures = {}, {}, {}, [], {}, {}
+    declarations, groups, sources, calls, reads, signatures, base_signatures = {}, {}, {}, [], [], {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
@@ -144,6 +144,7 @@ def build_index(project, evaluated, replace=False):
                                  for c in node.named_children if c.type == 'modifier'}
                     reference = None
                     public = 'public' in modifiers
+                    readable = True
                     if not modifiers.intersection(('static', 'const', 'fixed')) and not any(
                             c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -167,7 +168,9 @@ def build_index(project, evaluated, replace=False):
                     for name in names:
                         if name:
                             bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
-                                                reference, public=public)
+                                                reference, public=public,
+                                                readable_instance=readable and not modifiers.intersection(('static', 'const', 'fixed'))
+                                                and not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -194,6 +197,36 @@ def build_index(project, evaluated, replace=False):
                     all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True)
                     if arity:
                         generic_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True)
+            if node.type == 'member_access_expression':
+                receiver = node.child_by_field_name('expression')
+                name = node.child_by_field_name('name')
+                parent_node = node.parent
+                is_write = (parent_node.type == 'assignment_expression' and parent_node.child_by_field_name('left') == node or
+                            parent_node.type in ('postfix_unary_expression', 'prefix_unary_expression') and
+                            any(c.type in ('++', '--') for c in parent_node.children) or
+                            parent_node.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent_node.children))
+                is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
+                if receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and not is_write and not is_call:
+                    parent, in_nameof = node.parent, False
+                    while parent and parent.type not in ('method_declaration', 'constructor_declaration',
+                            'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
+                            'property_declaration', 'accessor_declaration'):
+                        if parent.type == 'invocation_expression':
+                            function = parent.child_by_field_name('function')
+                            if function and projected[function.start_byte:function.end_byte].decode(codec) == 'nameof':
+                                in_nameof = True
+                        parent = parent.parent
+                    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                    member = parent.child_by_field_name('name') if parent else None
+                    if not in_nameof and parent and parent.type in ('method_declaration', 'constructor_declaration') and member and owners:
+                        owner = min(owners)[1]
+                        target = ('owner', owner) if receiver.type == 'this' else bindings.receiver(
+                            receiver, parent, owner, projected, codec, aliases)
+                        if target:
+                            at = source_position(raw, name, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            reads.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                                          owner, file, at['line'], at['column'], enclosing['line'], enclosing['column']))
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')
@@ -209,7 +242,7 @@ def build_index(project, evaluated, replace=False):
                 arity = 1 + sum(c.type == ',' for c in arguments.children) if arguments else None
                 name = next((c for c in name.named_children if c.type == 'identifier'), None)
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
-                    'this', 'base', 'identifier', 'member_access_expression'):
+                    'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -238,6 +271,11 @@ def build_index(project, evaluated, replace=False):
                 target_owner = ('lookup', (owner, None, 'this', False))
             elif receiver.type == 'base':
                 target_owner = ('base', owner)
+            elif receiver.type == 'alias_qualified_name':
+                reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                if not reference:
+                    continue
+                target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                 if not target_owner and receiver.type == 'identifier':
@@ -271,8 +309,12 @@ def build_index(project, evaluated, replace=False):
                                 if key not in shadows:
                                     shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
                                 root_receiver = bindings.implicit_member(current, parent, owner, projected, codec, shadows[key])
+                                reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                                if root_receiver and reference:
+                                    spelling = projected[current.start_byte:current.end_byte].decode(codec).removeprefix('@')
+                                    target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference))
                         if root_receiver and names:
-                            target_owner = ('chain', (root_receiver, tuple(reversed(names)), owner))
+                            target_owner = target_owner or ('chain', (root_receiver, tuple(reversed(names)), owner))
                 if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -324,6 +366,18 @@ def build_index(project, evaluated, replace=False):
                         else:
                             if own and select_overload(arguments, own, own_signatures, require_scalar=True) is not None:
                                 target_owner = owner_key
+                elif target_owner[0] == 'qualified_receiver':
+                    owner_key, spelling, names, reference = target_owner[1]
+                    if (owner_key, '.' + spelling) in nonmethods:
+                        target_owner = bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
+                        lookup_mode = 'typed'
+                    elif owner_key in bindings.base_types or (owner_key, '.' + spelling) in methods:
+                        target_owner = None
+                    else:
+                        target_owner = bindings.resolve(reference)
+                        lookup_mode = 'static_type'
+                    if target_owner:
+                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                 elif target_owner[0] in ('name', 'static_type'):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]
@@ -381,7 +435,21 @@ def build_index(project, evaluated, replace=False):
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
                 for i in targets}, require_scalar=arity is not None or is_base and not lookup_mode)
             if target_id is not None and enclosing is not None:
-                edges.append((target_owner, target_id, owner, enclosing, file, line, column))
+                edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+        member_ids = {}
+        for owner_key, rows in rows_by_owner.items():
+            for i, (name, kind, *_) in enumerate(rows):
+                if kind in ('Field', 'Property'):
+                    member_ids.setdefault((owner_key, name), []).append(i)
+        for receiver, name, owner, file, line, column, enclosing_line, enclosing_column in reads:
+            target_owner = bindings.resolve_receiver(receiver)
+            key = target_owner, name
+            if key not in bindings.instance_members or target_owner != owner and key not in bindings.public_members:
+                continue
+            targets = member_ids.get((target_owner, '.' + name), [])
+            enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            if len(targets) == 1 and enclosing is not None:
+                edges.append((target_owner, targets[0], owner, enclosing, file, line, column, 1))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge
@@ -407,8 +475,8 @@ def build_index(project, evaluated, replace=False):
             def endpoint(other, i):
                 return i if other == owner else foreign_ids[(other, i)]
             references = sorted([endpoint(target_owner, target), file_ids[file], line, column,
-                                 endpoint(source_owner, source), 0]
-                                for target_owner, target, source_owner, source, file, line, column in edges_here)
+                                 endpoint(source_owner, source), kind]
+                                for target_owner, target, source_owner, source, file, line, column, kind in edges_here)
             reference_count += len(references)
             shard = {'Type': owner, 'Files': files, 'Types': foreign_types, 'Strings': [],
                      'Members': members, 'Foreign': foreign_rows, 'References': references}
@@ -430,7 +498,7 @@ def build_index(project, evaluated, replace=False):
             'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and restricted scalar overload, this-qualified and typed-parameter invocation candidates. No full semantic binding or inheritance.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'CompileListVerified': False,
-            'Kinds': ['SyntaxInvocation'], 'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
+            'Kinds': ['SyntaxInvocation', 'SyntaxRead'], 'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
             'SymbolCount': sum(counts.values()), 'ReferenceCount': reference_count, 'Types': entries,
         }
         (folder / 'index.json').write_text(json.dumps(manifest, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')

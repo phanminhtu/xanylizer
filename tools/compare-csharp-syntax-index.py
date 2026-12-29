@@ -56,7 +56,7 @@ def classify_misses(index, missed):
     return dict(counts)
 
 
-def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False):
+def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
     syntax, roslyn = Index(syntax_path), Index(roslyn_path)
@@ -82,8 +82,15 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False):
 
     sources = set(syntax.data.get('PythonSyntaxSources', {}))
     expected, matched, excluded = {}, set(), 0
+    read_expected, read_matched, read_counts, read_examples = {}, set(), Counter(), []
     for owner, shard in shards(roslyn):
         for target, file_id, line, column, _, kind in shard['References']:
+            if (member_reads and target is not None and target >= 0 and
+                    roslyn.data['Kinds'][kind] == 'Read' and shard['Members'][target][1] in ('Field', 'Property')):
+                file = shard['Files'][file_id].replace('\\', '/')
+                decl = declarations(shard, target)
+                if file in sources and any(d[0] in sources for d in decl):
+                    read_expected.setdefault((file, line, column), set()).add(decl)
             if target is None or target < 0 or roslyn.data['Kinds'][kind] != 'Invocation':
                 continue
             if shard['Members'][target][1] != 'Method':
@@ -101,6 +108,18 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False):
     counts, examples = Counter(), []
     for owner, shard in shards(syntax):
         for target, file_id, line, column, _, kind in shard['References']:
+            if (member_reads and target is not None and target >= 0 and
+                    syntax.data['Kinds'][kind] == 'SyntaxRead'):
+                key = shard['Files'][file_id].replace('\\', '/'), line, column
+                actual, decl = read_expected.get(key, set()), declarations(shard, target)
+                if any(decl & item for item in actual):
+                    status = 'matched'
+                    read_matched.add(key)
+                else:
+                    status = 'mismatched' if actual else 'unverified'
+                read_counts[status] += 1
+                if status != 'matched' and (not limit or len(read_examples) < limit):
+                    read_examples.append({'owner': owner, 'file': key[0], 'line': line, 'column': column, 'status': status})
             # Cross-type edges also appear in the caller shard. Compare the target copy.
             if target < 0 or syntax.data['Kinds'][kind] != 'SyntaxInvocation':
                 continue
@@ -126,6 +145,10 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False):
             'scope': 'Source-declared method invocation positions. Unsupported forms count as missed.'}
     if classify:
         result['recall']['missed_forms'] = classify_misses(syntax, missed)
+    if member_reads:
+        result['member_reads'] = {'counts': dict(read_counts), 'examples': read_examples,
+                                  'roslyn_positions': len(read_expected), 'matched_positions': len(read_matched),
+                                  'missed_positions': len(set(read_expected) - read_matched)}
     return result
 
 
@@ -135,10 +158,13 @@ if __name__ == '__main__':
     parser.add_argument('roslyn', type=Path)
     parser.add_argument('--limit', type=int, default=20)
     parser.add_argument('--classify-misses', action='store_true', help='Classify missed positions from verified source')
+    parser.add_argument('--member-reads', action='store_true', help='Compare explicit field and property reads')
     args = parser.parse_args()
     try:
-        result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses)
+        result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses, args.member_reads)
     except (OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
-    raise SystemExit(int(not result['counts'] or any(k != 'matched' for k in result['counts'])))
+    read_counts = result.get('member_reads', {}).get('counts', {})
+    raise SystemExit(int(not result['counts'] or any(k != 'matched' for k in result['counts']) or
+                         any(k != 'matched' for k in read_counts)))

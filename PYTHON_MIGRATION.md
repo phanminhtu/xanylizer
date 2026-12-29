@@ -549,6 +549,15 @@ files only. The synthetic compile list omits other project files and does
 not reproduce MSBuild configuration. Zero unmatched emissions in these
 samples does not establish correctness on the full projects.
 
+One additional run with `--memory` measured partial index builds as follows.
+The timings include tracemalloc overhead and cover Python allocations only.
+
+| Type | Seconds | Peak Python bytes |
+|---|---:|---:|
+| Star.xGrid | 7.743 | 5,968,278 |
+| BMS.Desktop.FrmProcess | 0.412 | 1,193,014 |
+| CreateModel.CSharpClassReplacement | 0.570 | 1,242,058 |
+
 The syntax index can resolve an own scalar method when the base is unknown
 and a unique applicable overload is established. Explicit generic calls
 through a simple name or `this` are also considered when the method has no
@@ -556,3 +565,12 @@ constraints and its parameter types are supported scalars independent of
 the type arguments. Generic inference, constrained methods and generic
 receiver chains remain unsupported. The benchmark reports missed receiver
 forms using the same classifier as the full-index comparison.
+
+The Python syntax index records `SyntaxRead` references for explicit
+instance field and property reads through `this` or a typed local or
+parameter. Cross-type reads require a public readable member declared on
+the resolved source type. Assignments, by-reference arguments, `nameof`,
+static members, inherited members and unresolved receivers are skipped.
+Use `--member-reads` with the index comparison tool to compare these
+references with Roslyn. Filter queries by kind when only invocations are
+needed.

@@ -49,6 +49,7 @@ public class Base {
 }
 public class Mid : Base {}
 public class Link { public Mid Child { get; set; } }
+public class Wrapper { public Mid Child; }
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
     Mid field;
@@ -83,7 +84,11 @@ class UnknownBase : System.Exception {
 using Root = N.Mid;
 namespace X {
     using Root = global::N.Link;
-    class A { void Run(Root r, NS::Mid m, NS.Mid n) { r.Child.H(1); m.H(2); n.H(3); } }
+    class A {
+        void Run(Root r, NS::Mid m, NS.Mid n) { r.Child.H(1); m.H(2); n.H(3); }
+        void Static() { NS.Util.S(1); NS::Util.S(2); }
+        void Shadow(global::N.Wrapper NS) { NS.Child.H(1); }
+    }
 }
 namespace Y {
     class A { void Run(Root r) { r.H(1); } }
@@ -106,7 +111,10 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 25}, result)
+            self.assertEqual(result['counts'], {'matched': 28}, result)
+            reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
+            self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
+            self.assertEqual(set(reads['counts']), {'matched'}, reads)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
