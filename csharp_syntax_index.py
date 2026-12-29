@@ -259,12 +259,13 @@ def build_index(project, evaluated, replace=False):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and access and not is_call:
+                if receiver and receiver.type in ('this', 'base', 'identifier') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
-                        target = ('owner', owner) if receiver.type == 'this' else bindings.receiver(
-                            receiver, parent, owner, projected, codec, aliases)
+                        target = ((('owner' if receiver.type == 'this' else 'base'), owner)
+                                  if receiver.type in ('this', 'base') else
+                                  bindings.receiver(receiver, parent, owner, projected, codec, aliases))
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -515,6 +516,7 @@ def build_index(project, evaluated, replace=False):
                     member_ids.setdefault((owner_key, name), []).append(i)
         for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
             target_owner = bindings.resolve_receiver(receiver)
+            target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
             key = target_owner, name
             readable = key in bindings.instance_members and (target_owner == owner or key in bindings.public_members)
             writable = key in bindings.writable_members and (target_owner == owner or key in bindings.public_writable_members)

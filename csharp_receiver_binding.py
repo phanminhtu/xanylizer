@@ -215,6 +215,20 @@ class ReceiverBindings:
         # Overload sets spanning multiple types require full C# member lookup.
         return found[0] if len(found) == 1 else None
 
+    def member_owner(self, owner, name, methods, nonmethods):
+        """Find the first source declaration, stopping at hidden or unknown members."""
+        seen = set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            if (owner, name) in nonmethods:
+                return owner
+            if (owner, name) in methods or owner not in self.classes:
+                return None
+            owner = self.resolve(self.bases.get(owner), base=True)
+            if owner not in self.classes:
+                return None
+        return None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''

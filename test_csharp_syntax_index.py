@@ -38,6 +38,15 @@ class Counter {
     void Shadow(int Value) { Value++; }
     void Local() { int Value = 0; Value++; }
 }
+class Parent { public int Value { get; set; } public int Count; }
+class Middle : Parent {}
+class Child : Middle {
+    void Inherited(Child other) { Value = 1; this.Count++; int x = base.Value; int y = other.Count; }
+}
+class Hidden : Parent {
+    public new int Value { get; set; }
+    void Own() { Value++; int x = base.Value; }
+}
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -62,6 +71,13 @@ class Counter {
                                    ('N.Counter.Value', 'SyntaxRead')])
             for method in ('Shadow', 'Local'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
+            inherited = index.query('calls', 'N.Child.Inherited', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in inherited],
+                                  [('N.Parent.Value', 'SyntaxWrite'), ('N.Parent.Count', 'SyntaxReadWrite'),
+                                   ('N.Parent.Value', 'SyntaxRead'), ('N.Parent.Count', 'SyntaxRead')])
+            hidden = index.query('calls', 'N.Hidden.Own', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in hidden],
+                                  [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead')])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:

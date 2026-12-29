@@ -588,6 +588,11 @@ methods and constructors when no parameter or local declaration can shadow
 the name. Methods with nested functions or complex scopes are skipped.
 This remains syntax inference and requires Roslyn comparison.
 
+Public instance fields and properties inherited through known source classes
+can be resolved for unqualified, `this`, `base` and typed receiver accesses.
+Lookup stops at a declaration that hides the name. Inherited protected
+accessors and unknown base classes are skipped.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its
