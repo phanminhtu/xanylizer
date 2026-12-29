@@ -43,8 +43,11 @@ class Counter {
 }
 class Parent { public int Value { get; set; } public int Count; }
 class Middle : Parent {}
+class Link { public Child Child; }
 class Child : Middle {
+    Link link;
     void Inherited(Child other) { Value = 1; this.Count++; int x = base.Value; int y = other.Count; }
+    void Chains(Link other) { int x = other.Child.Count; int y = this.link.Child.Count; int z = link.Child.Count; }
 }
 class Hidden : Parent {
     public new int Value { get; set; }
@@ -83,6 +86,8 @@ class Hidden : Parent {
             self.assertCountEqual([(r['member'], r['kind']) for r in inherited],
                                   [('N.Parent.Value', 'SyntaxWrite'), ('N.Parent.Count', 'SyntaxReadWrite'),
                                    ('N.Parent.Value', 'SyntaxRead'), ('N.Parent.Count', 'SyntaxRead')])
+            chains = index.query('calls', 'N.Child.Chains', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in chains), 3)
             hidden = index.query('calls', 'N.Hidden.Own', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in hidden],
                                   [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead'),
@@ -183,7 +188,8 @@ class Caller {
             calls = index.query('calls', 'N.Caller.Test', detail=True, limit=0)[0]['items']
             self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'], ['N.Leaf.Run'] * 4)
             self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxRead'],
-                                  ['N.Branch.Child', 'N.Caller.Property', 'N.Caller.branch'])
+                                  ['N.Branch.Child'] * 3 + ['N.Branch.Field', 'N.Caller.Property'] +
+                                  ['N.Caller.branch'] * 2)
             self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxWrite'],
                                   ['N.Caller.branch', 'N.Branch.Count', 'N.Branch.WriteOnlyCount'])
             self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxReadWrite'],
@@ -331,7 +337,7 @@ class Derived : A {
             derived = [c for c in index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
                        if c['kind'] == 'SyntaxInvocation']
             self.assertEqual(len(derived), 5, derived)
-            self.assertEqual(index.query('stats')['references'], 16)
+            self.assertEqual(index.query('stats')['references'], 17)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

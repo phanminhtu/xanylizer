@@ -599,6 +599,11 @@ can be resolved for unqualified, `this`, `base` and typed receiver accesses.
 Lookup stops at a declaration that hides the name. Inherited protected
 accessors and unknown base classes are skipped.
 
+Member access can follow field and property chains rooted in `this`, `base`,
+a typed local or parameter, or an unshadowed instance member. Each
+intermediate member must have a known source type and be readable from the
+calling type.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

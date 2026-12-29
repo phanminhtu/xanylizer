@@ -83,6 +83,9 @@ public partial class Leaf : Mid {
         Field = 1; this.Field++; int x = base.Number; int y = target.Field;
         var copy = new Base { Number = this.Number };
     }
+    void ChainAccess(Link target) {
+        target.Child.Field++; this.link.Child.Number = 1; int x = link.Child.Field;
+    }
     void Record(Point point) { int x = point.X; }
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
@@ -136,7 +139,7 @@ namespace Y {
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
             accesses = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)['member_accesses']
-            self.assertGreaterEqual(accesses['counts'].get('matched', 0), 15, accesses)
+            self.assertGreaterEqual(accesses['counts'].get('matched', 0), 20, accesses)
             self.assertEqual(set(accesses['counts']), {'matched'}, accesses)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])

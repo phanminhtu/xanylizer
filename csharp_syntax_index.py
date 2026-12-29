@@ -264,13 +264,30 @@ def build_index(project, evaluated, replace=False):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'base', 'identifier') and name and name.type == 'identifier' and access and not is_call:
+                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
-                        target = ((('owner' if receiver.type == 'this' else 'base'), owner)
-                                  if receiver.type in ('this', 'base') else
-                                  bindings.receiver(receiver, parent, owner, projected, codec, aliases))
+                        if receiver.type in ('this', 'base'):
+                            target = ('owner' if receiver.type == 'this' else 'base', owner)
+                        elif receiver.type == 'member_access_expression':
+                            key = parent.id, 'member_chain'
+                            if key not in shadows:
+                                names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                if parent.type == 'property_declaration':
+                                    names.add('value')
+                                shadows[key] = names
+                            target = bindings.chain_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+                        else:
+                            target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                            if not target:
+                                key = parent.id, 'member_chain'
+                                if key not in shadows:
+                                    names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                    if parent.type == 'property_declaration':
+                                        names.add('value')
+                                    shadows[key] = names
+                                target = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -283,7 +300,9 @@ def build_index(project, evaluated, replace=False):
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',
                                     'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression')
-                role = parent_node.type in expression_roles
+                role = (parent_node.type in expression_roles or
+                        parent_node.type == 'member_access_expression' and
+                        parent_node.child_by_field_name('expression') == node)
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec)

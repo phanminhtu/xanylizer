@@ -290,6 +290,27 @@ class ReceiverBindings:
             return None
         return 'member', (owner, name)
 
+    def chain_receiver(self, node, method, owner, raw, codec, aliases, shadows):
+        """Resolve a member chain rooted in this, base, a local or an instance member."""
+        names, current = [], node
+        while current and current.type == 'member_access_expression':
+            name = current.child_by_field_name('name')
+            if not name or name.type != 'identifier':
+                return None
+            names.append(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+            current = current.child_by_field_name('expression')
+        if not current:
+            return None
+        if current.type in ('this', 'base'):
+            root = ('owner' if current.type == 'this' else 'base', owner)
+        elif current.type == 'identifier':
+            root = self.receiver(current, method, owner, raw, codec, aliases)
+            if not root:
+                root = self.implicit_member(current, method, owner, raw, codec, shadows)
+        else:
+            return None
+        return ('chain', (root, tuple(reversed(names)), owner)) if root and names else None
+
     def resolve_receiver(self, receiver):
         if not receiver:
             return None
