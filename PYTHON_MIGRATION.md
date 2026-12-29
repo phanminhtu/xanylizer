@@ -612,7 +612,8 @@ The same receiver handling supports `List<T>`, `IList<T>`,
 `IReadOnlyList<T>`, `Dictionary<K,V>`, `IDictionary<K,V>` and
 `IReadOnlyDictionary<K,V>` when the source value type is known. The
 collection must be fully qualified with `global::System.Collections.Generic`,
-or imported in the current scope, or covered by evaluated SDK implicit usings.
+or imported in the current scope, by a project-wide global using, or by
+evaluated SDK implicit usings.
 Source type and alias conflicts are skipped. Jagged arrays, multidimensional
 arrays, inferred locals and other indexers remain unresolved. These references
 are syntax candidates and require comparison with Roslyn.

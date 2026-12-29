@@ -40,8 +40,7 @@ class RoslynPythonBridgeTests(unittest.TestCase):
                                '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
-            (root / 'A.cs').write_text('''using System.Collections.Generic;
-using U = global::N.Util;
+            (root / 'A.cs').write_text('''using U = global::N.Util;
 namespace N;
 public static class Util { public static void S(int x) {} }
 public class Base {
@@ -133,7 +132,8 @@ class UnknownBase : System.Exception {
     }
 }
 ''', encoding='utf-8')
-            (root / 'Aliases.cs').write_text('''global using NS = global::N;
+            (root / 'Aliases.cs').write_text('''global using System.Collections.Generic;
+global using NS = global::N;
 using Root = N.Mid;
 namespace X {
     using Root = global::N.Link;

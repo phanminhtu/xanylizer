@@ -128,6 +128,24 @@ def build_index(project, evaluated, replace=False):
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections)
+    # Global imports apply to files that precede their declaration in the Compile list.
+    for entry in catalog['files']:
+        path = (root / entry['file']).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError('Source is outside the project: ' + entry['file'])
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != entry['sha256']:
+            raise ValueError('Source changed: ' + entry['file'])
+        if b'global' not in raw and b'g\x00l\x00o\x00b\x00a\x00l' not in raw and b'\x00g\x00l\x00o\x00b\x00a\x00l' not in raw:
+            continue
+        codec = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
+        if not re.search(r'\bglobal\s+using\s+', raw.decode(codec)):
+            continue
+        projected, _ = preprocess(raw, symbols)
+        codec, tree = parse_source(projected)
+        bindings.global_imports(tree, projected, codec)
+        if bindings.global_collections:
+            break
     for row in catalog['types']:
         key = row['key']
         groups[key] = []

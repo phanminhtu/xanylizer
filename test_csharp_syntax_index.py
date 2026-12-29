@@ -48,8 +48,7 @@ class SyntaxIndexTests(unittest.TestCase):
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'A.cs').write_text('''using System.Collections.Generic;
-namespace N;
+            (root / 'A.cs').write_text('''namespace N;
 public record Point(int X, string Name);
 public record Custom(int X) { public int X { get; init; } = X; }
 public record Derived(int X) : Point(X, "d");
@@ -111,6 +110,7 @@ class Arrays {
     }
 }
 ''', encoding='utf-8')
+            (root / 'ZImports.cs').write_text('global using System.Collections.Generic;', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
             git('init', '-q')
@@ -118,7 +118,8 @@ class Arrays {
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
             export = root / 'msbuild.json'
             export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
-                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+                                          'Items': {'Compile': [{'Identity': f} for f in ('A.cs', 'ZImports.cs')]}}),
+                              encoding='utf-8')
             index = Index(build_index(project, export))
             rows = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertCountEqual([r['member'] for r in rows if r['kind'] == 'SyntaxRead'],

@@ -78,7 +78,15 @@ class ReceiverBindings:
         self.global_aliases = {}
         self.kinds = {}
         self.implicit_collections = implicit_collections
+        self.global_collections = False
         self.collection_scopes = set()
+
+    def global_imports(self, tree, raw, codec):
+        for node in tree.root_node.named_children:
+            if node.type == 'using_directive':
+                spelling = raw[node.start_byte:node.end_byte].decode(codec)
+                if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
+                    self.global_collections = True
 
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
@@ -124,7 +132,7 @@ class ReceiverBindings:
                     return None
                 if prefix not in ('', 'global::System.Collections.Generic.'):
                     return None
-                current, imported = context, self.implicit_collections
+                current, imported = context, self.implicit_collections or self.global_collections
                 while current:
                     if any(c.type == 'type_parameter_list' for c in current.named_children):
                         return None
