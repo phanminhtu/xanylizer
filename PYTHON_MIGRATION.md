@@ -587,3 +587,28 @@ Unqualified instance member accesses are also considered in simple class
 methods and constructors when no parameter or local declaration can shadow
 the name. Methods with nested functions or complex scopes are skipped.
 This remains syntax inference and requires Roslyn comparison.
+
+### Whole-project verification
+
+Run the verifier in a clean Git checkout of the target project, with its
+dependencies restored and the matching .NET SDK installed. Build Xanylizer
+first, then pass the target project and the built Xanylizer DLL. For example,
+from a clean Xanylizer checkout on Windows or Linux
+
+```text
+dotnet build Xanylizer.csproj -c Release
+python tools/verify-csharp-project.py --dll bin/Release/net9.0/Xanylizer.dll --project Xanylizer.csproj --memory
+```
+
+The runner evaluates the MSBuild compile list, builds both indexes, compares
+declarations and source references, and records timings and comparison results
+under the target project's `analysis-out` directory. The optional memory
+measurement covers Python allocations and adds tracing overhead. Use
+`--require-complete` to fail when Roslyn source invocations or member accesses
+are missed. Without this flag, missed positions are still reported.
+
+The runner refuses an existing `analysis-out` directory and a dirty checkout.
+Use a disposable clean checkout for each run to preserve existing indexes.
+Multi-target projects and sources outside the project directory are not
+supported by this runner. Projects requiring Windows-specific build tools must
+be verified on a suitable Windows machine.
