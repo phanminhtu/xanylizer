@@ -73,6 +73,9 @@ class Branch {
     public Leaf WriteOnly { set {} }
     private Leaf Hidden;
     public static Leaf Shared;
+    public int Count;
+    public int ReadOnly { get; private set; }
+    public int WriteOnlyCount { set {} }
 }
 class Caller {
     private Branch branch;
@@ -88,6 +91,11 @@ class Caller {
         param.Shared.Run(8);
         this.branch = param;
         var label = nameof(this.branch);
+        param.Count = 1;
+        param.Count += 2;
+        ++param.Count;
+        param.ReadOnly = 3;
+        param.WriteOnlyCount = 4;
     }
 }
 ''', encoding='utf-8')
@@ -104,6 +112,10 @@ class Caller {
             self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'], ['N.Leaf.Run'] * 4)
             self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxRead'],
                                   ['N.Branch.Child', 'N.Caller.Property', 'N.Caller.branch'])
+            self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxWrite'],
+                                  ['N.Caller.branch', 'N.Branch.Count', 'N.Branch.WriteOnlyCount'])
+            self.assertCountEqual([c['member'] for c in calls if c['kind'] == 'SyntaxReadWrite'],
+                                  ['N.Branch.Count', 'N.Branch.Count'])
 
     def test_simple_and_inherited_method_groups(self):
         with tempfile.TemporaryDirectory() as directory:

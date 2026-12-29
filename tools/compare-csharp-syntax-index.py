@@ -56,7 +56,7 @@ def classify_misses(index, missed):
     return dict(counts)
 
 
-def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False):
+def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False, member_accesses=False):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
     syntax, roslyn = Index(syntax_path), Index(roslyn_path)
@@ -83,8 +83,17 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
     sources = set(syntax.data.get('PythonSyntaxSources', {}))
     expected, matched, excluded = {}, set(), 0
     read_expected, read_matched, read_counts, read_examples = {}, set(), Counter(), []
+    access_expected, access_matched, access_counts, access_examples = {}, set(), Counter(), []
     for owner, shard in shards(roslyn):
         for target, file_id, line, column, _, kind in shard['References']:
+            if (member_accesses and target is not None and target >= 0 and
+                    roslyn.data['Kinds'][kind] in ('Read', 'Write', 'ReadWrite') and
+                    shard['Members'][target][1] in ('Field', 'Property')):
+                file = shard['Files'][file_id].replace('\\', '/')
+                decl = declarations(shard, target)
+                if file in sources and any(d[0] in sources for d in decl):
+                    key = file, line, column, roslyn.data['Kinds'][kind]
+                    access_expected.setdefault(key, set()).add(decl)
             if (member_reads and target is not None and target >= 0 and
                     roslyn.data['Kinds'][kind] == 'Read' and shard['Members'][target][1] in ('Field', 'Property')):
                 file = shard['Files'][file_id].replace('\\', '/')
@@ -108,6 +117,19 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
     counts, examples = Counter(), []
     for owner, shard in shards(syntax):
         for target, file_id, line, column, _, kind in shard['References']:
+            if (member_accesses and target is not None and target >= 0 and
+                    syntax.data['Kinds'][kind] in ('SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite')):
+                key = (shard['Files'][file_id].replace('\\', '/'), line, column,
+                       syntax.data['Kinds'][kind].removeprefix('Syntax'))
+                actual, decl = access_expected.get(key, set()), declarations(shard, target)
+                if any(decl & item for item in actual):
+                    status = 'matched'
+                    access_matched.add(key)
+                else:
+                    status = 'mismatched' if actual else 'unverified'
+                access_counts[status] += 1
+                if status != 'matched' and (not limit or len(access_examples) < limit):
+                    access_examples.append({'owner': owner, 'position': key, 'status': status})
             if (member_reads and target is not None and target >= 0 and
                     syntax.data['Kinds'][kind] == 'SyntaxRead'):
                 key = shard['Files'][file_id].replace('\\', '/'), line, column
@@ -149,6 +171,10 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
         result['member_reads'] = {'counts': dict(read_counts), 'examples': read_examples,
                                   'roslyn_positions': len(read_expected), 'matched_positions': len(read_matched),
                                   'missed_positions': len(set(read_expected) - read_matched)}
+    if member_accesses:
+        result['member_accesses'] = {'counts': dict(access_counts), 'examples': access_examples,
+                                    'roslyn_positions': len(access_expected), 'matched_positions': len(access_matched),
+                                    'missed_positions': len(set(access_expected) - access_matched)}
     return result
 
 
@@ -159,12 +185,15 @@ if __name__ == '__main__':
     parser.add_argument('--limit', type=int, default=20)
     parser.add_argument('--classify-misses', action='store_true', help='Classify missed positions from verified source')
     parser.add_argument('--member-reads', action='store_true', help='Compare explicit field and property reads')
+    parser.add_argument('--member-accesses', action='store_true', help='Compare explicit field and property accesses')
     args = parser.parse_args()
     try:
-        result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses, args.member_reads)
+        result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses, args.member_reads,
+                                 args.member_accesses)
     except (OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     read_counts = result.get('member_reads', {}).get('counts', {})
+    access_counts = result.get('member_accesses', {}).get('counts', {})
     raise SystemExit(int(not result['counts'] or any(k != 'matched' for k in result['counts']) or
-                         any(k != 'matched' for k in read_counts)))
+                         any(k != 'matched' for k in read_counts) or any(k != 'matched' for k in access_counts)))

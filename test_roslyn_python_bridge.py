@@ -48,7 +48,7 @@ public class Base {
     public void H(int x) {}
 }
 public class Mid : Base {}
-public class Link { public Mid Child { get; set; } }
+public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
@@ -64,6 +64,7 @@ public partial class Leaf : Mid {
     void Fields() { field.H(1); Property.H(1); }
     void Typed(Mid target) { target.H(1); }
     void Chains(Link target) { this.link.Child.H(1); link.Child.H(2); target.Child.H(3); }
+    void Access(Link target) { target.Count = 1; target.Count += 2; ++target.Value; target.Value = 3; }
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
@@ -115,6 +116,9 @@ namespace Y {
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
+            accesses = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)['member_accesses']
+            self.assertGreaterEqual(accesses['counts'].get('matched', 0), 8, accesses)
+            self.assertEqual(set(accesses['counts']), {'matched'}, accesses)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 

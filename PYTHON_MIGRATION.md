@@ -566,11 +566,13 @@ the type arguments. Generic inference, constrained methods and generic
 receiver chains remain unsupported. The benchmark reports missed receiver
 forms using the same classifier as the full-index comparison.
 
-The Python syntax index records `SyntaxRead` references for explicit
-instance field and property reads through `this` or a typed local or
-parameter. Cross-type reads require a public readable member declared on
-the resolved source type. Assignments, by-reference arguments, `nameof`,
-static members, inherited members and unresolved receivers are skipped.
-Use `--member-reads` with the index comparison tool to compare these
+The Python syntax index records `SyntaxRead`, `SyntaxWrite` and
+`SyntaxReadWrite` references for explicit instance field and property
+access through `this` or a typed local or parameter. Cross-type access
+requires a public accessor or field declared on the resolved source type.
+Read-only fields, inaccessible accessors, init-only setters, null-coalescing
+assignments, by-reference arguments, `nameof`, static members, inherited
+members and unresolved receivers are skipped where applicable. Use
+`--member-accesses` with the index comparison tool to compare these
 references with Roslyn. Filter queries by kind when only invocations are
 needed.

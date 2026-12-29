@@ -63,16 +63,16 @@ def main():
         if not status['fresh'] or status['complete'] or named != result['matched_positions']:
             raise ValueError('Python syntax index failed self-check.')
         compare_edges = runpy.run_path(str(root / 'tools/compare-csharp-syntax-index.py'))['compare_indexes']
-        edges = compare_edges(syntax.path, output / 'index.json', classify=True, member_reads=True)
+        edges = compare_edges(syntax.path, output / 'index.json', classify=True, member_accesses=True)
         (output / 'csharp-invocation-comparison.json').write_text(json.dumps(edges, indent=2), encoding='utf-8')
-        print(json.dumps({'invocations': edges['counts'], 'recall': edges['recall'], 'member_reads': edges['member_reads'],
+        print(json.dumps({'invocations': edges['counts'], 'recall': edges['recall'], 'member_accesses': edges['member_accesses'],
                           'examples': edges['examples'][:10],
                           'roslyn_cli_seconds': round(roslyn_seconds, 3),
                           'python_build_index_seconds': round(syntax_seconds, 3)}, ensure_ascii=False))
         if not edges['counts'].get('matched') or any(kind != 'matched' for kind in edges['counts']):
             raise ValueError('Python invocation candidates differ from Roslyn.')
-        if any(kind != 'matched' for kind in edges['member_reads']['counts']):
-            raise ValueError('Python member reads differ from Roslyn.')
+        if any(kind != 'matched' for kind in edges['member_accesses']['counts']):
+            raise ValueError('Python member accesses differ from Roslyn.')
         return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
                    or result['roslyn_only_count'] or result['catalog_only_count']))
     except (OSError, ValueError, RuntimeError, KeyError) as error:

@@ -81,7 +81,7 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls, reads, signatures, base_signatures = {}, {}, {}, [], [], {}, {}
+    declarations, groups, sources, calls, accesses, signatures, base_signatures = {}, {}, {}, [], [], {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
@@ -143,8 +143,8 @@ def build_index(project, evaluated, replace=False):
                     modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                  for c in node.named_children if c.type == 'modifier'}
                     reference = None
-                    public = 'public' in modifiers
-                    readable = True
+                    public = public_write = 'public' in modifiers
+                    readable, writable = True, 'readonly' not in modifiers
                     if not modifiers.intersection(('static', 'const', 'fixed')) and not any(
                             c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -155,8 +155,14 @@ def build_index(project, evaluated, replace=False):
                             if accessors:
                                 getter = next((c for c in accessors.named_children if c.type == 'accessor_declaration'
                                                and any(a.type == 'get' for a in c.children)), None)
+                                setter = next((c for c in accessors.named_children if c.type == 'accessor_declaration'
+                                               and any(a.type == 'set' for a in c.children)), None)
                                 readable = getter is not None
                                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
+                                writable = setter is not None
+                                public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
+                            else:
+                                writable = public_write = False
                         if readable:
                             reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                     if node.type == 'field_declaration':
@@ -167,10 +173,13 @@ def build_index(project, evaluated, replace=False):
                         names = [node.child_by_field_name('name')]
                     for name in names:
                         if name:
+                            instance = (not modifiers.intersection(('static', 'const', 'fixed')) and
+                                        not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
                             bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                                                 reference, public=public,
-                                                readable_instance=readable and not modifiers.intersection(('static', 'const', 'fixed'))
-                                                and not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
+                                                readable_instance=readable and instance,
+                                                writable_instance=writable and instance,
+                                                public_writable=public_write and writable and instance)
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -201,12 +210,17 @@ def build_index(project, evaluated, replace=False):
                 receiver = node.child_by_field_name('expression')
                 name = node.child_by_field_name('name')
                 parent_node = node.parent
-                is_write = (parent_node.type == 'assignment_expression' and parent_node.child_by_field_name('left') == node or
-                            parent_node.type in ('postfix_unary_expression', 'prefix_unary_expression') and
-                            any(c.type in ('++', '--') for c in parent_node.children) or
-                            parent_node.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent_node.children))
+                access = 1
+                if parent_node.type == 'assignment_expression' and parent_node.child_by_field_name('left') == node:
+                    operator = next((c.type for c in parent_node.children if not c.is_named and c.type.endswith('=')), None)
+                    access = 2 if operator == '=' else 3 if operator and operator != '??=' else None
+                elif parent_node.type in ('postfix_unary_expression', 'prefix_unary_expression') and any(
+                        c.type in ('++', '--') for c in parent_node.children):
+                    access = 3
+                elif parent_node.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent_node.children):
+                    access = None
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and not is_write and not is_call:
+                if receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and access and not is_call:
                     parent, in_nameof = node.parent, False
                     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
                             'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
@@ -225,8 +239,8 @@ def build_index(project, evaluated, replace=False):
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
-                            reads.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
-                                          owner, file, at['line'], at['column'], enclosing['line'], enclosing['column']))
+                            accesses.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                                          owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')
@@ -441,15 +455,17 @@ def build_index(project, evaluated, replace=False):
             for i, (name, kind, *_) in enumerate(rows):
                 if kind in ('Field', 'Property'):
                     member_ids.setdefault((owner_key, name), []).append(i)
-        for receiver, name, owner, file, line, column, enclosing_line, enclosing_column in reads:
+        for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
             target_owner = bindings.resolve_receiver(receiver)
             key = target_owner, name
-            if key not in bindings.instance_members or target_owner != owner and key not in bindings.public_members:
+            readable = key in bindings.instance_members and (target_owner == owner or key in bindings.public_members)
+            writable = key in bindings.writable_members and (target_owner == owner or key in bindings.public_writable_members)
+            if access == 1 and not readable or access == 2 and not writable or access == 3 and not (readable and writable):
                 continue
             targets = member_ids.get((target_owner, '.' + name), [])
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if len(targets) == 1 and enclosing is not None:
-                edges.append((target_owner, targets[0], owner, enclosing, file, line, column, 1))
+                edges.append((target_owner, targets[0], owner, enclosing, file, line, column, access))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge
@@ -498,7 +514,8 @@ def build_index(project, evaluated, replace=False):
             'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and restricted scalar overload, this-qualified and typed-parameter invocation candidates. No full semantic binding or inheritance.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'CompileListVerified': False,
-            'Kinds': ['SyntaxInvocation', 'SyntaxRead'], 'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
+            'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
+            'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
             'SymbolCount': sum(counts.values()), 'ReferenceCount': reference_count, 'Types': entries,
         }
         (folder / 'index.json').write_text(json.dumps(manifest, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
