@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--require-complete', action='store_true', help='Fail on any missed invocation or member access')
     args = parser.parse_args()
     tool_root = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(tool_root))
     project = args.project.resolve()
     root = project.parent
     if not project.is_file() or project.suffix.lower() != '.csproj':
@@ -66,12 +67,12 @@ def main():
                      ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md'])
         if dirty.strip():
             raise ValueError('A clean project checkout is required.')
-        msbuild = ['dotnet', 'msbuild', str(project), '-nologo',
-                   '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk', '-getItem:Compile']
-        export = run(msbuild)
+        from python_index import evaluate_project
+        export = evaluate_project(project, compiler_inputs=True, env=env)
         properties = json.loads(export)['Properties']
-        if properties.get('TargetFrameworks'):
-            raise ValueError('Multi-target projects require matching Roslyn framework selection, which this runner cannot verify.')
+        if run(['git', 'status', '--porcelain', '--untracked-files=normal', '--', '.',
+                ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md']).strip():
+            raise ValueError('Build changed tracked or unignored project files.')
         started = time.perf_counter()
         run(['dotnet', str(dll), 'index', str(project)])
         roslyn_seconds = time.perf_counter() - started
@@ -86,7 +87,6 @@ def main():
         if result['issues'] or any(result[key] for key in ('roslyn_only', 'catalog_only', 'name_mismatches')):
             print(json.dumps({key: result[key][:10] for key in
                               ('issues', 'roslyn_only', 'catalog_only', 'name_mismatches')}, ensure_ascii=False))
-        sys.path.insert(0, str(tool_root))
         from csharp_syntax_index import build_index
         from csharp_index_evidence import compiler_evidence
         from query_index import Index

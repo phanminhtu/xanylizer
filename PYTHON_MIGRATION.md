@@ -640,7 +640,9 @@ dotnet build Xanylizer.csproj -c Release
 python tools/verify-csharp-project.py --dll bin/Release/net9.0/Xanylizer.dll --project Xanylizer.csproj --memory
 ```
 
-The runner evaluates the MSBuild compile list, builds both indexes, compares
+The verifier runs the target project's MSBuild `Build` target to obtain
+generated Compile items and compiler constants. This may run project-defined
+build targets. It then builds both indexes, compares
 declarations and source references, and records timings and comparison results
 under the target project's `analysis-out` directory. The optional memory
 measurement covers Python allocations and adds tracing overhead. Use
@@ -650,6 +652,16 @@ differ. Unmapped Roslyn trees also fail the strict check. Without this flag,
 missed positions and input differences are still reported in
 `csharp-verification-summary.json` under `compiler_inputs` and the reference
 counts. Passing this check alone does not establish full semantic equivalence.
+
+The standalone Python indexer can request the same build-based MSBuild
+evidence explicitly. From the target project directory, run
+
+```text
+python path/to/Xanylizer/python_index.py Project.csproj --engine python --compiler-inputs
+```
+
+Without `--compiler-inputs`, indexing uses evaluation-only MSBuild evidence
+and may omit generated files and framework constants.
 
 The runner refuses an existing `analysis-out` directory and a dirty checkout.
 Use a disposable clean checkout for each run to preserve existing indexes.

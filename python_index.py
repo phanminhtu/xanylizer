@@ -3,38 +3,59 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 from csharp_syntax_index import build_index
 from deepfull import project_path
-from project_evidence import msbuild_evidence
 
 
-def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False):
-    project = project_path(project)
-    if project.suffix.lower() != '.csproj':
-        raise ValueError('The Python C# engine requires a .csproj project.')
-    if evaluated:
-        if configuration or framework:
-            raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
-        return build_index(project, evaluated, replace)
+def evaluate_project(project, configuration=None, framework=None, compiler_inputs=False, env=None):
+    """Evaluate MSBuild, optionally building to include generated compiler inputs."""
     command = [os.environ.get('DOTNET_HOST_PATH') or 'dotnet', 'msbuild', str(project), '-nologo',
+               '-verbosity:quiet',
                '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk',
                '-getItem:Compile']
     if configuration:
         command.append('-p:Configuration=' + configuration)
     if framework:
         command.append('-p:TargetFramework=' + framework)
-    result = subprocess.run(command, cwd=project.parent, capture_output=True, text=True, encoding='utf-8-sig')
-    if result.returncode:
-        raise ValueError('MSBuild evaluation failed: ' + (result.stderr or result.stdout)[-4000:])
+    def evaluate():
+        result = subprocess.run(command.copy(), cwd=project.parent, env=env, capture_output=True, text=True, encoding='utf-8-sig')
+        if result.returncode:
+            raise ValueError('MSBuild evaluation failed: ' + (result.stderr or result.stdout)[-4000:])
+        # MSBuild can print warnings before its JSON result when a target runs.
+        for match in reversed(list(re.finditer(r'^\s*\{', result.stdout, re.MULTILINE))):
+            try:
+                data = json.loads(result.stdout[match.start():])
+            except json.JSONDecodeError:
+                continue
+            if 'Properties' in data and 'Items' in data:
+                return data
+        raise ValueError('MSBuild did not return property and item evidence.')
+
+    data = evaluate()
+    if data['Properties'].get('TargetFrameworks') and not framework:
+        raise ValueError('Select a target framework with --framework for a multi-target project.')
+    if compiler_inputs:
+        command.append('-target:Build')
+        data = evaluate()
+    return json.dumps(data, ensure_ascii=False)
+
+
+def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False):
+    project = project_path(project)
+    if project.suffix.lower() != '.csproj':
+        raise ValueError('The Python C# engine requires a .csproj project.')
+    if evaluated:
+        if configuration or framework or compiler_inputs:
+            raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
+        return build_index(project, evaluated, replace)
+    evidence = evaluate_project(project, configuration, framework, compiler_inputs)
     with tempfile.TemporaryDirectory() as directory:
         export = Path(directory) / 'msbuild.json'
-        export.write_text(result.stdout, encoding='utf-8')
-        properties = msbuild_evidence(export, project)['properties']
-        if properties.get('TargetFrameworks') and not framework:
-            raise ValueError('Select a target framework with --framework for a multi-target project.')
+        export.write_text(evidence, encoding='utf-8')
         return build_index(project, export, replace)
 
 
@@ -45,10 +66,13 @@ def main():
     parser.add_argument('--evaluated', type=Path)
     parser.add_argument('--configuration')
     parser.add_argument('--framework')
+    parser.add_argument('--compiler-inputs', action='store_true',
+                        help='Build the project before indexing to include generated Compile items and constants')
     parser.add_argument('--replace', action='store_true')
     args = parser.parse_args()
     try:
-        path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace)
+        path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace,
+                             args.compiler_inputs)
         print(json.dumps({'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax',
                           'complete': False}))
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:

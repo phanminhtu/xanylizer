@@ -5,10 +5,23 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from python_index import index_project
+from python_index import evaluate_project, index_project
 
 
 class PythonIndexTests(unittest.TestCase):
+    def test_compiler_inputs_build_and_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / 'A.csproj'
+            export = json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                 'DefineConstants': 'DEBUG;NET9_0_OR_GREATER'},
+                                 'Items': {'Compile': [{'Identity': 'obj/Generated.cs'}]}})
+            results = [subprocess.CompletedProcess([], 0, export, ''),
+                       subprocess.CompletedProcess([], 0, 'Build warning\n' + export, '')]
+            with patch('python_index.subprocess.run', side_effect=results) as run:
+                self.assertEqual(json.loads(evaluate_project(project, compiler_inputs=True)), json.loads(export))
+                self.assertNotIn('-target:Build', run.call_args_list[0].args[0])
+                self.assertIn('-target:Build', run.call_args_list[1].args[0])
+
     def test_msbuild_configuration_and_framework(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / 'A.csproj'
