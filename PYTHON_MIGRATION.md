@@ -109,6 +109,31 @@ Index sessions read the manifest once and cache at most 32 shards. Reopen after 
 
 ## Phase 3 — syntax foundation
 
+### Python C# declaration index
+
+The opt-in syntax index uses the supplied MSBuild Compile list and
+DefineConstants. Export them for the intended configuration first.
+
+```powershell
+dotnet msbuild PROJECT.csproj -nologo -p:Configuration=Debug -getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants -getItem:Compile > msbuild.json
+xanylizer syntax-index PROJECT.csproj --evaluated msbuild.json
+xanylizer query members Namespace.Type --path PROJECT_DIR/analysis-out/python-syntax/index.json
+xanylizer query status --path PROJECT_DIR/analysis-out/python-syntax/index.json
+```
+
+The index is written to a new `analysis-out/python-syntax` directory.
+Existing output is never overwritten. The manifest marks the engine as
+`PythonTreeSitter` and the analysis level as `Syntax`. It records source
+hashes and the Git tree fingerprint. Status verifies both. The evaluated
+Compile list and compiler options are unverified. The index contains named
+type and member declarations. Overloads have separate positions. It records
+`SyntaxInvocation` candidates for explicit `this.Name()` calls with one
+same-type method declaration. Overloaded, generic, unqualified and nested
+function calls are skipped. These references are inferred. Bound types,
+inheritance and compiler diagnostics are unavailable. A fresh
+syntax index always reports `complete: false`. Keep Roslyn indexes for
+semantic queries and validated edits.
+
 The `syntax` command and `csharp_syntax.analyze` inspect source using the existing Tree-sitter C# dependency. They emit lexical owners, declaration kinds, modifiers and byte spans. UTF-8 and BOM-marked UTF-16 are supported. Parsing preserves the original bytes and line endings. Preprocessor conditions are not evaluated. Opaque else/elif regions are reported separately and may contain declarations absent from the result. Symbol identity, binding, overloads and safe edits remain unimplemented. No index is published by this command.
 
 The parser was run on the eight Xanylizer C# files without Tree-sitter error nodes. This checks grammar acceptance of these files. It does not establish semantic equivalence or full declaration coverage. Tests cover nested declarations, BOMs, CRLF, invalid input, paging and parser errors.

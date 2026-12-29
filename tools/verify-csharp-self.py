@@ -44,6 +44,19 @@ def main():
         if result['issues'] or any(result[key] for key in ('roslyn_only', 'catalog_only', 'name_mismatches')):
             print(json.dumps({key: result[key][:10] for key in
                               ('issues', 'roslyn_only', 'catalog_only', 'name_mismatches')}, ensure_ascii=False))
+        sys.path.insert(0, str(root))
+        from csharp_syntax_index import build_index
+        from query_index import Index
+        syntax = Index(build_index(root / 'Xanylizer.csproj', evaluated))
+        status = syntax.query('status')
+        for entry in syntax.data['Types']:
+            syntax.verified_shard((syntax.path.parent / entry[1]).resolve(), entry[5])
+        stats = syntax.query('stats')
+        named = stats['symbol_kinds'].get('NamedType', 0)
+        print(json.dumps({'python_syntax_types': stats['shards'], 'named_declarations': named,
+                          'fresh': status['fresh'], 'complete': status['complete']}))
+        if not status['fresh'] or status['complete'] or named != result['matched_positions']:
+            raise ValueError('Python syntax index failed self-check.')
         return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
                    or result['roslyn_only_count'] or result['catalog_only_count']))
     except (OSError, ValueError, RuntimeError, KeyError) as error:

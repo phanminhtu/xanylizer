@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from csharp_method_candidates import method_candidates
+from csharp_syntax_index import build_index
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
 from csharp_safe_cast_preview import safe_cast_preview
@@ -53,6 +54,7 @@ public class Direct : Base {}
 public class Enabled : Parent {
     public void Num(long x) {}
     public void Num(float x) {}
+    public void Only(object x) {}
     public void Run(int parameter) {
         int local = 1;
         float fraction = 1.0f;
@@ -60,6 +62,7 @@ public class Enabled : Parent {
         this.Inherited(1); this.Inherited("x"); this.Num(1); this.Num(1.0f);
         this.Num(local); this.Num(fraction); this.Num(parameter); this.Num(inferred);
         this.Num((long)1); this.Num((float)(1)); this.Num((int)parameter);
+        this.Only(new object());
     }
 }
 #if false
@@ -125,15 +128,23 @@ public class Disabled {}
                 self.assertEqual([row['status'] for row in hints['rows']], ['in_expected'])
             methods = method_candidates(project, export, index=index_path, scalar_hints=True)
             calls = [c for c in methods['calls'] if c['owner'] == 'N.Enabled']
-            self.assertEqual([len(c['candidates']) for c in calls], [2] * 11)
+            self.assertEqual([len(c['candidates']) for c in calls], [2] * 11 + [1])
             comparison = compare_methods(methods, Index(index_path), 'N.Enabled',
                                          include_inherited=True, scalar_hints=True)
-            self.assertEqual(comparison['counts'], {'selected_in_candidates': 11}, comparison)
+            self.assertEqual(comparison['counts'], {'selected_in_candidates': 12}, comparison)
             self.assertEqual(comparison['scalar_hints'], {'matched': 8},
                              (comparison, manifest.get('TypeBases', {}).get('N.Enabled'), calls))
             all_hints = compare_methods(methods, Index(index_path), None, include_inherited=True,
                                         scalar_hints=True, hints_only=True)
             self.assertEqual(all_hints['scalar_hints'], {'matched': 8}, all_hints)
+            syntax = Index(build_index(project, export))
+            self.assertFalse(syntax.query('status')['complete'])
+            refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
+            self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
+            pos = calls[-1]['position']
+            roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
+            self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'
+                                for r in roslyn['items'] if r['relation'] == 'reference'))
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):

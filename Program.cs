@@ -15,7 +15,7 @@ if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
     Console.WriteLine("xanylizer deepfull [project] [--target Type]  Rebuild analysis from scratch. See deepfull --help.");
     Console.WriteLine("xanylizer index-all [root] [--dry-run] [--skip-fresh]  Index projects under a directory.");
     Console.WriteLine("Project: index, diagnostics, designer, designer-move, designer-validate, refs, members, inheritance");
-    Console.WriteLine("Python: syntax, preprocess, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, designer-scan, designer-move-python, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
+    Console.WriteLine("Python: syntax-index, syntax, preprocess, type-catalog, type-uses, method-candidates, parameter-refs, named-preview, safe-cast-preview, designer-scan, designer-move-python, files, projects, project-info, project-evidence, query, context, capabilities, replace, literal, align, codex-audit");
     Console.WriteLine("Roslyn: replace --named-arguments add|check|remove --project FILE.csproj [--file FILE] [--preview | --apply SHA256] [--diff]");
     Console.WriteLine("Roslyn: replace --safe-get-object-value --project FILE.csproj [--preview | --apply SHA256]");
     Console.WriteLine("Roslyn templates: replace --list-rules | replace --template-rule RULE --project FILE.csproj [--file FILE | --directory DIR] [--preview | --apply SHA256]");
@@ -60,7 +60,7 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object
     }
 }
 
-if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax" or "preprocess" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "designer-move-python" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
+if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax-index" or "syntax" or "preprocess" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "designer-move-python" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
 {
     ProcessStartInfo start = PythonStartInfo();
     start.UseShellExecute = false;

@@ -1,0 +1,86 @@
+import codecs
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from csharp_syntax_index import build_index
+from query_index import Index
+
+
+@unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                     importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+class SyntaxIndexTests(unittest.TestCase):
+    def test_query_and_freshness_without_roslyn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'project'
+            root.mkdir()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = root / 'a.cs'
+            code = '''namespace N;
+partial class A {
+    public int P { get; set; }
+    void F(int x) {} void F(string x) {}
+    class Nested { int field; }
+    void Run() { this.Enabled(); this.F(1); System.Action a = () => this.Enabled(); }
+#if FEATURE
+    void Enabled() {}
+#else
+    void Disabled() {}
+#endif
+}
+'''
+            source.write_bytes(codecs.BOM_UTF16_LE + code.encode('utf-16-le'))
+            (root / 'b.cs').write_text('namespace N; partial class A { int other; }', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = Path(directory) / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                         'DefineConstants': 'FEATURE'},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}, {'Identity': 'b.cs'}]}}),
+                              encoding='utf-8')
+            path = build_index(project, export)
+            index = Index(path)
+            status = index.query('status')
+            self.assertTrue(status['fresh'], status)
+            self.assertFalse(status['complete'])
+            self.assertEqual(status['analysis_level'], 'Syntax')
+            members = index.query('members', 'N.A', limit=0, detail=True)[0]['items']
+            self.assertEqual(sorted(m['name'] for m in members), ['Enabled', 'F', 'F', 'Nested', 'P', 'Run', 'other'])
+            self.assertEqual(index.query('stats')['references'], 1)
+            refs = index.query('refs', 'N.A.Enabled', detail=True, limit=0)
+            self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
+            self.assertEqual(refs[0]['reference_confidence'], 'inferred')
+            calls = index.query('calls', 'N.A.Run', detail=True, limit=0)
+            self.assertEqual(calls[0]['items'][0]['member'], 'N.A.Enabled')
+            with self.assertRaisesRegex(ValueError, 'new directory'):
+                build_index(project, export)
+            source.write_bytes(source.read_bytes().replace('Enabled'.encode('utf-16-le'), 'Changed'.encode('utf-16-le')))
+            status = index.query('status')
+            self.assertFalse(status['fresh'])
+            self.assertIn('syntax_source_changed:a.cs', status['reasons'])
+
+    def test_rejects_catalog_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c',
+                            'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'initial'], check=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'missing.cs'}]}}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Catalog contains issues'):
+                build_index(project, export)
+            self.assertFalse((root / 'analysis-out' / 'python-syntax').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

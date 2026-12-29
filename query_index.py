@@ -280,6 +280,8 @@ def query_v2(path, data, command, target, limit, offset, detail, group, kind,
                 continue
             if command == 'inheritance':
                 output.append({'type': name, 'base': entry[2], 'interfaces': entry[3],
+                               **({'analysis_level': 'Syntax', 'inheritance_verified': False}
+                                  if data.get('AnalysisLevel') == 'Syntax' else {}),
                                'direct_derived': page([e[0] for e in entries
                                                       if e[2] == name or name in e[3]])})
                 continue
@@ -296,7 +298,7 @@ def query_v2(path, data, command, target, limit, offset, detail, group, kind,
                              'kind': row[1], **({'declarations': locations(shard, row), **metadata(shard, row)} if detail else {})})
             for child in entries:
                 if child[4] == name and allowed('NamedType'):
-                    item = {'name': child[0].removeprefix(name + '.'), 'kind': 'NamedType'}
+                    item = {'name': child[0].removeprefix(name + '+').removeprefix(name + '.'), 'kind': 'NamedType'}
                     if detail:
                         nested = load(child)
                         row = next(r for r in nested['Members']
@@ -414,6 +416,17 @@ def index_status(path, data):
             reasons.append('source_changed')
         if data.get('IsDirty') or dirty:
             reasons.append('dirty_source')
+        if data.get('Engine') == 'PythonTreeSitter':
+            sources = data.get('PythonSyntaxSources')
+            if not isinstance(sources, dict) or not sources:
+                reasons.append('missing_syntax_source_hashes')
+            else:
+                for name, digest in sources.items():
+                    source = (root / name).resolve()
+                    if (not source.is_relative_to(root) or not source.is_file() or
+                            hashlib.sha256(source.read_bytes()).hexdigest() != digest):
+                        reasons.append('syntax_source_changed:' + name)
+                        break
         if data.get('AnalysisLevel', 'Semantic') not in ('Syntax', 'Hybrid', 'CompilerIndex', 'PartialCompilerIndex') and (data.get('CompilerErrors') or data.get('WorkspaceDiagnostics')):
             reasons.append('diagnostics')
         for entry in data['Types']:
