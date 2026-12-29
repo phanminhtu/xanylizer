@@ -322,7 +322,17 @@ class ReceiverBindings:
         blocks, current = [], node
         while current != method:
             current = current.parent
-            if not current or current.type in SCOPED_EXPRESSIONS:
+            if not current:
+                return None
+            if current.type in ('lambda_expression', 'anonymous_method_expression'):
+                parameters = current.child_by_field_name('parameters')
+                if parameters and parameters.type == 'implicit_parameter' and text(parameters) == name:
+                    return None
+                for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
+                    if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
+                        ref = self.reference(parameter.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                        return ('type', ref) if ref else None
+            elif current.type in SCOPED_EXPRESSIONS:
                 return None
             if current.type == 'block':
                 blocks.append(current)
@@ -369,11 +379,12 @@ class ReceiverBindings:
             return None
         current = node.parent
         while current != method:
-            if not current or current.type in SCOPED_EXPRESSIONS:
+            if not current or current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
                 return None
             current = current.parent
         name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
-        if name in shadows or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+        scoped = anonymous_shadows(node, method, raw, codec)
+        if scoped is None or name in scoped or name in shadows or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                                   for c in method.named_children):
             return None
         return 'member', (owner, name)

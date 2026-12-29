@@ -115,7 +115,7 @@ def build_index(project, evaluated, replace=False):
     dirty = bool(git('status', '--porcelain', '--untracked-files=normal', '--', '.',
                      ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md'))
     catalog = type_catalog(project, evaluated, configured=True)
-    if not catalog['types'] or catalog['issues'] or any(t['conflict'] for t in catalog['types']):
+    if catalog['issues'] or any(t['conflict'] for t in catalog['types']):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
@@ -194,22 +194,38 @@ def build_index(project, evaluated, replace=False):
                 shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
             return bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
 
+        def top_level(node):
+            while node and node.type != 'global_statement':
+                node = node.parent
+            return node is not None and node.parent == tree.root_node
+
         local_pending = [tree.root_node]
         while local_pending:
             node = local_pending.pop()
             local_pending.extend(node.named_children)
-            if node.type != 'local_function_statement' or node.parent.type != 'block':
+            if node.type != 'local_function_statement':
+                continue
+            global_function = node.parent.type == 'global_statement' and top_level(node)
+            if node.parent.type != 'block' and not global_function:
                 continue
             name = node.child_by_field_name('name')
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+            synthetic_top = not owners and top_level(node)
+            if synthetic_top:
+                owners = [(0, 'Program')]
             if name and owners:
                 at = source_position(raw, name, codec, file)
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
                 arity = 1 + sum(c.type == ',' for c in parameters.children) if parameters else 0
-                key = file, node.parent.start_byte, spelling
-                value = min(owners)[1], file, at['line'], at['column'], arity
+                scope = tree.root_node if global_function else node.parent
+                key = file, scope.start_byte, spelling
+                owner = min(owners)[1]
+                value = owner, file, at['line'], at['column'], arity
                 local_functions[key] = value if key not in local_functions else None
+                if synthetic_top:
+                    groups.setdefault(owner, []).append(('.' + spelling, 'Method', file, at['line'], at['column']))
+                    local_declarations.add((owner, file, at['line'], at['column']))
 
         while pending:
             node = pending.pop()
@@ -398,6 +414,8 @@ def build_index(project, evaluated, replace=False):
                 continue
             member = parent.child_by_field_name('name')
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+            if not owners and top_level(node):
+                owners = [(0, 'Program')]
             if not member or not owners:
                 continue
             owner = min(owners)[1]
@@ -408,7 +426,7 @@ def build_index(project, evaluated, replace=False):
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 current = node.parent
                 while current and current.type not in ('method_declaration', 'constructor_declaration'):
-                    if current.type == 'block':
+                    if current.type == 'block' or current == tree.root_node:
                         key = file, current.start_byte, spelling
                         if key in local_functions:
                             local_target = local_functions[key]
@@ -505,6 +523,8 @@ def build_index(project, evaluated, replace=False):
         groups[owner].append(('.' + name, 'Property', file, line, column))
         bindings.add_member(owner, name, reference, public=True, readable_instance=True)
 
+    if not groups:
+        raise ValueError('No source types or top-level functions were found.')
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
         folder = Path(temp) / 'index'

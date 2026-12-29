@@ -37,7 +37,8 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             root = Path(directory).resolve()
             project = root / 'Fixture.csproj'
             project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
-                               '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
+                               '<TargetFramework>net9.0</TargetFramework><OutputType>Exe</OutputType>'
+                               '</PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
             (root / 'A.cs').write_text('''using U = global::N.Util;
@@ -54,6 +55,7 @@ public class Link { public Mid Child { get; set; } public int Count; public int 
 public class Wrapper { public Mid Child; }
 class Lambdas {
     int Value;
+    Link[] Items;
     int Unique(int x) => x;
     void Run() {
         System.Func<int, int> f = x => Unique(x) + Value + this.Value;
@@ -62,6 +64,13 @@ class Lambdas {
     void Shadow() {
         System.Func<System.Func<int>, int> f = Unique => Unique();
         System.Func<int, int> g = Value => Value;
+    }
+    void Captured(Mid[] items) {
+        System.Action<int> f = i => items[i].H(1);
+        System.Action<int> field = i => Items[i].Child.H(2);
+        System.Action<Mid> typed = (Mid target) => target.H(3);
+        System.Action<Mid> anon = delegate(Mid target) { target.H(4); };
+        System.Action<Mid> unknown = target => target.H(5);
     }
 }
 public class Arrays {
@@ -149,6 +158,10 @@ class UnknownBase : System.Exception {
     }
 }
 ''', encoding='utf-8')
+            (root / 'Program.cs').write_text('''First();
+static void First() { Second(); }
+static void Second() {}
+''', encoding='utf-8')
             (root / 'Aliases.cs').write_text('''global using System.Collections.Generic;
 global using NS = global::N;
 using Root = N.Mid;
@@ -181,7 +194,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 45}, result)
+            self.assertEqual(result['counts'], {'matched': 50}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

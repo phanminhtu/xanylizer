@@ -628,9 +628,15 @@ from type method lookup. Calls inside local functions are currently limited
 to other lexically resolved local functions. Lambda and anonymous-method bodies
 are attributed to the enclosing method or property for supported calls and
 member accesses. Parameters and local declarations in the enclosing anonymous
-functions are checked for shadowing. Typed receiver inference and overloads
-inside anonymous functions remain limited. Local functions outside a block
-remain unresolved.
+functions are checked for shadowing. Captured explicitly typed locals,
+parameters and instance members, along with explicitly typed anonymous
+parameters, can serve as receivers. Implicit anonymous parameter types and
+overload selection inside anonymous functions remain limited.
+
+Top-level local functions are grouped under the synthesized `Program` type
+for navigation. Calls between these functions and their nested local functions
+are resolved lexically. Top-level statements outside a function remain outside
+this call-index scope.
 
 ### Whole-project verification
 

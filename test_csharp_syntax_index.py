@@ -18,6 +18,29 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_top_level_local_functions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'Program.cs').write_text('''First();
+static void First() { Second(); void Nested() { Second(); } Nested(); }
+static void Second() {}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'Program.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            first = index.query('calls', 'Program.First', detail=True, limit=0)[0]['items']
+            nested = index.query('calls', 'Program.Nested', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([r['member'] for r in first], ['Program.Second', 'Program.Nested'])
+            self.assertEqual([r['member'] for r in nested], ['Program.Second'])
+
     def test_collection_imports_and_shadowing(self):
         def reference(source, types=('N.Child',), implicit=False):
             raw = source.encode('utf-8')
@@ -117,6 +140,7 @@ class Arrays {
 }
 class Lambdas {
     int Value;
+    Link[] Items;
     int Unique(int x) => x;
     void Run() {
         System.Func<int, int> f = x => Unique(x) + Value + this.Value;
@@ -125,6 +149,12 @@ class Lambdas {
     void Shadow() {
         System.Func<System.Func<int>, int> f = Unique => Unique();
         System.Func<int, int> g = Value => Value;
+    }
+    void Captured(Child[] items) {
+        System.Func<int, int> f = i => items[i].Count + Items[i].Child.Count;
+        System.Func<Child, int> typed = (Child target) => target.Count;
+        System.Func<Child, int> anon = delegate(Child target) { return target.Count; };
+        System.Func<Child, int> unknown = target => target.Count;
     }
 }
 ''', encoding='utf-8')
@@ -190,6 +220,8 @@ class Lambdas {
             self.assertEqual(sum(r['member'] == 'N.Lambdas.Unique' for r in lambdas), 2, lambdas)
             self.assertEqual(sum(r['member'] == 'N.Lambdas.Value' for r in lambdas), 3, lambdas)
             self.assertEqual(index.query('calls', 'N.Lambdas.Shadow', detail=True, limit=0)[0]['items'], [])
+            captured = index.query('calls', 'N.Lambdas.Captured', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in captured), 4, captured)
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
