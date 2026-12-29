@@ -140,6 +140,11 @@ public class Disabled {}
             self.assertEqual(all_hints['scalar_hints'], {'matched': 8}, all_hints)
             syntax = Index(build_index(project, export))
             self.assertFalse(syntax.query('status')['complete'])
+            forwarded = json.loads(run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()),
+                                        'index', str(project), '--engine', 'python', '--replace']))
+            self.assertEqual(forwarded['index'], str(syntax.path))
+            self.assertEqual(forwarded['analysis_level'], 'Syntax')
+            syntax = Index(syntax.path)
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)

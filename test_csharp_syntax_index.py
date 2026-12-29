@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from csharp_syntax_index import build_index
 from query_index import Index
@@ -61,6 +62,23 @@ partial class A {
             self.assertEqual(calls[0]['items'][0]['member'], 'N.A.Enabled')
             with self.assertRaisesRegex(ValueError, 'new directory'):
                 build_index(project, export)
+            self.assertEqual(build_index(project, export, replace=True), path)
+            before = path.read_bytes()
+            rename = Path.rename
+            def fail_publish(source, destination):
+                if source.name == 'index' and destination == path.parent:
+                    raise OSError('publish failed')
+                return rename(source, destination)
+            with patch.object(Path, 'rename', fail_publish), self.assertRaisesRegex(OSError, 'publish failed'):
+                build_index(project, export, replace=True)
+            self.assertEqual(path.read_bytes(), before)
+            extra = path.parent / 'notes.txt'
+            extra.write_text('keep', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'unrecognized files'):
+                build_index(project, export, replace=True)
+            self.assertEqual(extra.read_text(encoding='utf-8'), 'keep')
+            extra.unlink()
+            index = Index(path)
             source.write_bytes(source.read_bytes().replace('Enabled'.encode('utf-16-le'), 'Changed'.encode('utf-16-le')))
             status = index.query('status')
             self.assertFalse(status['fresh'])

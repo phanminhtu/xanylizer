@@ -115,14 +115,19 @@ The opt-in syntax index uses the supplied MSBuild Compile list and
 DefineConstants. Export them for the intended configuration first.
 
 ```powershell
+xanylizer index PROJECT.csproj --engine python --configuration Debug
+xanylizer index PROJECT.csproj --engine python --framework net9.0 --replace
 dotnet msbuild PROJECT.csproj -nologo -p:Configuration=Debug -getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants -getItem:Compile > msbuild.json
-xanylizer syntax-index PROJECT.csproj --evaluated msbuild.json
+xanylizer index PROJECT.csproj --engine python --evaluated msbuild.json
 xanylizer query members Namespace.Type --path PROJECT_DIR/analysis-out/python-syntax/index.json
 xanylizer query status --path PROJECT_DIR/analysis-out/python-syntax/index.json
 ```
 
-The index is written to a new `analysis-out/python-syntax` directory.
-Existing output is never overwritten. The manifest marks the engine as
+The default index engine remains Roslyn. The Python engine evaluates MSBuild
+automatically unless an export is supplied. Multi-target projects require
+`--framework`. The index is written to `analysis-out/python-syntax`.
+Use `--replace` to rebuild an intact index from the same project. Unknown
+files or modified shards prevent replacement. The manifest marks the engine as
 `PythonTreeSitter` and the analysis level as `Syntax`. It records source
 hashes and the Git tree fingerprint. Status verifies both. The evaluated
 Compile list and compiler options are unverified. The index contains named

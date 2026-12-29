@@ -60,7 +60,21 @@ if (args.Length > 0 && args[0] == "replace" && (args.Contains("--safe-get-object
     }
 }
 
-if (args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax-index" or "syntax" or "preprocess" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "designer-move-python" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
+bool pythonIndex = false;
+if (args.Length > 0 && args[0] == "index" && args.Contains("--engine"))
+{
+    int position = Array.IndexOf(args, "--engine");
+    if (args.Count(a => a == "--engine") != 1 || position + 1 >= args.Length ||
+        args[position + 1] is not ("python" or "roslyn"))
+    {
+        Console.Error.WriteLine("Use --engine python or --engine roslyn.");
+        return 2;
+    }
+    pythonIndex = args[position + 1] == "python";
+    if (!pythonIndex) args = args.Where((_, i) => i != position && i != position + 1).ToArray();
+}
+
+if (pythonIndex || args.Length > 0 && args[0] is "deepfull" or "index-all" or "syntax-index" or "syntax" or "preprocess" or "type-catalog" or "type-uses" or "method-candidates" or "parameter-refs" or "named-preview" or "safe-cast-preview" or "designer-scan" or "designer-move-python" or "files" or "projects" or "project-info" or "project-evidence" or "query" or "context" or "capabilities" or "replace" or "literal" or "align" or "codex-audit")
 {
     ProcessStartInfo start = PythonStartInfo();
     start.UseShellExecute = false;

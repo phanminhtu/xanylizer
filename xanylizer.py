@@ -37,6 +37,7 @@ def project_info(project=None, index=None):
 
 
 commands = {
+    'index': 'python_index.py',
     'syntax-index': 'csharp_syntax_index.py',
     'preprocess': 'csharp_preprocessor.py',
     'designer-move-python': 'csharp_designer_move.py',

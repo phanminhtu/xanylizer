@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 
@@ -27,12 +29,40 @@ def position(raw, codec, span):
     return span['start_line'], len(prefix.encode('utf-16-le')) // 2 + 1
 
 
-def build_index(project, evaluated):
+def validate_previous(output, project, root):
+    """Only replace an intact directory produced by this engine for this project."""
+    if output.is_symlink() or not output.is_dir():
+        raise ValueError('Invalid previous syntax index directory.')
+    manifest_path = output / 'index.json'
+    types = output / 'types'
+    if manifest_path.is_symlink() or types.is_symlink() or not manifest_path.is_file() or not types.is_dir():
+        raise ValueError('Invalid previous syntax index.')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if (manifest.get('Engine') != 'PythonTreeSitter' or manifest.get('Project') != project.name or
+            (output / manifest.get('SourceRoot', '')).resolve() != root):
+        raise ValueError('Previous index belongs to a different project or engine.')
+    expected = set()
+    for entry in manifest['Types']:
+        name = entry[1]
+        if not re.fullmatch(r'types/[0-9a-f]{32}\.json', name) or name in expected:
+            raise ValueError('Invalid previous shard path.')
+        expected.add(name)
+        path = output / name
+        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != entry[5]:
+            raise ValueError('Previous shard is missing or changed: ' + name)
+    actual = {p.relative_to(output).as_posix() for p in output.rglob('*') if p != types}
+    if actual != expected | {'index.json'}:
+        raise ValueError('Previous index contains unrecognized files.')
+
+
+def build_index(project, evaluated, replace=False):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
-    if output.parent.is_symlink() or output.exists() or output.is_symlink():
+    if output.parent.is_symlink() or output.is_symlink() or (output.exists() and not replace):
         raise ValueError('Output must be a new directory: ' + str(output))
+    if output.exists():
+        validate_previous(output, project, root)
 
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode('utf-8').replace('\r\n', '\n').strip()
@@ -177,7 +207,36 @@ def build_index(project, evaluated):
         if git('rev-parse', 'HEAD') != commit or any(
                 hashlib.sha256((root / file).read_bytes()).hexdigest() != digest for file, digest in sources.items()):
             raise ValueError('Source changed during indexing.')
-        folder.rename(output)
+        lock = output.parent / '.python-syntax.lock'
+        with lock.open('x') as handle:
+            handle.write(str(os.getpid()))
+        try:
+            if output.is_symlink() or output.parent.is_symlink():
+                raise ValueError('Refusing linked output directory.')
+            if output.exists():
+                if not replace:
+                    raise ValueError('Output already exists: ' + str(output))
+                validate_previous(output, project, root)
+                backup = Path(tempfile.mkdtemp(prefix='.python-syntax-backup-', dir=output.parent))
+                previous = backup / 'previous'
+                published = False
+                try:
+                    output.rename(previous)
+                    try:
+                        folder.rename(output)
+                        published = True
+                    except BaseException:
+                        previous.rename(output)
+                        raise
+                finally:
+                    if published:
+                        shutil.rmtree(previous)
+                    if not any(backup.iterdir()):
+                        backup.rmdir()
+            else:
+                folder.rename(output)
+        finally:
+            lock.unlink()
     return output / 'index.json'
 
 
@@ -185,9 +244,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
+    parser.add_argument('--replace', action='store_true', help='Replace a verified previous Python syntax index')
     args = parser.parse_args()
     try:
-        print(build_index(args.project, args.evaluated))
+        print(build_index(args.project, args.evaluated, args.replace))
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Syntax index failed: ' + str(error) + '\n')
 
