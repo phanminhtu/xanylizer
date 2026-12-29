@@ -577,6 +577,10 @@ members and unresolved receivers are skipped where applicable. Use
 references with Roslyn. Filter queries by kind when only invocations are
 needed.
 
+With `--classify`, the comparison also groups missed member accesses by
+receiver form. Classification reads only files containing missed positions and
+checks their source hashes before parsing.
+
 Non-generic positional records without a base list also expose their
 positional properties as read-only syntax candidates. An explicitly declared
 member with the same name takes precedence. Directly nested non-generic

@@ -10,15 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from query_index import Index
 
 
-def classify_misses(index, missed):
-    """Classify missed positions using only their verified source files."""
+def verified_misses(index, missed):
+    """Read only source files containing missed positions and verify their hashes."""
     from csharp_syntax import parse_source, source_position
 
     root = (index.path.parent / index.data['SourceRoot']).resolve()
     by_file = {}
-    for file, line, column in missed:
+    for file, line, column, *_ in missed:
         by_file.setdefault(file, set()).add((line, column))
-    counts = Counter()
     for file, positions in by_file.items():
         path = (root / file).resolve()
         if not path.is_relative_to(root):
@@ -27,6 +26,13 @@ def classify_misses(index, missed):
         if hashlib.sha256(raw).hexdigest() != index.data['PythonSyntaxSources'][file]:
             raise ValueError('Source changed: ' + file)
         codec, tree = parse_source(raw)
+        yield file, positions, raw, codec, tree, source_position
+
+
+def classify_misses(index, missed):
+    """Classify missed invocation positions by receiver form."""
+    counts = Counter()
+    for file, positions, raw, codec, tree, source_position in verified_misses(index, missed):
         forms, pending = {}, [tree.root_node]
         while pending:
             node = pending.pop()
@@ -52,6 +58,28 @@ def classify_misses(index, missed):
             pos = source_position(raw, name, codec, file)
             form = 'unqualified' if not receiver else 'member_' + receiver.type
             forms[(pos['line'], pos['column'])] = form + ('_generic' if generic else '')
+        counts.update(forms.get(position, 'other') for position in positions)
+    return dict(counts)
+
+
+def classify_access_misses(index, missed):
+    """Classify missed field and property references by receiver form."""
+    counts = Counter()
+    for file, positions, raw, codec, tree, source_position in verified_misses(index, missed):
+        forms, pending = {}, [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type != 'identifier':
+                continue
+            parent = node.parent
+            if parent and parent.type == 'member_access_expression' and parent.child_by_field_name('name') == node:
+                receiver = parent.child_by_field_name('expression')
+                form = 'member_' + receiver.type if receiver else 'other'
+            else:
+                form = 'unqualified'
+            pos = source_position(raw, node, codec, file)
+            forms[(pos['line'], pos['column'])] = form
         counts.update(forms.get(position, 'other') for position in positions)
     return dict(counts)
 
@@ -172,9 +200,12 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                                   'roslyn_positions': len(read_expected), 'matched_positions': len(read_matched),
                                   'missed_positions': len(set(read_expected) - read_matched)}
     if member_accesses:
+        access_missed = set(access_expected) - access_matched
         result['member_accesses'] = {'counts': dict(access_counts), 'examples': access_examples,
                                     'roslyn_positions': len(access_expected), 'matched_positions': len(access_matched),
-                                    'missed_positions': len(set(access_expected) - access_matched)}
+                                    'missed_positions': len(access_missed)}
+        if classify:
+            result['member_accesses']['missed_forms'] = classify_access_misses(syntax, access_missed)
     return result
 
 

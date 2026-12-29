@@ -10,9 +10,29 @@ from unittest.mock import patch
 module = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-syntax-index.py'))
 compare = module['compare_indexes']
 classify = module['classify_misses']
+classify_access = module['classify_access_misses']
 
 
 class CompareSyntaxIndexTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                         importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+    def test_classifies_member_access_receivers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = 'class A { void M() { Field++; this.Value++; base.Count++; item.Name++; } }'
+            raw = source.encode()
+            (root / 'a.cs').write_bytes(raw)
+            index = SimpleNamespace(path=root / 'analysis-out/index.json',
+                                    data={'SourceRoot': '..', 'PythonSyntaxSources': {
+                                        'a.cs': hashlib.sha256(raw).hexdigest()}})
+            positions = {('a.cs', 1, source.index(name) + 1, 'ReadWrite')
+                         for name in ('Field', 'Value', 'Count', 'Name')}
+            self.assertEqual(classify_access(index, positions),
+                             {'unqualified': 1, 'member_this': 1, 'member_base': 1, 'member_identifier': 1})
+            (root / 'a.cs').write_bytes(raw + b' ')
+            with self.assertRaisesRegex(ValueError, 'Source changed'):
+                classify_access(index, positions)
+
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
     def test_classifies_only_verified_source(self):
