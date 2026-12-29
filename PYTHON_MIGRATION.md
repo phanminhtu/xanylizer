@@ -139,7 +139,8 @@ name is accepted as a candidate. Overloads can be selected for supported
 scalar arguments and non-generic instance signatures using identity and
 numeric widening. Optional, named, by-reference, generic, ambiguous and
 unsupported overloads are skipped. Unqualified and nested function calls
-are skipped. These references are inferred. Bound types,
+are skipped. Explicitly typed scalar locals are recognized in enclosing blocks.
+Inferred locals and unsupported scopes are skipped. These references are inferred. Bound types,
 inheritance and compiler diagnostics are unavailable. A fresh
 syntax index always reports `complete: false`. Keep Roslyn indexes for
 semantic queries and validated edits.

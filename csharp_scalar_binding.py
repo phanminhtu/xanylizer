@@ -38,6 +38,39 @@ def scalar_arguments(invocation, method, raw, codec):
         if name and kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES:
             names[text(name, raw, codec).removeprefix('@')] = text(kind, raw, codec)
 
+    blocks, current = [], invocation
+    while current != method:
+        current = current.parent
+        if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
+                'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
+                'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'block':
+            blocks.append(current)
+    locals_seen = set()
+    for block in blocks:
+        for statement in block.named_children:
+            if statement.type != 'local_declaration_statement':
+                continue
+            declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
+            if not declaration:
+                continue
+            kind = declaration.named_children[0]
+            supported = (kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES and
+                         all(c.type in ('variable_declaration', ';') for c in statement.children) and
+                         statement.end_byte <= invocation.start_byte)
+            for variable in declaration.named_children:
+                if variable.type != 'variable_declarator':
+                    continue
+                name = variable.child_by_field_name('name')
+                if name:
+                    key = text(name, raw, codec).removeprefix('@')
+                    if key not in locals_seen:
+                        locals_seen.add(key)
+                        names.pop(key, None)
+                        if supported:
+                            names[key] = text(kind, raw, codec)
+
     def expression(node):
         while node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
