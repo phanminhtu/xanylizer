@@ -41,6 +41,9 @@ def main():
         print(json.dumps({key: result[key] for key in ('source_files', 'matched_positions', 'name_unverified',
                          'name_mismatches_count', 'roslyn_only_count', 'catalog_only_count')}, ensure_ascii=False))
         print('Catalog issues:', len(result['issues']))
+        if result['issues'] or any(result[key] for key in ('roslyn_only', 'catalog_only', 'name_mismatches')):
+            print(json.dumps({key: result[key][:10] for key in
+                              ('issues', 'roslyn_only', 'catalog_only', 'name_mismatches')}, ensure_ascii=False))
         return int(not result['matched_positions'])
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         print('Self comparison failed:', error, file=sys.stderr)

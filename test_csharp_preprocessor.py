@@ -69,6 +69,27 @@ class PreprocessorTests(unittest.TestCase):
         self.assertEqual(projected, raw)
         self.assertEqual(evidence['directives'], [])
 
+    def test_quoted_expression_with_hash(self):
+        source = 'class A { string s = $"{Call("##")}"; }'
+        for raw in (source.encode(), codecs.BOM_UTF8 + source.encode()):
+            with self.subTest(raw=raw):
+                projected, evidence = preprocess(raw, set())
+                self.assertEqual(projected, raw)
+                self.assertEqual(evidence['directives'], [])
+
+    def test_interpolated_raw_literal_with_directive_text(self):
+        source = ('class A { string s = $"""\r'
+                  '## Heading {name}\r#if NO\r""" ; }\r'
+                  '#if YES\rclass B {}\r#endif\r')
+        raw = codecs.BOM_UTF8 + source.encode()
+        projected, evidence = preprocess(raw, {'YES'})
+        self.assertEqual(len(projected), len(raw))
+        self.assertIn(b'#if NO', projected)
+        self.assertIn(b'class B', projected)
+        self.assertEqual([d['name'] for d in evidence['directives']], ['if', 'endif'])
+        with self.assertRaises(ValueError):
+            preprocess(raw.replace(b'{name}', b'{name.ToString()}'), {'YES'})
+
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
     def test_compiler_index_symbols_and_source_hashes(self):

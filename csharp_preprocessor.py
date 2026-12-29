@@ -87,6 +87,51 @@ def whitespace(char):
     return char in ' \t\v\f' or unicodedata.category(char) == 'Zs'
 
 
+def scan_interpolated(line, pos):
+    """Skip a single-line interpolated string, including quoted expressions."""
+    while pos < len(line):
+        if line.startswith(('{{', '}}'), pos):
+            pos += 2
+        elif line[pos] == '\\':
+            pos += 2
+        elif line[pos] == '"':
+            return pos + 1
+        elif line[pos] == '}':
+            raise ValueError('Unexpected interpolation brace.')
+        elif line[pos] == '{':
+            depth, pos = 1, pos + 1
+            while pos < len(line) and depth:
+                if line.startswith(('//', '/*', '$"', '$@"', '@$"', '"""'), pos):
+                    raise ValueError('Complex interpolation is unsupported.')
+                if line.startswith('@"', pos):
+                    pos += 2
+                    while pos < len(line):
+                        if line.startswith('""', pos):
+                            pos += 2
+                        elif line[pos] == '"':
+                            pos += 1
+                            break
+                        else:
+                            pos += 1
+                    else:
+                        raise ValueError('Unterminated interpolation literal.')
+                elif line[pos] in '"\'':
+                    quote, pos = line[pos], pos + 1
+                    while pos < len(line) and line[pos] != quote:
+                        pos += 2 if line[pos] == '\\' else 1
+                    if pos >= len(line):
+                        raise ValueError('Unterminated interpolation literal.')
+                    pos += 1
+                else:
+                    depth += (line[pos] == '{') - (line[pos] == '}')
+                    pos += 1
+            if depth:
+                raise ValueError('Multiline interpolation is unsupported.')
+        else:
+            pos += 1
+    raise ValueError('Unterminated interpolated literal.')
+
+
 def scan_line(line, state):
     """Track multiline comments and literals in active source."""
     pos, token = 0, False
@@ -101,6 +146,24 @@ def scan_line(line, state):
                 pos += 2
             elif line[pos] == '"':
                 pos, state = pos + 1, None
+            else:
+                pos += 1
+        elif isinstance(state, tuple):
+            delimiter = state[1]
+            if line[pos] == '"':
+                end = pos
+                while end < len(line) and line[end] == '"':
+                    end += 1
+                if end - pos >= delimiter:
+                    state = None
+                pos = end
+            elif line[pos] == '{':
+                end = line.find('}', pos + 1)
+                if end < 0 or not IDENTIFIER.fullmatch(line[pos + 1:end]):
+                    raise ValueError('Complex or multiline raw interpolation is unsupported.')
+                pos = end + 1
+            elif line[pos] == '}':
+                raise ValueError('Unexpected raw interpolation brace.')
             else:
                 pos += 1
         elif isinstance(state, int):
@@ -119,8 +182,13 @@ def scan_line(line, state):
             break
         elif line.startswith('/*', pos):
             pos, state = pos + 2, 'comment'
-        elif line.startswith(('$@"', '@$"', '$"""'), pos):
-            raise ValueError('Interpolated verbatim and raw literals are unsupported in configured projection.')
+        elif line.startswith(('$@"', '@$"'), pos) or re.match(r'\$\$+"{3,}', line[pos:]):
+            raise ValueError('Interpolated verbatim and multi-dollar raw literals are unsupported in configured projection.')
+        elif line.startswith('$"""', pos):
+            end = pos + 1
+            while end < len(line) and line[end] == '"':
+                end += 1
+            token, state, pos = True, ('interpolated_raw', end - pos - 1), end
         elif line.startswith('@"', pos):
             token, pos, state = True, pos + 2, 'verbatim'
         elif line[pos] == '"':
@@ -145,20 +213,7 @@ def scan_line(line, state):
                 raise ValueError('Unterminated character literal.')
             pos += 1
         elif line[pos] == '$' and pos + 1 < len(line) and line[pos + 1] == '"':
-            token, pos = True, pos + 2
-            while pos < len(line) and line[pos] != '"':
-                if line.startswith('{{', pos):
-                    pos += 2
-                elif line[pos] == '{':
-                    end = line.find('}', pos + 1)
-                    if end < 0 or any(c in line[pos + 1:end] for c in '"\'{}\\/'):
-                        raise ValueError('Complex or multiline interpolation is unsupported.')
-                    pos = end + 1
-                else:
-                    pos += 2 if line[pos] == '\\' else 1
-            if pos >= len(line):
-                raise ValueError('Unterminated interpolated literal.')
-            pos += 1
+            token, pos = True, scan_interpolated(line, pos + 2)
         else:
             token, pos = True, pos + 1
     return state, token
