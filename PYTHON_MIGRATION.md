@@ -645,7 +645,11 @@ declarations and source references, and records timings and comparison results
 under the target project's `analysis-out` directory. The optional memory
 measurement covers Python allocations and adds tracing overhead. Use
 `--require-complete` to fail when Roslyn source invocations or member accesses
-are missed. Without this flag, missed positions are still reported.
+are missed, or when the Python and Roslyn source lists or preprocessor symbols
+differ. Unmapped Roslyn trees also fail the strict check. Without this flag,
+missed positions and input differences are still reported in
+`csharp-verification-summary.json` under `compiler_inputs` and the reference
+counts. Passing this check alone does not establish full semantic equivalence.
 
 The runner refuses an existing `analysis-out` directory and a dirty checkout.
 Use a disposable clean checkout for each run to preserve existing indexes.

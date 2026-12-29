@@ -10,6 +10,29 @@ import time
 import tracemalloc
 
 
+def compare_compiler_inputs(root, python_sources, properties, options, compiler_sources):
+    """Compare the actual Roslyn compilation inputs with the Python projection."""
+    from csharp_preprocessor import symbol_names
+
+    root = Path(root).resolve()
+    python_files = {(root / path).resolve() for path in python_sources}
+    roslyn_files = set(compiler_sources)
+    python_symbols = symbol_names(properties['DefineConstants'])
+    roslyn_symbols = set(options['PreprocessorSymbols'])
+
+    def paths(values):
+        return sorted(path.relative_to(root).as_posix() for path in values)
+
+    result = {'python_only_files': paths(python_files - roslyn_files),
+              'roslyn_only_files': paths(roslyn_files - python_files),
+              'python_only_symbols': sorted(python_symbols - roslyn_symbols),
+              'roslyn_only_symbols': sorted(roslyn_symbols - python_symbols),
+              'unmapped_roslyn_trees': options.get('UnmappedTrees')}
+    result['verified'] = (not any(result[key] for key in ('python_only_files', 'roslyn_only_files',
+                         'python_only_symbols', 'roslyn_only_symbols')) and result['unmapped_roslyn_trees'] == 0)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dll', type=Path, required=True)
@@ -65,7 +88,9 @@ def main():
                               ('issues', 'roslyn_only', 'catalog_only', 'name_mismatches')}, ensure_ascii=False))
         sys.path.insert(0, str(tool_root))
         from csharp_syntax_index import build_index
+        from csharp_index_evidence import compiler_evidence
         from query_index import Index
+        options, compiler_sources, _ = compiler_evidence(output / 'index.json', project)
         if args.memory:
             tracemalloc.start()
         started = time.perf_counter()
@@ -77,6 +102,7 @@ def main():
             if args.memory:
                 tracemalloc.stop()
         status = syntax.query('status')
+        inputs = compare_compiler_inputs(root, syntax.data['PythonSyntaxSources'], properties, options, compiler_sources)
         for entry in syntax.data['Types']:
             syntax.verified_shard((syntax.path.parent / entry[1]).resolve(), entry[5])
         stats = syntax.query('stats')
@@ -90,6 +116,7 @@ def main():
         (output / 'csharp-invocation-comparison.json').write_text(json.dumps(edges, indent=2), encoding='utf-8')
         summary = {'project': str(project), 'invocations': edges['counts'], 'recall': edges['recall'],
                    'member_accesses': edges['member_accesses'], 'examples': edges['examples'][:10],
+                   'compiler_inputs': inputs,
                    'roslyn_cli_seconds': round(roslyn_seconds, 3),
                    'python_build_index_seconds': round(syntax_seconds, 3), 'peak_python_bytes': peak_bytes}
         (output / 'csharp-verification-summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
@@ -100,6 +127,8 @@ def main():
             raise ValueError('Python member accesses differ from Roslyn.')
         if args.require_complete and (edges['recall']['missed_positions'] or edges['member_accesses']['missed_positions']):
             raise ValueError('Python index has unmatched source references.')
+        if args.require_complete and not inputs['verified']:
+            raise ValueError('Python and Roslyn compilation inputs differ or contain unmapped trees.')
         return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
                    or result['roslyn_only_count'] or result['catalog_only_count']))
     except (OSError, ValueError, RuntimeError, KeyError) as error:
