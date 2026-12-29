@@ -94,6 +94,7 @@ def enclosing_shadows(method, raw, codec):
     while current and current.type not in ('class_declaration', 'struct_declaration',
                                            'record_declaration', 'interface_declaration'):
         if current.type == 'compilation_unit':
+            names.add('args')
             pending = [c for c in current.named_children if c.type == 'global_statement']
             while pending:
                 node = pending.pop()

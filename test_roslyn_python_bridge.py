@@ -187,7 +187,7 @@ class UnknownBase : System.Exception {
     }
 }
 ''', encoding='utf-8')
-            (root / 'Program.cs').write_text('''First();
+            (root / 'Program.cs').write_text('''First(); GlobalUtil.Run();
 static void First() { Second(); GlobalUtil.Run(); }
 static void Second() {}
 class GlobalUtil { internal static void Run() {} }
@@ -224,7 +224,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 63}, result)
+            self.assertEqual(result['counts'], {'matched': 65}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

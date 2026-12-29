@@ -647,9 +647,11 @@ overload selection inside anonymous functions remain limited.
 
 Top-level local functions are grouped under the synthesized `Program` type
 for navigation. Calls between these functions and their nested local functions
-are resolved lexically. Top-level statements outside a function remain outside
-this call-index scope. Local functions can also call supported static methods
-on source types, including assembly-accessible internal methods.
+are resolved lexically. Top-level statements can call these functions and
+supported static methods on source types. Their calls appear under the
+synthetic `Program.<top-level>` member. Local functions can also call supported
+static methods on source types, including assembly-accessible internal methods.
+Top-level member access and other expression forms remain outside this scope.
 
 ### Whole-project verification
 

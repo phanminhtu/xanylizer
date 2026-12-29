@@ -189,6 +189,7 @@ def build_index(project, evaluated, replace=False):
         _, tree = parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
+        top_shadows = None
 
         def element_target(receiver, parent, owner):
             key = parent.id, 'receivers'
@@ -200,6 +201,13 @@ def build_index(project, evaluated, replace=False):
             while node and node.type != 'global_statement':
                 node = node.parent
             return node is not None and node.parent == tree.root_node
+
+        statements = [node for node in tree.root_node.named_children if node.type == 'global_statement'
+                      and not any(c.type == 'local_function_statement' for c in node.named_children)]
+        entry = source_position(raw, statements[0], codec, file) if statements else None
+        if entry:
+            groups.setdefault('Program', []).append(('.<top-level>', 'Method', file, entry['line'], entry['column']))
+            local_declarations.add(('Program', file, entry['line'], entry['column']))
 
         local_pending = [tree.root_node]
         while local_pending:
@@ -415,15 +423,21 @@ def build_index(project, evaluated, replace=False):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-                    'local_function_statement', 'property_declaration', 'accessor_declaration'):
+                    'local_function_statement', 'property_declaration', 'accessor_declaration', 'global_statement'):
                 parent = parent.parent
+            if parent and parent.type == 'global_statement' and top_level(parent) and entry:
+                if receiver and receiver.type not in ('identifier', 'alias_qualified_name'):
+                    continue
+                member = None
+            else:
+                member = parent.child_by_field_name('name') if parent else None
             if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'local_function_statement'):
-                continue
-            member = parent.child_by_field_name('name')
+                if not (parent and parent.type == 'global_statement' and top_level(parent) and entry):
+                    continue
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
             if not owners and top_level(node):
                 owners = [(0, 'Program')]
-            if not member or not owners:
+            if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
             target_owner = owner
@@ -446,6 +460,29 @@ def build_index(project, evaluated, replace=False):
                     continue
             elif parent.type == 'local_function_statement' and receiver.type not in (
                     'this', 'base', 'identifier', 'alias_qualified_name'):
+                continue
+            if parent.type == 'global_statement':
+                if receiver is None and not found_local:
+                    continue
+                if receiver is None:
+                    scoped = anonymous_shadows(node, parent, projected, codec)
+                    if scoped is None or spelling in scoped or spelling in possible_shadows(parent, projected, codec):
+                        continue
+                if receiver:
+                    if top_shadows is None:
+                        top_shadows = enclosing_shadows(parent, projected, codec)
+                    scoped = anonymous_shadows(node, parent, projected, codec)
+                    spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+                    if top_shadows is None or scoped is None or spelling in top_shadows or spelling in scoped:
+                        continue
+                    reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                    if not reference:
+                        continue
+                    target_owner = ('static_type', reference)
+                at = source_position(raw, name, codec, file)
+                calls.append((target_owner, '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                              owner, file, at['line'], at['column'], entry['line'], entry['column'],
+                              scalar_arguments(node, parent, projected, codec), receiver_kind, arity))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)

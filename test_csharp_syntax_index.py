@@ -23,10 +23,13 @@ class SyntaxIndexTests(unittest.TestCase):
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'Program.cs').write_text('''First();
+            (root / 'Program.cs').write_text('''First(); GlobalUtil.Run();
+{ var Hidden = new Instance(); Hidden.Run(); }
 static void First() { Second(); GlobalUtil.Run(); void Nested() { Second(); } Nested(); }
 static void Second() {}
 class GlobalUtil { internal static void Run() {} }
+class Hidden { internal static void Run() {} }
+class Instance { public void Run() {} }
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -39,6 +42,8 @@ class GlobalUtil { internal static void Run() {} }
             index = Index(build_index(project, export))
             first = index.query('calls', 'Program.First', detail=True, limit=0)[0]['items']
             nested = index.query('calls', 'Program.Nested', detail=True, limit=0)[0]['items']
+            top = index.query('calls', 'Program.<top-level>', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([r['member'] for r in top], ['Program.First', 'GlobalUtil.Run'])
             self.assertCountEqual([r['member'] for r in first], ['Program.Second', 'Program.Nested', 'GlobalUtil.Run'])
             self.assertEqual([r['member'] for r in nested], ['Program.Second'])
 
