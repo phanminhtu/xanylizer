@@ -73,12 +73,24 @@ class Lambdas {
         System.Action<Mid> unknown = target => target.H(5);
     }
     void Loop(Mid[] items) {
-        foreach (var item in items) { items[0].H(1); Items[0].Child.H(2); }
+        foreach (var item in items) { items[0].H(1); Items[0].Child.H(2); item.H(3); }
     }
     void LoopShadow(Mid[] items) {
         foreach (var Items in items) { Items.H(3); }
     }
+    void Iteration(Mid[] items, List<Mid> list, Dictionary<int, Link> map) {
+        foreach (Mid item in items) { item.H(1); }
+        foreach (var item in list) { item.H(2); }
+        foreach (var pair in map) { int count = pair.Value.Count; }
+    }
 }
+struct CounterValue {
+    int Count;
+    int Read() => Count;
+    void Increment() { Count++; }
+    void Shadow(int Count) { Count++; }
+}
+record Pair(int Number) { int Read() => Number; }
 public class Arrays {
     public Link[] Links;
     public Mid[] Items { get; set; }
@@ -200,7 +212,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 52}, result)
+            self.assertEqual(result['counts'], {'matched': 56}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

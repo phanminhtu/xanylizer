@@ -250,6 +250,7 @@ def build_index(project, evaluated, replace=False):
                                                            projected, codec, aliases)
                             at = source_position(raw, name, codec, file)
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            member_names.add(spelling)
                             positional.append((owner, spelling, reference, file, at['line'], at['column']))
             if node.type in ('field_declaration', 'property_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -383,7 +384,7 @@ def build_index(project, evaluated, replace=False):
                         names = locals_by_method[parent.id]
                         scoped = anonymous_shadows(node, parent, projected, codec)
                         if (names is not None and scoped is not None and spelling not in names and spelling not in scoped
-                                and owner in bindings.classes and '`' not in owner):
+                                and owner in bindings.kinds and '`' not in owner):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             accesses.append((('owner', owner), spelling, owner, file, at['line'], at['column'],
@@ -603,7 +604,7 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
-                    if target_owner[0] in ('chain', 'element'):
+                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration'):
                         lookup_mode = 'typed'
                     target_owner = bindings.resolve_receiver(target_owner)
                     if lookup_mode == 'typed' and target_owner:

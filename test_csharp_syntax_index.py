@@ -158,12 +158,25 @@ class Lambdas {
     }
     void Loop(Child[] children) {
         foreach (var child in children) {
-            int count = children[0].Count + Items[0].Child.Count;
+            int count = children[0].Count + Items[0].Child.Count + child.Count;
         }
+        foreach (Child child in children) { int count = child.Count; }
     }
     void LoopShadow(Child[] children) {
         foreach (var Items in children) { int count = Items.Count; }
     }
+    void Map(Dictionary<int, Child> map) {
+        foreach (var pair in map) { int count = pair.Value.Count; }
+    }
+}
+struct CounterValue {
+    int Count;
+    int Read() => Count;
+    void Increment() { Count++; }
+    void Shadow(int Count) { Count++; }
+}
+record Pair(int Number) {
+    int Read() => Number;
 }
 ''', encoding='utf-8')
             (root / 'ZImports.cs').write_text('global using System.Collections.Generic;', encoding='utf-8')
@@ -231,8 +244,16 @@ class Lambdas {
             captured = index.query('calls', 'N.Lambdas.Captured', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in captured), 4, captured)
             loop = index.query('calls', 'N.Lambdas.Loop', detail=True, limit=0)[0]['items']
-            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in loop), 2, loop)
-            self.assertEqual(index.query('calls', 'N.Lambdas.LoopShadow', detail=True, limit=0)[0]['items'], [])
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in loop), 4, loop)
+            shadow = index.query('calls', 'N.Lambdas.LoopShadow', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in shadow], ['N.Parent.Count'], shadow)
+            self.assertEqual(index.query('calls', 'N.Lambdas.Map', detail=True, limit=0)[0]['items'], [])
+            for method, member, kind in (('CounterValue.Read', 'CounterValue.Count', 'SyntaxRead'),
+                                         ('CounterValue.Increment', 'CounterValue.Count', 'SyntaxReadWrite'),
+                                         ('Pair.Read', 'Pair.Number', 'SyntaxRead')):
+                rows = index.query('calls', 'N.' + method, detail=True, limit=0)[0]['items']
+                self.assertEqual([(r['member'], r['kind']) for r in rows], [('N.' + member, kind)])
+            self.assertEqual(index.query('calls', 'N.CounterValue.Shadow', detail=True, limit=0)[0]['items'], [])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -495,7 +516,7 @@ partial class A {
     class Nested { int field; }
     void Run() { this.Enabled(); this.F(1); System.Action a = () => this.Enabled(); }
 #if FEATURE
-    void Enabled() {}
+    public void Enabled() {}
 #else
     void Disabled() {}
 #endif

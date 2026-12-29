@@ -592,6 +592,8 @@ implicit setter parameter `value` is treated as a possible shadow.
 Unqualified accesses in simple class methods and constructors are considered
 when no parameter or local declaration can shadow the name. Loop variables,
 catch variables and declaration patterns are included in the shadow check.
+Own instance members of structs and records are also considered, including
+supported positional record properties.
 Local function bodies, query expressions and complex patterns are skipped.
 This remains syntax inference and requires Roslyn comparison.
 
@@ -632,6 +634,9 @@ functions are checked for shadowing. Captured explicitly typed locals,
 parameters and instance members, along with explicitly typed anonymous
 parameters, can serve as receivers. A simple `foreach` scope permits access
 to captured receivers when its iteration variable does not shadow the name.
+Explicitly typed iteration variables and `var` over known arrays and lists
+can also be receivers. Dictionary enumeration is skipped because its element
+type is a key-value pair. Dictionary indexing still uses the value type.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

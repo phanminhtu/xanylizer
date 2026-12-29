@@ -165,7 +165,8 @@ class ReceiverBindings:
                 if not prefix and (not imported or spelling in self.simple_type_names):
                     return None
                 reference = self.reference(arguments.named_children[-1], owner, context, raw, codec, aliases)
-                return (reference[0], reference[1] + '[]') if reference else None
+                suffix = '[key]' if arities[spelling] == 2 else '[]'
+                return (reference[0], reference[1] + suffix) if reference else None
         if node and node.type == 'array_type':
             rank = node.child_by_field_name('rank')
             element = node.child_by_field_name('type')
@@ -334,8 +335,29 @@ class ReceiverBindings:
                         return ('type', ref) if ref else None
             elif current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
-                if not variable or variable.type != 'identifier' or text(variable) == name:
+                if not variable or variable.type != 'identifier':
                     return None
+                if text(variable) == name:
+                    body = current.child_by_field_name('body')
+                    if not body or not body.start_byte <= node.start_byte < body.end_byte:
+                        return None
+                    kind = current.child_by_field_name('type')
+                    if not kind:
+                        return None
+                    if kind.type != 'implicit_type':
+                        ref = self.reference(kind, owner, method, raw, codec, aliases)
+                        return ('type', ref) if ref else None
+                    if self.global_var_alias or 'var' in self.simple_type_names or any('var' in scope for scope in aliases.values()):
+                        return None
+                    collection = current.child_by_field_name('right')
+                    if not collection:
+                        return None
+                    root = self.receiver(collection, method, owner, raw, codec, aliases)
+                    if not root and collection.type == 'identifier':
+                        names = local_names(method, raw, codec)
+                        if names is not None:
+                            root = self.implicit_member(collection, method, owner, raw, codec, names)
+                    return ('iteration', (root, owner)) if root else None
             elif current.type in SCOPED_EXPRESSIONS:
                 return None
             if current.type == 'block':
@@ -468,6 +490,13 @@ class ReceiverBindings:
         if kind == 'owner':
             return value
         if kind == 'element':
+            root, owner = value
+            reference = self.receiver_reference(root, owner)
+            if not reference or not reference[1].endswith(('[]', '[key]')):
+                return None
+            suffix = '[]' if reference[1].endswith('[]') else '[key]'
+            return self.resolve((reference[0], reference[1][:-len(suffix)]))
+        if kind == 'iteration':
             root, owner = value
             reference = self.receiver_reference(root, owner)
             if not reference or not reference[1].endswith('[]'):
