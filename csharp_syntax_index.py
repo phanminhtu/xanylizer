@@ -49,7 +49,8 @@ def member_context(node, types, raw, codec):
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
             'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
             'property_declaration', 'accessor_declaration'):
-        if parent.type in ('initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
+        if node.type == 'identifier' and parent.type in (
+                'initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
             return None
         if parent.type == 'invocation_expression':
             function = parent.child_by_field_name('function')

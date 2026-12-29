@@ -45,7 +45,7 @@ class Child : Middle {
 }
 class Hidden : Parent {
     public new int Value { get; set; }
-    void Own() { Value++; int x = base.Value; }
+    void Own() { Value++; int x = base.Value; var item = new Parent { Value = this.Value }; }
 }
 ''', encoding='utf-8')
             def git(*args):
@@ -77,7 +77,8 @@ class Hidden : Parent {
                                    ('N.Parent.Value', 'SyntaxRead'), ('N.Parent.Count', 'SyntaxRead')])
             hidden = index.query('calls', 'N.Hidden.Own', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in hidden],
-                                  [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead')])
+                                  [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead'),
+                                   ('N.Hidden.Value', 'SyntaxRead')])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:

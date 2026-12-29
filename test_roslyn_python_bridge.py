@@ -76,7 +76,10 @@ public partial class Leaf : Mid {
     void Typed(Mid target) { target.H(1); }
     void Chains(Link target) { this.link.Child.H(1); link.Child.H(2); target.Child.H(3); }
     void Access(Link target) { target.Count = 1; target.Count += 2; ++target.Value; target.Value = 3; }
-    void Inherited(Mid target) { Field = 1; this.Field++; int x = base.Number; int y = target.Field; }
+    void Inherited(Mid target) {
+        Field = 1; this.Field++; int x = base.Number; int y = target.Field;
+        var copy = new Base { Number = this.Number };
+    }
     void Record(Point point) { int x = point.X; }
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
