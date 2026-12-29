@@ -308,6 +308,8 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 
 ## Verification and remaining work
 
+- [Verify run 57](https://github.com/phanminhtu/xanylizer/actions/runs/52440060357) passed for `9783ead` on Windows and Ubuntu. Both ran 194 tests with 1 skipped. The strict self-check matched 27 explicit type declarations across 9 files, classified 4 compiler-generated positions separately, and reported no declaration differences or catalog issues.
+
 - [Verify run 53](https://github.com/phanminhtu/xanylizer/actions/runs/52359203784) passed for `5dd73af` on Windows and Ubuntu. Both ran 190 tests with 1 skipped. The fixture compared inherited candidates and restricted scalar hints with Roslyn.
 
 - [Verify run 51](https://github.com/phanminhtu/xanylizer/actions/runs/52357569288) passed for `0793e77` on Windows and Ubuntu. Both ran 189 tests with 1 skipped, including compiler-source verification and inherited method candidates.
@@ -346,8 +348,8 @@ On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the reposit
 - A targeted [CreateModel snapshot](https://github.com/phanminhtu/CreateModel/tree/def18d51fdf31ba6528d152a2905ccdb5812b74b/analysis-out/projects/CreateModel.csproj) used one verified shard of 203. Two runs of 30 `members CreateModel.CSharpClassReplacement` queries matched, at 0.116–0.159 s one-shot and 0.045–0.052 s in a session. The remaining shards and source freshness were not checked.
 - When Git or the source checkout is unavailable, status reports `source_status_unavailable` and cannot certify freshness. Existing index queries remain available.
 - Python unit and integration suite on Linux with requirements-pattern.txt, requirements-cpp.txt and requirements-ios.txt installed. Tests include session parity, cache reuse, changed manifests, discovery and missing indexes.
-- .NET build, Roslyn integration tests, Windows tests and real-project comparisons remain pending. The Python suite skips tests requiring those tools.
-- Phase 1 and 2 still need Windows packaging checks and additional API contract coverage. Full Star and BMS measurements remain pending.
+- CI runs .NET builds, Roslyn integration tests and Windows packaging checks. The local Linux suite skips tests requiring .NET. Full production-project semantic comparisons remain pending.
+- Phase 1 and 2 have Windows packaging checks in CI. Additional API contract coverage and full Star and BMS measurements remain pending.
 - Phase 3 still needs wider grammar and source-span differential coverage, including conditional compilation and modern C# forms. Phase 4 should collect project and assembly evidence. Phases 5–7 require independently tested symbol resolution and safe rewrites.
 - Phase 8 compares normalized symbols, references, types, overloads and edits against Roslyn. Classify false positives, false negatives, unsupported cases and incorrect edits. Never apply unresolved edits.
 - Phase 9 requires benchmarks on Star, BMS and smaller projects. Phase 10 requires a real Cloud run on a published index. Phase 11 keeps explicit engine selection and reports any fallback. Phase 12 requires user approval before removing Roslyn.
