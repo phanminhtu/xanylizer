@@ -19,20 +19,33 @@ class SyntaxIndexTests(unittest.TestCase):
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'a.cs').write_text('''namespace N;
+            (root / 'a.cs').write_text('''global using Alias = global::N.B;
+namespace N;
 partial class A {
     private global::N.B field, other;
     private static global::N.B shared;
     private B unqualified;
     public B Property { get; set; }
+    protected void G(long x) {} protected void G(float x) {}
+    protected void Unsupported(object x) {}
 }
 class B { public void F(long x) {} public void F(float x) {} }
 ''', encoding='utf-8')
             (root / 'b.cs').write_text('''namespace N;
 partial class A {
-    void Run() {
+    void Run(B parameter) {
         this.field.F(1); this.other.F(-1.0f);
         this.shared.F(1); this.unqualified.F(1); this.Property.F(1); field.F(1);
+        parameter.F(1);
+        { B local = parameter; local.F(1); }
+        var inferred = parameter; inferred.F(1);
+    }
+}
+class Derived : A {
+    void Test(B parameter, global::N.B absolute, Alias alias) {
+        parameter.F(1); absolute.F(1);
+        alias.F(1);
+        base.G(1); base.G(-1.0f); base.ToString(); base.Unsupported(null);
     }
 }
 ''', encoding='utf-8')
@@ -47,8 +60,10 @@ partial class A {
                               encoding='utf-8')
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual(len(calls), 2, calls)
-            self.assertEqual(index.query('stats')['references'], 2)
+            self.assertEqual(len(calls), 6, calls)
+            derived = index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
+            self.assertEqual(len(derived), 4, derived)
+            self.assertEqual(index.query('stats')['references'], 10)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

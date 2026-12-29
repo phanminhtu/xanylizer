@@ -1,0 +1,141 @@
+"""Conservative source-type candidates for explicit C# receivers."""
+import re
+
+GLOBAL_TYPE = re.compile(r'global::([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\Z')
+SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
+SCOPED_EXPRESSIONS = {
+    'lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+    'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'switch_statement',
+    'query_expression', 'declaration_expression', 'declaration_pattern',
+}
+
+
+class ReceiverBindings:
+    def __init__(self, types):
+        self.types = set(types)
+        self.nested_names = {(name.rsplit('+', 1)[0], name.rsplit('+', 1)[1].split('`')[0])
+                             for name in self.types if '+' in name}
+        self.members = {}
+        self.base_types = set()
+        self.classes = set()
+        self.bases = {}
+        self.global_aliases = {}
+
+    def aliases(self, tree, raw, codec):
+        names = re.findall(r'\busing\s+(@?\w+)\s*=', raw.decode(codec))
+        aliases = {name.removeprefix('@'): None for name in names}
+        for node in tree.root_node.named_children:
+            if node.type != 'using_directive':
+                continue
+            spelling = raw[node.start_byte:node.end_byte].decode(codec)
+            match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*(global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+            if match and names.count(match[1]) == 1:
+                aliases[match[1].removeprefix('@')] = match[2]
+            global_alias = re.match(r'global\s+using\s+(@?\w+)\s*=', spelling)
+            if global_alias:
+                name = global_alias[1].removeprefix('@')
+                self.global_aliases[name] = match[2] if match and name not in self.global_aliases else None
+        return aliases
+
+    def reference(self, node, owner, context, raw, codec, aliases):
+        if not node or node.type not in ('identifier', 'qualified_name', 'alias_qualified_name'):
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec)
+        if GLOBAL_TYPE.fullmatch(spelling):
+            return owner, spelling
+        if not SIMPLE_TYPE.fullmatch(spelling) or '+' in owner or '\x60' in owner:
+            return None
+        current = context
+        while current:
+            if any(c.type == 'type_parameter_list' for c in current.named_children):
+                return None
+            current = current.parent
+        if spelling in aliases:
+            return (owner, aliases[spelling]) if aliases[spelling] else None
+        return owner, spelling
+
+    def resolve(self, reference, base=False):
+        if not reference:
+            return None
+        owner, spelling = reference
+        absolute = GLOBAL_TYPE.fullmatch(spelling)
+        if not absolute and spelling in self.global_aliases:
+            spelling = self.global_aliases[spelling]
+            if not spelling:
+                return None
+            absolute = GLOBAL_TYPE.fullmatch(spelling)
+        if absolute:
+            target = absolute.group(1)
+        else:
+            if owner in self.base_types and not base:
+                return None
+            if (owner, spelling) in self.nested_names:
+                return None
+            namespace = owner.rpartition('.')[0]
+            target = (namespace + '.' if namespace else '') + spelling
+        return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
+
+    def add_member(self, owner, name, reference):
+        key = owner, name
+        self.members[key] = reference if key not in self.members else None
+
+    def add_class(self, owner, reference):
+        self.classes.add(owner)
+        if reference:
+            self.bases[owner] = reference if owner not in self.bases else None
+
+    def receiver(self, node, method, owner, raw, codec, aliases):
+        def text(n):
+            return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+
+        if node.type == 'member_access_expression':
+            instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if instance and instance.type == 'this' and name and name.type == 'identifier':
+                return 'member', (owner, text(name))
+            return None
+        if node.type != 'identifier':
+            return None
+
+        name = text(node)
+        blocks, current = [], node
+        while current != method:
+            current = current.parent
+            if not current or current.type in SCOPED_EXPRESSIONS:
+                return None
+            if current.type == 'block':
+                blocks.append(current)
+        for block in blocks:
+            for statement in block.named_children:
+                if statement.type != 'local_declaration_statement':
+                    continue
+                declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
+                if not declaration:
+                    continue
+                variables = [c for c in declaration.named_children if c.type == 'variable_declarator']
+                if not any(text(v.child_by_field_name('name')) == name for v in variables):
+                    continue
+                if (statement.end_byte > node.start_byte or
+                        any(c.type == 'modifier' for c in statement.named_children) or
+                        any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                    return None
+                ref = self.reference(declaration.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                return ('type', ref) if ref else None
+
+        parameters = method.child_by_field_name('parameters')
+        if not parameters:
+            return None
+        matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                   text(p.child_by_field_name('name')) == name]
+        if len(matches) != 1:
+            return None
+        ref = self.reference(matches[0].child_by_field_name('type'), owner, method, raw, codec, aliases)
+        return ('type', ref) if ref else None
+
+    def resolve_receiver(self, receiver):
+        if not receiver:
+            return None
+        kind, value = receiver
+        if kind == 'base':
+            target = self.resolve(self.bases.get(value), base=True)
+            return target if target in self.classes else None
+        return self.resolve(self.members.get(value) if kind == 'member' else value)

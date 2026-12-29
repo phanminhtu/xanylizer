@@ -133,11 +133,16 @@ hashes and the Git tree fingerprint. Status verifies both. The evaluated
 Compile list and compiler options are unverified. The index contains named
 type and member declarations. Overloads have separate positions. It records
 `SyntaxInvocation` candidates for explicit `this.Name()` calls, calls
-through parameters with a supported source type, and `this.field.Name()`
-through instance fields declared with an explicit `global::` source type.
-Field declarations can be in another partial file. Static fields, properties
-and unqualified field accesses are skipped. Parameter types may be
-globally qualified or simple names in the same namespace. A unique method
+through typed parameters and local variables, and `this.field.Name()` or
+`this.Property.Name()` through instance members. Members can be declared in
+another partial file. Source types may be globally qualified or simple names
+in the same namespace. Compilation-unit and global aliases to `global::` types
+are supported. Simple names are skipped in types with base lists, generic
+scopes, or conflicting aliases or nested types. Static members,
+inferred locals and unqualified field accesses are skipped. Direct `base.Name()`
+calls are supported for source classes with public or protected scalar
+signatures and a unique applicable overload. Ancestor fallback is unverified.
+A unique method
 name is accepted as a candidate. Overloads can be selected for supported
 scalar arguments and non-generic instance signatures using identity and
 numeric widening. Optional, named, by-reference, generic, ambiguous and

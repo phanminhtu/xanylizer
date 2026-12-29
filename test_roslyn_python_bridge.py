@@ -47,14 +47,19 @@ namespace N;
 public class Base {
     public void Inherited(int value) {}
     protected void Inherited(string value) {}
+    protected void BaseNum(long value) {}
+    protected void BaseNum(float value) {}
     private void Hidden() {}
 }
 public class Qualified : Ns::Base {}
 public class Direct : Base {}
 public class Caller {
     private global::N.Enabled field;
+    public global::N.Enabled Property { get; set; }
     public void Run(global::N.Enabled target) {
         target.Only(new object()); this.field.Only(new object()); this.field.Num(1);
+        this.Property.Num(1);
+        global::N.Enabled local = target; local.Num(1);
     }
 }
 #if FEATURE && LOCAL && !UNUSED
@@ -71,6 +76,7 @@ public class Enabled : Parent {
         this.Num((long)1); this.Num((float)(1)); this.Num((int)parameter);
         this.Num(-1); this.Num(+2); this.Num(0xFF); this.Num(0b1010);
         this.Num(-1.0f); this.Num(0x100000000L);
+        base.BaseNum(1); base.BaseNum(-1.0f);
         this.Only(new object());
     }
 }
@@ -156,7 +162,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 18}, edges)
+            self.assertEqual(edges['counts'], {'matched': 22}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'

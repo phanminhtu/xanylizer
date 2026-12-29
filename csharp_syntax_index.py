@@ -12,6 +12,7 @@ import tempfile
 
 from csharp_preprocessor import preprocess
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
+from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 
@@ -80,7 +81,8 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls, signatures, fields = {}, {}, {}, [], {}, {}
+    declarations, groups, sources, calls, signatures, base_signatures = {}, {}, {}, [], {}, {}
+    bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
         key = row['key']
         groups[key] = []
@@ -119,36 +121,55 @@ def build_index(project, evaluated, replace=False):
             groups[owner].append((name, MEMBER_KINDS[d['kind']], file, *position(raw, codec, d['name_span'])))
 
         _, tree = parse_source(projected)
-        aliases = {a.removeprefix('@') for a in re.findall(r'\busing\s+(@?\w+)\s*=', projected.decode(codec))}
+        aliases = bindings.aliases(tree, projected, codec)
         pending = [tree.root_node]
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
-            if node.type == 'field_declaration':
+            if node.type in ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
-                declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
-                if owners and declaration:
+                base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
+                if owners:
                     owner = min(owners)[1]
-                    kind = declaration.child_by_field_name('type')
-                    spelling = projected[kind.start_byte:kind.end_byte].decode(codec) if kind else ''
-                    target = spelling.removeprefix('global::') if re.fullmatch(
-                        r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling) else None
-                    if any(projected[c.start_byte:c.end_byte].decode(codec) in ('static', 'const', 'fixed')
-                           for c in node.named_children if c.type == 'modifier'):
-                        target = None
-                    for variable in declaration.named_children:
-                        if variable.type != 'variable_declarator':
-                            continue
-                        name = variable.child_by_field_name('name')
+                    if base_list:
+                        bindings.base_types.add(owner)
+                    if node.type == 'class_declaration':
+                        first = base_list.named_children[0] if base_list and base_list.named_children else None
+                        base = bindings.reference(first, owner, node, projected, codec, aliases)
+                        bindings.add_class(owner, base)
+            if node.type in ('field_declaration', 'property_declaration'):
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                if owners:
+                    owner = min(owners)[1]
+                    modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                                 for c in node.named_children if c.type == 'modifier'}
+                    reference = None
+                    if not modifiers.intersection(('static', 'const', 'fixed')) and not any(
+                            c.type == 'explicit_interface_specifier' for c in node.named_children):
+                        declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
+                        kind = declaration.child_by_field_name('type') if declaration else node.child_by_field_name('type')
+                        reference = bindings.reference(kind, owner, node, projected, codec, aliases)
+                    if node.type == 'field_declaration':
+                        declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
+                        names = [c.child_by_field_name('name') for c in declaration.named_children
+                                 if c.type == 'variable_declarator'] if declaration else []
+                    else:
+                        names = [node.child_by_field_name('name')]
+                    for name in names:
                         if name:
-                            key = (owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
-                            fields[key] = target if key not in fields else None
+                            bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'), reference)
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if name and owners:
                     at = source_position(raw, name, codec, file)
-                    signatures[(min(owners)[1], file, at['line'], at['column'])] = scalar_signature(node, projected, codec)
+                    key = (min(owners)[1], file, at['line'], at['column'])
+                    signature = scalar_signature(node, projected, codec)
+                    signatures[key] = signature
+                    modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                                 for c in node.named_children if c.type == 'modifier'}
+                    base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
+                                                        and 'private' not in modifiers) else None
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')
@@ -157,7 +178,7 @@ def build_index(project, evaluated, replace=False):
             receiver = function.child_by_field_name('expression')
             name = function.child_by_field_name('name')
             if not receiver or not name or name.type != 'identifier' or receiver.type not in (
-                    'this', 'identifier', 'member_access_expression'):
+                    'this', 'base', 'identifier', 'member_access_expression'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -172,51 +193,18 @@ def build_index(project, evaluated, replace=False):
                 continue
             owner = min(owners)[1]
             target_owner = owner
-            if receiver.type == 'member_access_expression':
-                instance = receiver.child_by_field_name('expression')
-                field = receiver.child_by_field_name('name')
-                if not instance or instance.type != 'this' or not field or field.type != 'identifier':
-                    continue
-                target_owner = (owner, projected[field.start_byte:field.end_byte].decode(codec).removeprefix('@'))
-            elif receiver.type == 'identifier':
-                receiver_name = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
-                parameters = parent.child_by_field_name('parameters')
-                parameter = next((p for p in parameters.named_children if p.type == 'parameter' and
-                                  p.child_by_field_name('name') and
-                                  projected[p.child_by_field_name('name').start_byte:p.child_by_field_name('name').end_byte]
-                                  .decode(codec).removeprefix('@') == receiver_name), None) if parameters else None
-                type_node = parameter.child_by_field_name('type') if parameter else None
-                spelling = projected[type_node.start_byte:type_node.end_byte].decode(codec) if type_node else ''
-                if not re.fullmatch(r'(?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling):
-                    continue
-                if spelling.startswith('global::'):
-                    target_owner = spelling.removeprefix('global::')
-                elif '.' not in spelling:
-                    namespace = owner.split('+')[0].rpartition('.')[0]
-                    target_owner = (namespace + '.' if namespace else '') + spelling
-                    # Aliases and nested types can change the meaning of a short name.
-                    current, type_parameters = parent, set()
-                    while current:
-                        parameter_list = next((c for c in current.named_children if c.type == 'type_parameter_list'), None)
-                        if parameter_list:
-                            for item in parameter_list.named_children:
-                                parameter_name = item.child_by_field_name('name')
-                                if parameter_name:
-                                    type_parameters.add(projected[parameter_name.start_byte:parameter_name.end_byte]
-                                                        .decode(codec).removeprefix('@'))
-                        current = current.parent
-                    if spelling in aliases or spelling in type_parameters or any(
-                            key.endswith('+' + spelling) for _, _, key in types):
-                        continue
-                else:
-                    continue
-                if target_owner not in groups or '`' in target_owner or '+' in target_owner or target_owner.startswith('file:'):
+            if receiver.type == 'base':
+                target_owner = ('base', owner)
+            elif receiver.type != 'this':
+                target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec)))
+                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
+                          receiver.type == 'base'))
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
@@ -232,17 +220,18 @@ def build_index(project, evaluated, replace=False):
                 if kind == 'Method':
                     methods.setdefault((owner, name), []).append(i)
         edges = []
-        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments in calls:
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, is_base in calls:
             if isinstance(target_owner, tuple):
-                target_owner = fields.get(target_owner)
-                if target_owner not in groups or '`' in target_owner or '+' in target_owner:
+                target_owner = bindings.resolve_receiver(target_owner)
+                if not target_owner:
                     continue
             targets = methods.get((target_owner, target), [])
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            candidate_signatures = base_signatures if is_base else signatures
             target_id = select_overload(arguments, targets, {
-                i: signatures.get((target_owner, rows_by_owner[target_owner][i][2],
+                i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets})
+                for i in targets}, require_scalar=is_base)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column))
         edge_groups = {owner: [] for owner in groups}

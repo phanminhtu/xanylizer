@@ -123,8 +123,8 @@ def scalar_arguments(invocation, method, raw, codec):
     return result
 
 
-def select_overload(arguments, targets, signatures):
-    if len(targets) == 1:
+def select_overload(arguments, targets, signatures, require_scalar=False):
+    if len(targets) == 1 and not require_scalar:
         return targets[0]
     winner = scalar_best(arguments, [signatures.get(target) for target in targets])
     return targets[winner] if winner is not None else None
