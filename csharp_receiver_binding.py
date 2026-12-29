@@ -120,6 +120,9 @@ class ReceiverBindings:
         if absolute:
             target = absolute.group(1)
         else:
+            nested = owner + '+' + spelling
+            if nested in self.types:
+                return nested
             if owner in self.base_types and not base:
                 current, seen = owner, set()
                 while current in self.base_types:

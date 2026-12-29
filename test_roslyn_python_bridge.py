@@ -50,6 +50,11 @@ public class Base {
 public class Mid : Base {}
 public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
+public record Point(int X);
+public class Container {
+    public record Options(int Count);
+    void Run(Options options) { int count = options.Count; }
+}
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
     Mid field;
@@ -65,6 +70,7 @@ public partial class Leaf : Mid {
     void Typed(Mid target) { target.H(1); }
     void Chains(Link target) { this.link.Child.H(1); link.Child.H(2); target.Child.H(3); }
     void Access(Link target) { target.Count = 1; target.Count += 2; ++target.Value; target.Value = 3; }
+    void Record(Point point) { int x = point.X; }
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }

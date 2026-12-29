@@ -16,6 +16,41 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_positional_record_properties(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N;
+public record Point(int X, string Name);
+public record Custom(int X) { public int X { get; init; } = X; }
+public record Derived(int X) : Point(X, "d");
+class Container {
+    public record Options(int Count);
+    void Run(Options options) { int count = options.Count; }
+}
+class Caller {
+    void Run(Point p, Custom c) { var x = p.X; var name = p.Name; var y = c.X; }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            rows = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([r['member'] for r in rows if r['kind'] == 'SyntaxRead'],
+                                  ['N.Point.X', 'N.Point.Name', 'N.Custom.X'])
+            self.assertEqual(index.query('members', 'N.Point', limit=0)[0]['total'], 2)
+            self.assertEqual(index.query('members', 'N.Custom', limit=0)[0]['total'], 1)
+            nested = index.query('calls', 'N.Container.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in nested if r['kind'] == 'SyntaxRead'],
+                             ['N.Container+Options.Count'])
+
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

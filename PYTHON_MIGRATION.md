@@ -576,3 +576,9 @@ members and unresolved receivers are skipped where applicable. Use
 `--member-accesses` with the index comparison tool to compare these
 references with Roslyn. Filter queries by kind when only invocations are
 needed.
+
+Non-generic positional records without a base list also expose their
+positional properties as read-only syntax candidates. An explicitly declared
+member with the same name takes precedence. Directly nested non-generic
+types can be resolved from their containing type. Inherited positional
+properties and generated setter behavior remain outside this scope.

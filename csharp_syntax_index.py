@@ -81,7 +81,7 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls, accesses, signatures, base_signatures = {}, {}, {}, [], [], {}, {}
+    declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
@@ -136,6 +136,18 @@ def build_index(project, evaluated, replace=False):
                     first = base_list.named_children[0] if base_list and base_list.named_children else None
                     base = bindings.reference(first, owner, node, projected, codec, aliases)
                     bindings.add_type(owner, kind, base_list, base)
+                    if node.type == 'record_declaration' and not base_list and not any(
+                            c.type == 'type_parameter_list' for c in node.named_children):
+                        parameters = next((c for c in node.named_children if c.type == 'parameter_list'), None)
+                        for parameter in parameters.named_children if parameters else ():
+                            name = parameter.child_by_field_name('name')
+                            if parameter.type != 'parameter' or not name:
+                                continue
+                            reference = bindings.reference(parameter.child_by_field_name('type'), owner, node,
+                                                           projected, codec, aliases)
+                            at = source_position(raw, name, codec, file)
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            positional.append((owner, spelling, reference, file, at['line'], at['column']))
             if node.type in ('field_declaration', 'property_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if owners:
@@ -337,6 +349,12 @@ def build_index(project, evaluated, replace=False):
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
                           receiver_kind, arity))
+
+    for owner, name, reference, file, line, column in positional:
+        if any(row[0] == '.' + name for row in groups[owner]):
+            continue
+        groups[owner].append(('.' + name, 'Property', file, line, column))
+        bindings.add_member(owner, name, reference, public=True, readable_instance=True)
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
