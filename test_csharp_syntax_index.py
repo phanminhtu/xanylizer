@@ -14,6 +14,42 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_explicit_instance_fields_across_partial_types(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace N;
+partial class A {
+    private global::N.B field, other;
+    private static global::N.B shared;
+    private B unqualified;
+    public B Property { get; set; }
+}
+class B { public void F(long x) {} public void F(float x) {} }
+''', encoding='utf-8')
+            (root / 'b.cs').write_text('''namespace N;
+partial class A {
+    void Run() {
+        this.field.F(1); this.other.F(-1.0f);
+        this.shared.F(1); this.unqualified.F(1); this.Property.F(1); field.F(1);
+    }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}, {'Identity': 'b.cs'}]}}),
+                              encoding='utf-8')
+            index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual(len(calls), 2, calls)
+            self.assertEqual(index.query('stats')['references'], 2)
+
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'project'

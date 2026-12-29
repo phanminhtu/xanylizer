@@ -52,7 +52,10 @@ public class Base {
 public class Qualified : Ns::Base {}
 public class Direct : Base {}
 public class Caller {
-    public void Run(global::N.Enabled target) { target.Only(new object()); }
+    private global::N.Enabled field;
+    public void Run(global::N.Enabled target) {
+        target.Only(new object()); this.field.Only(new object()); this.field.Num(1);
+    }
 }
 #if FEATURE && LOCAL && !UNUSED
 public class Enabled : Parent {
@@ -153,7 +156,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 16}, edges)
+            self.assertEqual(edges['counts'], {'matched': 18}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'

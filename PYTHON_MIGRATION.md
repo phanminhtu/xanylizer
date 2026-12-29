@@ -132,8 +132,11 @@ files or modified shards prevent replacement. The manifest marks the engine as
 hashes and the Git tree fingerprint. Status verifies both. The evaluated
 Compile list and compiler options are unverified. The index contains named
 type and member declarations. Overloads have separate positions. It records
-`SyntaxInvocation` candidates for explicit `this.Name()` calls and calls
-through parameters with a supported source type. Parameter types may be
+`SyntaxInvocation` candidates for explicit `this.Name()` calls, calls
+through parameters with a supported source type, and `this.field.Name()`
+through instance fields declared with an explicit `global::` source type.
+Field declarations can be in another partial file. Static fields, properties
+and unqualified field accesses are skipped. Parameter types may be
 globally qualified or simple names in the same namespace. A unique method
 name is accepted as a candidate. Overloads can be selected for supported
 scalar arguments and non-generic instance signatures using identity and

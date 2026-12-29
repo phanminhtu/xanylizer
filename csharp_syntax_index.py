@@ -80,7 +80,7 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls, signatures = {}, {}, {}, [], {}
+    declarations, groups, sources, calls, signatures, fields = {}, {}, {}, [], {}, {}
     for row in catalog['types']:
         key = row['key']
         groups[key] = []
@@ -124,6 +124,25 @@ def build_index(project, evaluated, replace=False):
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
+            if node.type == 'field_declaration':
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
+                if owners and declaration:
+                    owner = min(owners)[1]
+                    kind = declaration.child_by_field_name('type')
+                    spelling = projected[kind.start_byte:kind.end_byte].decode(codec) if kind else ''
+                    target = spelling.removeprefix('global::') if re.fullmatch(
+                        r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling) else None
+                    if any(projected[c.start_byte:c.end_byte].decode(codec) in ('static', 'const', 'fixed')
+                           for c in node.named_children if c.type == 'modifier'):
+                        target = None
+                    for variable in declaration.named_children:
+                        if variable.type != 'variable_declarator':
+                            continue
+                        name = variable.child_by_field_name('name')
+                        if name:
+                            key = (owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+                            fields[key] = target if key not in fields else None
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -137,7 +156,8 @@ def build_index(project, evaluated, replace=False):
                 continue
             receiver = function.child_by_field_name('expression')
             name = function.child_by_field_name('name')
-            if not receiver or not name or name.type != 'identifier' or receiver.type not in ('this', 'identifier'):
+            if not receiver or not name or name.type != 'identifier' or receiver.type not in (
+                    'this', 'identifier', 'member_access_expression'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -152,7 +172,13 @@ def build_index(project, evaluated, replace=False):
                 continue
             owner = min(owners)[1]
             target_owner = owner
-            if receiver.type == 'identifier':
+            if receiver.type == 'member_access_expression':
+                instance = receiver.child_by_field_name('expression')
+                field = receiver.child_by_field_name('name')
+                if not instance or instance.type != 'this' or not field or field.type != 'identifier':
+                    continue
+                target_owner = (owner, projected[field.start_byte:field.end_byte].decode(codec).removeprefix('@'))
+            elif receiver.type == 'identifier':
                 receiver_name = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                 parameters = parent.child_by_field_name('parameters')
                 parameter = next((p for p in parameters.named_children if p.type == 'parameter' and
@@ -207,6 +233,10 @@ def build_index(project, evaluated, replace=False):
                     methods.setdefault((owner, name), []).append(i)
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments in calls:
+            if isinstance(target_owner, tuple):
+                target_owner = fields.get(target_owner)
+                if target_owner not in groups or '`' in target_owner or '+' in target_owner:
+                    continue
             targets = methods.get((target_owner, target), [])
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             target_id = select_overload(arguments, targets, {
