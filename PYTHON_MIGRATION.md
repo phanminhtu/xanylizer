@@ -156,8 +156,11 @@ The configured catalog selects branches using the exported `DefineConstants`,
 including file-local `#define` and `#undef`. It preserves byte offsets and line
 endings. The standalone command reports directives and the source hash. Supported
 encodings are UTF-8 and BOM-marked UTF-16. Unsupported literals, directives and
-expressions produce an error for the affected file. Interpolated verbatim and
-raw literals and complex or multiline interpolation are currently unsupported.
+expressions produce an error for the affected file. Single-line interpolation
+supports quoted expressions. Single-dollar raw interpolation supports simple
+identifier holes, including across lines. Interpolated verbatim strings,
+multi-dollar raw interpolation and complex or multiline holes remain unsupported
+when directive scanning is needed.
 
 MSBuild evaluation can omit symbols added later by SDK targets. The export must
 match the compiler's actual symbols for the configuration and target framework.
@@ -194,9 +197,11 @@ The report separates missing and extra positions, name differences and names
 whose generic or file-local format remains unverified. Strict mode fails on
 differences and catalog issues. The Verify workflow also indexes Xanylizer's
 own project in a clean checkout and records a diagnostic report in
-`analysis-out/csharp-catalog-comparison.json`. That self-check requires
-matching positions and reports remaining differences. It does not establish
-full semantic equivalence.
+`analysis-out/csharp-catalog-comparison.json`. Compiler-generated anonymous
+types and the top-level program are reported separately when their source
+positions match the corresponding syntax. The self-check fails on remaining
+declaration differences or catalog issues. It does not establish full semantic
+equivalence.
 
 ### Type-use candidates
 

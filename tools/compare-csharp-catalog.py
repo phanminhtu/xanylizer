@@ -8,7 +8,29 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from csharp_type_catalog import type_catalog
+from csharp_preprocessor import preprocess
+from csharp_syntax import parse_source, source_position
 from query_index import Index
+
+
+def generated_positions(raw, symbols):
+    """Locate syntax that can produce compiler-generated named types."""
+    projected, _ = preprocess(raw, symbols)
+    codec, tree = parse_source(projected)
+
+    def position(node):
+        point = source_position(raw, node, codec, '')
+        return point['line'], point['column']
+
+    statements = [node for node in tree.root_node.named_children if node.type == 'global_statement']
+    top_level = position(statements[0]) if statements else None
+    anonymous, pending = set(), [tree.root_node]
+    while pending:
+        node = pending.pop()
+        if node.type == 'anonymous_object_creation_expression':
+            anonymous.add(position(node))
+        pending.extend(node.named_children)
+    return top_level, anonymous
 
 
 def compare_declarations(source, indexed):
@@ -40,7 +62,7 @@ def compare_catalog(project, evaluated, index_path, limit=20):
     project = Path(project).resolve()
     catalog = type_catalog(project, evaluated, index=index_path)
     index = Index(index_path)
-    source, indexed, files = [], [], set()
+    source, indexed, files, raw_sources = [], [], set(), {}
     declarations = {}
     for row in catalog['types']:
         for declaration in row['declarations']:
@@ -53,6 +75,7 @@ def compare_catalog(project, evaluated, index_path, limit=20):
         codec = ('utf-16-le' if raw.startswith(codecs.BOM_UTF16_LE) else
                  'utf-16-be' if raw.startswith(codecs.BOM_UTF16_BE) else 'utf-8')
         files.add(file['file'])
+        raw_sources[file['file']] = raw
         for key, declaration in declarations.get(file['file'], []):
             start = declaration['start_byte']
             prefix = raw[start - declaration['byte_column']:start].decode(codec)
@@ -75,7 +98,24 @@ def compare_catalog(project, evaluated, index_path, limit=20):
                     file = shard['Files'][file_id].replace('\\', '/')
                     if file in files:
                         indexed.append((file, line, column, entry[0]))
-    result = compare_declarations(source, indexed)
+    source_positions = {(file, line, column) for file, line, column, _ in source}
+    generated, explicit, syntax_positions = [], [], {}
+    symbols = catalog['configuration']['define_constants']
+    for row in indexed:
+        file, line, column, name = row
+        if (file, line, column) not in source_positions and (name == 'Program' or name.startswith('<anonymous type:')):
+            if file not in syntax_positions:
+                syntax_positions[file] = generated_positions(raw_sources[file], symbols)
+            top_level, anonymous = syntax_positions[file]
+            kind = ('top_level_program' if name == 'Program' and (line, column) == top_level else
+                    'anonymous_type' if name.startswith('<anonymous type:') and (line, column) in anonymous else None)
+            if kind:
+                generated.append({'position': (file, line, column), 'kind': kind})
+                continue
+        explicit.append(row)
+    result = compare_declarations(source, explicit)
+    result['compiler_generated'] = generated[:limit] if limit else generated
+    result['compiler_generated_count'] = len(generated)
     for key in ('name_mismatches', 'roslyn_only', 'catalog_only'):
         result[key + '_count'] = len(result[key])
         if limit:

@@ -38,13 +38,14 @@ def main():
         compare = runpy.run_path(str(root / 'tools/compare-csharp-catalog.py'))['compare_catalog']
         result = compare(root / 'Xanylizer.csproj', evaluated, output / 'index.json')
         (output / 'csharp-catalog-comparison.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
-        print(json.dumps({key: result[key] for key in ('source_files', 'matched_positions', 'name_unverified',
+        print(json.dumps({key: result[key] for key in ('source_files', 'matched_positions', 'name_unverified', 'compiler_generated_count',
                          'name_mismatches_count', 'roslyn_only_count', 'catalog_only_count')}, ensure_ascii=False))
         print('Catalog issues:', len(result['issues']))
         if result['issues'] or any(result[key] for key in ('roslyn_only', 'catalog_only', 'name_mismatches')):
             print(json.dumps({key: result[key][:10] for key in
                               ('issues', 'roslyn_only', 'catalog_only', 'name_mismatches')}, ensure_ascii=False))
-        return int(not result['matched_positions'])
+        return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
+                   or result['roslyn_only_count'] or result['catalog_only_count']))
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         print('Self comparison failed:', error, file=sys.stderr)
         return 1
