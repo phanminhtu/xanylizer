@@ -1,5 +1,7 @@
 """Safety checks for the C# project verification runner."""
 from pathlib import Path
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,39 @@ RUNNER = Path(__file__).resolve().parent / 'tools' / 'verify-csharp-project.py'
 
 
 class VerifyCSharpProjectTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('XANYLIZER_TEST_DLL'), 'Requires the built Xanylizer DLL and .NET SDK')
+    def test_clean_project_against_roslyn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'Sample.csproj'
+            project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                               '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
+            (root / 'global.json').write_bytes((RUNNER.parent.parent / 'global.json').read_bytes())
+            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\n', encoding='utf-8')
+            (root / 'Node.cs').write_text('''namespace Sample;
+public class Node {
+    public int Value;
+    public void Increment() { Value++; }
+    public void Twice() { Increment(); Increment(); }
+}
+''', encoding='utf-8')
+
+            def run(*command):
+                result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+
+            run('git', 'init', '-q')
+            run('git', 'add', '.')
+            run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            run('dotnet', 'restore', str(project), '--nologo')
+            run(sys.executable, str(RUNNER), '--project', str(project), '--dll',
+                str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), '--memory', '--require-complete')
+            summary = json.loads((root / 'analysis-out' / 'csharp-verification-summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(summary['invocations'], {'matched': 2})
+            self.assertEqual(summary['member_accesses']['counts'], {'matched': 1})
+            self.assertEqual(summary['recall']['missed_positions'], 0)
+            self.assertGreater(summary['peak_python_bytes'], 0)
+
     def test_existing_index_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
