@@ -524,3 +524,27 @@ Roslyn-bound RuntimeHelpers call and the supported string cast shape, then
 compiles the updated tree in memory. The Python writer preserves UTF-8 BOM
 and line endings and rejects changed sources or preview hashes. Roslyn
 remains required for this operation.
+
+### Partial invocation comparisons
+
+`tools/benchmark-published-invocations.py INDEX TYPE SOURCE_ROOT` builds a
+temporary Python index using only the source files present for the selected
+published Roslyn shard. Supply `--defines` to set the compilation symbols and
+`--memory` to measure Python allocations. The tool verifies the shard hash,
+compares declaration positions and reports unmatched emissions and misses.
+It cannot establish full-project binding or source freshness.
+
+On 2026-12-29, with empty defines and the source snapshots listed above, the
+following partial comparisons were observed after adding restricted lookup of
+own scalar methods in types with unknown bases.
+
+| Type | Source files | Roslyn positions | Python matched | Unmatched emissions | Missed |
+|---|---:|---:|---:|---:|---:|
+| Star.xGrid | 5 of 43 | 58 | 14 | 0 | 44 |
+| BMS.Desktop.FrmProcess | 1 of 25 | 1 | 1 | 0 | 0 |
+| CreateModel.CSharpClassReplacement | 1 of 2 | 8 | 5 | 0 | 3 |
+
+These counts cover calls to the selected type's methods in the available
+files only. The synthetic compile list omits other project files and does
+not reproduce MSBuild configuration. Zero unmatched emissions in these
+samples does not establish correctness on the full projects.

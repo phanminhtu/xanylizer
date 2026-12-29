@@ -96,7 +96,9 @@ partial class Leaf : Mid {
     void Shadow() { var field = new Base(); field.H(1); }
 }
 class Unknown : System.Exception {
-    void Own() {} void Run() { Own(); }
+    void Own() {} void Num(long x) {} void Num(float x) {}
+    void Unsupported(object x) {}
+    void Run() { Own(); Num(1); Num(1.0f); Unsupported(null); ToString(); }
 }
 ''', encoding='utf-8')
             def git(*args):
@@ -119,7 +121,7 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.Leaf.Shadow'), [])
             self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
             self.assertEqual(calls('N.StaticCaller.Shadow'), [])
-            self.assertEqual(calls('N.Unknown.Run'), [])
+            self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own'])
 
     def test_syntax_index_dependencies_are_packaged(self):
         root = Path(__file__).resolve().parent

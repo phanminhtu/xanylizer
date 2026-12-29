@@ -291,6 +291,20 @@ def build_index(project, evaluated, replace=False):
                 if target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
+                    if (not target_owner and lookup_mode == 'unqualified' and
+                            (owner_key, target) not in nonmethods):
+                        own = methods.get((owner_key, target), [])
+                        own_signatures = {}
+                        for i in own:
+                            row = rows_by_owner[owner_key][i]
+                            key = owner_key, row[2], row[3], row[4]
+                            info = method_info.get(key, {})
+                            if not info.get('supported') or static_context and not info.get('static'):
+                                break
+                            own_signatures[i] = all_signatures.get(key)
+                        else:
+                            if own and select_overload(arguments, own, own_signatures, require_scalar=True) is not None:
+                                target_owner = owner_key
                 elif target_owner[0] in ('name', 'static_type'):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]

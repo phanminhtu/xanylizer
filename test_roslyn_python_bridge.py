@@ -67,6 +67,11 @@ public partial class Leaf : Mid {
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
 class StaticCaller { void StaticTypes() { Util.S(1); global::N.Util.S(2); U.S(3); } }
+class UnknownBase : System.Exception {
+    void Own() {} void Num(long x) {} void Num(float x) {}
+    void Unsupported(object x) {}
+    void Run() { Own(); Num(1); Num(1.0f); Unsupported(null); ToString(); }
+}
 ''', encoding='utf-8')
 
             def run(args):
@@ -85,7 +90,7 @@ class StaticCaller { void StaticTypes() { Util.S(1); global::N.Util.S(2); U.S(3)
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 15}, result)
+            self.assertEqual(result['counts'], {'matched': 18}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
