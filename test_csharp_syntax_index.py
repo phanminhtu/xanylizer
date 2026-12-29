@@ -1,3 +1,4 @@
+import ast
 import codecs
 import importlib.util
 import json
@@ -6,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 from csharp_syntax_index import build_index
 from query_index import Index
@@ -14,6 +16,25 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_syntax_index_dependencies_are_packaged(self):
+        root = Path(__file__).resolve().parent
+        items = {item.get('Update'): item.attrib for item in ET.parse(root / 'Xanylizer.csproj').iter('None')}
+        pending, seen = ['csharp_syntax_index'], set()
+        while pending:
+            name = pending.pop()
+            path = root / (name + '.py')
+            if name in seen or not path.is_file():
+                continue
+            seen.add(name)
+            item = items.get(path.name, {})
+            self.assertEqual(item.get('CopyToOutputDirectory'), 'PreserveNewest', path.name)
+            self.assertEqual(item.get('CopyToPublishDirectory'), 'PreserveNewest', path.name)
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    pending.append(node.module.split('.')[0])
+                elif isinstance(node, ast.Import):
+                    pending.extend(alias.name.split('.')[0] for alias in node.names)
+
     def test_explicit_instance_fields_across_partial_types(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

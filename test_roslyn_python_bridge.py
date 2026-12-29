@@ -91,7 +91,9 @@ public class Disabled {}
 ''', encoding='utf-8')
 
             def run(args):
-                return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True).stdout
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+                return result.stdout
 
             run(['git', 'init', '-q'])
             run(['git', 'add', '.'])
@@ -204,7 +206,9 @@ class Safe {
 }''', encoding='utf-8')
 
             def run(args):
-                return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True).stdout
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+                return result.stdout
 
             run(['git', 'init', '-q'])
             run(['git', 'add', '.'])
