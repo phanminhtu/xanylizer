@@ -144,8 +144,6 @@ def build_index(project, evaluated, replace=False):
         projected, _ = preprocess(raw, symbols)
         codec, tree = parse_source(projected)
         bindings.global_imports(tree, projected, codec)
-        if bindings.global_collections:
-            break
     for row in catalog['types']:
         key = row['key']
         groups[key] = []

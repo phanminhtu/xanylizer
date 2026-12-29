@@ -79,6 +79,7 @@ class ReceiverBindings:
         self.kinds = {}
         self.implicit_collections = implicit_collections
         self.global_collections = False
+        self.global_var_alias = False
         self.collection_scopes = set()
 
     def global_imports(self, tree, raw, codec):
@@ -87,6 +88,8 @@ class ReceiverBindings:
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.global_collections = True
+                if re.match(r'global\s+using\s+@?var\s*=', spelling):
+                    self.global_var_alias = True
 
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
@@ -312,13 +315,24 @@ class ReceiverBindings:
                 if not declaration:
                     continue
                 variables = [c for c in declaration.named_children if c.type == 'variable_declarator']
-                if not any(text(v.child_by_field_name('name')) == name for v in variables):
+                matches = [v for v in variables if text(v.child_by_field_name('name')) == name]
+                if not matches:
                     continue
                 if (statement.end_byte > node.start_byte or
                         any(c.type == 'modifier' for c in statement.named_children) or
                         any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                     return None
-                ref = self.reference(declaration.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                type_node = declaration.child_by_field_name('type')
+                if type_node.type == 'implicit_type':
+                    if (len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
+                            any('var' in scope for scope in aliases.values())):
+                        return None
+                    initializer = next((c for c in matches[0].named_children
+                                        if c.type not in ('identifier', 'comment')), None)
+                    if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
+                        return None
+                    type_node = initializer.child_by_field_name('type')
+                ref = self.reference(type_node, owner, method, raw, codec, aliases)
                 return ('type', ref) if ref else None
 
         parameters = method.child_by_field_name('parameters')

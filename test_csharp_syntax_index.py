@@ -108,6 +108,12 @@ class Arrays {
     void Collections(List<Child> items, Dictionary<int, Link> links, int i) {
         int a = items[i].Count + links[i].Child.Count + Qualified[i].Count;
     }
+    void Inferred(object obj, Child[] children) {
+        var a = new Child();
+        var b = (Child)obj;
+        var unknown = children[0];
+        int count = a.Count + b.Count + unknown.Count;
+    }
 }
 ''', encoding='utf-8')
             (root / 'ZImports.cs').write_text('global using System.Collections.Generic;', encoding='utf-8')
@@ -165,6 +171,9 @@ class Arrays {
             collections = index.query('calls', 'N.Arrays.Collections', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in collections), 3, collections)
             self.assertEqual(sum(r['member'] == 'N.Link.Child' for r in collections), 1, collections)
+            inferred = index.query('calls', 'N.Arrays.Inferred', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in inferred if r['kind'] == 'SyntaxRead'],
+                             ['N.Parent.Count'] * 2, inferred)
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -290,6 +299,7 @@ class Base {
     protected void Split(int x) {}
 }
 class Mid : Base {}
+class Alternative { public void H(int x) {} }
 partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
     Mid field; Mid Property { get; set; }
@@ -303,7 +313,7 @@ partial class Leaf : Mid {
     void Other() { F(1); }
     void Fields() { field.H(1); Property.H(1); }
     void Typed(Mid target) { target.H(1); }
-    void Shadow() { var field = new Base(); field.H(1); }
+    void Shadow() { var field = new Alternative(); field.H(1); }
 }
 class Unknown : System.Exception {
     void Own() {} void Num(long x) {} void Num(float x) {}
@@ -334,7 +344,7 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.Leaf.Other'), ['N.Leaf.F'])
             self.assertEqual(calls('N.Leaf.Fields'), ['N.Base.H', 'N.Base.H'])
             self.assertEqual(calls('N.Leaf.Typed'), ['N.Base.H'])
-            self.assertEqual(calls('N.Leaf.Shadow'), [])
+            self.assertEqual(calls('N.Leaf.Shadow'), ['N.Alternative.H'])
             self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
             self.assertEqual(calls('N.StaticCaller.Shadow'), [])
             self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own'])

@@ -49,6 +49,7 @@ public class Base {
     public int Field; public int Number { get; set; }
 }
 public class Mid : Base {}
+public class Alternative { public void H(int x) {} }
 public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
 public class Arrays {
@@ -65,6 +66,10 @@ public class Arrays {
     void Collections(List<Mid> items, Dictionary<int, Link> links, global::System.Collections.Generic.IReadOnlyList<Mid> readOnly, int i) {
         items[i].H(1); links[i].Child.H(2); readOnly[i].H(3);
         int count = links[i].Count;
+    }
+    void Inferred(object obj) {
+        var local = new Mid(); var cast = (Mid)obj;
+        local.H(1); cast.H(2); int count = local.Field + cast.Number;
     }
 }
 public record Point(int X);
@@ -116,7 +121,7 @@ public partial class Leaf : Mid {
         target.Child.Field++; this.link.Child.Number = 1; int x = link.Child.Field;
     }
     void Record(Point point) { int x = point.X; }
-    void Shadow() { var field = new Mid(); field.H(1); }
+    void Shadow() { var field = new Alternative(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
 class StaticCaller { void StaticTypes() { Util.S(1); global::N.Util.S(2); U.S(3); } }
@@ -164,7 +169,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 40}, result)
+            self.assertEqual(result['counts'], {'matched': 43}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

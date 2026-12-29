@@ -614,9 +614,12 @@ The same receiver handling supports `List<T>`, `IList<T>`,
 collection must be fully qualified with `global::System.Collections.Generic`,
 or imported in the current scope, by a project-wide global using, or by
 evaluated SDK implicit usings.
-Source type and alias conflicts are skipped. Jagged arrays, multidimensional
-arrays, inferred locals and other indexers remain unresolved. These references
-are syntax candidates and require comparison with Roslyn.
+Source type and alias conflicts are skipped. A single `var` local can also
+use the explicit type from a `new Type(...)` or `(Type)expression`
+initializer. Inference from calls, other variables and target-typed `new()`
+remains unresolved. Jagged arrays, multidimensional arrays and other indexers
+remain unresolved. These references are syntax candidates and require
+comparison with Roslyn.
 
 Local functions declared in a block are indexed as methods of the containing
 type for navigation. Unqualified calls are resolved by the nearest enclosing
