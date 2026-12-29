@@ -32,6 +32,12 @@ class Container {
 class Caller {
     void Run(Point p, Custom c) { var x = p.X; var name = p.Name; var y = c.X; }
 }
+class Counter {
+    int Value;
+    void Plain() { Value = 1; Value++; int x = Value; var label = nameof(Value); }
+    void Shadow(int Value) { Value++; }
+    void Local() { int Value = 0; Value++; }
+}
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -50,6 +56,12 @@ class Caller {
             nested = index.query('calls', 'N.Container.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in nested if r['kind'] == 'SyntaxRead'],
                              ['N.Container+Options.Count'])
+            plain = index.query('calls', 'N.Counter.Plain', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in plain],
+                                  [('N.Counter.Value', 'SyntaxWrite'), ('N.Counter.Value', 'SyntaxReadWrite'),
+                                   ('N.Counter.Value', 'SyntaxRead')])
+            for method in ('Shadow', 'Local'):
+                self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
 
     def test_alias_scopes_and_namespace_aliases(self):
         with tempfile.TemporaryDirectory() as directory:

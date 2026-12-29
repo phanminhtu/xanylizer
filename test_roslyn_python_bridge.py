@@ -55,6 +55,11 @@ public class Container {
     public record Options(int Count);
     void Run(Options options) { int count = options.Count; }
 }
+class Implicit {
+    int value;
+    void Run() { value = 1; value++; int x = value; }
+    void Shadow(int value) { value++; }
+}
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
     Mid field;

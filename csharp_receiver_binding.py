@@ -35,6 +35,23 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
     return names
 
 
+def local_names(method, raw, codec):
+    """Return names that can shadow an instance member in a simple method."""
+    names, pending = set(), [method]
+    while pending:
+        node = pending.pop()
+        if node != method and node.type in SCOPED_EXPRESSIONS | {
+                'lambda_expression', 'recursive_pattern', 'var_pattern', 'switch_expression',
+                'tuple_pattern', 'single_variable_designation'}:
+            return None
+        if node.type in ('parameter', 'variable_declarator', 'type_parameter'):
+            name = node.child_by_field_name('name')
+            if name:
+                names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+        pending.extend(node.named_children)
+    return names
+
+
 class ReceiverBindings:
     def __init__(self, types):
         self.types = set(types)

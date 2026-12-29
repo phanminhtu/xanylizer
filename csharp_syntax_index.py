@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_preprocessor import preprocess
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
-from csharp_receiver_binding import ReceiverBindings, possible_shadows
+from csharp_receiver_binding import ReceiverBindings, local_names, possible_shadows
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 
@@ -29,6 +29,38 @@ def position(raw, codec, span):
     if span['start_line'] == 1:
         prefix = prefix.removeprefix('\ufeff')
     return span['start_line'], len(prefix.encode('utf-16-le')) // 2 + 1
+
+
+def access_kind(node):
+    parent = node.parent
+    if parent.type == 'assignment_expression' and parent.child_by_field_name('left') == node:
+        operator = next((c.type for c in parent.children if not c.is_named and c.type.endswith('=')), None)
+        return 2 if operator == '=' else 3 if operator and operator != '??=' else None
+    if parent.type in ('postfix_unary_expression', 'prefix_unary_expression') and any(
+            c.type in ('++', '--') for c in parent.children):
+        return 3
+    if parent.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent.children):
+        return None
+    return 1
+
+
+def member_context(node, types, raw, codec):
+    parent = node.parent
+    while parent and parent.type not in ('method_declaration', 'constructor_declaration',
+            'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
+            'property_declaration', 'accessor_declaration'):
+        if parent.type in ('initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
+            return None
+        if parent.type == 'invocation_expression':
+            function = parent.child_by_field_name('function')
+            if function and raw[function.start_byte:function.end_byte].decode(codec) == 'nameof':
+                return None
+        parent = parent.parent
+    if not parent or parent.type not in ('method_declaration', 'constructor_declaration'):
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = parent.child_by_field_name('name')
+    return (parent, min(owners)[1], member) if owners and member else None
 
 
 def validate_previous(output, project, root):
@@ -83,6 +115,7 @@ def build_index(project, evaluated, replace=False):
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
+    member_names = set()
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
         key = row['key']
@@ -120,10 +153,12 @@ def build_index(project, evaluated, replace=False):
             owner = min(owners)[1]
             name = '.' + d['name'].removeprefix('@')
             groups[owner].append((name, MEMBER_KINDS[d['kind']], file, *position(raw, codec, d['name_span'])))
+            if d['kind'] in ('field', 'property'):
+                member_names.add(name[1:])
 
         _, tree = parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
-        pending, shadows = [tree.root_node], {}
+        pending, shadows, locals_by_method = [tree.root_node], {}, {}
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
@@ -222,30 +257,12 @@ def build_index(project, evaluated, replace=False):
                 receiver = node.child_by_field_name('expression')
                 name = node.child_by_field_name('name')
                 parent_node = node.parent
-                access = 1
-                if parent_node.type == 'assignment_expression' and parent_node.child_by_field_name('left') == node:
-                    operator = next((c.type for c in parent_node.children if not c.is_named and c.type.endswith('=')), None)
-                    access = 2 if operator == '=' else 3 if operator and operator != '??=' else None
-                elif parent_node.type in ('postfix_unary_expression', 'prefix_unary_expression') and any(
-                        c.type in ('++', '--') for c in parent_node.children):
-                    access = 3
-                elif parent_node.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent_node.children):
-                    access = None
+                access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
                 if receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and access and not is_call:
-                    parent, in_nameof = node.parent, False
-                    while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-                            'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
-                            'property_declaration', 'accessor_declaration'):
-                        if parent.type == 'invocation_expression':
-                            function = parent.child_by_field_name('function')
-                            if function and projected[function.start_byte:function.end_byte].decode(codec) == 'nameof':
-                                in_nameof = True
-                        parent = parent.parent
-                    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
-                    member = parent.child_by_field_name('name') if parent else None
-                    if not in_nameof and parent and parent.type in ('method_declaration', 'constructor_declaration') and member and owners:
-                        owner = min(owners)[1]
+                    context = member_context(node, types, projected, codec)
+                    if context:
+                        parent, owner, member = context
                         target = ('owner', owner) if receiver.type == 'this' else bindings.receiver(
                             receiver, parent, owner, projected, codec, aliases)
                         if target:
@@ -253,6 +270,29 @@ def build_index(project, evaluated, replace=False):
                             enclosing = source_position(raw, member, codec, file)
                             accesses.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'], access))
+            if node.type == 'identifier':
+                spelling = projected[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+                parent_node = node.parent
+                expression_roles = ('argument', 'assignment_expression', 'binary_expression', 'prefix_unary_expression',
+                                    'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
+                                    'parenthesized_expression', 'conditional_expression', 'variable_declarator',
+                                    'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression')
+                role = parent_node.type in expression_roles
+                if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
+                        parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
+                    context = member_context(node, types, projected, codec)
+                    if context:
+                        parent, owner, member = context
+                        if parent.id not in locals_by_method:
+                            static = any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'static'
+                                         for c in parent.named_children)
+                            locals_by_method[parent.id] = None if static else local_names(parent, projected, codec)
+                        names = locals_by_method[parent.id]
+                        if names is not None and spelling not in names and owner in bindings.classes and '`' not in owner:
+                            at = source_position(raw, node, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            accesses.append((('owner', owner), spelling, owner, file, at['line'], at['column'],
+                                             enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')

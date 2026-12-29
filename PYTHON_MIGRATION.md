@@ -582,3 +582,8 @@ positional properties as read-only syntax candidates. An explicitly declared
 member with the same name takes precedence. Directly nested non-generic
 types can be resolved from their containing type. Inherited positional
 properties and generated setter behavior remain outside this scope.
+
+Unqualified instance member accesses are also considered in simple class
+methods and constructors when no parameter or local declaration can shadow
+the name. Methods with nested functions or complex scopes are skipped.
+This remains syntax inference and requires Roslyn comparison.
