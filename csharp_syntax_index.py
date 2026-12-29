@@ -118,6 +118,7 @@ def build_index(project, evaluated, replace=False):
             groups[owner].append((name, MEMBER_KINDS[d['kind']], file, *position(raw, codec, d['name_span'])))
 
         _, tree = parse_source(projected)
+        aliases = {a.removeprefix('@') for a in re.findall(r'\busing\s+(@?\w+)\s*=', projected.decode(codec))}
         pending = [tree.root_node]
         while pending:
             node = pending.pop()
@@ -129,7 +130,7 @@ def build_index(project, evaluated, replace=False):
                 continue
             receiver = function.child_by_field_name('expression')
             name = function.child_by_field_name('name')
-            if not receiver or receiver.type != 'this' or not name or name.type != 'identifier':
+            if not receiver or not name or name.type != 'identifier' or receiver.type not in ('this', 'identifier'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -143,45 +144,96 @@ def build_index(project, evaluated, replace=False):
             if not member or not owners:
                 continue
             owner = min(owners)[1]
+            target_owner = owner
+            if receiver.type == 'identifier':
+                receiver_name = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+                parameters = parent.child_by_field_name('parameters')
+                parameter = next((p for p in parameters.named_children if p.type == 'parameter' and
+                                  p.child_by_field_name('name') and
+                                  projected[p.child_by_field_name('name').start_byte:p.child_by_field_name('name').end_byte]
+                                  .decode(codec).removeprefix('@') == receiver_name), None) if parameters else None
+                type_node = parameter.child_by_field_name('type') if parameter else None
+                spelling = projected[type_node.start_byte:type_node.end_byte].decode(codec) if type_node else ''
+                if not re.fullmatch(r'(?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling):
+                    continue
+                if spelling.startswith('global::'):
+                    target_owner = spelling.removeprefix('global::')
+                elif '.' not in spelling:
+                    namespace = owner.split('+')[0].rpartition('.')[0]
+                    target_owner = (namespace + '.' if namespace else '') + spelling
+                    # Aliases and nested types can change the meaning of a short name.
+                    current, type_parameters = parent, set()
+                    while current:
+                        parameter_list = next((c for c in current.named_children if c.type == 'type_parameter_list'), None)
+                        if parameter_list:
+                            for item in parameter_list.named_children:
+                                parameter_name = item.child_by_field_name('name')
+                                if parameter_name:
+                                    type_parameters.add(projected[parameter_name.start_byte:parameter_name.end_byte]
+                                                        .decode(codec).removeprefix('@'))
+                        current = current.parent
+                    if spelling in aliases or spelling in type_parameters or any(
+                            key.endswith('+' + spelling) for _, _, key in types):
+                        continue
+                else:
+                    continue
+                if target_owner not in groups or '`' in target_owner or '+' in target_owner or target_owner.startswith('file:'):
+                    continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
-            calls.append((owner, target, file, at['line'], at['column'], enclosing['line'], enclosing['column']))
+            calls.append((target_owner, target, owner, file, at['line'], at['column'],
+                          enclosing['line'], enclosing['column']))
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
         folder = Path(temp) / 'index'
         (folder / 'types').mkdir(parents=True)
         entries, counts, reference_count = [], Counter(), 0
-        calls_by_owner = {}
-        for owner, *call in calls:
-            calls_by_owner.setdefault(owner, []).append(call)
-        filenames = set()
+        rows_by_owner, ids, methods = {}, {}, {}
         for owner, rows in sorted(groups.items()):
             rows.sort(key=lambda r: (r[0], r[1], r[2], r[3], r[4]))
-            files = sorted({r[2] for r in rows})
+            rows_by_owner[owner] = rows
+            for i, (name, kind, file, line, column) in enumerate(rows):
+                ids[(owner, file, line, column)] = i
+                if kind == 'Method':
+                    methods.setdefault((owner, name), []).append(i)
+        edges = []
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column in calls:
+            targets = methods.get((target_owner, target), [])
+            enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            if len(targets) == 1 and enclosing is not None:
+                edges.append((target_owner, targets[0], owner, enclosing, file, line, column))
+        edge_groups = {owner: [] for owner in groups}
+        for edge in edges:
+            target_owner, _, owner, *_ = edge
+            edge_groups[target_owner].append(edge)
+            if owner != target_owner:
+                edge_groups[owner].append(edge)
+        filenames = set()
+        for owner, rows in rows_by_owner.items():
+            edges_here = edge_groups[owner]
+            files = sorted({r[2] for r in rows} | {edge[4] for edge in edges_here})
             file_ids = {file: i for i, file in enumerate(files)}
             members = []
             for name, kind, file, line, column in rows:
                 counts[kind] += 1
                 members.append([name, kind, [[file_ids[file], line, column]], None, 0, None, None, [], None])
-            methods = {}
-            for i, (name, kind, file, line, column) in enumerate(rows):
-                if kind == 'Method':
-                    methods.setdefault(name, []).append(i)
-            locations = {(file, line, column): i for i, (_, kind, file, line, column) in enumerate(rows)
-                         if kind == 'Method'}
-            references = []
-            for target, file, line, column, enclosing_line, enclosing_column in calls_by_owner.get(owner, ()):
-                if len(methods.get(target, [])) != 1:
-                    continue
-                enclosing = locations.get((file, enclosing_line, enclosing_column))
-                if enclosing is not None:
-                    references.append([methods[target][0], file_ids[file], line, column, enclosing, 0])
-            references.sort()
+            foreign = sorted({(other, i) for target_owner, target, source_owner, source, *_ in edges_here
+                              for other, i in ((target_owner, target), (source_owner, source)) if other != owner})
+            foreign_ids = {key: -1 - i for i, key in enumerate(foreign)}
+            foreign_types = sorted({other for other, _ in foreign})
+            type_ids = {name: i for i, name in enumerate(foreign_types)}
+            foreign_rows = [[type_ids[other], rows_by_owner[other][i][0], rows_by_owner[other][i][1], None]
+                            for other, i in foreign]
+            def endpoint(other, i):
+                return i if other == owner else foreign_ids[(other, i)]
+            references = sorted([endpoint(target_owner, target), file_ids[file], line, column,
+                                 endpoint(source_owner, source), 0]
+                                for target_owner, target, source_owner, source, file, line, column in edges_here)
             reference_count += len(references)
-            shard = {'Type': owner, 'Files': files, 'Types': [], 'Strings': [],
-                     'Members': members, 'Foreign': [], 'References': references}
+            shard = {'Type': owner, 'Files': files, 'Types': foreign_types, 'Strings': [],
+                     'Members': members, 'Foreign': foreign_rows, 'References': references}
             raw = json.dumps(shard, ensure_ascii=False, separators=(',', ':')).encode()
             filename = hashlib.sha256(owner.encode()).hexdigest()[:32] + '.json'
             if filename in filenames:
@@ -190,13 +242,14 @@ def build_index(project, evaluated, replace=False):
             (folder / 'types' / filename).write_bytes(raw)
             parent = owner.rsplit('+', 1)[0] if '+' in owner else None
             entries.append([owner, 'types/' + filename, None, [], parent,
-                            hashlib.sha256(raw).hexdigest(), len(rows), 0, files])
+                            hashlib.sha256(raw).hexdigest(), len(rows), len(references), files])
+        reference_count = len(edges)
         manifest = {
             'Format': 2, 'Revision': 5, 'FingerprintMode': 'project-tree-v2',
             'SourceRoot': os.path.relpath(root, output).replace('\\', '/'),
             'SourceCommit': commit, 'SourceFingerprint': fingerprint, 'IsDirty': dirty,
             'Project': project.name, 'Engine': 'PythonTreeSitter', 'AnalysisLevel': 'Syntax',
-            'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and unique same-type this-qualified invocation candidates. No semantic binding or inheritance.',
+            'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and unique this-qualified and typed-parameter invocation candidates. No semantic binding or inheritance.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation'], 'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),

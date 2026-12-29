@@ -132,9 +132,11 @@ files or modified shards prevent replacement. The manifest marks the engine as
 hashes and the Git tree fingerprint. Status verifies both. The evaluated
 Compile list and compiler options are unverified. The index contains named
 type and member declarations. Overloads have separate positions. It records
-`SyntaxInvocation` candidates for explicit `this.Name()` calls with one
-same-type method declaration. Overloaded, generic, unqualified and nested
-function calls are skipped. These references are inferred. Bound types,
+`SyntaxInvocation` candidates for explicit `this.Name()` calls and calls
+through parameters with a supported source type. Parameter types may be
+globally qualified or simple names in the same namespace. The target must
+have one method declaration with that name. Overloaded, generic, unqualified
+and nested function calls are skipped. These references are inferred. Bound types,
 inheritance and compiler diagnostics are unavailable. A fresh
 syntax index always reports `complete: false`. Keep Roslyn indexes for
 semantic queries and validated edits.

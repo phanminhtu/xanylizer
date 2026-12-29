@@ -29,7 +29,8 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
             raise ValueError('Syntax shard is outside the index directory.')
         shard = syntax.verified_shard(path, entry[5])
         for target, file_id, line, column, _, kind in shard['References']:
-            if syntax.data['Kinds'][kind] != 'SyntaxInvocation':
+            # Cross-type edges also appear in the caller shard. Compare the target copy.
+            if target < 0 or syntax.data['Kinds'][kind] != 'SyntaxInvocation':
                 continue
             file = shard['Files'][file_id]
             expected = {(shard['Files'][f], ln, col) for f, ln, col in shard['Members'][target][2]}

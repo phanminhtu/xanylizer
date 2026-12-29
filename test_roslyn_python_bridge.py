@@ -51,6 +51,9 @@ public class Base {
 }
 public class Qualified : Ns::Base {}
 public class Direct : Base {}
+public class Caller {
+    public void Run(global::N.Enabled target) { target.Only(new object()); }
+}
 #if FEATURE && LOCAL && !UNUSED
 public class Enabled : Parent {
     public void Num(long x) {}
@@ -102,13 +105,13 @@ public class Disabled {}
             self.assertTrue(verified['configuration']['compiler_options_verified'])
             self.assertEqual(verified['types'], catalog['types'])
             comparison = compare_catalog(project, export, index_path)
-            self.assertEqual(comparison['matched_positions'], 5, comparison)
+            self.assertEqual(comparison['matched_positions'], 6, comparison)
             self.assertEqual(comparison['name_mismatches_count'], 0, comparison)
             self.assertEqual(comparison['roslyn_only_count'], 0, comparison)
             self.assertEqual(comparison['catalog_only_count'], 0, comparison)
             indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
-            self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch', 'N.Qualified', 'N.Direct'})
+            self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch', 'N.Qualified', 'N.Direct', 'N.Caller'})
             usage = type_uses(project, export, configured=True, aliases=True, scopes=True)
             self.assertEqual(usage['issues'], [], usage)
             enabled = next(row for row in manifest['Types'] if row[0] == 'N.Enabled')
@@ -148,7 +151,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 1}, edges)
+            self.assertEqual(edges['counts'], {'matched': 2}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'
