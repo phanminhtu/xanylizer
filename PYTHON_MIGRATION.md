@@ -626,8 +626,9 @@ comparison with Roslyn.
 Local functions declared in a block are indexed as methods of the containing
 type for navigation. Unqualified calls are resolved by the nearest enclosing
 block, including forward calls and recursion. Local functions are excluded
-from type method lookup. Calls inside local functions are currently limited
-to other lexically resolved local functions. Lambda and anonymous-method bodies
+from type method lookup. Local functions can also access supported instance
+members and call methods of the containing type. Enclosing parameters and
+locals are checked for shadowing. Lambda and anonymous-method bodies
 are attributed to the enclosing method or property for supported calls and
 member accesses. Parameters and local declarations in the enclosing anonymous
 functions are checked for shadowing. Captured explicitly typed locals,

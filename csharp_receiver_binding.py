@@ -80,6 +80,36 @@ def anonymous_shadows(node, method, raw, codec):
     return names
 
 
+def enclosing_shadows(method, raw, codec):
+    """Collect names in enclosing member and local-function scopes."""
+    names, current = set(), method.parent
+    while current and current.type not in ('class_declaration', 'struct_declaration',
+                                           'record_declaration', 'interface_declaration'):
+        if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
+                            'property_declaration'):
+            scoped = local_names(current, raw, codec)
+            if scoped is None:
+                return None
+            names.update(scoped)
+            if current.type == 'property_declaration':
+                names.add('value')
+        current = current.parent
+    return names
+
+
+def static_scope(method, raw, codec):
+    current = method
+    while current and current.type not in ('class_declaration', 'struct_declaration',
+                                           'record_declaration', 'interface_declaration'):
+        if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
+                            'property_declaration') and any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                for c in current.named_children):
+            return True
+        current = current.parent
+    return False
+
+
 class ReceiverBindings:
     def __init__(self, types, implicit_collections=False):
         self.types = set(types)
@@ -417,8 +447,9 @@ class ReceiverBindings:
                 return None
             current = current.parent
         scoped = anonymous_shadows(node, method, raw, codec)
-        if scoped is None or name in scoped or name in shadows or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
-                                  for c in method.named_children):
+        outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
+        if (scoped is None or outer is None or name in scoped or name in outer or name in shadows or
+                static_scope(method, raw, codec)):
             return None
         return 'member', (owner, name)
 

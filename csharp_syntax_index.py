@@ -12,7 +12,8 @@ import tempfile
 
 from csharp_preprocessor import preprocess
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
-from csharp_receiver_binding import ReceiverBindings, anonymous_shadows, local_names, possible_shadows
+from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, enclosing_shadows, local_names,
+                                     possible_shadows, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -60,7 +61,8 @@ def member_context(node, types, raw, codec):
             if function and raw[function.start_byte:function.end_byte].decode(codec) == 'nameof':
                 return None
         parent = parent.parent
-    if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+    if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
+                                         'local_function_statement', 'property_declaration'):
         return None
     if parent.type == 'property_declaration' and not property_body:
         return None
@@ -375,9 +377,11 @@ def build_index(project, evaluated, replace=False):
                     if context:
                         parent, owner, member = context
                         if parent.id not in locals_by_method:
-                            static = any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'static'
-                                         for c in parent.named_children)
+                            static = static_scope(parent, projected, codec)
                             names = None if static else local_names(parent, projected, codec)
+                            if names is not None and parent.type == 'local_function_statement':
+                                outer = enclosing_shadows(parent, projected, codec)
+                                names = names | outer if outer is not None else None
                             if names is not None and parent.type == 'property_declaration':
                                 names.add('value')
                             locals_by_method[parent.id] = names
@@ -436,9 +440,9 @@ def build_index(project, evaluated, replace=False):
                     current = current.parent
                 if local_target and (arity is None or local_target[4] == arity):
                     target_owner = ('local', local_target[:4])
-                elif found_local or parent.type == 'local_function_statement':
+                elif found_local:
                     continue
-            elif parent.type == 'local_function_statement':
+            elif parent.type == 'local_function_statement' and receiver.type not in ('this', 'base'):
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)
@@ -446,16 +450,18 @@ def build_index(project, evaluated, replace=False):
                 calls.append((target_owner, '.' + spelling, owner, file, at['line'], at['column'],
                               enclosing['line'], enclosing['column'], None, 'local', arity))
                 continue
-            if parent.type == 'local_function_statement':
-                continue
             if receiver is None:
                 if parent.id not in shadows:
                     shadows[parent.id] = possible_shadows(parent, projected, codec)
+                    if parent.type == 'local_function_statement':
+                        outer = enclosing_shadows(parent, projected, codec)
+                        if outer is None:
+                            continue
+                        shadows[parent.id].update(outer)
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 if spelling in shadows[parent.id]:
                     continue
-                static = any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'static'
-                             for c in parent.named_children)
+                static = static_scope(parent, projected, codec)
                 target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static))
             elif receiver.type == 'this' and arity is not None:
                 target_owner = ('lookup', (owner, None, 'this', False))

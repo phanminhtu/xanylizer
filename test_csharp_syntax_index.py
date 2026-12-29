@@ -104,6 +104,11 @@ class Counter {
         { void Other() {} Other(); }
     }
     void OtherCalls() { void Pick() {} Pick(); }
+    void LocalMembers(int Value) {
+        void Nested() { this.Value++; Value++; Unique(); }
+        Nested();
+    }
+    void Unique() {}
 }
 class Parent { public int Value { get; set; } public int Count; }
 class Middle : Parent {}
@@ -213,6 +218,9 @@ record Pair(int Number) {
             self.assertCountEqual([r['member'] for r in locals_], ['N.Counter.Pick', 'N.Counter.Other'])
             other = index.query('calls', 'N.Counter.OtherCalls', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in other], ['N.Counter.Pick'])
+            nested = index.query('calls', 'N.Counter.Nested', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in nested],
+                                  [('N.Counter.Value', 'SyntaxReadWrite'), ('N.Counter.Unique', 'SyntaxInvocation')])
             mirror = index.query('calls', 'N.Counter.Mirror', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in mirror],
                                   [('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxWrite')])
