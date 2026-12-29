@@ -239,6 +239,32 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                 result.append(text(kind))
             return result
 
+        def scalar_expression(value, parameters):
+            while value.type == 'parenthesized_expression':
+                children = [c for c in value.named_children if c.type != 'comment']
+                if len(children) != 1:
+                    return None
+                value = children[0]
+            if value.type == 'cast_expression':
+                kind = value.child_by_field_name('type')
+                return text(kind) if kind and kind.type == 'predefined_type' and text(kind) in SCALAR_TYPES else None
+            spelling = text(value)
+            if value.type == 'identifier':
+                return parameters.get(spelling.removeprefix('@'))
+            if value.type == 'integer_literal' and len(spelling) <= 24 and re.fullmatch(
+                    r'[0-9]+[lL]?', spelling.replace('_', '')):
+                spelling = spelling.replace('_', '')
+                number = int(spelling.rstrip('lL'))
+                return ('long' if number <= 9223372036854775807 else None) if spelling[-1] in 'lL' else (
+                    'int' if number <= 2147483647 else None)
+            if value.type == 'real_literal' and re.fullmatch(
+                    r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdDmM]?', spelling):
+                return {'f': 'float', 'm': 'decimal'}.get(spelling[-1].lower(), 'double')
+            kind = {'string_literal': 'string', 'verbatim_string_literal': 'string',
+                    'raw_string_literal': 'string', 'boolean_literal': 'bool',
+                    'character_literal': 'char'}.get(value.type)
+            return None if kind == 'string' and spelling.lower().endswith('u8') else kind
+
         def scalar_arguments(arguments, invocation):
             parameters = scalar_variables(invocation)
             result = []
@@ -249,25 +275,7 @@ def method_candidates(project, evaluated, root=None, include_edits=False, index=
                         any(c.type in ('ref', 'out', 'in') for c in argument.children) or
                         len(argument.named_children) != 1):
                     return None
-                value = argument.named_children[0]
-                spelling = text(value)
-                if value.type == 'identifier':
-                    kind = parameters.get(spelling.removeprefix('@'))
-                elif value.type == 'integer_literal' and len(spelling) <= 24 and re.fullmatch(
-                        r'[0-9]+[lL]?', spelling.replace('_', '')):
-                    spelling = spelling.replace('_', '')
-                    number = int(spelling.rstrip('lL'))
-                    kind = ('long' if number <= 9223372036854775807 else None) if spelling[-1] in 'lL' else (
-                        'int' if number <= 2147483647 else None)
-                elif value.type == 'real_literal' and re.fullmatch(
-                        r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdDmM]?', spelling):
-                    kind = {'f': 'float', 'm': 'decimal'}.get(spelling[-1].lower(), 'double')
-                else:
-                    kind = {'string_literal': 'string', 'verbatim_string_literal': 'string',
-                            'raw_string_literal': 'string', 'boolean_literal': 'bool',
-                            'character_literal': 'char'}.get(value.type)
-                    if kind == 'string' and spelling.lower().endswith('u8'):
-                        kind = None
+                kind = scalar_expression(argument.named_children[0], parameters)
                 if kind is None:
                     return None
                 result.append(kind)

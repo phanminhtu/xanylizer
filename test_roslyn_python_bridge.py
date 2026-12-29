@@ -59,6 +59,7 @@ public class Enabled : Parent {
         var inferred = 1;
         this.Inherited(1); this.Inherited("x"); this.Num(1); this.Num(1.0f);
         this.Num(local); this.Num(fraction); this.Num(parameter); this.Num(inferred);
+        this.Num((long)1); this.Num((float)(1)); this.Num((int)parameter);
     }
 }
 #if false
@@ -124,12 +125,15 @@ public class Disabled {}
                 self.assertEqual([row['status'] for row in hints['rows']], ['in_expected'])
             methods = method_candidates(project, export, index=index_path, scalar_hints=True)
             calls = [c for c in methods['calls'] if c['owner'] == 'N.Enabled']
-            self.assertEqual([len(c['candidates']) for c in calls], [2] * 8)
+            self.assertEqual([len(c['candidates']) for c in calls], [2] * 11)
             comparison = compare_methods(methods, Index(index_path), 'N.Enabled',
                                          include_inherited=True, scalar_hints=True)
-            self.assertEqual(comparison['counts'], {'selected_in_candidates': 8}, comparison)
-            self.assertEqual(comparison['scalar_hints'], {'matched': 5},
+            self.assertEqual(comparison['counts'], {'selected_in_candidates': 11}, comparison)
+            self.assertEqual(comparison['scalar_hints'], {'matched': 8},
                              (comparison, manifest.get('TypeBases', {}).get('N.Enabled'), calls))
+            all_hints = compare_methods(methods, Index(index_path), None, include_inherited=True,
+                                        scalar_hints=True, hints_only=True)
+            self.assertEqual(all_hints['scalar_hints'], {'matched': 8}, all_hints)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_overloaded_methods_and_bases_against_roslyn(self):

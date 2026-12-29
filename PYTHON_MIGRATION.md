@@ -269,6 +269,16 @@ hint. Explicitly typed scalar locals in enclosing blocks and method parameters
 are supported. Inferred locals and nested functions are skipped. Compiler or
 workspace diagnostics prevent scalar hints. These hints never authorize edits.
 
+Parenthesized scalar expressions and explicit casts to supported scalar types
+are also recognized. To compare all emitted hints across the project, run
+
+```powershell
+python tools/compare-csharp-methods.py PROJECT.csproj analysis-out/index.json --evaluated msbuild.json --all-scalar-hints
+```
+
+This mode checks only emitted hints and fails on mismatches, unverified targets
+or an empty result. It does not measure how many calls were skipped.
+
 ### Parameter reference candidates
 
 `python xanylizer.py parameter-refs PROJECT.csproj --evaluated msbuild.json --owner Namespace.Type` maps supported expression identifiers to a method parameter declaration by lexical name. Nested functions, lambdas and unsupported contexts are skipped. Conditional source is flagged. This is a candidate list and has no compiler binding.

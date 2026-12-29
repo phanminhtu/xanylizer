@@ -109,6 +109,7 @@ partial class A {
         { int inner = 1; this.Num(inner); }
         var inferred = 1;
         this.Num(parameter); this.Num(inferred);
+        this.Num((long)1); this.Num((float)(1)); this.Num((double)1);
         System.Action action = () => this.Num(outer);
     }
 }''', encoding='utf-8')
@@ -123,12 +124,33 @@ partial class A {
             with patch('csharp_method_candidates.type_catalog', return_value=catalog), patch('query_index.Index', FakeIndex):
                 result = method_candidates(project, export, index='index.json', scalar_hints=True)
             self.assertEqual([c['scalar_argument_types'] for c in result['calls']],
-                             [['float'], ['int'], ['int'], ['int'], None, None])
+                             [['float'], ['int'], ['int'], ['int'], None, ['long'], ['float'], ['double'], None])
             self.assertEqual([c['scalar_hint'] is not None for c in result['calls']],
-                             [True, True, True, True, False, False])
+                             [True, True, True, True, False, True, True, False, False])
 
 
 class CompareMethodTests(unittest.TestCase):
+    def test_all_scalar_hints_compare_multiple_owners(self):
+        class FakeIndex:
+            def at(self, owner, file, line, column, limit):
+                return {'items': [{'relation': 'reference', 'kind': 'Invocation',
+                                   'symbol': {'type': owner, 'id': owner + '#1', 'kind': 'Method',
+                                              'name': owner + '.F(int)'}}]}
+
+            def query(self, command, target, limit):
+                return [{'declarations': [['a.cs', 2 if target == 'A#1' else 4, 3]]}]
+
+        def call(owner, line):
+            position = {'file': 'a.cs', 'line': line, 'column': 3}
+            return {'owner': owner, 'name': 'F', 'position': {'file': 'a.cs', 'line': 8, 'column': 2},
+                    'candidates': [{'position': position}], 'scalar_hint': position}
+
+        usage = {'issues': [], 'calls': [call('A', 2), call('B', 5), {'owner': 'C', 'scalar_hint': None}]}
+        result = compare(usage, FakeIndex(), None, include_inherited=True, scalar_hints=True, hints_only=True)
+        self.assertEqual(result['scalar_hints'], {'matched': 1, 'mismatched': 1})
+        self.assertEqual(result['examples'][0]['owner'], 'B')
+        self.assertEqual(result['examples'][0]['scalar_status'], 'mismatched')
+
     def test_inherited_index_target_uses_declaring_type(self):
         class FakeIndex:
             def at(self, owner, file, line, column, limit):
