@@ -143,11 +143,21 @@ def build_index(project, evaluated, replace=False):
                     modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                  for c in node.named_children if c.type == 'modifier'}
                     reference = None
+                    public = 'public' in modifiers
                     if not modifiers.intersection(('static', 'const', 'fixed')) and not any(
                             c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
                         kind = declaration.child_by_field_name('type') if declaration else node.child_by_field_name('type')
-                        reference = bindings.reference(kind, owner, node, projected, codec, aliases)
+                        readable = True
+                        if node.type == 'property_declaration':
+                            accessors = next((c for c in node.named_children if c.type == 'accessor_list'), None)
+                            if accessors:
+                                getter = next((c for c in accessors.named_children if c.type == 'accessor_declaration'
+                                               and any(a.type == 'get' for a in c.children)), None)
+                                readable = getter is not None
+                                public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
+                        if readable:
+                            reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                     if node.type == 'field_declaration':
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
                         names = [c.child_by_field_name('name') for c in declaration.named_children
@@ -156,7 +166,8 @@ def build_index(project, evaluated, replace=False):
                         names = [node.child_by_field_name('name')]
                     for name in names:
                         if name:
-                            bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'), reference)
+                            bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                                                reference, public=public)
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -228,6 +239,26 @@ def build_index(project, evaluated, replace=False):
                     spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec)
                     if re.fullmatch(r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling):
                         target_owner = ('static_type', (owner, spelling))
+                    else:
+                        current, names = receiver, []
+                        while current and current.type == 'member_access_expression':
+                            part = current.child_by_field_name('name')
+                            if not part or part.type != 'identifier':
+                                break
+                            names.append(projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
+                            current = current.child_by_field_name('expression')
+                        root_receiver = None
+                        if current and current.type == 'this':
+                            root_receiver = ('owner', owner)
+                        elif current and current.type == 'identifier':
+                            root_receiver = bindings.receiver(current, parent, owner, projected, codec, aliases)
+                            if not root_receiver:
+                                key = parent.id, 'receivers'
+                                if key not in shadows:
+                                    shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                root_receiver = bindings.implicit_member(current, parent, owner, projected, codec, shadows[key])
+                        if root_receiver and names:
+                            target_owner = ('chain', (root_receiver, tuple(reversed(names)), owner))
                 if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -276,7 +307,11 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
+                    if target_owner[0] == 'chain':
+                        lookup_mode = 'typed'
                     target_owner = bindings.resolve_receiver(target_owner)
+                    if lookup_mode == 'typed' and target_owner:
+                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                     if is_base and target_owner and (target_owner, target) not in methods:
                         lookup_mode = 'base'
                         target_owner = bindings.method_owner(owner, target, methods, nonmethods, lookup_mode)

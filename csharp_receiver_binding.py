@@ -36,6 +36,7 @@ class ReceiverBindings:
         self.nested_names = {(name.rsplit('+', 1)[0], name.rsplit('+', 1)[1].split('`')[0])
                              for name in self.types if '+' in name}
         self.members = {}
+        self.public_members = set()
         self.base_types = set()
         self.classes = set()
         self.bases = {}
@@ -108,9 +109,11 @@ class ReceiverBindings:
             target = (namespace + '.' if namespace else '') + spelling
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 
-    def add_member(self, owner, name, reference):
+    def add_member(self, owner, name, reference, public=False):
         key = owner, name
         self.members[key] = reference if key not in self.members else None
+        if public:
+            self.public_members.add(key)
 
     def add_type(self, owner, kind, base_list, reference):
         self.kinds[owner] = kind
@@ -222,4 +225,15 @@ class ReceiverBindings:
         if kind == 'base':
             target = self.resolve(self.bases.get(value), base=True)
             return target if target in self.classes else None
+        if kind == 'owner':
+            return value
+        if kind == 'chain':
+            root, names, owner = value
+            target = self.resolve_receiver(root)
+            for name in names:
+                key = target, name
+                if not target or (target != owner and key not in self.public_members):
+                    return None
+                target = self.resolve(self.members.get(key))
+            return target
         return self.resolve(self.members.get(value) if kind == 'member' else value)

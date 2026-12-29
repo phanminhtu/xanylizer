@@ -16,6 +16,48 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_typed_member_chains_require_readable_accessible_members(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace N;
+class Leaf { public void Run(int x) {} }
+class Branch {
+    public Leaf Child { get; }
+    public Leaf Field;
+    public Leaf Restricted { private get; set; }
+    public Leaf WriteOnly { set {} }
+    private Leaf Hidden;
+    public static Leaf Shared;
+}
+class Caller {
+    private Branch branch;
+    public Branch Property { get; }
+    void Test(Branch param) {
+        this.branch.Child.Run(1);
+        branch.Field.Run(2);
+        param.Child.Run(3);
+        this.Property.Child.Run(4);
+        param.Restricted.Run(5);
+        param.WriteOnly.Run(6);
+        param.Hidden.Run(7);
+        param.Shared.Run(8);
+    }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Caller.Test', detail=True, limit=0)[0]['items']
+            self.assertEqual([c['member'] for c in calls], ['N.Leaf.Run'] * 4)
+
     def test_simple_and_inherited_method_groups(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

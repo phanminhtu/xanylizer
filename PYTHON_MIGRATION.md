@@ -506,3 +506,11 @@ implicit accessor value. The CreateModel group contains 10 lambda methods.
 No parser errors were reported for these files. These counts establish
 position agreement for the selected declarations, not symbol binding,
 reference accuracy or full-project coverage.
+
+The syntax index also follows a chain of source-declared instance fields
+and readable properties from a known receiver. Intermediate members must be
+declared on the resolved type and public when accessed from another type.
+Static members, inaccessible getters, unresolved types and inherited
+intermediate members are skipped. The final method lookup remains subject
+to the existing hierarchy and overload restrictions. These edges are
+read-only candidates and cannot authorize edits.

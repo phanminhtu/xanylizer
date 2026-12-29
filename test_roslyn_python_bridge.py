@@ -47,10 +47,12 @@ public class Base {
     public void H(int x) {}
 }
 public class Mid : Base {}
+public class Link { public Mid Child { get; set; } }
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
     Mid field;
     Mid Property { get; set; }
+    Link link;
     void Run(System.Action F) {
         F(); G(1); this.G(1.0f); base.G(1);
         void Local() {} Local();
@@ -59,6 +61,7 @@ public partial class Leaf : Mid {
     void Other() { F(1); }
     void Fields() { field.H(1); Property.H(1); }
     void Typed(Mid target) { target.H(1); }
+    void Chains(Link target) { this.link.Child.H(1); link.Child.H(2); target.Child.H(3); }
     void Shadow() { var field = new Mid(); field.H(1); }
     void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
@@ -81,7 +84,7 @@ class StaticCaller { void StaticTypes() { Util.S(1); global::N.Util.S(2); U.S(3)
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 12}, result)
+            self.assertEqual(result['counts'], {'matched': 15}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
