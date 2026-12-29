@@ -424,3 +424,11 @@ On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the reposit
 - Phase 9 requires benchmarks on Star, BMS and smaller projects. Phase 10 requires a real Cloud run on a published index. Phase 11 keeps explicit engine selection and reports any fallback. Phase 12 requires user approval before removing Roslyn.
 
 The existing Roslyn engine remains available. No semantic equivalence or performance improvement on production projects is claimed from the synthetic tests.
+
+The CI self-check also compares emitted Python invocation candidates against
+the Roslyn index for Xanylizer itself. It writes
+`analysis-out/csharp-invocation-comparison.json` and fails on mismatched or
+unverified candidates. An empty candidate set provides no invocation coverage.
+The reported timings include the Roslyn CLI process and, separately, the Python
+index build with an existing MSBuild export. They are not directly equivalent
+end-to-end benchmarks.

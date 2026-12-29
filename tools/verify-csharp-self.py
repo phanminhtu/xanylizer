@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import time
 
 
 def main():
@@ -30,7 +31,9 @@ def main():
         return result.stdout
 
     try:
+        started = time.perf_counter()
         run(['dotnet', str(dll), 'index', str(root / 'Xanylizer.csproj')])
+        roslyn_seconds = time.perf_counter() - started
         export = run(['dotnet', 'msbuild', 'Xanylizer.csproj', '-nologo',
                       '-getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants', '-getItem:Compile'])
         evaluated = output / 'msbuild-self.json'
@@ -47,7 +50,9 @@ def main():
         sys.path.insert(0, str(root))
         from csharp_syntax_index import build_index
         from query_index import Index
+        started = time.perf_counter()
         syntax = Index(build_index(root / 'Xanylizer.csproj', evaluated))
+        syntax_seconds = time.perf_counter() - started
         status = syntax.query('status')
         for entry in syntax.data['Types']:
             syntax.verified_shard((syntax.path.parent / entry[1]).resolve(), entry[5])
@@ -57,6 +62,14 @@ def main():
                           'fresh': status['fresh'], 'complete': status['complete']}))
         if not status['fresh'] or status['complete'] or named != result['matched_positions']:
             raise ValueError('Python syntax index failed self-check.')
+        compare_edges = runpy.run_path(str(root / 'tools/compare-csharp-syntax-index.py'))['compare_indexes']
+        edges = compare_edges(syntax.path, output / 'index.json')
+        (output / 'csharp-invocation-comparison.json').write_text(json.dumps(edges, indent=2), encoding='utf-8')
+        print(json.dumps({'invocations': edges['counts'], 'examples': edges['examples'][:10],
+                          'roslyn_cli_seconds': round(roslyn_seconds, 3),
+                          'python_build_index_seconds': round(syntax_seconds, 3)}, ensure_ascii=False))
+        if any(kind != 'matched' for kind in edges['counts']):
+            raise ValueError('Python invocation candidates differ from Roslyn.')
         return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
                    or result['roslyn_only_count'] or result['catalog_only_count']))
     except (OSError, ValueError, RuntimeError, KeyError) as error:
