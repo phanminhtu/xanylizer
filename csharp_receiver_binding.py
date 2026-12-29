@@ -10,7 +10,7 @@ SCOPED_EXPRESSIONS = {
 }
 
 
-def possible_shadows(method, raw, codec):
+def possible_shadows(method, raw, codec, ignore_receivers=False):
     """Names that could bind before a simple method group in this body."""
     names, pending = set(), [method]
     own_name = method.child_by_field_name('name')
@@ -23,7 +23,8 @@ def possible_shadows(method, raw, codec):
         if parent and ((parent.type == 'invocation_expression' and
                         parent.child_by_field_name('function') == node) or
                        (parent.type == 'member_access_expression' and
-                        parent.child_by_field_name('name') == node)):
+                        (parent.child_by_field_name('name') == node or
+                         ignore_receivers and parent.child_by_field_name('expression') == node))):
             continue
         names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
     return names
@@ -88,7 +89,19 @@ class ReceiverBindings:
             target = absolute.group(1)
         else:
             if owner in self.base_types and not base:
-                return None
+                current, seen = owner, set()
+                while current in self.base_types:
+                    if current in seen or (current, spelling) in self.nested_names:
+                        return None
+                    seen.add(current)
+                    parent = self.resolve(self.bases.get(current), base=True)
+                    if not parent:
+                        return None
+                    current = parent
+                    if self.kinds.get(current) == 'interface':
+                        break
+                if (current, spelling) in self.nested_names:
+                    return None
             if (owner, spelling) in self.nested_names:
                 return None
             namespace = owner.rpartition('.')[0]
@@ -187,6 +200,20 @@ class ReceiverBindings:
             return None
         ref = self.reference(matches[0].child_by_field_name('type'), owner, method, raw, codec, aliases)
         return ('type', ref) if ref else None
+
+    def implicit_member(self, node, method, owner, raw, codec, shadows):
+        if node.type != 'identifier':
+            return None
+        current = node.parent
+        while current != method:
+            if not current or current.type in SCOPED_EXPRESSIONS:
+                return None
+            current = current.parent
+        name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        if name in shadows or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                                  for c in method.named_children):
+            return None
+        return 'member', (owner, name)
 
     def resolve_receiver(self, receiver):
         if not receiver:

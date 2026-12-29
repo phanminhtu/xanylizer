@@ -137,11 +137,13 @@ through typed parameters and local variables, and `this.field.Name()` or
 `this.Property.Name()` through instance members. Members can be declared in
 another partial file. Source types may be globally qualified or simple names
 in the same namespace. Compilation-unit and global aliases to `global::` types
-are supported. Simple names are skipped in types with base lists, generic
-scopes, or conflicting aliases or nested types. Static members,
-inferred locals and unqualified field accesses are skipped. Direct `base.Name()`
-calls are supported for source classes with public or protected scalar
-signatures and a unique applicable overload. Ancestor fallback is unverified.
+are supported. Simple names can be resolved in a known source hierarchy when
+no nested type shadows the name. Unknown bases, generic scopes and conflicting
+aliases or nested types are skipped. Instance fields and properties can be
+used as unqualified receivers when no local name may shadow them. Inferred
+locals and static fields remain unsupported. Inherited calls through typed
+receivers require public methods. Direct `base.Name()` and ancestor fallback
+support restricted source method groups.
 A unique method
 name is accepted as a candidate. Overloads can be selected for supported
 scalar arguments and non-generic instance signatures using identity and
@@ -441,3 +443,20 @@ local shadowing, unknown base types, generic methods, or method groups spanning
 multiple declaring types are skipped. Scalar overload selection remains
 restricted. A unique non-generic method can be recorded without proving argument
 conversion. These edges cannot authorize edits.
+
+### Published index reuse measurements
+
+On 2026-12-29, 30 `members` queries on each published manifest returned
+equal one-shot and session results. The benchmark used Python tracemalloc and
+ran one-shot first. Only the queried shard was downloaded and its hash verified.
+
+| Repository | One-shot seconds | Session seconds | Peak Python bytes, session | Missing shards |
+|---|---:|---:|---:|---:|
+| Star | 3.925 | 1.181 | 4,083,137 | 1,893 |
+| BMS | 1.323 | 0.585 | 1,409,105 | 1,836 |
+| CreateModel | 0.352 | 0.071 | 233,281 | 202 |
+
+The manifests record source commits `680b379a`, `895849fc` and
+`b5dba45f` respectively. These partial query measurements do not verify
+current source freshness, full-index size, or Python binding accuracy on the
+three projects.

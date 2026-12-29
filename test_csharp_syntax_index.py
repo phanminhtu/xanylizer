@@ -24,12 +24,14 @@ class SyntaxIndexTests(unittest.TestCase):
             (root / 'a.cs').write_text('''namespace N;
 class Base {
     protected void G(long x) {} protected void G(float x) {}
+    public void H(int x) {}
     private void Hidden() {}
     protected void Split(int x) {}
 }
 class Mid : Base {}
 partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
+    Mid field; Mid Property { get; set; }
     void Split(string x) {}
     void Run(System.Action F) {
         F(1); G(1); this.G(1.0f); base.G(1);
@@ -38,6 +40,9 @@ partial class Leaf : Mid {
     }
     static void StaticRun() { F(1); F("x"); G(1); }
     void Other() { F(1); }
+    void Fields() { field.H(1); Property.H(1); }
+    void Typed(Mid target) { target.H(1); }
+    void Shadow() { var field = new Base(); field.H(1); }
 }
 class Unknown : System.Exception {
     void Own() {} void Run() { Own(); }
@@ -58,6 +63,9 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.Leaf.Run'), ['N.Base.G', 'N.Base.G', 'N.Base.G'])
             self.assertEqual(calls('N.Leaf.StaticRun'), ['N.Leaf.F', 'N.Leaf.F'])
             self.assertEqual(calls('N.Leaf.Other'), ['N.Leaf.F'])
+            self.assertEqual(calls('N.Leaf.Fields'), ['N.Base.H', 'N.Base.H'])
+            self.assertEqual(calls('N.Leaf.Typed'), ['N.Base.H'])
+            self.assertEqual(calls('N.Leaf.Shadow'), [])
             self.assertEqual(calls('N.Unknown.Run'), [])
 
     def test_syntax_index_dependencies_are_packaged(self):
@@ -125,10 +133,10 @@ class Derived : A {
                               encoding='utf-8')
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual(len(calls), 6, calls)
+            self.assertEqual(len(calls), 7, calls)
             derived = index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
-            self.assertEqual(len(derived), 4, derived)
-            self.assertEqual(index.query('stats')['references'], 10)
+            self.assertEqual(len(derived), 5, derived)
+            self.assertEqual(index.query('stats')['references'], 12)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

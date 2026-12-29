@@ -40,16 +40,23 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / 'A.cs').write_text('''namespace N;
 public class Base {
     protected void G(long x) {} protected void G(float x) {}
+    public void H(int x) {}
 }
 public class Mid : Base {}
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}
+    Mid field;
+    Mid Property { get; set; }
     void Run(System.Action F) {
         F(); G(1); this.G(1.0f); base.G(1);
         void Local() {} Local();
     }
     static void StaticRun() { F(1); F("x"); }
     void Other() { F(1); }
+    void Fields() { field.H(1); Property.H(1); }
+    void Typed(Mid target) { target.H(1); }
+    void Shadow() { var field = new Mid(); field.H(1); }
+    void Pattern(object value) { if (value is Mid field) field.H(1); }
 }
 ''', encoding='utf-8')
 
@@ -69,7 +76,7 @@ public partial class Leaf : Mid {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 6}, result)
+            self.assertEqual(result['counts'], {'matched': 9}, result)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 

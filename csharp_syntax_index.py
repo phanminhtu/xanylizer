@@ -171,6 +171,7 @@ def build_index(project, evaluated, replace=False):
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {
                         'static': 'static' in modifiers,
+                        'public': 'public' in modifiers,
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
                                      'private' not in modifiers,
                         'supported': not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
@@ -200,6 +201,7 @@ def build_index(project, evaluated, replace=False):
                 continue
             owner = min(owners)[1]
             target_owner = owner
+            receiver_kind = receiver.type if receiver else 'unqualified'
             if receiver is None:
                 if parent.id not in shadows:
                     shadows[parent.id] = possible_shadows(parent, projected, codec)
@@ -213,6 +215,11 @@ def build_index(project, evaluated, replace=False):
                 target_owner = ('base', owner)
             elif receiver.type != 'this':
                 target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if not target_owner and receiver.type == 'identifier':
+                    key = parent.id, 'receivers'
+                    if key not in shadows:
+                        shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                    target_owner = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
                 if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -220,7 +227,7 @@ def build_index(project, evaluated, replace=False):
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
-                          bool(receiver and receiver.type == 'base')))
+                          receiver_kind))
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
@@ -238,7 +245,8 @@ def build_index(project, evaluated, replace=False):
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
-        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, is_base in calls:
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind in calls:
+            is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):
                 if target_owner[0] == 'lookup':
@@ -253,9 +261,9 @@ def build_index(project, evaluated, replace=False):
                     continue
             targets = methods.get((target_owner, target), [])
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-            if not targets and target_owner == owner:
-                lookup_mode = 'this'
-                target_owner = bindings.method_owner(owner, target, methods, nonmethods, lookup_mode)
+            if not targets and not lookup_mode and not is_base:
+                lookup_mode = 'this' if receiver_kind == 'this' else 'typed'
+                target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                 targets = methods.get((target_owner, target), [])
             if lookup_mode and targets:
                 def info_key(i):
@@ -265,7 +273,8 @@ def build_index(project, evaluated, replace=False):
                 infos = [method_info.get(info_key(i), {}) for i in targets]
                 if any(not info.get('supported') or
                        target_owner != owner and not info.get('inherited') or
-                       lookup_mode in ('base', 'this') and info.get('static') or
+                       lookup_mode == 'typed' and not info.get('public') or
+                       lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        static_context and not info.get('static') for info in infos):
                     continue
                 candidate_signatures = all_signatures
