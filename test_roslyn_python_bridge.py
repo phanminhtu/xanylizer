@@ -75,6 +75,14 @@ class Implicit {
     int Peek => this.Value;
     void Run() { value = 1; value++; int x = value; }
     void Shadow(int value) { value++; }
+    void Scoped(object obj, int[] values) {
+        for (int i = 0; i < 1; i++) Value++;
+        foreach (var item in values) Value++;
+        if (obj is string text) Value++;
+        try {} catch (System.Exception ex) { Value++; }
+    }
+    void ForeachShadow(int[] values) { foreach (var Value in values) { int x = Value; } }
+    void PatternShadow(object obj) { if (obj is int Value) { int x = Value; } }
 }
 public partial class Leaf : Mid {
     static void F(int x) {} static void F(string x) {}

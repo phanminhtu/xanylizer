@@ -38,18 +38,25 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
 
 
 def local_names(method, raw, codec):
-    """Return names that can shadow an instance member in a simple method."""
+    """Collect names that can shadow an instance member anywhere in the body."""
     names, pending = set(), [method]
     while pending:
         node = pending.pop()
-        if node != method and node.type in SCOPED_EXPRESSIONS | {
-                'lambda_expression', 'recursive_pattern', 'var_pattern', 'switch_expression',
-                'tuple_pattern', 'single_variable_designation'}:
+        if node != method and node.type in ('lambda_expression', 'anonymous_method_expression'):
+            continue
+        if node.type in ('query_expression', 'recursive_pattern', 'var_pattern',
+                         'tuple_pattern', 'single_variable_designation'):
             return None
-        if node.type in ('parameter', 'variable_declarator', 'type_parameter'):
-            name = node.child_by_field_name('name')
+        if node.type in ('parameter', 'variable_declarator', 'type_parameter', 'catch_declaration',
+                         'declaration_expression', 'declaration_pattern', 'local_function_statement',
+                         'foreach_statement'):
+            name = node.child_by_field_name('left' if node.type == 'foreach_statement' else 'name')
+            if node.type == 'foreach_statement' and (not name or name.type != 'identifier'):
+                return None
             if name:
                 names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+        if node != method and node.type == 'local_function_statement':
+            continue
         pending.extend(node.named_children)
     return names
 

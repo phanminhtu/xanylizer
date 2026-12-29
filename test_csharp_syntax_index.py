@@ -40,6 +40,14 @@ class Counter {
     void Plain() { Value = 1; Value++; int x = Value; var label = nameof(Value); }
     void Shadow(int Value) { Value++; }
     void Local() { int Value = 0; Value++; }
+    void Scoped(object obj, int[] values) {
+        for (int i = 0; i < 1; i++) Value++;
+        foreach (var item in values) Value++;
+        if (obj is string text) Value++;
+        try {} catch (System.Exception ex) { Value++; }
+    }
+    void ForeachShadow(int[] values) { foreach (var Value in values) { int x = Value; } }
+    void PatternShadow(object obj) { if (obj is int Value) { int x = Value; } }
 }
 class Parent { public int Value { get; set; } public int Count; }
 class Middle : Parent {}
@@ -87,6 +95,11 @@ class Arrays {
                                   [('N.Counter.Value', 'SyntaxWrite'), ('N.Counter.Value', 'SyntaxReadWrite'),
                                    ('N.Counter.Value', 'SyntaxRead')])
             for method in ('Shadow', 'Local'):
+                self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
+            scoped = index.query('calls', 'N.Counter.Scoped', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in scoped],
+                             [('N.Counter.Value', 'SyntaxReadWrite')] * 4)
+            for method in ('ForeachShadow', 'PatternShadow'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
             mirror = index.query('calls', 'N.Counter.Mirror', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in mirror],

@@ -590,8 +590,9 @@ properties and generated setter behavior remain outside this scope.
 Instance member accesses are also considered in property bodies. The
 implicit setter parameter `value` is treated as a possible shadow.
 Unqualified accesses in simple class methods and constructors are considered
-when no parameter or local declaration can shadow the name. Bodies with
-nested functions or complex scopes are skipped for unqualified access.
+when no parameter or local declaration can shadow the name. Loop variables,
+catch variables and declaration patterns are included in the shadow check.
+Nested function bodies, query expressions and complex patterns are skipped.
 This remains syntax inference and requires Roslyn comparison.
 
 Public instance fields and properties inherited through known source classes
