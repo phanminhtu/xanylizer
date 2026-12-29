@@ -43,6 +43,7 @@ commands = {
     'designer-move-python': 'csharp_designer_move.py',
     'designer-scan': 'csharp_designer_scan.py',
     'safe-cast-preview': 'csharp_safe_cast_preview.py',
+    'safe-cast-apply-python': 'csharp_safe_cast_apply.py',
     'named-preview': 'csharp_named_preview.py',
     'named-apply-python': 'csharp_named_apply.py',
     'parameter-refs': 'csharp_parameter_refs.py',

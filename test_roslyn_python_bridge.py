@@ -16,6 +16,7 @@ from csharp_syntax_index import build_index
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
 from csharp_safe_cast_preview import safe_cast_preview
+from csharp_safe_cast_apply import plan_changes as safe_plan, validate as validate_safe
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import type_uses
 from query_index import Index
@@ -345,6 +346,22 @@ class Pair {
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
             safe_command = ['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'replace',
                             '--project', str(project), '--file', str(safe_source), '--safe-get-object-value']
+            source.write_bytes(original)
+            safe_result = json.loads(run(['dotnet', str(dll), 'safe-cast-apply-python', str(project),
+                                          '--evaluated', str(export), '--index', str(index.path),
+                                          '--file', str(safe_source)]))
+            self.assertTrue(safe_result['Validated'])
+            _, safe_plan_data = safe_plan(Document(safe_source, root), safe['edits'],
+                                          index.data['CompilationFingerprint'])
+            safe_plan_data['Edits'][0]['Text'] = '(null)'
+            with self.assertRaisesRegex(ValueError, 'Roslyn binding'):
+                validate_safe(project, safe_plan_data, dll)
+            safe_apply = ['dotnet', str(dll), 'safe-cast-apply-python', str(project),
+                          '--evaluated', str(export), '--index', str(index.path), '--file', str(safe_source)]
+            run(safe_apply + ['--apply', safe_result['SHA256']])
+            self.assertEqual(safe_source.read_bytes(), safe_proposed)
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
+            safe_source.write_bytes(safe_original)
             output = run(safe_command + ['--preview'])
             self.assertIn('Removed: 2', output)
             run(safe_command + ['--apply', output.split('--apply ')[-1].strip()])

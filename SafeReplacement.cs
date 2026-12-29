@@ -46,7 +46,7 @@ internal static class SafeReplacement
         return type.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum);
     }
 
-    private static bool SafeCast(InvocationExpressionSyntax call, SemanticModel model)
+    internal static bool SafeCast(InvocationExpressionSyntax call, SemanticModel model)
     {
         if (call.Parent is CastExpressionSyntax cast && cast.Expression == call)
             return ReferenceClass(model.GetTypeInfo(cast.Type).Type);
