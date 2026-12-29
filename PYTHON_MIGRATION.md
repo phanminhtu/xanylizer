@@ -635,6 +635,8 @@ functions are checked for shadowing. Captured explicitly typed locals,
 parameters and instance members, along with explicitly typed anonymous
 parameters, can serve as receivers. A simple `foreach` scope permits access
 to captured receivers when its iteration variable does not shadow the name.
+Simple `for`, `using` and `catch` scopes also allow captured receivers after
+checking their headers for shadowing.
 Explicitly typed iteration variables and `var` over known arrays and lists
 can also be receivers. Dictionary enumeration is skipped because its element
 type is a key-value pair. Dictionary indexing still uses the value type.

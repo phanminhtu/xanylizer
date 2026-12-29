@@ -110,6 +110,23 @@ def static_scope(method, raw, codec):
     return False
 
 
+def scope_shadows(scope, name, raw, codec):
+    """Return whether a simple loop, using or catch header declares the name."""
+    body = scope.child_by_field_name('body')
+    pending = [c for c in scope.named_children if c != body]
+    while pending:
+        node = pending.pop()
+        if node.type in ('declaration_expression', 'declaration_pattern', 'recursive_pattern',
+                         'var_pattern', 'tuple_pattern', 'single_variable_designation'):
+            return None
+        if node.type in ('variable_declarator', 'catch_declaration'):
+            identifier = node.child_by_field_name('name')
+            if identifier and raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@') == name:
+                return True
+        pending.extend(node.named_children)
+    return False
+
+
 class ReceiverBindings:
     def __init__(self, types, implicit_collections=False):
         self.types = set(types)
@@ -388,6 +405,9 @@ class ReceiverBindings:
                         if names is not None:
                             root = self.implicit_member(collection, method, owner, raw, codec, names)
                     return ('iteration', (root, owner)) if root else None
+            elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
+                if scope_shadows(current, name, raw, codec) is not False:
+                    return None
             elif current.type in SCOPED_EXPRESSIONS:
                 return None
             if current.type == 'block':
@@ -442,6 +462,9 @@ class ReceiverBindings:
                 variable = current.child_by_field_name('left')
                 if (not variable or variable.type != 'identifier' or
                         raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == name):
+                    return None
+            elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
+                if scope_shadows(current, name, raw, codec) is not False:
                     return None
             elif current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
                 return None

@@ -87,6 +87,11 @@ class Lambdas {
         foreach (var item in list) { item.H(2); }
         foreach (var pair in map) { int count = pair.Value.Count; }
     }
+    void Scopes(Mid[] items) {
+        for (int i = 0; i < 1; i++) { items[i].H(1); }
+        using (var stream = new System.IO.MemoryStream()) { items[0].H(2); }
+        try {} catch (System.Exception ex) { items[0].H(3); }
+    }
 }
 struct CounterValue {
     int Count;
@@ -216,7 +221,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 58}, result)
+            self.assertEqual(result['counts'], {'matched': 61}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)

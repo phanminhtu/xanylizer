@@ -173,6 +173,14 @@ class Lambdas {
     void Map(Dictionary<int, Child> map) {
         foreach (var pair in map) { int count = pair.Value.Count; }
     }
+    void Scopes(Child[] children) {
+        for (int i = 0; i < 1; i++) { int count = children[i].Count; }
+        using (var stream = new System.IO.MemoryStream()) { int count = children[0].Count; }
+        try {} catch (System.Exception ex) { int count = children[0].Count; }
+    }
+    void ScopeShadow(Child[] children) {
+        for (Child[] Items = children; Items.Length > 0;) { int count = Items[0].Count; break; }
+    }
 }
 struct CounterValue {
     int Count;
@@ -256,6 +264,9 @@ record Pair(int Number) {
             shadow = index.query('calls', 'N.Lambdas.LoopShadow', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in shadow], ['N.Parent.Count'], shadow)
             self.assertEqual(index.query('calls', 'N.Lambdas.Map', detail=True, limit=0)[0]['items'], [])
+            scopes = index.query('calls', 'N.Lambdas.Scopes', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in scopes), 3, scopes)
+            self.assertEqual(index.query('calls', 'N.Lambdas.ScopeShadow', detail=True, limit=0)[0]['items'], [])
             for method, member, kind in (('CounterValue.Read', 'CounterValue.Count', 'SyntaxRead'),
                                          ('CounterValue.Increment', 'CounterValue.Count', 'SyntaxReadWrite'),
                                          ('Pair.Read', 'Pair.Number', 'SyntaxRead')):
