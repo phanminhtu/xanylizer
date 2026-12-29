@@ -184,6 +184,20 @@ omit generated or configuration-specific files, so `compile_list_verified`
 remains false. The index does not establish that the supplied MSBuild export
 contains the entire compilation.
 
+To compare declaration positions with the compiler index, run
+
+```powershell
+python tools/compare-csharp-catalog.py PROJECT.csproj analysis-out/index.json --evaluated msbuild.json --strict
+```
+
+The report separates missing and extra positions, name differences and names
+whose generic or file-local format remains unverified. Strict mode fails on
+differences and catalog issues. The Verify workflow also indexes Xanylizer's
+own project in a clean checkout and records a diagnostic report in
+`analysis-out/csharp-catalog-comparison.json`. That self-check requires
+matching positions and reports remaining differences. It does not establish
+full semantic equivalence.
+
 ### Type-use candidates
 
 `python xanylizer.py type-uses PROJECT.csproj --evaluated msbuild.json --bases` lists base-list syntax with the declaring type and possible catalog matches. Omit `--bases` for other supported type contexts. Use `--owner` or `--file` to filter results. The file option limits usage analysis after the declaration catalog is built.

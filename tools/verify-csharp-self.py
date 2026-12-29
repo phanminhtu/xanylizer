@@ -1,0 +1,51 @@
+"""Index this repository and compare its C# declarations in a clean CI checkout."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dll', type=Path, required=True)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    output = root / 'analysis-out'
+    if output.exists():
+        parser.error('analysis-out already exists. Run in a clean checkout to preserve existing indexes.')
+    dll = args.dll.resolve()
+    if not dll.is_file():
+        parser.error('DLL not found: ' + str(dll))
+    env = dict(os.environ, XANYLIZER_CSHARP_CACHE='0', XANYLIZER_UPDATE_AGENTS='0')
+    env.pop('XANYLIZER_INDEX_PROJECT', None)
+    env.pop('XANYLIZER_DEEPFULL', None)
+
+    def run(command):
+        result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, encoding='utf-8')
+        if result.returncode:
+            raise RuntimeError((result.stdout + '\n' + result.stderr)[-6000:])
+        return result.stdout
+
+    try:
+        run(['dotnet', str(dll), 'index', str(root / 'Xanylizer.csproj')])
+        export = run(['dotnet', 'msbuild', 'Xanylizer.csproj', '-nologo',
+                      '-getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants', '-getItem:Compile'])
+        evaluated = output / 'msbuild-self.json'
+        evaluated.write_text(export, encoding='utf-8')
+        compare = runpy.run_path(str(root / 'tools/compare-csharp-catalog.py'))['compare_catalog']
+        result = compare(root / 'Xanylizer.csproj', evaluated, output / 'index.json')
+        (output / 'csharp-catalog-comparison.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        print(json.dumps({key: result[key] for key in ('source_files', 'matched_positions', 'name_unverified',
+                         'name_mismatches_count', 'roslyn_only_count', 'catalog_only_count')}, ensure_ascii=False))
+        print('Catalog issues:', len(result['issues']))
+        return int(not result['matched_positions'])
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        print('Self comparison failed:', error, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

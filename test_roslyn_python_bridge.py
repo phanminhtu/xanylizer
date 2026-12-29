@@ -20,6 +20,7 @@ from query_index import Index
 compare_methods = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-methods.py'))['compare_methods']
 compare_bases = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-bases.py'))['compare_bases']
 compare_parameters = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-parameters.py'))['compare_parameters']
+compare_catalog = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-catalog.py'))['compare_catalog']
 
 
 @unittest.skipUnless(shutil.which('dotnet') and shutil.which('git') and os.environ.get('XANYLIZER_TEST_DLL') and
@@ -89,6 +90,11 @@ public class Disabled {}
             self.assertEqual(verified['issues'], [], verified)
             self.assertTrue(verified['configuration']['compiler_options_verified'])
             self.assertEqual(verified['types'], catalog['types'])
+            comparison = compare_catalog(project, export, index_path)
+            self.assertEqual(comparison['matched_positions'], 5, comparison)
+            self.assertEqual(comparison['name_mismatches_count'], 0, comparison)
+            self.assertEqual(comparison['roslyn_only_count'], 0, comparison)
+            self.assertEqual(comparison['catalog_only_count'], 0, comparison)
             indexed = {row[0] for row in manifest['Types'] if row[0].startswith('N.')}
             self.assertEqual(actual, indexed)
             self.assertEqual(actual, {'N.Base', 'N.Enabled', 'N.NestedBranch', 'N.Qualified', 'N.Direct'})

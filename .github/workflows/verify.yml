@@ -29,4 +29,8 @@ jobs:
         shell: pwsh
         run: ./tools/verify-windows-python-migration.ps1
       - if: runner.os != 'Windows'
+        run: python tools/verify-csharp-self.py --dll bin/Debug/net9.0/Xanylizer.dll
+      - if: runner.os == 'Windows'
+        run: python tools/verify-csharp-self.py --dll bin/Release/net9.0/Xanylizer.dll
+      - if: runner.os != 'Windows'
         run: dotnet pack Xanylizer.csproj -c Release
