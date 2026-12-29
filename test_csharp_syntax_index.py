@@ -48,6 +48,12 @@ class Counter {
     }
     void ForeachShadow(int[] values) { foreach (var Value in values) { int x = Value; } }
     void PatternShadow(object obj) { if (obj is int Value) { int x = Value; } }
+    void LocalCalls() {
+        Pick(1);
+        void Pick(int x) { if (x > 0) Pick(x - 1); }
+        { void Other() {} Other(); }
+    }
+    void OtherCalls() { void Pick() {} Pick(); }
 }
 class Parent { public int Value { get; set; } public int Count; }
 class Middle : Parent {}
@@ -101,6 +107,10 @@ class Arrays {
                              [('N.Counter.Value', 'SyntaxReadWrite')] * 4)
             for method in ('ForeachShadow', 'PatternShadow'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
+            locals_ = index.query('calls', 'N.Counter.LocalCalls', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([r['member'] for r in locals_], ['N.Counter.Pick', 'N.Counter.Other'])
+            other = index.query('calls', 'N.Counter.OtherCalls', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in other], ['N.Counter.Pick'])
             mirror = index.query('calls', 'N.Counter.Mirror', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in mirror],
                                   [('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxWrite')])
@@ -283,7 +293,7 @@ class Unknown : System.Exception {
             def calls(method):
                 return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
                         for item in row['items'] if item['kind'] == 'SyntaxInvocation']
-            self.assertEqual(calls('N.Leaf.Run'), ['N.Base.G', 'N.Base.G', 'N.Base.G'])
+            self.assertEqual(calls('N.Leaf.Run'), ['N.Base.G', 'N.Base.G', 'N.Base.G', 'N.Leaf.Local'])
             self.assertEqual(calls('N.Leaf.StaticRun'), ['N.Leaf.F', 'N.Leaf.F'])
             self.assertEqual(calls('N.Leaf.Other'), ['N.Leaf.F'])
             self.assertEqual(calls('N.Leaf.Fields'), ['N.Base.H', 'N.Base.H'])

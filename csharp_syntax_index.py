@@ -20,6 +20,7 @@ MEMBER_KINDS = {
     'method': 'Method', 'constructor': 'Method', 'destructor': 'Method',
     'operator': 'Method', 'conversion_operator': 'Method', 'property': 'Property',
     'indexer': 'Property', 'field': 'Field', 'event': 'Event', 'enum_member': 'Field',
+    'local_function': 'Method',
 }
 
 
@@ -120,6 +121,7 @@ def build_index(project, evaluated, replace=False):
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
+    local_functions, local_declarations = {}, set()
     member_names = set()
     bindings = ReceiverBindings(row['key'] for row in catalog['types'])
     for row in catalog['types']:
@@ -158,6 +160,8 @@ def build_index(project, evaluated, replace=False):
             owner = min(owners)[1]
             name = '.' + d['name'].removeprefix('@')
             groups[owner].append((name, MEMBER_KINDS[d['kind']], file, *position(raw, codec, d['name_span'])))
+            if d['kind'] == 'local_function':
+                local_declarations.add((owner, file, *position(raw, codec, d['name_span'])))
             if d['kind'] in ('field', 'property'):
                 member_names.add(name[1:])
 
@@ -170,6 +174,23 @@ def build_index(project, evaluated, replace=False):
             if key not in shadows:
                 shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
             return bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+
+        local_pending = [tree.root_node]
+        while local_pending:
+            node = local_pending.pop()
+            local_pending.extend(node.named_children)
+            if node.type != 'local_function_statement' or node.parent.type != 'block':
+                continue
+            name = node.child_by_field_name('name')
+            owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+            if name and owners:
+                at = source_position(raw, name, codec, file)
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
+                arity = 1 + sum(c.type == ',' for c in parameters.children) if parameters else 0
+                key = file, node.parent.start_byte, spelling
+                value = min(owners)[1], file, at['line'], at['column'], arity
+                local_functions[key] = value if key not in local_functions else None
 
         while pending:
             node = pending.pop()
@@ -353,7 +374,7 @@ def build_index(project, evaluated, replace=False):
                     'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
                     'property_declaration', 'accessor_declaration'):
                 parent = parent.parent
-            if not parent or parent.type not in ('method_declaration', 'constructor_declaration'):
+            if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'local_function_statement'):
                 continue
             member = parent.child_by_field_name('name')
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -362,6 +383,32 @@ def build_index(project, evaluated, replace=False):
             owner = min(owners)[1]
             target_owner = owner
             receiver_kind = receiver.type if receiver else 'unqualified'
+            local_target, found_local = None, False
+            if receiver is None:
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                current = node.parent
+                while current and current.type not in ('method_declaration', 'constructor_declaration'):
+                    if current.type == 'block':
+                        key = file, current.start_byte, spelling
+                        if key in local_functions:
+                            local_target = local_functions[key]
+                            found_local = True
+                            break
+                    current = current.parent
+                if local_target and (arity is None or local_target[4] == arity):
+                    target_owner = ('local', local_target[:4])
+                elif found_local or parent.type == 'local_function_statement':
+                    continue
+            elif parent.type == 'local_function_statement':
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'local':
+                at = source_position(raw, name, codec, file)
+                enclosing = source_position(raw, member, codec, file)
+                calls.append((target_owner, '.' + spelling, owner, file, at['line'], at['column'],
+                              enclosing['line'], enclosing['column'], None, 'local', arity))
+                continue
+            if parent.type == 'local_function_statement':
+                continue
             if receiver is None:
                 if parent.id not in shadows:
                     shadows[parent.id] = possible_shadows(parent, projected, codec)
@@ -450,11 +497,19 @@ def build_index(project, evaluated, replace=False):
             for i, (name, kind, file, line, column) in enumerate(rows):
                 ids[(owner, file, line, column)] = i
                 if kind == 'Method':
-                    methods.setdefault((owner, name), []).append(i)
+                    if (owner, file, line, column) not in local_declarations:
+                        methods.setdefault((owner, name), []).append(i)
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity in calls:
+            if isinstance(target_owner, tuple) and target_owner[0] == 'local':
+                local_owner, local_file, local_line, local_column = target_owner[1]
+                target_id = ids.get((local_owner, local_file, local_line, local_column))
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if target_id is not None and enclosing is not None:
+                    edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
+                continue
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):

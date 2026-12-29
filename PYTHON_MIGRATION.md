@@ -612,6 +612,13 @@ Jagged arrays, multidimensional arrays, inferred locals and arbitrary
 indexers such as `List<T>` remain unresolved. These references are syntax
 candidates and require comparison with Roslyn.
 
+Local functions declared in a block are indexed as methods of the containing
+type for navigation. Unqualified calls are resolved by the nearest enclosing
+block, including forward calls and recursion. Local functions are excluded
+from type method lookup. Calls inside local functions are currently limited
+to other lexically resolved local functions. Lambda bodies and local functions
+outside a block remain unresolved.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

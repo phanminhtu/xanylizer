@@ -96,6 +96,11 @@ public partial class Leaf : Mid {
     static void StaticRun() { F(1); F("x"); }
     void Other() { F(1); }
     void Fields() { field.H(1); Property.H(1); }
+    void LocalCalls() {
+        Pick(1);
+        void Pick(int n) { if (n > 0) Pick(n - 1); }
+        { void Other() {} Other(); }
+    }
     void Typed(Mid target) { target.H(1); }
     void Chains(Link target) { this.link.Child.H(1); link.Child.H(2); target.Child.H(3); }
     void Access(Link target) { target.Count = 1; target.Count += 2; ++target.Value; target.Value = 3; }
@@ -154,7 +159,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 33}, result)
+            self.assertEqual(result['counts'], {'matched': 37}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
