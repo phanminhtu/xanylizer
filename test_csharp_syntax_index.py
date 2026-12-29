@@ -56,7 +56,9 @@ partial class A {
             self.assertEqual(status['analysis_level'], 'Syntax')
             members = index.query('members', 'N.A', limit=0, detail=True)[0]['items']
             self.assertEqual(sorted(m['name'] for m in members), ['Enabled', 'F', 'F', 'Nested', 'P', 'Run', 'other'])
-            self.assertEqual(index.query('stats')['references'], 2)
+            self.assertEqual(index.query('stats')['references'], 3)
+            overloaded = index.query('refs', 'N.A.F', detail=True, limit=0)
+            self.assertEqual(sum(len(row['items']) for row in overloaded), 1)
             refs = index.query('refs', 'N.A.Enabled', detail=True, limit=0)
             self.assertEqual(len(refs[0]['items']), 2)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')

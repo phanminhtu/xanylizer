@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_preprocessor import preprocess
+from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 
@@ -79,7 +80,7 @@ def build_index(project, evaluated, replace=False):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
-    declarations, groups, sources, calls = {}, {}, {}, []
+    declarations, groups, sources, calls, signatures = {}, {}, {}, [], {}
     for row in catalog['types']:
         key = row['key']
         groups[key] = []
@@ -123,6 +124,12 @@ def build_index(project, evaluated, replace=False):
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
+            if node.type == 'method_declaration':
+                name = node.child_by_field_name('name')
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                if name and owners:
+                    at = source_position(raw, name, codec, file)
+                    signatures[(min(owners)[1], file, at['line'], at['column'])] = scalar_signature(node, projected, codec)
             if node.type != 'invocation_expression':
                 continue
             function = node.child_by_field_name('function')
@@ -183,7 +190,7 @@ def build_index(project, evaluated, replace=False):
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column']))
+                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec)))
 
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.python-syntax-', dir=output.parent) as temp:
@@ -199,11 +206,15 @@ def build_index(project, evaluated, replace=False):
                 if kind == 'Method':
                     methods.setdefault((owner, name), []).append(i)
         edges = []
-        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column in calls:
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments in calls:
             targets = methods.get((target_owner, target), [])
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-            if len(targets) == 1 and enclosing is not None:
-                edges.append((target_owner, targets[0], owner, enclosing, file, line, column))
+            target_id = select_overload(arguments, targets, {
+                i: signatures.get((target_owner, rows_by_owner[target_owner][i][2],
+                                   rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
+                for i in targets})
+            if target_id is not None and enclosing is not None:
+                edges.append((target_owner, target_id, owner, enclosing, file, line, column))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge
@@ -249,7 +260,7 @@ def build_index(project, evaluated, replace=False):
             'SourceRoot': os.path.relpath(root, output).replace('\\', '/'),
             'SourceCommit': commit, 'SourceFingerprint': fingerprint, 'IsDirty': dirty,
             'Project': project.name, 'Engine': 'PythonTreeSitter', 'AnalysisLevel': 'Syntax',
-            'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and unique this-qualified and typed-parameter invocation candidates. No semantic binding or inheritance.',
+            'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and restricted scalar overload, this-qualified and typed-parameter invocation candidates. No full semantic binding or inheritance.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation'], 'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),

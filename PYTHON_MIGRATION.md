@@ -134,9 +134,12 @@ Compile list and compiler options are unverified. The index contains named
 type and member declarations. Overloads have separate positions. It records
 `SyntaxInvocation` candidates for explicit `this.Name()` calls and calls
 through parameters with a supported source type. Parameter types may be
-globally qualified or simple names in the same namespace. The target must
-have one method declaration with that name. Overloaded, generic, unqualified
-and nested function calls are skipped. These references are inferred. Bound types,
+globally qualified or simple names in the same namespace. A unique method
+name is accepted as a candidate. Overloads can be selected for supported
+scalar arguments and non-generic instance signatures using identity and
+numeric widening. Optional, named, by-reference, generic, ambiguous and
+unsupported overloads are skipped. Unqualified and nested function calls
+are skipped. These references are inferred. Bound types,
 inheritance and compiler diagnostics are unavailable. A fresh
 syntax index always reports `complete: false`. Keep Roslyn indexes for
 semantic queries and validated edits.
@@ -361,10 +364,6 @@ UTF-8 files with consistent line endings are supported. The original Roslyn
 `designer-move` remains available.
 
 ## Verification and remaining work
-
-- [Verify run 64](https://github.com/phanminhtu/xanylizer/actions/runs/52458681997) passed on Windows and Ubuntu for `8caba05`. Both ran 202 tests with 1 skipped. The Roslyn fixture compared two inferred invocation edges, including one cross-type call.
-- [Verify run 63](https://github.com/phanminhtu/xanylizer/actions/runs/52454621886) passed on both platforms for `35e6918`. The Python index CLI and verified rebuild were exercised.
-- Current readiness: Python can publish a separate syntax index with declarations and restricted invocation candidates. It cannot certify full binding, overload resolution, inheritance, references, or semantic edits. The default remains Roslyn. No full Star or BMS semantic parity has been established.
 
 - [Verify run 57](https://github.com/phanminhtu/xanylizer/actions/runs/52440060357) passed for `9783ead` on Windows and Ubuntu. Both ran 194 tests with 1 skipped. The strict self-check matched 27 explicit type declarations across 9 files, classified 4 compiler-generated positions separately, and reported no declaration differences or catalog issues.
 

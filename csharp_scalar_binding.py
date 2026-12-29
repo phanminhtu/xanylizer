@@ -1,0 +1,86 @@
+"""Restricted scalar overload candidates for the syntax index. Never authorizes edits."""
+import re
+
+from csharp_method_candidates import SCALAR_TYPES, scalar_best
+
+
+def text(node, raw, codec):
+    return raw[node.start_byte:node.end_byte].decode(codec)
+
+
+def scalar_signature(method, raw, codec):
+    if any(c.type in ('type_parameter_list', 'explicit_interface_specifier') or
+           c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children):
+        return None
+    parameters = method.child_by_field_name('parameters')
+    if not parameters or any(c.type == 'params' for c in parameters.children):
+        return None
+    result = []
+    for parameter in parameters.named_children:
+        if parameter.type == 'comment':
+            continue
+        if parameter.type != 'parameter' or any(c.type in ('modifier', '=') for c in parameter.children):
+            return None
+        kind = parameter.child_by_field_name('type')
+        if not kind or kind.type != 'predefined_type' or text(kind, raw, codec) not in SCALAR_TYPES:
+            return None
+        result.append(text(kind, raw, codec))
+    return result
+
+
+def scalar_arguments(invocation, method, raw, codec):
+    parameters = method.child_by_field_name('parameters')
+    names = {}
+    for parameter in parameters.named_children if parameters else ():
+        if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.children):
+            continue
+        name, kind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
+        if name and kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES:
+            names[text(name, raw, codec).removeprefix('@')] = text(kind, raw, codec)
+
+    def expression(node):
+        while node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if len(children) != 1:
+                return None
+            node = children[0]
+        if node.type == 'cast_expression':
+            kind = node.child_by_field_name('type')
+            return text(kind, raw, codec) if kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES else None
+        spelling = text(node, raw, codec)
+        if node.type == 'identifier':
+            return names.get(spelling.removeprefix('@'))
+        if node.type == 'integer_literal' and len(spelling) <= 24 and re.fullmatch(r'[0-9]+[lL]?', spelling.replace('_', '')):
+            spelling = spelling.replace('_', '')
+            number = int(spelling.rstrip('lL'))
+            return ('long' if number <= 9223372036854775807 else None) if spelling[-1] in 'lL' else (
+                'int' if number <= 2147483647 else None)
+        if node.type == 'real_literal' and re.fullmatch(
+                r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFdDmM]?', spelling):
+            return {'f': 'float', 'm': 'decimal'}.get(spelling[-1].lower(), 'double')
+        kind = {'string_literal': 'string', 'verbatim_string_literal': 'string', 'raw_string_literal': 'string',
+                'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
+        return None if kind == 'string' and spelling.lower().endswith('u8') else kind
+
+    arguments = invocation.child_by_field_name('arguments')
+    if not arguments:
+        return None
+    result = []
+    for argument in arguments.named_children:
+        if argument.type == 'comment':
+            continue
+        if (argument.type != 'argument' or argument.child_by_field_name('name') or
+                any(c.type in ('ref', 'out', 'in') for c in argument.children) or len(argument.named_children) != 1):
+            return None
+        kind = expression(argument.named_children[0])
+        if kind is None:
+            return None
+        result.append(kind)
+    return result
+
+
+def select_overload(arguments, targets, signatures):
+    if len(targets) == 1:
+        return targets[0]
+    winner = scalar_best(arguments, [signatures.get(target) for target in targets])
+    return targets[winner] if winner is not None else None

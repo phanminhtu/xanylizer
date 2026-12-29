@@ -151,7 +151,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 2}, edges)
+            self.assertEqual(edges['counts'], {'matched': 8}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'
