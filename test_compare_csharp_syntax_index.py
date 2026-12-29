@@ -8,7 +8,7 @@ compare = module['compare_indexes']
 
 
 class CompareSyntaxIndexTests(unittest.TestCase):
-    def test_matches_mismatches_and_unverified(self):
+    def test_matches_mismatches_unverified_and_recall(self):
         class FakeIndex:
             def __init__(self, path):
                 self.path = Path(path).resolve()
@@ -16,34 +16,27 @@ class CompareSyntaxIndexTests(unittest.TestCase):
                 self.data = {'Engine': 'PythonTreeSitter' if self.syntax else 'Roslyn',
                              'AnalysisLevel': 'Syntax' if self.syntax else 'Semantic',
                              'Project': 'A.csproj', 'SourceFingerprint': 'same',
+                             'PythonSyntaxSources': {'a.cs': 'hash'},
                              'Types': [['A', 'types/a.json', None, [], None, 'hash']],
-                             'Kinds': ['SyntaxInvocation']}
+                             'Kinds': ['SyntaxInvocation' if self.syntax else 'Invocation']}
 
-            def query(self, command, target='', limit=20):
-                if command == 'status':
-                    return {'fresh': True}
-                return [{'declarations': [['a.cs', 2, 3]]}]
+            def query(self, command):
+                return {'fresh': True}
 
             def verified_shard(self, path, digest):
-                return {'Files': ['a.cs'], 'Members': [['.F', 'Method', [[0, 2, 3]]]],
-                        'References': [[0, 0, 5, 1, 0, 0], [0, 0, 6, 1, 0, 0], [0, 0, 7, 1, 0, 0]]}
+                members = [['.F', 'Method', [[0, 2, 3]]], ['.G', 'Method', [[0, 3, 3]]]]
+                refs = ([[0, 0, 5, 1, 0, 0], [0, 0, 6, 1, 0, 0], [0, 0, 7, 1, 0, 0]]
+                        if self.syntax else
+                        [[0, 0, 5, 1, 0, 0], [1, 0, 6, 1, 0, 0], [1, 0, 8, 1, 0, 0]])
+                return {'Files': ['a.cs'], 'Members': members, 'References': refs}
 
-            def at(self, owner, file, line, column, limit):
-                if line == 7:
-                    return {'items': []}
-                return {'items': [{'relation': 'reference', 'kind': 'Invocation',
-                                   'symbol': {'id': 'A#1', 'kind': 'Method'}}]}
-
-        original = FakeIndex.verified_shard
-        def shard(self, path, digest):
-            result = original(self, path, digest)
-            result['Members'].append(['.G', 'Method', [[0, 3, 3]]])
-            result['References'][1][0] = 1
-            return result
-
-        with patch.dict(compare.__globals__, {'Index': FakeIndex}), patch.object(FakeIndex, 'verified_shard', shard):
+        with patch.dict(compare.__globals__, {'Index': FakeIndex}):
             result = compare('syntax', 'roslyn')
         self.assertEqual(result['counts'], {'matched': 1, 'mismatched': 1, 'unverified': 1})
+        self.assertEqual(result['recall']['roslyn_positions'], 3)
+        self.assertEqual(result['recall']['matched_positions'], 1)
+        self.assertEqual(result['recall']['missed_positions'], 2)
+        self.assertEqual(result['recall']['ratio'], 1 / 3)
 
     def test_rejects_negative_limit(self):
         with self.assertRaises(ValueError):

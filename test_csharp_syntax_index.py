@@ -16,6 +16,50 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_simple_and_inherited_method_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace N;
+class Base {
+    protected void G(long x) {} protected void G(float x) {}
+    private void Hidden() {}
+    protected void Split(int x) {}
+}
+class Mid : Base {}
+partial class Leaf : Mid {
+    static void F(int x) {} static void F(string x) {}
+    void Split(string x) {}
+    void Run(System.Action F) {
+        F(1); G(1); this.G(1.0f); base.G(1);
+        Hidden(); Split(1); Local();
+        void Local() {}
+    }
+    static void StaticRun() { F(1); F("x"); G(1); }
+    void Other() { F(1); }
+}
+class Unknown : System.Exception {
+    void Own() {} void Run() { Own(); }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = Path(directory) / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            def calls(method):
+                return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
+                        for item in row['items']]
+            self.assertEqual(calls('N.Leaf.Run'), ['N.Base.G', 'N.Base.G', 'N.Base.G'])
+            self.assertEqual(calls('N.Leaf.StaticRun'), ['N.Leaf.F', 'N.Leaf.F'])
+            self.assertEqual(calls('N.Leaf.Other'), ['N.Leaf.F'])
+            self.assertEqual(calls('N.Unknown.Run'), [])
+
     def test_syntax_index_dependencies_are_packaged(self):
         root = Path(__file__).resolve().parent
         items = {item.get('Update'): item.attrib for item in ET.parse(root / 'Xanylizer.csproj').iter('None')}

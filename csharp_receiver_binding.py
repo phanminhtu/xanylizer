@@ -10,6 +10,25 @@ SCOPED_EXPRESSIONS = {
 }
 
 
+def possible_shadows(method, raw, codec):
+    """Names that could bind before a simple method group in this body."""
+    names, pending = set(), [method]
+    own_name = method.child_by_field_name('name')
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type != 'identifier' or node == own_name:
+            continue
+        parent = node.parent
+        if parent and ((parent.type == 'invocation_expression' and
+                        parent.child_by_field_name('function') == node) or
+                       (parent.type == 'member_access_expression' and
+                        parent.child_by_field_name('name') == node)):
+            continue
+        names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
+    return names
+
+
 class ReceiverBindings:
     def __init__(self, types):
         self.types = set(types)
@@ -20,6 +39,7 @@ class ReceiverBindings:
         self.classes = set()
         self.bases = {}
         self.global_aliases = {}
+        self.kinds = {}
 
     def aliases(self, tree, raw, codec):
         names = re.findall(r'\busing\s+(@?\w+)\s*=', raw.decode(codec))
@@ -79,10 +99,47 @@ class ReceiverBindings:
         key = owner, name
         self.members[key] = reference if key not in self.members else None
 
-    def add_class(self, owner, reference):
-        self.classes.add(owner)
-        if reference:
-            self.bases[owner] = reference if owner not in self.bases else None
+    def add_type(self, owner, kind, base_list, reference):
+        self.kinds[owner] = kind
+        if kind == 'class':
+            self.classes.add(owner)
+            if base_list:
+                self.base_types.add(owner)
+                self.bases[owner] = reference if owner not in self.bases else None
+        elif base_list:
+            self.base_types.add(owner)
+
+    def method_owner(self, owner, name, methods, nonmethods, mode):
+        """Find one declaring type only when the whole source hierarchy is known."""
+        chain, seen = [], set()
+        current = owner
+        while current:
+            if current in seen or current not in self.kinds:
+                return None
+            seen.add(current)
+            chain.append(current)
+            if current not in self.base_types:
+                break
+            if current not in self.classes:
+                return None
+            base = self.resolve(self.bases.get(current), base=True)
+            if not base:
+                return None
+            if self.kinds.get(base) == 'interface':
+                break
+            if base not in self.classes:
+                return None
+            current = base
+        if mode == 'base':
+            chain = chain[1:]
+        found = []
+        for current in chain:
+            if (current, name) in nonmethods:
+                return None
+            if (current, name) in methods:
+                found.append(current)
+        # Overload sets spanning multiple types require full C# member lookup.
+        return found[0] if len(found) == 1 else None
 
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):

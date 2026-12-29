@@ -425,10 +425,19 @@ On Windows, run `& ./tools/verify-windows-python-migration.ps1` from the reposit
 
 The existing Roslyn engine remains available. No semantic equivalence or performance improvement on production projects is claimed from the synthetic tests.
 
-The CI self-check also compares emitted Python invocation candidates against
+The CI self-check compares Python invocation candidates against
 the Roslyn index for Xanylizer itself. It writes
 `analysis-out/csharp-invocation-comparison.json` and fails on mismatched or
-unverified candidates. An empty candidate set provides no invocation coverage.
+unverified candidates or an empty match set. The report also counts missed
+source-declared method invocation positions, including unsupported forms.
+The resulting recall is a position-based measure for the selected compilation.
 The reported timings include the Roslyn CLI process and, separately, the Python
 index build with an existing MSBuild export. They are not directly equivalent
 end-to-end benchmarks.
+
+Simple method calls and inherited `this` or `base` calls can produce
+inferred edges when the source hierarchy is known. Simple calls with possible
+local shadowing, unknown base types, generic methods, or method groups spanning
+multiple declaring types are skipped. Scalar overload selection remains
+restricted. A unique non-generic method can be recorded without proving argument
+conversion. These edges cannot authorize edits.

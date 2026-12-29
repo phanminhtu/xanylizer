@@ -29,6 +29,50 @@ compare_syntax = runpy.run_path(str(Path(__file__).parent / 'tools/compare-cshar
                      importlib.util.find_spec('tree_sitter') and importlib.util.find_spec('tree_sitter_c_sharp'),
                      'Requires .NET, Git, Tree-sitter and XANYLIZER_TEST_DLL')
 class RoslynPythonBridgeTests(unittest.TestCase):
+    def test_simple_and_inherited_invocations_against_roslyn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'Fixture.csproj'
+            project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                               '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
+            (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
+            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N;
+public class Base {
+    protected void G(long x) {} protected void G(float x) {}
+}
+public class Mid : Base {}
+public partial class Leaf : Mid {
+    static void F(int x) {} static void F(string x) {}
+    void Run(System.Action F) {
+        F(); G(1); this.G(1.0f); base.G(1);
+        void Local() {} Local();
+    }
+    static void StaticRun() { F(1); F("x"); }
+    void Other() { F(1); }
+}
+''', encoding='utf-8')
+
+            def run(args):
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+                return result.stdout
+
+            run(['git', 'init', '-q'])
+            run(['git', 'add', '.'])
+            run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'])
+            run(['dotnet', 'restore', str(project), '--nologo'])
+            run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'index', str(project)])
+            export = root / 'msbuild.json'
+            export.write_text(run(['dotnet', 'msbuild', str(project), '-nologo',
+                                   '-getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants',
+                                   '-getItem:Compile']), encoding='utf-8')
+            syntax = build_index(project, export)
+            result = compare_syntax(syntax, root / 'analysis-out/index.json')
+            self.assertEqual(result['counts'], {'matched': 6}, result)
+            self.assertGreater(result['recall']['missed_positions'], 0, result)
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
+
     def test_configured_type_catalog_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -164,7 +208,7 @@ public class Disabled {}
             refs = syntax.query('refs', 'N.Enabled.Only', detail=True, limit=0)
             self.assertEqual(refs[0]['items'][0]['kind'], 'SyntaxInvocation')
             edges = compare_syntax(syntax.path, index_path)
-            self.assertEqual(edges['counts'], {'matched': 22}, edges)
+            self.assertEqual(edges['counts'], {'matched': 24}, edges)
             pos = calls[-1]['position']
             roslyn = Index(index_path).at('N.Enabled', pos['file'], pos['line'], pos['column'], limit=0)
             self.assertTrue(any(r['kind'] == 'Invocation' and r['symbol']['name'] == 'N.Enabled.Only(object)'

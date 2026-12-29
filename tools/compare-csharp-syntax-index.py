@@ -22,38 +22,56 @@ def compare_indexes(syntax_path, roslyn_path, limit=20):
     if (syntax.data['Project'] != roslyn.data['Project'] or
             syntax.data['SourceFingerprint'] != roslyn.data['SourceFingerprint']):
         raise ValueError('Indexes must describe the same project and Git tree.')
-    counts, examples, declarations = Counter(), [], {}
-    for entry in syntax.data['Types']:
-        path = (syntax.path.parent / entry[1]).resolve()
-        if not path.is_relative_to(syntax.path.parent):
-            raise ValueError('Syntax shard is outside the index directory.')
-        shard = syntax.verified_shard(path, entry[5])
+    def shards(index):
+        for entry in index.data['Types']:
+            path = (index.path.parent / entry[1]).resolve()
+            if not path.is_relative_to(index.path.parent):
+                raise ValueError('Shard is outside the index directory.')
+            yield entry[0], index.verified_shard(path, entry[5])
+
+    def declarations(shard, target):
+        return frozenset((shard['Files'][f].replace('\\', '/'), line, column)
+                         for f, line, column in shard['Members'][target][2])
+
+    sources = set(syntax.data.get('PythonSyntaxSources', {}))
+    expected, matched = {}, set()
+    for owner, shard in shards(roslyn):
+        for target, file_id, line, column, _, kind in shard['References']:
+            if target is None or target < 0 or roslyn.data['Kinds'][kind] != 'Invocation':
+                continue
+            if shard['Members'][target][1] != 'Method':
+                continue
+            file = shard['Files'][file_id].replace('\\', '/')
+            if sources and file not in sources:
+                continue
+            key = file, line, column
+            expected.setdefault(key, set()).add(declarations(shard, target))
+
+    counts, examples = Counter(), []
+    for owner, shard in shards(syntax):
         for target, file_id, line, column, _, kind in shard['References']:
             # Cross-type edges also appear in the caller shard. Compare the target copy.
             if target < 0 or syntax.data['Kinds'][kind] != 'SyntaxInvocation':
                 continue
-            file = shard['Files'][file_id]
-            expected = {(shard['Files'][f], ln, col) for f, ln, col in shard['Members'][target][2]}
-            try:
-                refs = [r['symbol'] for r in roslyn.at(entry[0], file, line, column, limit=0)['items']
-                        if r['relation'] == 'reference' and r['kind'] == 'Invocation'
-                        and r['symbol'] and r['symbol']['kind'] == 'Method']
-            except ValueError:
-                refs = []
-            ids = {r['id'] for r in refs}
-            if len(ids) != 1 or None in ids:
-                status = 'unverified'
+            file = shard['Files'][file_id].replace('\\', '/')
+            key = file, line, column
+            actual = expected.get(key, set())
+            target_declarations = declarations(shard, target)
+            if any(target_declarations & item for item in actual):
+                status = 'matched'
+                matched.add(key)
             else:
-                symbol_id = ids.pop()
-                if symbol_id not in declarations:
-                    declarations[symbol_id] = {tuple(p) for row in roslyn.query('symbol', symbol_id, limit=0)
-                                               for p in row['declarations']}
-                actual = declarations[symbol_id]
-                status = 'matched' if expected & actual else 'mismatched' if actual else 'unverified'
+                status = 'mismatched' if actual else 'unverified'
             counts[status] += 1
             if status != 'matched' and (not limit or len(examples) < limit):
-                examples.append({'owner': entry[0], 'file': file, 'line': line, 'column': column, 'status': status})
-    return {'counts': dict(counts), 'examples': examples, 'scope': 'Emitted syntax invocation edges only; recall is not measured.'}
+                examples.append({'owner': owner, 'file': file, 'line': line, 'column': column, 'status': status})
+    missed = set(expected) - matched
+    return {'counts': dict(counts), 'examples': examples,
+            'recall': {'roslyn_positions': len(expected), 'matched_positions': len(matched),
+                       'missed_positions': len(missed),
+                       'ratio': len(matched) / len(expected) if expected else None,
+                       'examples': [list(key) for key in sorted(missed)[:limit or None]]},
+            'scope': 'Source-declared method invocation positions. Unsupported forms count as missed.'}
 
 
 if __name__ == '__main__':
