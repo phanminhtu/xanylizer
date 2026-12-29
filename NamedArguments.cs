@@ -3,9 +3,64 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 internal static class NamedArguments
 {
+    internal sealed record ValidationEdit(int Start, string Text);
+    internal sealed record ValidationPlan(string Path, string Before, string CompilationFingerprint, ValidationEdit[] Edits);
+
+    internal static int Validate(Compilation compilation, string root, string[] args, bool hasErrors)
+    {
+        if (args.Length != 2 || args[0] != "--plan")
+            throw new ArgumentException("Use named-validate --plan FILE.");
+        if (hasErrors) throw new InvalidOperationException("Resolve compiler and workspace errors before validating.");
+        var plan = JsonSerializer.Deserialize<ValidationPlan>(File.ReadAllBytes(args[1]))
+            ?? throw new InvalidOperationException("Invalid named argument plan.");
+        if (string.IsNullOrEmpty(plan.CompilationFingerprint) ||
+            !IndexV2.FingerprintCompilation(root, compilation).Equals(plan.CompilationFingerprint, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Compilation changed since indexing. Regenerate the index.");
+        string path = Path.GetFullPath(plan.Path, root);
+        string relative = Path.GetRelativePath(root, path);
+        if (Path.IsPathRooted(plan.Path) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar))
+            throw new InvalidOperationException("Invalid source path.");
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var tree = compilation.SyntaxTrees.SingleOrDefault(t => !string.IsNullOrEmpty(t.FilePath) &&
+            comparer.Equals(Path.GetFullPath(t.FilePath), path))
+            ?? throw new InvalidOperationException("Source is not compiled.");
+        byte[] before = File.ReadAllBytes(path);
+        if (!Convert.ToHexString(SHA256.HashData(before)).Equals(plan.Before, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Source changed.");
+        var utf8 = new UTF8Encoding(false, true);
+        int bom = before.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
+        if (utf8.GetString(before, bom, before.Length - bom) != tree.GetText().ToString())
+            throw new InvalidOperationException("Compilation source changed.");
+
+        var allowed = new List<TextChange>();
+        Plan(tree, compilation.GetSemanticModel(tree), "add", allowed);
+        static string NameText(string text) => text.StartsWith('@') ? text[1..] : text;
+        var insertions = allowed.Where(e => e.Span.Length == 0 && e.NewText != null)
+            .Select(e => (e.Span.Start, NameText(e.NewText!))).ToHashSet();
+        var starts = new HashSet<int>();
+        var changes = new List<TextChange>();
+        foreach (var edit in plan.Edits.OrderBy(e => e.Start))
+        {
+            if (!starts.Add(edit.Start) || !insertions.Contains((edit.Start, NameText(edit.Text))))
+                throw new InvalidOperationException("An insertion does not match the Roslyn binding.");
+            changes.Add(new TextChange(new TextSpan(edit.Start, 0), edit.Text));
+        }
+        if (changes.Count == 0) throw new InvalidOperationException("The plan has no insertions.");
+        var updated = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(tree.GetText().WithChanges(changes)));
+        var errors = updated.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Take(10).ToArray();
+        if (errors.Length > 0)
+            throw new InvalidOperationException("Named arguments do not compile: " + string.Join(" | ", errors.Select(d => d.ToString())));
+        Console.WriteLine(JsonSerializer.Serialize(new { Valid = true }));
+        return 0;
+    }
+
     internal sealed record Result(int Calls, int Named, int Changed, int Skipped, string[] Details, string[] Warnings);
 
     internal static Result Plan(SyntaxTree tree, SemanticModel model, string mode, List<TextChange> edits)

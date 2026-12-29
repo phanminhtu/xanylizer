@@ -6,13 +6,53 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from csharp_named_apply import run as apply_named, validation_plan
 from csharp_named_preview import apply_insertions, named_preview
 
 
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class NamedPreviewTests(unittest.TestCase):
+    def test_validation_offsets_and_hash_checked_application(self):
+        raw = codecs.BOM_UTF8 + '😀 this.F(1);'.encode('utf-8')
+        doc = SimpleNamespace(raw=raw, file='a.cs')
+        plan = validation_plan(doc, [{'byte': raw.index(b'1'), 'text': 'number: '}], 'compilation')
+        self.assertEqual(plan['Edits'], [{'Start': 10, 'Text': 'number: '}])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = root / 'a.cs'
+            original = b'class A { void F(int number) {} void Run() { this.F(1); } }'
+            source.write_bytes(original)
+            for args in (['init', '-q'], ['add', '.'],
+                         ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            index = SimpleNamespace(path=root / 'analysis-out/index.json',
+                                    data={'CompilationFingerprint': 'fixture'})
+            with patch('csharp_named_apply.Index', return_value=index), \
+                 patch('csharp_named_apply.compiler_evidence', return_value=({}, {}, 'fixture')), \
+                 patch('csharp_named_apply.verify_compiler_source'), \
+                 patch('csharp_named_apply.validate') as validate:
+                preview = apply_named(project, export, index.path, source, Path('validator'))
+                self.assertTrue(preview['Validated'])
+                self.assertEqual(source.read_bytes(), original)
+                with self.assertRaisesRegex(ValueError, 'Preview hash changed'):
+                    apply_named(project, export, index.path, source, Path('validator'), '0' * 64)
+                validate.side_effect = ValueError('binding changed')
+                with self.assertRaisesRegex(ValueError, 'binding changed'):
+                    apply_named(project, export, index.path, source, Path('validator'), preview['SHA256'])
+                self.assertEqual(source.read_bytes(), original)
+                validate.side_effect = None
+                apply_named(project, export, index.path, source, Path('validator'), preview['SHA256'])
+                self.assertIn(b'this.F(number: 1)', source.read_bytes())
+
     def test_preview_preserves_source_and_encoding(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

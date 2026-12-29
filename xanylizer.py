@@ -44,6 +44,7 @@ commands = {
     'designer-scan': 'csharp_designer_scan.py',
     'safe-cast-preview': 'csharp_safe_cast_preview.py',
     'named-preview': 'csharp_named_preview.py',
+    'named-apply-python': 'csharp_named_apply.py',
     'parameter-refs': 'csharp_parameter_refs.py',
     'method-candidates': 'csharp_method_candidates.py',
     'type-uses': 'csharp_type_uses.py',

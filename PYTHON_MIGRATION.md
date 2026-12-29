@@ -346,7 +346,24 @@ or an empty result. It does not measure how many calls were skipped.
 
 ### Named argument preview
 
-`python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE --diff` produces insertion offsets and an optional diff for supported identity hints. It checks source hashes and preserves the original encoding and line endings. The target declaration may be in another partial-type file. The command never writes source and does not establish compiler binding. Existing named arguments, unsupported overloads and conditional types are skipped. The Roslyn `replace --named-arguments` path remains responsible for validated edits.
+`python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE --diff` produces insertion offsets and an optional diff for supported identity hints. It checks source hashes and preserves the original encoding and line endings. The target declaration may be in another partial-type file. The command never writes source and does not establish compiler binding. Existing named arguments, unsupported overloads and conditional types are skipped. The Roslyn `replace --named-arguments` path remains available for broader cases.
+
+`named-apply-python` adds a compiler-validated application path for those
+Python plans. Supply a fresh semantic index, an MSBuild export and the
+Xanylizer validator DLL. Running through the .NET tool supplies the DLL.
+Preview returns a SHA256 token. Repeating with `--apply SHA256` rechecks
+the plan and writes only after validation.
+
+```powershell
+xanylizer named-apply-python PROJECT.csproj --evaluated msbuild.json --index analysis-out/index.json --file FILE --diff
+xanylizer named-apply-python PROJECT.csproj --evaluated msbuild.json --index analysis-out/index.json --file FILE --apply SHA256
+```
+
+The validator requires the original compilation fingerprint, verifies each
+insertion against Roslyn's bound named-argument plan and compiles the result
+in memory. Application requires a tracked UTF-8 file with consistent line
+endings. Unsupported calls remain untouched. The original Roslyn replacement
+command remains available.
 
 ### GetObjectValue preview
 

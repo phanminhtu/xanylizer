@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from csharp_method_candidates import method_candidates
+from csharp_named_apply import run as apply_named
 from csharp_syntax_index import build_index
 from csharp_named_preview import apply_insertions, named_preview
 from csharp_parameter_refs import parameter_refs
@@ -300,6 +301,14 @@ class Safe {
             self.assertEqual(len(preview['edits']), 4, preview)
             proposed = apply_insertions(original, preview['edits'], 'utf-8').decode('utf-8')
             self.assertEqual(source.read_bytes(), original)
+            dll = Path(os.environ['XANYLIZER_TEST_DLL']).resolve()
+            validated = apply_named(project, export, index.path, source, dll)
+            self.assertTrue(validated['Validated'])
+            with self.assertRaisesRegex(ValueError, 'Preview hash changed'):
+                apply_named(project, export, index.path, source, dll, '0' * 64)
+            apply_named(project, export, index.path, source, dll, validated['SHA256'])
+            self.assertEqual(source.read_bytes().decode('utf-8'), proposed)
+            source.write_bytes(original)
             command = ['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'replace',
                        '--project', str(project), '--file', str(source), '--named-arguments', 'add']
             output = run(command + ['--preview'])
