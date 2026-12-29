@@ -587,9 +587,11 @@ member with the same name takes precedence. Directly nested non-generic
 types can be resolved from their containing type. Inherited positional
 properties and generated setter behavior remain outside this scope.
 
-Unqualified instance member accesses are also considered in simple class
-methods and constructors when no parameter or local declaration can shadow
-the name. Methods with nested functions or complex scopes are skipped.
+Instance member accesses are also considered in property bodies. The
+implicit setter parameter `value` is treated as a possible shadow.
+Unqualified accesses in simple class methods and constructors are considered
+when no parameter or local declaration can shadow the name. Bodies with
+nested functions or complex scopes are skipped for unqualified access.
 This remains syntax inference and requires Roslyn comparison.
 
 Public instance fields and properties inherited through known source classes

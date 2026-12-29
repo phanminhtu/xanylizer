@@ -34,6 +34,9 @@ class Caller {
 }
 class Counter {
     int Value;
+    int value;
+    int Mirror { get { return Value; } set { Value = value; } }
+    int Peek => this.Value;
     void Plain() { Value = 1; Value++; int x = Value; var label = nameof(Value); }
     void Shadow(int Value) { Value++; }
     void Local() { int Value = 0; Value++; }
@@ -71,6 +74,11 @@ class Hidden : Parent {
                                    ('N.Counter.Value', 'SyntaxRead')])
             for method in ('Shadow', 'Local'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
+            mirror = index.query('calls', 'N.Counter.Mirror', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in mirror],
+                                  [('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxWrite')])
+            peek = index.query('calls', 'N.Counter.Peek', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in peek], [('N.Counter.Value', 'SyntaxRead')])
             inherited = index.query('calls', 'N.Child.Inherited', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in inherited],
                                   [('N.Parent.Value', 'SyntaxWrite'), ('N.Parent.Count', 'SyntaxReadWrite'),

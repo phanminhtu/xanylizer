@@ -45,10 +45,12 @@ def access_kind(node):
 
 
 def member_context(node, types, raw, codec):
-    parent = node.parent
+    parent, property_body = node.parent, False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
             'local_function_statement', 'lambda_expression', 'anonymous_method_expression',
-            'property_declaration', 'accessor_declaration'):
+            'property_declaration'):
+        if parent.type in ('accessor_declaration', 'arrow_expression_clause'):
+            property_body = True
         if node.type == 'identifier' and parent.type in (
                 'initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
             return None
@@ -57,7 +59,9 @@ def member_context(node, types, raw, codec):
             if function and raw[function.start_byte:function.end_byte].decode(codec) == 'nameof':
                 return None
         parent = parent.parent
-    if not parent or parent.type not in ('method_declaration', 'constructor_declaration'):
+    if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        return None
+    if parent.type == 'property_declaration' and not property_body:
         return None
     owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
     member = parent.child_by_field_name('name')
@@ -288,7 +292,10 @@ def build_index(project, evaluated, replace=False):
                         if parent.id not in locals_by_method:
                             static = any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'static'
                                          for c in parent.named_children)
-                            locals_by_method[parent.id] = None if static else local_names(parent, projected, codec)
+                            names = None if static else local_names(parent, projected, codec)
+                            if names is not None and parent.type == 'property_declaration':
+                                names.add('value')
+                            locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]
                         if names is not None and spelling not in names and owner in bindings.classes and '`' not in owner:
                             at = source_position(raw, node, codec, file)

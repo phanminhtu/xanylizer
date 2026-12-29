@@ -58,6 +58,9 @@ public class Container {
 }
 class Implicit {
     int value;
+    int Value;
+    int Mirror { get { return Value; } set { Value = value; } }
+    int Peek => this.Value;
     void Run() { value = 1; value++; int x = value; }
     void Shadow(int value) { value++; }
 }
@@ -133,7 +136,7 @@ namespace Y {
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
             accesses = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)['member_accesses']
-            self.assertGreaterEqual(accesses['counts'].get('matched', 0), 12, accesses)
+            self.assertGreaterEqual(accesses['counts'].get('matched', 0), 15, accesses)
             self.assertEqual(set(accesses['counts']), {'matched'}, accesses)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
             run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
