@@ -270,9 +270,8 @@ def build_index(project, evaluated, replace=False):
                                  for c in node.named_children if c.type == 'modifier'}
                     reference = None
                     public = public_write = 'public' in modifiers
-                    readable, writable = True, 'readonly' not in modifiers
-                    if not modifiers.intersection(('static', 'const', 'fixed')) and not any(
-                            c.type == 'explicit_interface_specifier' for c in node.named_children):
+                    readable, writable = True, not modifiers.intersection(('readonly', 'const', 'fixed'))
+                    if not any(c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
                         kind = declaration.child_by_field_name('type') if declaration else node.child_by_field_name('type')
                         readable = True
@@ -289,7 +288,7 @@ def build_index(project, evaluated, replace=False):
                                 public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
                             else:
                                 writable = public_write = False
-                        if readable:
+                        if readable and not modifiers.intersection(('static', 'const', 'fixed')):
                             reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                     if node.type == 'field_declaration':
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -305,7 +304,10 @@ def build_index(project, evaluated, replace=False):
                                                 reference, public=public,
                                                 readable_instance=readable and instance,
                                                 writable_instance=writable and instance,
-                                                public_writable=public_write and writable and instance)
+                                                public_writable=public_write and writable and instance,
+                                                static=bool(modifiers.intersection(('static', 'const'))) and not any(
+                                                    c.type == 'explicit_interface_specifier' for c in node.named_children),
+                                                readable=readable, writable=writable, public_write=public_write)
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -364,8 +366,19 @@ def build_index(project, evaluated, replace=False):
                                     names = possible_shadows(parent, projected, codec, ignore_receivers=True)
                                     if parent.type == 'property_declaration':
                                         names.add('value')
+                                    if parent.type == 'local_function_statement':
+                                        outer = enclosing_shadows(parent, projected, codec)
+                                        if outer is None:
+                                            continue
+                                        names.update(outer)
                                     shadows[key] = names
                                 target = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
+                                if receiver.type == 'identifier':
+                                    spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+                                    scoped = anonymous_shadows(receiver, parent, projected, codec)
+                                    reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                                    if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
+                                        target = ('static_qualifier', (owner, spelling, reference, target))
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -387,8 +400,7 @@ def build_index(project, evaluated, replace=False):
                     if context:
                         parent, owner, member = context
                         if parent.id not in locals_by_method:
-                            static = static_scope(parent, projected, codec)
-                            names = None if static else local_names(parent, projected, codec)
+                            names = local_names(parent, projected, codec)
                             if names is not None and parent.type == 'local_function_statement':
                                 outer = enclosing_shadows(parent, projected, codec)
                                 names = names | outer if outer is not None else None
@@ -401,7 +413,8 @@ def build_index(project, evaluated, replace=False):
                                 and owner in bindings.kinds and '`' not in owner):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
-                            accesses.append((('owner', owner), spelling, owner, file, at['line'], at['column'],
+                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec))),
+                                             spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression':
                 continue
@@ -705,11 +718,31 @@ def build_index(project, evaluated, replace=False):
                 if kind in ('Field', 'Property'):
                     member_ids.setdefault((owner_key, name), []).append(i)
         for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
-            target_owner = bindings.resolve_receiver(receiver)
+            unqualified = receiver[0] == 'unqualified'
+            static_context = unqualified and receiver[1][1]
+            static_qualified = False
+            if receiver[0] == 'static_qualifier':
+                caller, spelling, reference, fallback = receiver[1]
+                if (caller in bindings.base_types or (caller, '.' + spelling) in nonmethods or
+                        (caller, '.' + spelling) in methods):
+                    target_owner = bindings.resolve_receiver(fallback)
+                else:
+                    target_owner = bindings.resolve(reference)
+                    static_qualified = True
+            else:
+                target_owner = receiver[1][0] if unqualified else bindings.resolve_receiver(receiver)
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
             key = target_owner, name
             readable = key in bindings.instance_members and (target_owner == owner or key in bindings.public_members)
             writable = key in bindings.writable_members and (target_owner == owner or key in bindings.public_writable_members)
+            if unqualified:
+                if static_context:
+                    readable = writable = False
+                readable = readable or key in bindings.static_readable and (target_owner == owner or key in bindings.public_static_readable)
+                writable = writable or key in bindings.static_writable and (target_owner == owner or key in bindings.public_static_writable)
+            if static_qualified:
+                readable = key in bindings.static_readable and (target_owner == owner or key in bindings.public_static_readable)
+                writable = key in bindings.static_writable and (target_owner == owner or key in bindings.public_static_writable)
             if access == 1 and not readable or access == 2 and not writable or access == 3 and not (readable and writable):
                 continue
             targets = member_ids.get((target_owner, '.' + name), [])

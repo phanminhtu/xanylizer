@@ -653,6 +653,13 @@ synthetic `Program.<top-level>` member. Local functions can also call supported
 static methods on source types, including assembly-accessible internal methods.
 Top-level member access and other expression forms remain outside this scope.
 
+Static fields, constants and properties can be read or written by simple
+unqualified names and by a source type qualifier. Accessor visibility and
+readonly fields restrict writes. Type qualifiers are skipped when a local,
+member or unknown base could change their meaning. Static member chains,
+inherited protected access and constructor-only readonly writes remain outside
+this scope.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

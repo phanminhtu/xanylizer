@@ -171,6 +171,10 @@ class ReceiverBindings:
         self.instance_members = set()
         self.writable_members = set()
         self.public_writable_members = set()
+        self.static_readable = set()
+        self.static_writable = set()
+        self.public_static_readable = set()
+        self.public_static_writable = set()
         self.base_types = set()
         self.classes = set()
         self.bases = {}
@@ -319,7 +323,8 @@ class ReceiverBindings:
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 
     def add_member(self, owner, name, reference, public=False, readable_instance=False,
-                   writable_instance=False, public_writable=False):
+                   writable_instance=False, public_writable=False, static=False,
+                   readable=False, writable=False, public_write=False):
         key = owner, name
         self.members[key] = reference if key not in self.members else None
         if public:
@@ -330,6 +335,15 @@ class ReceiverBindings:
             self.writable_members.add(key)
         if public_writable:
             self.public_writable_members.add(key)
+        if static:
+            if readable:
+                self.static_readable.add(key)
+                if public:
+                    self.public_static_readable.add(key)
+            if writable:
+                self.static_writable.add(key)
+                if public_write:
+                    self.public_static_writable.add(key)
 
     def add_type(self, owner, kind, base_list, reference):
         self.kinds[owner] = kind

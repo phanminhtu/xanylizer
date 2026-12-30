@@ -53,6 +53,14 @@ public class Mid : Base {}
 public class Alternative { public void H(int x) {} }
 public class Link { public Mid Child { get; set; } public int Count; public int Value { get; set; } }
 public class Wrapper { public Mid Child; }
+public class StaticMembers {
+    public const int Limit = 1;
+    public static int Value { get; set; }
+    private static int Secret;
+    static void Change() { Secret++; Value = Limit; StaticMembers.Secret++; }
+    void Shadow(int Value) { int x = Value + Secret; }
+}
+class StaticCaller { void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; } }
 class Lambdas {
     int Value;
     Link[] Items;

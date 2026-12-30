@@ -120,6 +120,16 @@ class Counter {
     static void StaticOnly() {}
 }
 class Parent { public int Value { get; set; } public int Count; }
+class StaticMembers {
+    public const int Limit = 1;
+    public static int Value { get; set; }
+    private static int Secret;
+    static void Change() { Secret++; Value = Limit; StaticMembers.Secret++; }
+    void Shadow(int Value) { int x = Value + Secret; }
+}
+class StaticCaller {
+    void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; }
+}
 class Middle : Parent {}
 class Link { public Child Child; }
 class Child : Middle {
@@ -247,6 +257,15 @@ record Pair(int Number) {
                                   [('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxWrite')])
             peek = index.query('calls', 'N.Counter.Peek', detail=True, limit=0)[0]['items']
             self.assertEqual([(r['member'], r['kind']) for r in peek], [('N.Counter.Value', 'SyntaxRead')])
+            static = index.query('calls', 'N.StaticMembers.Change', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in static],
+                                  [('N.StaticMembers.Secret', 'SyntaxReadWrite')] * 2 +
+                                  [('N.StaticMembers.Value', 'SyntaxWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
+            shadow = index.query('calls', 'N.StaticMembers.Shadow', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in shadow], [('N.StaticMembers.Secret', 'SyntaxRead')])
+            caller = index.query('calls', 'N.StaticCaller.Change', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in caller],
+                                  [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
             inherited = index.query('calls', 'N.Child.Inherited', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in inherited],
                                   [('N.Parent.Value', 'SyntaxWrite'), ('N.Parent.Count', 'SyntaxReadWrite'),
