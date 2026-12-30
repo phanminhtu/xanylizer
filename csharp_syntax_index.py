@@ -543,7 +543,7 @@ def build_index(project, evaluated, replace=False):
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         calls.append((('extension', (spelling, primitive, argument_count(node), namespaces,
-                                                     scalar_arguments(node, parent, projected, codec))),
+                                                     scalar_arguments(node, parent, projected, codec, bindings))),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
@@ -589,7 +589,7 @@ def build_index(project, evaluated, replace=False):
                 at = source_position(raw, name, codec, file)
                 calls.append((target_owner, '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                               owner, file, at['line'], at['column'], entry['line'], entry['column'],
-                              scalar_arguments(node, parent, projected, codec), receiver_kind, arity, argument_count(node)))
+                              scalar_arguments(node, parent, projected, codec, bindings), receiver_kind, arity, argument_count(node)))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)
@@ -676,7 +676,7 @@ def build_index(project, evaluated, replace=False):
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
+                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec, bindings),
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
                     target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result')):
@@ -685,7 +685,7 @@ def build_index(project, evaluated, replace=False):
                 if extension_scopes[owner]:
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
-                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec)))
+                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec, bindings)))
 
         clear_scope_caches()
 

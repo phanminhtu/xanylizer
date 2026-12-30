@@ -29,7 +29,7 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
     return result
 
 
-def scalar_arguments(invocation, method, raw, codec):
+def scalar_arguments(invocation, method, raw, codec, bindings=None):
     parameters = method.child_by_field_name('parameters')
     names = {}
     for parameter in parameters.named_children if parameters else ():
@@ -48,29 +48,22 @@ def scalar_arguments(invocation, method, raw, codec):
             return None
         if current.type == 'block':
             blocks.append(current)
-    locals_seen = set()
-    for block in blocks:
-        for statement in block.named_children:
-            if statement.type != 'local_declaration_statement':
+    if bindings is None:
+        from csharp_receiver_binding import ReceiverBindings
+        bindings = ReceiverBindings(())
+
+    def identifier_type(spelling):
+        for block in blocks:
+            entry = bindings.local_declarations(block, raw, codec).get(spelling)
+            if not entry:
                 continue
-            declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
-            if not declaration:
-                continue
+            statement, declaration, _, _ = entry
             kind = declaration.named_children[0]
             supported = (kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES and
                          all(c.type in ('variable_declaration', ';') for c in statement.children) and
                          statement.end_byte <= invocation.start_byte)
-            for variable in declaration.named_children:
-                if variable.type != 'variable_declarator':
-                    continue
-                name = variable.child_by_field_name('name')
-                if name:
-                    key = text(name, raw, codec).removeprefix('@')
-                    if key not in locals_seen:
-                        locals_seen.add(key)
-                        names.pop(key, None)
-                        if supported:
-                            names[key] = text(kind, raw, codec)
+            return text(kind, raw, codec) if supported else None
+        return names.get(spelling)
 
     def expression(node):
         while node.type == 'parenthesized_expression':
@@ -83,7 +76,7 @@ def scalar_arguments(invocation, method, raw, codec):
             return text(kind, raw, codec) if kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES else None
         spelling = text(node, raw, codec)
         if node.type == 'identifier':
-            return names.get(spelling.removeprefix('@'))
+            return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':
             children = [c for c in node.named_children if c.type != 'comment']
             if (node.children[0].type not in ('+', '-') or len(children) != 1 or

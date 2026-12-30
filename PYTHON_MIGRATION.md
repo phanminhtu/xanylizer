@@ -767,7 +767,7 @@ been verified for the intended projects.
 The Python syntax build reuses each file's configured projection and parsed
 tree, indexes local declarations once per block, and caches scope walks within
 a file. Returned shadow sets remain independent. Scope caches are cleared
-after each file.
+after each file. Scalar argument inference uses the same block index.
 
 On Linux, three builds of the Xanylizer source with synthetic MSBuild evidence
 took 1.427, 1.502 and 1.572 seconds before this change, and 0.859, 0.813 and
@@ -775,3 +775,9 @@ took 1.427, 1.502 and 1.572 seconds before this change, and 0.859, 0.813 and
 workload with 10 C# files, without a .NET SDK. It does not establish production
 project speed or compiler equivalence. Use `tools/verify-csharp-project.py`
 on the Windows runner to measure the real projects with compiler inputs.
+
+A separate synthetic stress fixture with 180 local declarations and 360
+member accesses/invocations took 0.792–0.839 seconds before and 0.079–0.092
+seconds after the block and scalar lookup changes. The complete output hashes
+matched for this fixture. These timings are not a substitute for the Windows
+project verification.
