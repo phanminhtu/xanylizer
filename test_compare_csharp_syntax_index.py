@@ -59,6 +59,7 @@ class CompareSyntaxIndexTests(unittest.TestCase):
                 self.data = {'Engine': 'PythonTreeSitter' if self.syntax else 'Roslyn',
                              'AnalysisLevel': 'Syntax' if self.syntax else 'Semantic',
                              'Project': 'A.csproj', 'SourceFingerprint': 'same',
+                             'Flags': {'Extension': 8},
                              'PythonSyntaxSources': {'a.cs': 'hash'},
                              'Types': [['A', 'types/a.json', None, [], None, 'hash']],
                              'Kinds': ['SyntaxInvocation' if self.syntax else 'Invocation']}
@@ -67,7 +68,7 @@ class CompareSyntaxIndexTests(unittest.TestCase):
                 return {'fresh': True}
 
             def verified_shard(self, path, digest):
-                members = [['.F', 'Method', [[0, 2, 3]]], ['.G', 'Method', [[0, 3, 3]]],
+                members = [['.F', 'Method', [[0, 2, 3]]], ['.G', 'Method', [[0, 3, 3]], None, 8],
                            ['.External', 'Method', []]]
                 refs = ([[0, 0, 5, 1, 0, 0], [0, 0, 6, 1, 0, 0], [0, 0, 7, 1, 0, 0]]
                         if self.syntax else
@@ -83,6 +84,9 @@ class CompareSyntaxIndexTests(unittest.TestCase):
         self.assertEqual(result['recall']['missed_positions'], 2)
         self.assertEqual(result['recall']['ratio'], 1 / 3)
         self.assertEqual(result['recall']['excluded_non_source_targets'], 1)
+        with patch.dict(compare.__globals__, {'Index': FakeIndex, 'classify_misses': lambda *_: {}}):
+            classified = compare('syntax', 'roslyn', classify=True)['recall']['extension_misses']
+        self.assertEqual(classified, {'positions': 2, 'targets': [('A.G', 2)]})
 
     def test_rejects_negative_limit(self):
         with self.assertRaises(ValueError):

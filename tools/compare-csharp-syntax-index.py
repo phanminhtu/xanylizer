@@ -112,6 +112,8 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
 
     sources = set(syntax.data.get('PythonSyntaxSources', {}))
     expected, matched, excluded = {}, set(), 0
+    extension_targets = {}
+    extension_flag = roslyn.data.get('Flags', {}).get('Extension', 0)
     read_expected, read_matched, read_counts, read_examples = {}, set(), Counter(), []
     access_expected, access_matched, access_counts, access_examples = {}, set(), Counter(), []
     for owner, shard in shards(roslyn):
@@ -143,6 +145,8 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                 continue
             key = file, line, column
             expected.setdefault(key, set()).add(target_declarations)
+            if extension_flag and len(shard['Members'][target]) > 4 and shard['Members'][target][4] & extension_flag:
+                extension_targets.setdefault(key, set()).add(owner + shard['Members'][target][0])
 
     counts, examples = Counter(), []
     for owner, shard in shards(syntax):
@@ -197,6 +201,10 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
             'scope': 'Source-declared method invocation positions. Unsupported forms count as missed.'}
     if classify:
         result['recall']['missed_forms'] = classify_misses(syntax, missed)
+        extension_misses = set(extension_targets) & missed
+        names = Counter(name for key in extension_misses for name in extension_targets[key])
+        result['recall']['extension_misses'] = {
+            'positions': len(extension_misses), 'targets': names.most_common(20)}
     if member_reads:
         result['member_reads'] = {'counts': dict(read_counts), 'examples': read_examples,
                                   'roslyn_positions': len(read_expected), 'matched_positions': len(read_matched),
