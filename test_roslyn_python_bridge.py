@@ -60,7 +60,7 @@ public class StaticMembers {
     static void Change() { Secret++; Value = Limit; StaticMembers.Secret++; }
     void Shadow(int Value) { int x = Value + Secret; }
 }
-class StaticCaller { void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; } }
+class StaticAccessCaller { void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; } }
 class Lambdas {
     int Value;
     Link[] Items;
