@@ -39,7 +39,7 @@ public class Caller {
     void Identity<T>(T value) {}
     void Only(System.Func<int> action) {}
     Item Make(int count) => new Item();
-    public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder) {
+    public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder, System.Data.DataRow row) {
         F(item);
         F(new Item());
         Options(label: "hello");
@@ -57,6 +57,9 @@ public class Caller {
         Only(() => 1);
         item.Flag();
         builder.Flag();
+        row["x"].Flag();
+        var cell = row["x"];
+        cell.Flag();
     }
 }
 """
@@ -99,6 +102,7 @@ public class Caller : Base {
     public void Run(Derived value) {
         Pick(value); value.Flag(); Utilities.Log(); int n = Utilities.Value;
         Many(); Many(value, value);
+        value[0].Flag(); var cell = value[0]; cell.Flag();
     }
 }
 public static class Extensions { public static void Flag(this object value) {} }
@@ -113,6 +117,7 @@ public static class Utilities { public static int Value; public static void Log(
                              {'Consumer.Caller.Pick', 'Consumer.Caller.Many', 'Consumer.Extensions.Flag',
                               'Consumer.Utilities.Log'})
             self.assertEqual(sum(c['member'] == 'Consumer.Caller.Many' for c in calls), 2)
+            self.assertEqual(sum(c['member'] == 'Consumer.Extensions.Flag' for c in calls), 3)
             accesses = index.query('refs', 'Consumer.Utilities.Value', detail=True, limit=0)[0]['items']
             self.assertTrue(any(r['kind'] == 'SyntaxRead' for r in accesses))
             self.assertNotIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
@@ -193,7 +198,7 @@ public class Caller : Base {
             self.assertGreaterEqual(result['recall']['matched_positions'], 10, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
             calls = Index(syntax).query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 2)
+            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 4)
 
 
 if __name__ == '__main__':

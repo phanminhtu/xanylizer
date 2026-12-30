@@ -120,28 +120,50 @@ def primitive_type(node, raw, codec):
     return spelling if node.type == 'predefined_type' and spelling in ('string', 'object') else None
 
 
-def primitive_receiver(node, method, owner, raw, codec, bindings):
+def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     from csharp_receiver_binding import local_names, possible_shadows, static_scope
 
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
 
+    def reference(n):
+        root = bindings.receiver(n, method, owner, raw, codec, aliases or {})
+        if not root and n.type == 'identifier':
+            shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
+            if shadows is not None:
+                root = bindings.implicit_member(n, method, owner, raw, codec, shadows)
+        elif not root and n.type == 'member_access_expression':
+            shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
+            if shadows is not None:
+                root = bindings.chain_receiver(n, method, owner, raw, codec, aliases or {}, shadows)
+        return bindings.receiver_reference(root, owner) if root else None
+
+    if node.type == 'parenthesized_expression':
+        children = [c for c in node.named_children if c.type != 'comment']
+        return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases) if len(children) == 1 else None
+    if node.type in ('cast_expression', 'object_creation_expression'):
+        return primitive_type(node.child_by_field_name('type'), raw, codec)
+    if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
+        return 'string' if not name(node).endswith('u8') else None
+    if node.type == 'element_access_expression':
+        receiver = node.child_by_field_name('expression')
+        return bindings.external_indexer(reference(receiver)) if receiver else None
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')
         field = node.child_by_field_name('name')
         if not receiver or not field:
             return None
         if receiver.type == 'this':
-            target, reference = owner, None
+            target, ref = owner, None
         else:
-            root = bindings.receiver(receiver, method, owner, raw, codec, {})
+            root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
             if not root and receiver.type == 'identifier':
                 shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
                 if shadows is not None:
                     root = bindings.implicit_member(receiver, method, owner, raw, codec, shadows)
             target = bindings.resolve_receiver(root)
-            reference = bindings.receiver_reference(root, owner) if root else None
-        kind = bindings.scalar_member(target, name(field), owner, False, reference) if target else None
+            ref = bindings.receiver_reference(root, owner) if root else None
+        kind = bindings.scalar_member(target, name(field), owner, False, ref) if target else None
         return kind if kind in ('string', 'object') else None
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
         return None
@@ -158,8 +180,16 @@ def primitive_receiver(node, method, owner, raw, codec, bindings):
     for block in blocks:
         entry = bindings.local_declarations(block, raw, codec).get(spelling)
         if entry:
-            statement, declaration, _, _ = entry
-            return primitive_type(declaration.child_by_field_name('type'), raw, codec) if statement.end_byte <= node.start_byte else None
+            statement, declaration, _, variable = entry
+            if statement.end_byte > node.start_byte:
+                return None
+            kind = declaration.child_by_field_name('type')
+            if kind.type == 'implicit_type':
+                if bindings.global_var_alias or 'var' in bindings.simple_type_names or any('var' in scope for scope in (aliases or {}).values()):
+                    return None
+                initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+                return primitive_receiver(initializer, method, owner, raw, codec, bindings, aliases) if initializer else None
+            return primitive_type(kind, raw, codec)
     parameters = method.child_by_field_name('parameters')
     for parameter in parameters.named_children if parameters else ():
         if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:

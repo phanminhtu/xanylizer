@@ -831,6 +831,31 @@ class ReceiverBindings:
             pending.extend(info[1][:1] if info[0] == 'class' else info[1])
         return True
 
+    def external_indexer(self, reference):
+        if not reference:
+            return None
+        spelling = reference[1]
+        if spelling.startswith('external::'):
+            spelling = spelling[10:]
+        elif spelling.startswith('global::'):
+            spelling = spelling[8:]
+        else:
+            return None
+        pending, seen, values = [spelling], set(), set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            info = self.external_types.get(current)
+            if not info:
+                return None
+            if info[3] != '':
+                values.add(info[3])
+            else:
+                pending.extend(info[1][:1] if info[0] == 'class' else info[1])
+        return next(iter(values)) if len(values) == 1 and None not in values else None
+
     def unshadowed_qualifier(self, owner, name, methods, nonmethods):
         """Check inherited members before treating a simple name as a type."""
         pending, seen = [owner], set()

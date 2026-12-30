@@ -595,8 +595,11 @@ def build_index(project, evaluated, replace=False):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
-            if receiver and arity is None and receiver.type in ('identifier', 'member_access_expression'):
-                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings)
+            if receiver and arity is None and receiver.type in (
+                    'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
+                    'cast_expression', 'object_creation_expression', 'string_literal', 'verbatim_string_literal',
+                    'raw_string_literal', 'interpolated_string_expression'):
+                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                 if primitive:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)

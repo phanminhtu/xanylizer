@@ -47,6 +47,7 @@ def assembly_types(data, member_names=()):
         cursor = (end + 4) & ~3
     table, table_size = heaps.get('#~', heaps.get('#-', (0, 0)))
     strings, strings_size = heaps.get('#Strings', (0, 0))
+    blobs, blobs_size = heaps.get('#Blob', (0, 0))
     if not table or not strings or table_size < 24:
         raise ValueError('Missing CLI metadata streams.')
     flags = number('B', table + 6)
@@ -117,6 +118,47 @@ def assembly_types(data, member_names=()):
         table_rows = definitions if tag == 0 else refs if tag == 1 else ()
         return table_rows[row] if row < len(table_rows) else None
 
+    def compressed(at, end):
+        if at >= end:
+            raise ValueError('Invalid CLI blob.')
+        first = number('B', at)
+        width = 1 if first < 0x80 else 2 if first < 0xc0 else 4 if first < 0xe0 else 0
+        if not width or at + width > end:
+            raise ValueError('Invalid CLI compressed integer.')
+        value = first & (0x7f if width == 1 else 0x3f if width == 2 else 0x1f)
+        for i in range(1, width):
+            value = (value << 8) | number('B', at + i)
+        return value, at + width
+
+    def indexer_return(at):
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end:
+            raise ValueError('Invalid CLI method signature.')
+        convention = number('B', cursor)
+        cursor += 1
+        if convention & 0x10:
+            _, cursor = compressed(cursor, end)
+        count, cursor = compressed(cursor, end)
+        if not count:
+            return None
+        while cursor < end and number('B', cursor) in (0x1f, 0x20):
+            _, cursor = compressed(cursor + 1, end)
+        if cursor >= end:
+            return None
+        kind = number('B', cursor)
+        if kind in (0x0e, 0x1c):
+            return 'string' if kind == 0x0e else 'object'
+        if kind == 0x12:
+            encoded, _ = compressed(cursor + 1, end)
+            return {'System.String': 'string', 'System.Object': 'object'}.get(type_name(encoded))
+        return None
+
     interfaces = {}
     for i in range(rows[9]):
         at = offsets[9] + i * sizes[9]
@@ -132,7 +174,7 @@ def assembly_types(data, member_names=()):
         parent = type_name(base)
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
-        names = set()
+        names, indexers = set(), []
         if member_names:
             end_fields, end_methods = details[i + 1][2:] if i + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
             if rows[3] or rows[5] or not (1 <= fields <= end_fields <= rows[4] + 1 and
@@ -146,12 +188,17 @@ def assembly_types(data, member_names=()):
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
+                method_flags = number('H', at + 6)
+                if (name == 'get_Item' and method_flags & 7 == 6 and
+                        method_flags & 0x800 and not method_flags & 0x10):
+                    indexers.append(indexer_return(at))
                 if name in member_names:
                     names.add(name)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
-        result[definitions[i]] = (kind, bases, frozenset(names))
+        indexer = '' if not indexers else indexers[0] if len(set(indexers)) == 1 else None
+        result[definitions[i]] = (kind, bases, frozenset(names), indexer)
     return result
 
 
