@@ -88,6 +88,9 @@ fixtures when their binding rules differ.
 | Field initializers | `field_initializer_chain` | Bind static member chains to individual field declarators, including multi-field declarations and unqualified static reads |
 | Assigned member receivers | `assigned_member_receiver` | Bind property/member receiver after assignment; preserve typed parameter shadows |
 | Assigned inherited receivers | `assigned_inherited_receiver` | Bind protected inherited receiver after assignment, including direct calls and chained members |
+| Generic protected access | `generic_protected_access` | Read/write inherited field and resolve a generic member chain |
+| Protected scalar arguments | `protected_scalar_arguments` | Use verified inherited getter and generic substitution in overload resolution |
+| Protected scalar extensions | `protected_scalar_extensions` | Infer scalar receiver through unqualified, this, base and typed derived access |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Static member chains | `static_member_chain` | Resolve source members through assembly-visible static fields or properties |
 | Static call result access | `static_result_access` | Bind members on the result of a unique accessible source static method |

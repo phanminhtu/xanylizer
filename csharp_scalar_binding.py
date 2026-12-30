@@ -334,6 +334,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
             if receiver.type in ('this', 'base'):
+                if static_scope(method, raw, codec):
+                    return None
                 target = owner if receiver.type == 'this' else bindings.resolve(bindings.bases.get(owner), base=True)
             else:
                 shadows = local_names(method, raw, codec)
@@ -345,7 +347,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 elif not root and receiver.type == 'member_access_expression':
                     root = bindings.chain_receiver(receiver, method, owner, raw, codec, aliases or {}, shadows)
                 target = bindings.resolve_receiver(root)
-            reference = bindings.receiver_reference(root, owner) if receiver.type not in ('this', 'base') and root else None
+            reference = (bindings.bases.get(owner) if receiver.type == 'base' else
+                         bindings.receiver_reference(root, owner) if receiver.type != 'this' and root else None)
             if not target and reference:
                 external = bindings.external_member(reference, spelling)
                 if external in SCALAR_TYPES | {'object'}:
@@ -353,7 +356,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not target and receiver.type == 'identifier':
                 qualifier = text(receiver, raw, codec).removeprefix('@')
                 shadows = local_names(method, raw, codec)
-                if shadows is None or qualifier in shadows or (owner, qualifier) in bindings.scalar_members:
+                if shadows is None or qualifier in shadows or bindings.declared_value_member(owner, qualifier):
                     return None
                 reference = bindings.reference(receiver, owner, method, raw, codec, aliases or {})
                 target = bindings.resolve(reference)
@@ -363,7 +366,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     if external_enum(kind, bindings) and spelling != 'value__' and spelling in info[2]:
                         return kind
                 return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
-            return bindings.scalar_member(target, spelling, owner, False, reference) if target else None
+            return bindings.scalar_member(target, spelling, owner, False, reference,
+                                          base_access=receiver.type == 'base') if target else None
         if node.type == 'identifier':
             return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':

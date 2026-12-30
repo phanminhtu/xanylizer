@@ -1,0 +1,23 @@
+namespace N;
+class Parent<T> {
+    protected bool Flag; // target:flag
+    protected T Data; // target:data
+    public string Text { protected get; set; } // target:text
+}
+static class Extensions {
+    public static void Inspect(this bool value) {} // target:bool
+    public static void Inspect(this string value) {} // target:string
+    public static void Inspect(this int value) {} // target:int
+    public static void Inspect(this object value) {} // target:object
+}
+class Child : Parent<int> {
+    void Run(Child other) {
+        Flag.Inspect(); // call:bool
+        this.Flag.Inspect(); // call:bool
+        base.Flag.Inspect(); // call:bool
+        other.Text.Inspect(); // call:string
+        base.Text.Inspect(); // call:string
+        Data.Inspect(); // call:int
+        base.Data.Inspect(); // call:int
+    }
+}

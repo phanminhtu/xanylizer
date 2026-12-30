@@ -1,0 +1,27 @@
+namespace N;
+class Parent<T> {
+    protected bool IsRoot; // target:root
+    public int Count { protected get; set; } // target:count
+    private protected string Label { get; set; } // target:label
+    protected internal int Shared; // target:shared
+    protected T Data; // target:data
+}
+class Child : Parent<int> {
+    void Pick(bool flag) {} // target:boolPick
+    void Pick(int value) {} // target:intPick
+    void Pick(string value) {} // target:stringPick
+    void Run(Child other, Grandchild grandchild, Parent<int> parent) {
+        Pick(IsRoot); // call:boolPick
+        Pick(this.IsRoot); // call:boolPick
+        Pick(base.IsRoot); // call:boolPick
+        Pick(other.IsRoot); // call:boolPick
+        Pick(grandchild.IsRoot); // call:boolPick
+        Pick(base.Count); // call:intPick
+        Pick(other.Label); // call:stringPick
+        Pick(parent.Shared); // call:intPick
+        Pick(Data); // call:intPick
+        Pick(other.Data); // call:intPick
+        Pick(base.Data); // call:intPick
+    }
+}
+class Grandchild : Child {}

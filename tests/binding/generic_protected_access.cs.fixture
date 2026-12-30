@@ -1,0 +1,17 @@
+namespace N;
+class Factory<T> where T : class, new() {}
+class Collection<T> : Factory<T> where T : class, new() {
+    protected bool IsRoot; // target:root
+    protected T Current; // target:current
+}
+class Model : Collection<Model> {
+    public int Id; // target:id
+    public bool Root {
+        get => IsRoot; // read:root
+        set { IsRoot = value; } // write:root
+    }
+    public int Value {
+        get => Current // read:current
+            .Id; // read:id
+    }
+}

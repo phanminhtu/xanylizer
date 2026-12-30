@@ -619,8 +619,11 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             nullable = reference(receiver)
             if nullable and nullable[1].startswith('#') and nullable[1].endswith('?'):
                 return nullable[1][1:-1] if name(field) == 'Value' else 'bool'
-        if receiver.type == 'this':
-            target, ref = owner, None
+        if receiver.type in ('this', 'base'):
+            if static_scope(method, raw, codec):
+                return None
+            ref = bindings.bases.get(owner) if receiver.type == 'base' else None
+            target = bindings.resolve(ref, base=True) if receiver.type == 'base' else owner
         else:
             root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
             if not root and receiver.type == 'identifier':
@@ -629,7 +632,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                     root = bindings.implicit_member(receiver, method, owner, raw, codec, shadows)
             target = bindings.resolve_receiver(root)
             ref = bindings.receiver_reference(root, owner) if root else None
-        kind = bindings.scalar_member(target, name(field), owner, False, ref) if target else None
+        kind = bindings.scalar_member(target, name(field), owner, False, ref,
+                                      base_access=receiver.type == 'base') if target else None
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None

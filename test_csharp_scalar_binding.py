@@ -52,6 +52,34 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertTrue(bindings.instance_accessible(('Base', 'Restricted'), 'Child', 'Child', write=True))
         self.assertTrue(bindings.instance_accessible(('Base', 'Shared'), 'Unrelated', 'Base'))
 
+    def test_scalar_visibility_preserves_protected_qualifier_and_getter_rules(self):
+        names = ['Base', 'Child', 'Grandchild', 'Sibling', 'Unrelated']
+        bindings = ReceiverBindings(names)
+        bindings.classes.update(names)
+        bindings.bases.update({
+            'Base': ('Base', 'external::Framework.Parent'),
+            'Child': ('Child', 'Base'), 'Grandchild': ('Grandchild', 'Child'),
+            'Sibling': ('Sibling', 'Base'),
+        })
+        bindings.scalar_members.update({
+            ('Base', 'Value'): ('int', False, True, False, False, True),
+            ('Base', 'Shared'): ('int', False, True, False, True, True),
+            ('Base', 'PrivateGetter'): ('int', False, True, False, False, False),
+            ('Base', 'WriteOnly'): ('int', False, False, True, True, False),
+            ('Base', 'StaticProtected'): ('int', True, True, False, False, True),
+        })
+        for receiver in ('Child', 'Grandchild'):
+            self.assertEqual(bindings.scalar_member(receiver, 'Value', 'Child', False), 'int')
+        for receiver in ('Base', 'Sibling', 'Unrelated'):
+            self.assertIsNone(bindings.scalar_member(receiver, 'Value', 'Child', False))
+        self.assertEqual(bindings.scalar_member('Base', 'Value', 'Child', False, base_access=True), 'int')
+        self.assertIsNone(bindings.scalar_member('Base', 'Value', 'Unrelated', False, base_access=True))
+        self.assertEqual(bindings.scalar_member('Base', 'Shared', 'Unrelated', False), 'int')
+        self.assertIsNone(bindings.scalar_member('Child', 'PrivateGetter', 'Child', False))
+        self.assertIsNone(bindings.scalar_member('Child', 'WriteOnly', 'Child', False))
+        self.assertIsNone(bindings.scalar_member('Child', 'StaticProtected', 'Child', True))
+        self.assertIsNone(bindings.scalar_member('Child', 'Value', 'Child', True))
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;
@@ -75,7 +103,7 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append(node)
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['A'])
-        bindings.scalar_members['A', 'Add'] = ('bool', False, True, False)
+        bindings.scalar_members['A', 'Add'] = ('bool', False, True, False, False, False)
         arguments = [scalar_arguments(call, methods[0], raw, codec, bindings, 'A') for call in calls]
         self.assertEqual(arguments[0], ['int', 'bool'])
         self.assertIsNone(arguments[1])
@@ -111,7 +139,7 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append(node)
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['A'])
-        bindings.scalar_members['A', 'text'] = ('string', False, True, False)
+        bindings.scalar_members['A', 'text'] = ('string', False, True, False, False, False)
         receivers = [call.child_by_field_name('function').child_by_field_name('expression') for call in calls]
         kinds = [primitive_receiver(receiver, methods[0], 'A', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, [None, 'string', None, 'object', None])
@@ -214,7 +242,7 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append((node.child_by_field_name('function').child_by_field_name('expression'), member))
             pending.extend((child, member) for child in reversed(node.named_children))
         bindings = ReceiverBindings(['Reader'])
-        bindings.scalar_members['Reader', 'value'] = ('string', False, True, False)
+        bindings.scalar_members['Reader', 'value'] = ('string', False, True, False, False, False)
         kinds = [primitive_receiver(receiver, member, 'Reader', raw, codec, bindings) for receiver, member in calls]
         self.assertEqual(kinds, ['string', 'int', 'string', None])
 

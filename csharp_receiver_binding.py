@@ -707,13 +707,17 @@ class ReceiverBindings:
         protected = self.protected_instance_writable if write else self.protected_instance_readable
         if key not in members:
             return False
-        if declaring == caller or key in public or key in assembly:
+        return self.instance_visibility(declaring, caller, receiver, key in public,
+                                        key in assembly, key in protected, base_access)
+
+    def instance_visibility(self, declaring, caller, receiver, public, assembly, protected, base_access=False):
+        if declaring == caller or public or assembly:
             return True
         # Protected access through an instance requires the receiver's static
         # type to be the accessing class or a subclass of it. Explicit base
         # access is permitted separately. All indexed declarations share the
         # same evaluated compilation (including private protected).
-        return (key in protected and self.source_derives_from(caller, declaring) and
+        return (protected and self.source_derives_from(caller, declaring) and
                 (base_access or self.source_derives_from(receiver, caller)))
 
     def specialize(self, reference, declaring):
@@ -739,8 +743,9 @@ class ReceiverBindings:
         value = bound[1]
         return value[1:] if value.startswith('#') else '@' + value if value.startswith('global::') else None
 
-    def scalar_member(self, owner, name, caller, static_only=None, receiver=None):
+    def scalar_member(self, owner, name, caller, static_only=None, receiver=None, base_access=False):
         """Read a scalar member only when its declaration and access are known."""
+        receiver_owner = owner
         seen = set()
         while owner and owner not in seen:
             seen.add(owner)
@@ -749,13 +754,23 @@ class ReceiverBindings:
                 member = self.scalar_members[key]
                 if not member:
                     return None
-                kind, static, readable, public = member
-                if (not readable or static_only is not None and static != static_only or
-                        owner != caller and not public):
+                kind, static, readable, public, assembly, protected = member
+                if not readable or static_only is not None and static != static_only:
+                    return None
+                if static:
+                    # Protected static binding remains outside this pass.
+                    if owner != caller and not public and not assembly:
+                        return None
+                elif not self.instance_visibility(owner, caller, receiver_owner, public, assembly,
+                                                  protected, base_access):
                     return None
                 if kind.startswith('!'):
+                    if receiver is None and receiver_owner == caller and '`' not in caller:
+                        receiver = (caller, 'global::' + caller.replace('+', '.'))
                     return self.bound_value(receiver, owner, kind)
                 return kind
+            if (owner, name) in self.nested_names or owner not in self.classes:
+                return None
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
 

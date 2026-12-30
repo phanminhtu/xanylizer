@@ -411,12 +411,16 @@ def build_index(project, evaluated, replace=False):
                          for c in node.named_children if c.type == 'modifier'}
             readable = node.type != 'event_field_declaration'
             public = 'public' in modifiers
+            assembly_readable = assembly_accessible(modifiers)
+            protected_readable = 'protected' in modifiers
             accessors = next((c for c in node.named_children if c.type == 'accessor_list'), None)
             if accessors:
                 getter = next((c for c in accessors.named_children if c.type == 'accessor_declaration'
                                and any(a.type == 'get' for a in c.children)), None)
                 readable = getter is not None
                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
+                assembly_readable = accessor_assembly_accessible(getter, assembly_readable, projected, codec)
+                protected_readable = accessor_protected(getter, protected_readable, projected, codec)
             scalar = bindings.value_type(kind, projected, codec, owner, node, aliases)
             collection = scalar and (scalar.endswith('[]') or '<' in scalar)
             reference = bindings.reference(kind, owner, node, projected, codec, aliases) if not scalar or collection else None
@@ -428,7 +432,8 @@ def build_index(project, evaluated, replace=False):
                     continue
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 key = owner, spelling
-                value = (scalar, bool(modifiers & {'static', 'const'}), readable, public) if scalar else None
+                value = (scalar, bool(modifiers & {'static', 'const'}), readable, public,
+                         assembly_readable, protected_readable) if scalar else None
                 if key in bindings.scalar_members:
                     bindings.scalar_element_members.pop(key, None)
                 elif (reference and reference[1].startswith('#') and reference[1].endswith('[]') and

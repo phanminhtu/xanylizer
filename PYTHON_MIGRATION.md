@@ -611,8 +611,12 @@ stops at a declaration that hides the name. Instance read and write access
 respects public/internal, protected, protected internal and private protected
 visibility within the evaluated compilation, including narrower accessors.
 A protected instance receiver must be the accessing class or derived from it,
-except explicit base access. Unknown inheritance paths remain skipped. Scalar
-overload argument inference still has narrower access support.
+except explicit base access. Unknown inheritance paths remain skipped.
+Scalar overload arguments and primitive extension receivers use the same
+instance visibility rules, including restricted getters and qualified base
+access; direct generic member values can be substituted for a known closed
+receiver. Protected static binding and unproved generic constructions remain
+outside this scope.
 
 Member access can follow field and property chains rooted in `this`, `base`,
 a typed local or parameter, or an unshadowed instance member. Each
