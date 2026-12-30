@@ -80,6 +80,8 @@ fixtures when their binding rules differ.
 | External generic classes | `generic_collection` | Infer the direct type argument of an exact class match |
 | Inheritance | `inheritance` | Find an inherited method |
 | Internal static members | `internal_static_access` | Read and write assembly-accessible static fields and properties, including restricted accessors |
+| Inherited protected fields | `protected_instance_fields` | Resolve reads, writes and source member chains through unqualified, this/base and typed derived receivers above an external base |
+| Protected instance accessors | `protected_instance_accessors` | Respect narrower getter/setter visibility and same-compilation protected internal/private protected |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Static member chains | `static_member_chain` | Resolve source members through assembly-visible static fields or properties |
 | Static call result access | `static_result_access` | Bind members on the result of a unique accessible source static method |

@@ -1,0 +1,19 @@
+namespace N;
+class Widget {
+    public int Size; // target:size
+}
+class Parent : System.ComponentModel.Component {
+    protected Widget Grid = new Widget(); // target:grid
+}
+class Child : Parent {
+    void Run(Child other, Grandchild grandchild) {
+        int size = Grid.Size; // read:grid,size
+        size = this.Grid.Size; // read:grid,size
+        size = base.Grid.Size; // read:grid,size
+        other.Grid = new Widget(); // write:grid
+        size = grandchild.Grid.Size; // read:grid,size
+        size = other.Grid.Size; // read:grid,size
+        object cast = (object)this.Grid; // read:grid
+    }
+}
+class Grandchild : Child {}

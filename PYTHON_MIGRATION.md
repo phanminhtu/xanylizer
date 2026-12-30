@@ -599,10 +599,14 @@ as possible shadows. Other member accesses in the enclosing body can still
 be indexed.
 This remains syntax inference and requires Roslyn comparison.
 
-Public instance fields and properties inherited through known source classes
-can be resolved for unqualified, `this`, `base` and typed receiver accesses.
-Lookup stops at a declaration that hides the name. Inherited protected
-accessors and unknown base classes are skipped.
+Instance fields and properties inherited through known source classes can be
+resolved for unqualified, `this`, `base` and typed receiver accesses. Lookup
+stops at a declaration that hides the name. Instance read and write access
+respects public/internal, protected, protected internal and private protected
+visibility within the evaluated compilation, including narrower accessors.
+A protected instance receiver must be the accessing class or derived from it,
+except explicit base access. Unknown inheritance paths remain skipped. Scalar
+overload argument inference still has narrower access support.
 
 Member access can follow field and property chains rooted in `this`, `base`,
 a typed local or parameter, or an unshadowed instance member. Each

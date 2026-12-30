@@ -1,0 +1,27 @@
+namespace N;
+class Parent {
+    protected int Count { get; set; } // target:count
+    private protected int Local { get; set; } // target:local
+    protected internal int Shared { get; set; } // target:shared
+    public int Restricted { get; protected set; } // target:restricted
+    public int WriteOnly { protected get; set; } // target:writeOnly
+    protected int PrivateSetter { get; private set; } // target:privateSetter
+}
+class Child : Parent {
+    void Run(Child other, Parent parent) {
+        Count++; // readwrite:count
+        base.Local = 1; // write:local
+        other.Local++; // readwrite:local
+        parent.Shared++; // readwrite:shared
+        other.Restricted = 1; // write:restricted
+        int value = base.WriteOnly; // read:writeOnly
+        value = this.PrivateSetter; // read:privateSetter
+    }
+}
+class Unrelated {
+    void Run(Parent parent) {
+        parent.Shared = 1; // write:shared
+        parent.WriteOnly = 1; // write:writeOnly
+        int value = parent.Restricted; // read:restricted
+    }
+}

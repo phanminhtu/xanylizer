@@ -24,6 +24,34 @@ class ScalarBindingTests(unittest.TestCase):
         del bindings.external_types['Lib.Base']
         self.assertIsNone(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'))
 
+    def test_protected_instance_receiver_requires_accessing_class(self):
+        names = ['Base', 'Child', 'Grandchild', 'Sibling', 'Unrelated']
+        bindings = ReceiverBindings(names)
+        bindings.classes.update(names)
+        bindings.bases.update({
+            'Base': ('Base', 'external::Framework.Parent'),
+            'Child': ('Child', 'Base'), 'Grandchild': ('Grandchild', 'Child'),
+            'Sibling': ('Sibling', 'Base'),
+        })
+        bindings.add_member('Base', 'Value', ('Base', 'Base'), readable_instance=True,
+                            writable_instance=True, protected_readable=True, protected_writable=True)
+        bindings.add_member('Base', 'Restricted', ('Base', 'Base'), readable_instance=True,
+                            writable_instance=True, public=True, protected_writable=True)
+        bindings.add_member('Base', 'Shared', ('Base', 'Base'), readable_instance=True,
+                            assembly_readable=True)
+        key = ('Base', 'Value')
+        for receiver in ('Child', 'Grandchild'):
+            self.assertTrue(bindings.instance_accessible(key, 'Child', receiver))
+        for receiver in ('Base', 'Sibling', 'Unrelated'):
+            self.assertFalse(bindings.instance_accessible(key, 'Child', receiver))
+            self.assertFalse(bindings.instance_accessible(key, 'Child', receiver, write=True))
+        self.assertTrue(bindings.instance_accessible(key, 'Child', 'Base', base_access=True))
+        self.assertFalse(bindings.instance_accessible(key, 'Unrelated', 'Base', base_access=True))
+        self.assertTrue(bindings.instance_accessible(('Base', 'Restricted'), 'Unrelated', 'Base'))
+        self.assertFalse(bindings.instance_accessible(('Base', 'Restricted'), 'Unrelated', 'Base', write=True))
+        self.assertTrue(bindings.instance_accessible(('Base', 'Restricted'), 'Child', 'Child', write=True))
+        self.assertTrue(bindings.instance_accessible(('Base', 'Shared'), 'Unrelated', 'Base'))
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;

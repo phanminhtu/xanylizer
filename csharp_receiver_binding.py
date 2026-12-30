@@ -232,6 +232,10 @@ class ReceiverBindings:
         self.instance_members = set()
         self.writable_members = set()
         self.public_writable_members = set()
+        self.assembly_instance_readable = set()
+        self.assembly_instance_writable = set()
+        self.protected_instance_readable = set()
+        self.protected_instance_writable = set()
         self.static_readable = set()
         self.static_member_types = {}
         self.static_writable = set()
@@ -642,7 +646,8 @@ class ReceiverBindings:
 
     def add_member(self, owner, name, reference, public=False, readable_instance=False,
                    writable_instance=False, public_writable=False, static=False,
-                   readable=False, writable=False, assembly_readable=False, assembly_writable=False):
+                   readable=False, writable=False, assembly_readable=False, assembly_writable=False,
+                   protected_readable=False, protected_writable=False):
         key = owner, name
         self.members[key] = reference if key not in self.members and not static else None
         if static:
@@ -655,6 +660,16 @@ class ReceiverBindings:
             self.writable_members.add(key)
         if public_writable:
             self.public_writable_members.add(key)
+        if readable_instance:
+            if assembly_readable:
+                self.assembly_instance_readable.add(key)
+            if protected_readable:
+                self.protected_instance_readable.add(key)
+        if writable_instance:
+            if assembly_writable:
+                self.assembly_instance_writable.add(key)
+            if protected_writable:
+                self.protected_instance_writable.add(key)
         if static:
             if readable:
                 self.static_readable.add(key)
@@ -664,6 +679,33 @@ class ReceiverBindings:
                 self.static_writable.add(key)
                 if assembly_writable:
                     self.assembly_static_writable.add(key)
+
+    def source_derives_from(self, owner, parent):
+        """Known class path, even when the declaring class has an external base."""
+        seen = set()
+        while owner in self.classes and owner not in seen:
+            if owner == parent:
+                return True
+            seen.add(owner)
+            owner = self.resolve(self.bases.get(owner), base=True)
+        return False
+
+    def instance_accessible(self, key, caller, receiver, write=False, base_access=False):
+        declaring, _ = key
+        members = self.writable_members if write else self.instance_members
+        public = self.public_writable_members if write else self.public_members
+        assembly = self.assembly_instance_writable if write else self.assembly_instance_readable
+        protected = self.protected_instance_writable if write else self.protected_instance_readable
+        if key not in members:
+            return False
+        if declaring == caller or key in public or key in assembly:
+            return True
+        # Protected access through an instance requires the receiver's static
+        # type to be the accessing class or a subclass of it. Explicit base
+        # access is permitted separately. All indexed declarations share the
+        # same evaluated compilation (including private protected).
+        return (key in protected and self.source_derives_from(caller, declaring) and
+                (base_access or self.source_derives_from(receiver, caller)))
 
     def specialize(self, reference, declaring):
         pending, seen = [reference], set()
@@ -1291,7 +1333,7 @@ class ReceiverBindings:
             root = self.chain_receiver(expression, method, owner, raw, codec, aliases, shadows)
         return ('element', (root, owner)) if root else None
 
-    def instance_member_reference(self, target, name, caller, reference=None):
+    def instance_member_reference(self, target, name, caller, reference=None, base_access=False):
         pending, seen = [(target, reference)], set()
         while pending:
             level, found, next_level = pending, [], []
@@ -1301,7 +1343,7 @@ class ReceiverBindings:
                 seen.add(owner)
                 key = owner, name
                 if key in self.members or key in self.method_returns:
-                    if key not in self.instance_members or owner != caller and key not in self.public_members:
+                    if not self.instance_accessible(key, caller, target, base_access=base_access):
                         return None
                     found.append(self.substitute(self.specialize(current, owner), self.members.get(key)))
                     continue
@@ -1349,8 +1391,9 @@ class ReceiverBindings:
             root, names, caller = value
             target = self.resolve_receiver(root)
             reference = self.receiver_reference(root, caller)
-            for name in names:
-                reference = self.instance_member_reference(target, name, caller, reference)
+            for i, name in enumerate(names):
+                reference = self.instance_member_reference(target, name, caller, reference,
+                                                           base_access=i == 0 and root[0] == 'base')
                 target = self.resolve(reference)
             return reference
         if kind in ('element', 'iteration'):

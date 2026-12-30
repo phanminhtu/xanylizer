@@ -40,6 +40,14 @@ def assembly_accessible(modifiers):
     return bool(modifiers & {'public', 'internal'}) and 'private' not in modifiers
 
 
+def accessor_protected(accessor, inherited, raw, codec):
+    if accessor is None:
+        return False
+    modifiers = {raw[c.start_byte:c.end_byte].decode(codec)
+                 for c in accessor.named_children if c.type == 'modifier'}
+    return 'protected' in modifiers if modifiers else inherited
+
+
 def accessor_assembly_accessible(accessor, inherited, raw, codec):
     if accessor is None:
         return False
@@ -542,6 +550,7 @@ def build_index(project, evaluated, replace=False):
                     reference = None
                     public = public_write = 'public' in modifiers
                     assembly_readable = assembly_writable = assembly_accessible(modifiers)
+                    protected_readable = protected_writable = 'protected' in modifiers
                     readable, writable = True, not modifiers.intersection(('readonly', 'const', 'fixed'))
                     if not any(c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -560,6 +569,8 @@ def build_index(project, evaluated, replace=False):
                                 public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
                                 assembly_readable = accessor_assembly_accessible(getter, assembly_readable, projected, codec)
                                 assembly_writable = accessor_assembly_accessible(setter, assembly_writable, projected, codec)
+                                protected_readable = accessor_protected(getter, protected_readable, projected, codec)
+                                protected_writable = accessor_protected(setter, protected_writable, projected, codec)
                             else:
                                 writable = public_write = assembly_writable = False
                         if readable and 'fixed' not in modifiers:
@@ -583,7 +594,8 @@ def build_index(project, evaluated, replace=False):
                                                 static=bool(modifiers.intersection(('static', 'const'))) and not any(
                                                     c.type == 'explicit_interface_specifier' for c in node.named_children),
                                                 readable=readable, writable=writable, assembly_readable=assembly_readable,
-                                                assembly_writable=assembly_writable)
+                                                assembly_writable=assembly_writable, protected_readable=protected_readable,
+                                                protected_writable=protected_writable)
             if node.type == 'indexer_declaration':
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if owners:
@@ -1325,6 +1337,7 @@ def build_index(project, evaluated, replace=False):
                         target_owner = bindings.resolve(entry[0])
             else:
                 target_owner = receiver[1][0] if unqualified else receiver_target(receiver, owner)
+            receiver_owner = target_owner
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
             if (unqualified and not target_owner and receiver[1][3] and owner not in bindings.base_types and
                     (owner, '.' + name) not in methods and owner + '+' + name not in bindings.types):
@@ -1340,8 +1353,9 @@ def build_index(project, evaluated, replace=False):
                 reference = bindings.members.get(key)
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
                     continue
-            readable = key in bindings.instance_members and (target_owner == owner or key in bindings.public_members)
-            writable = key in bindings.writable_members and (target_owner == owner or key in bindings.public_writable_members)
+            readable = bindings.instance_accessible(key, owner, receiver_owner, base_access=receiver[0] == 'base')
+            writable = bindings.instance_accessible(key, owner, receiver_owner, write=True,
+                                                    base_access=receiver[0] == 'base')
             if unqualified:
                 if static_context:
                     readable = writable = False
