@@ -802,6 +802,10 @@ a supported primitive can supply extension receivers directly or through
 qualifiers on derived classes are checked against inherited member names.
 Calls through a public source static field or property can resolve the
 instance member of its declared type, including from derived callers.
+Classes whose first base-list entry is a verified interface retain their
+implicit object base. Source methods can be found through derived classes
+even when the interface comes from a reference assembly. Unknown base types
+remain unresolved.
 For an exact `object` receiver, extension lookup excludes known unrelated
 receiver types. Unknown or generic receiver types remain conservative blockers.
 Global static imports are also included. Reference hashes

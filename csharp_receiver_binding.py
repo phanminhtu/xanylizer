@@ -907,6 +907,19 @@ class ReceiverBindings:
         elif base_list:
             self.base_types.add(owner)
 
+    def finalize_class_bases(self):
+        """A class listing an interface first has no explicit class base."""
+        for owner in self.classes & self.base_types:
+            reference = self.bases.get(owner)
+            if not reference:
+                continue
+            spelling = reference[1]
+            kind = (self.external_types.get(spelling[10:], (None,))[0] if spelling.startswith('external::')
+                    else self.kinds.get(self.resolve(reference, base=True)))
+            if kind == 'interface':
+                self.base_types.remove(owner)
+                self.bases.pop(owner, None)
+
     def add_method_return(self, owner, name, reference, static, supported, parameter_range):
         key = owner, name
         self.method_returns[key] = ((reference, static, parameter_range)

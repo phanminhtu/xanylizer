@@ -202,6 +202,9 @@ def build_index(project, evaluated, replace=False):
                 base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
                 first = base_list.named_children[0] if base_list and base_list.named_children else None
                 base = bindings.reference(first, owner, node, projected, codec, aliases)
+                value = bindings.value_type(first, projected, codec, owner, node, aliases)
+                if value and value.startswith('@external::'):
+                    base = owner, value[1:]
                 modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                              for c in node.named_children if c.type == 'modifier'}
                 parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
@@ -275,6 +278,8 @@ def build_index(project, evaluated, replace=False):
                 key = owner, spelling
                 value = (scalar, bool(modifiers & {'static', 'const'}), readable, public) if scalar else None
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
+
+    bindings.finalize_class_bases()
 
     for entry in catalog['files']:
         file = entry['file']
