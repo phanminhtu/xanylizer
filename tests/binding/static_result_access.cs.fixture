@@ -1,0 +1,19 @@
+namespace N;
+class Result {
+    public bool Ready { get; set; } // target:ready
+    public int Count { get; set; } // target:count
+}
+static class Factory {
+    public static Result Find(string key) => new Result(); // target:find
+    internal static Result Create(int id) => new Result(); // target:create
+}
+class Reader {
+    void Run(string key, int id) {
+        var ready = Factory.Find(key) // call:find
+            .Ready; // read:ready
+        Factory.Create(id) // call:create
+            .Count = 1; // write:count
+        Factory.Find(key) // call:find
+            .Count++; // readwrite:count
+    }
+}

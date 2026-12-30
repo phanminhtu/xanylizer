@@ -58,6 +58,7 @@ fixtures when their binding rules differ.
 | Inheritance | `inheritance` | Find an inherited method |
 | Internal static members | `internal_static_access` | Read and write assembly-accessible static fields and properties, including restricted accessors |
 | Member access | `member_access` | Distinguish reads, writes and updates |
+| Static call result access | `static_result_access` | Bind members on the result of a unique accessible source static method |
 | Source member chains | `member_chain` | Resolve a method through a source property |
 | Resource lookups | `resource_lookup` | Prefer an applicable source method over an external base method |
 | Inherited switch calls | `switch_form` | Resolve source overloads above a verified external base |

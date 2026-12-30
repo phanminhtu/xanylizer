@@ -79,6 +79,29 @@ def argument_count(invocation):
     return sum(c.type == 'argument' for c in arguments.named_children) if arguments else None
 
 
+def static_result_candidate(node, method, owner, raw, codec, bindings, aliases):
+    """A qualified source call whose return can be checked after collecting declarations."""
+    function = node.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    qualifier = function.child_by_field_name('expression')
+    called = function.child_by_field_name('name')
+    if not qualifier or qualifier.type != 'identifier' or not called or called.type != 'identifier':
+        return None
+    spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    names = local_names(method, raw, codec)
+    scoped = anonymous_shadows(qualifier, method, raw, codec)
+    outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
+    if (names is None or scoped is None or outer is None or spelling in names | scoped | outer or
+            method.type == 'property_declaration' and spelling == 'value'):
+        return None
+    reference = bindings.reference(qualifier, owner, method, raw, codec, aliases)
+    if reference:
+        name = raw[called.start_byte:called.end_byte].decode(codec).removeprefix('@')
+        return 'static_call_result', (reference, spelling, name, argument_count(node))
+    return None
+
+
 def member_context(node, types, raw, codec):
     parent, property_body = node.parent, False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -530,7 +553,7 @@ def build_index(project, evaluated, replace=False):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression') and name and name.type == 'identifier' and access and not is_call:
+                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression', 'invocation_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
@@ -538,6 +561,8 @@ def build_index(project, evaluated, replace=False):
                             target = ('owner' if receiver.type == 'this' else 'base', owner)
                         elif receiver.type == 'element_access_expression':
                             target = element_target(receiver, parent, owner)
+                        elif receiver.type == 'invocation_expression':
+                            target = static_result_candidate(receiver, parent, owner, projected, codec, bindings, aliases)
                         elif receiver.type == 'member_access_expression':
                             key = parent.id, 'member_chain'
                             if key not in shadows:
@@ -1038,6 +1063,20 @@ def build_index(project, evaluated, replace=False):
                 else:
                     target_owner = bindings.resolve(reference)
                     static_qualified = True
+            elif receiver[0] == 'static_call_result':
+                reference, qualifier, called, count = receiver[1]
+                declaring = bindings.resolve(reference)
+                target_owner = None
+                candidates = methods.get((declaring, '.' + called), ())
+                entry = bindings.method_returns.get((declaring, called))
+                if (declaring and declaring not in bindings.base_types and entry and entry[1] and
+                        count is not None and entry[2][0] <= count <= entry[2][1] and
+                        len(candidates) == 1 and (declaring, '.' + called) not in nonmethods and
+                        bindings.unshadowed_qualifier(owner, qualifier, methods, nonmethods)):
+                    row = rows_by_owner[declaring][candidates[0]]
+                    info = method_info.get((declaring, *row[2:5]), {})
+                    if info.get('assembly_accessible') or declaring == owner:
+                        target_owner = bindings.resolve(entry[0])
             else:
                 target_owner = receiver[1][0] if unqualified else bindings.resolve_receiver(receiver)
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)

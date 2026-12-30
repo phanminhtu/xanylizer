@@ -98,6 +98,46 @@ class Caller {
                 ('N.State.Counter', 'SyntaxReadWrite'), ('N.State.ReadOnly', 'SyntaxRead'),
                 ('N.State.WriteOnly', 'SyntaxWrite'), ('N.State.Shared', 'SyntaxReadWrite')])
 
+    def test_static_call_results_require_unique_accessible_methods_and_unshadowed_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N;
+class Result { public bool Ready; }
+class Other { public bool Ready; }
+class Alternative { public Other Create() => new Other(); }
+static class Factory {
+    public static Result Create() => new Result();
+    private static Result Hidden() => new Result();
+    public static Result Pick(int value) => new Result();
+    public static Other Pick(string value) => new Other();
+}
+class Reader {
+    void Good() { var ready = Factory.Create().Ready; }
+    void Shadow(Alternative Factory) { var ready = Factory.Create().Ready; }
+    void Overloaded() { var ready = Factory.Pick(1).Ready; }
+    void Hidden() { var ready = Factory.Hidden().Ready; }
+}
+class Parent { public Alternative Factory; }
+class Child : Parent {
+    void Shadow() { var ready = Factory.Create().Ready; }
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            def reads(method):
+                return [item['member'] for row in index.query('calls', method, detail=True, limit=0)
+                        for item in row['items'] if item['kind'] == 'SyntaxRead']
+            self.assertEqual(reads('N.Reader.Good'), ['N.Result.Ready'])
+            for method in ('N.Reader.Shadow', 'N.Reader.Overloaded', 'N.Reader.Hidden', 'N.Child.Shadow'):
+                self.assertNotIn('N.Result.Ready', reads(method))
+
     def test_nested_static_type_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
