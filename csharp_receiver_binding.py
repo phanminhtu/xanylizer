@@ -91,6 +91,10 @@ def local_names(method, raw, codec):
         if node.type == 'implicit_parameter':
             names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
             continue
+        if node.type == 'parameter_list' and any(c.type == 'params' for c in node.children):
+            name = node.child_by_field_name('name')
+            if name:
+                names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
         if node.type in ('query_expression', 'recursive_pattern', 'var_pattern',
                          'tuple_pattern', 'single_variable_designation'):
             # Complex scopes can introduce names in several syntax forms.
@@ -222,6 +226,7 @@ class ReceiverBindings:
         self.accessible_nested = set()
         self.members = {}
         self.scalar_members = {}
+        self.scalar_element_members = {}
         self.method_returns = {}
         self.public_members = set()
         self.instance_members = set()
@@ -468,6 +473,10 @@ class ReceiverBindings:
         return None if missing else (receiver[0], spelling)
 
     def reference(self, node, owner, context, raw, codec, aliases):
+        if node and node.type == 'predefined_type':
+            from csharp_method_candidates import SCALAR_TYPES
+            spelling = raw[node.start_byte:node.end_byte].decode(codec)
+            return (owner, '#' + spelling) if spelling in SCALAR_TYPES or spelling == 'object' else None
         if node and node.type in ('generic_name', 'qualified_name'):
             constructed = self.constructed_reference(node, owner, context, raw, codec, aliases)
             if constructed:
@@ -1148,9 +1157,13 @@ class ReceiverBindings:
             return None
         matches = [p for p in parameters.named_children if p.type == 'parameter' and
                    text(p.child_by_field_name('name')) == name]
-        if len(matches) != 1:
+        if len(matches) == 1:
+            kind = matches[0].child_by_field_name('type')
+        elif not matches and any(c.type == 'params' for c in parameters.children) and text(parameters.child_by_field_name('name')) == name:
+            kind = parameters.child_by_field_name('type')
+        else:
             return None
-        ref = self.reference(matches[0].child_by_field_name('type'), owner, method, raw, codec, aliases)
+        ref = self.reference(kind, owner, method, raw, codec, aliases)
         return ('type', ref) if ref else None
 
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):

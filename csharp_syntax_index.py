@@ -282,6 +282,7 @@ def build_index(project, evaluated, replace=False):
                 if name:
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                     bindings.scalar_members.setdefault((owner, spelling), None)
+                    bindings.scalar_element_members.pop((owner, spelling), None)
                     if node.type == 'method_declaration':
                         modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                      for c in node.named_children if c.type == 'modifier'}
@@ -313,8 +314,8 @@ def build_index(project, evaluated, replace=False):
                 readable = getter is not None
                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
             scalar = bindings.value_type(kind, projected, codec, owner, node, aliases)
+            reference = bindings.reference(kind, owner, node, projected, codec, aliases) if not scalar else None
             if not scalar:
-                reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                 if reference and reference[1].startswith('!'):
                     scalar = reference[1]
             for name in names:
@@ -323,6 +324,11 @@ def build_index(project, evaluated, replace=False):
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 key = owner, spelling
                 value = (scalar, bool(modifiers & {'static', 'const'}), readable, public) if scalar else None
+                if key in bindings.scalar_members:
+                    bindings.scalar_element_members.pop(key, None)
+                elif (reference and reference[1].startswith('#') and reference[1].endswith('[]') and
+                      readable and not modifiers & {'static', 'const', 'fixed'}):
+                    bindings.scalar_element_members[key] = reference
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
 
     bindings.finalize_class_bases()

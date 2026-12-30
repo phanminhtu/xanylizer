@@ -137,6 +137,33 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, ['object', None])
 
+    def test_scalar_elements_respect_params_loop_shadowing_and_range(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            string[] Values;
+            void Run(params object[] Values) {
+                Values[0].Flag();
+                Values[1..].Flag();
+                for (int i = 0; i < Values.Length; i++) Values[i].Flag();
+            }
+            void Read(string[] texts) {
+                foreach (string Values in texts) Values.Flag();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        calls, pending = [], [(tree.root_node, None)]
+        while pending:
+            node, method = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append((node.child_by_field_name('function').child_by_field_name('expression'), method))
+            pending.extend((child, method) for child in reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        bindings.scalar_element_members['Reader', 'Values'] = ('Reader', '#string[]')
+        kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
+        self.assertEqual(kinds, ['object', None, 'object', 'string'])
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

@@ -242,7 +242,7 @@ def primitive_type(node, raw, codec):
 
 
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
-    from csharp_receiver_binding import local_names, possible_shadows, static_scope
+    from csharp_receiver_binding import local_names, possible_shadows, scope_shadows, static_scope
 
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
@@ -252,18 +252,22 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             expression = n.child_by_field_name('expression')
             base = reference(expression) if expression else None
             if n.type == 'element_access_expression' and base and base[1].endswith('[]'):
-                element = base[1][:-2].removeprefix('external::').removeprefix('global::')
+                element = base[1][:-2]
+                external = element.removeprefix('external::').removeprefix('global::')
+                known = element.startswith('#') and element[1:] in PRIMITIVES or external in bindings.external_types
                 subscript = n.child_by_field_name('subscript')
                 arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
-                if (element in bindings.external_types and len(arguments) == 1 and
-                        arguments[0].type == 'argument' and not arguments[0].child_by_field_name('name')):
+                if (known and len(arguments) == 1 and arguments[0].type == 'argument' and
+                        not arguments[0].child_by_field_name('name')):
                     values = [c for c in arguments[0].named_children if c.type != 'comment']
                     if len(values) == 1 and (values[0].type == 'integer_literal' or
                             primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) in
-                            ('byte', 'sbyte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong', 'char')):
-                        return owner, 'external::' + element
+                            ('int', 'long', 'char')):
+                        return owner, element if element.startswith('#') else 'external::' + external
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))
                      if n.type == 'member_access_expression' else bindings.external_indexer(base))
+            if value in PRIMITIVES:
+                return owner, '#' + value
             if value and value.startswith('@external::'):
                 return owner, value[1:]
         root = bindings.receiver(n, method, owner, raw, codec, aliases or {})
@@ -275,6 +279,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
             if shadows is not None:
                 root = bindings.chain_receiver(n, method, owner, raw, codec, aliases or {}, shadows)
+        if root and root[0] == 'member':
+            element_member = bindings.scalar_element_members.get(root[1])
+            if element_member:
+                return element_member
         return bindings.receiver_reference(root, owner) if root else None
 
     if node.type == 'parenthesized_expression':
@@ -303,9 +311,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
         return 'string' if not name(node).endswith('u8') else None
     if node.type == 'element_access_expression':
-        receiver = node.child_by_field_name('expression')
-        value = bindings.external_indexer(reference(receiver)) if receiver else None
-        return value if value in PRIMITIVES else None
+        ref = reference(node)
+        return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')
         field = node.child_by_field_name('name')
@@ -332,9 +339,30 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     while current != method:
         current = current.parent
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
-                'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
-                'catch_clause', 'declaration_pattern', 'query_expression'):
+                'local_function_statement', 'using_statement', 'catch_clause', 'declaration_pattern', 'query_expression'):
             return None
+        if current.type == 'for_statement':
+            shadowed = scope_shadows(current, spelling, raw, codec)
+            if shadowed is None:
+                return None
+            if shadowed:
+                initializer = current.child_by_field_name('initializer')
+                body = current.child_by_field_name('body')
+                if (initializer and initializer.type == 'variable_declaration' and body and
+                        body.start_byte <= node.start_byte < body.end_byte and any(
+                            c.type == 'variable_declarator' and name(c.child_by_field_name('name')) == spelling
+                            for c in initializer.named_children)):
+                    return primitive_type(initializer.child_by_field_name('type'), raw, codec)
+                return None
+        if current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if not variable or variable.type != 'identifier':
+                return None
+            if name(variable) == spelling:
+                body = current.child_by_field_name('body')
+                if body and body.start_byte <= node.start_byte < body.end_byte:
+                    return primitive_type(current.child_by_field_name('type'), raw, codec)
+                return None
         if current.type == 'switch_statement':
             names = local_names(current, raw, codec)
             if names is None:
