@@ -3,6 +3,7 @@ import argparse
 import codecs
 import json
 from pathlib import Path
+import re
 
 
 def create_parser():
@@ -43,8 +44,16 @@ def parse_source(raw):
         codec, encoding = 'utf-16-be', 'utf16be'
     else:
         codec, encoding = 'utf-8', 'utf8'
-    raw.decode(codec)
-    return codec, create_parser().parse(raw, encoding=encoding)
+    source = raw.decode(codec)
+    parser = create_parser()
+    tree = parser.parse(raw, encoding=encoding)
+    if tree.root_node.has_error:
+        # Tree-sitter treats the contextual keyword as a modifier before a ternary.
+        # Parse an equal-width spelling and retain the original bytes for all spans.
+        shadow = re.sub(r'(?<![\w@])async(?=\s*\?(?![?.\[]))', 'asyNc', source)
+        if shadow != source:
+            tree = parser.parse(shadow.encode(codec), encoding=encoding)
+    return codec, tree
 
 
 def source_position(raw, node, codec, file):

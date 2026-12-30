@@ -100,6 +100,21 @@ try {} catch(Exception error) {} if (x is int n) {} M(out var value); } }''')
         with self.assertRaises(UnicodeError):
             analyze(b'\xffinvalid')
 
+    def test_contextual_async_identifier_in_conditional(self):
+        source = ('class A { async Task Run() { await F(); } '
+                  'void M(bool async) { var value = async ? 1 : 2; } }')
+        for codec, bom in [('utf-8', codecs.BOM_UTF8), ('utf-16-le', codecs.BOM_UTF16_LE),
+                           ('utf-16-be', codecs.BOM_UTF16_BE)]:
+            with self.subTest(codec=codec):
+                raw = bom + source.encode(codec)
+                result = analyze(raw)
+                self.assertTrue(result['parse_ok'], result['diagnostics'])
+                parameter = next(d for d in result['declarations']
+                                 if d['kind'] == 'parameter' and d['name'] == 'async')
+                span = parameter['name_span']
+                self.assertEqual(raw[span['start_byte']:span['end_byte']].decode(codec), 'async')
+        self.assertFalse(analyze(b'class A { void M(bool async) { var x = async ? 1 : ; } }')['parse_ok'])
+
     def test_cli_pages_and_filters(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'A.cs'
