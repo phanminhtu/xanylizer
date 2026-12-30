@@ -1,0 +1,18 @@
+using System.Data;
+namespace N;
+class Connection {}
+class DataAccess {
+    protected void Exec(string sql, params DataColumn[] parameters) {} // target:sql
+    protected void Exec(Connection connection, string sql, params DataColumn[] parameters) {} // target:connection
+    protected void Exec(Connection connection, string sql, System.Uri uri, params DataColumn[] parameters) {} // target:uri
+}
+class ContactAccess : DataAccess {
+    void Run(Connection connection, DataColumn[] columns) {
+        Exec("x"); // call:sql
+        Exec("x", new DataColumn("id")); // call:sql
+        Exec("x", new DataColumn("id"), new DataColumn("name")); // call:sql
+        Exec(connection, "x"); // call:connection
+        Exec("x", columns); // call:sql
+        Exec(sql: "x", parameters: columns); // call:sql
+    }
+}

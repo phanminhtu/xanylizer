@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
@@ -51,12 +51,15 @@ def access_kind(node):
     return 1
 
 
-def parameter_range(method):
+def parameter_range(method, allow_params=False):
     parameters = method.child_by_field_name('parameters')
-    if not parameters or any(c.type == 'params' for c in parameters.children):
+    if not parameters:
+        return None
+    params = any(c.type == 'params' for c in parameters.children)
+    if params and not allow_params:
         return None
     items = [c for c in parameters.named_children if c.type == 'parameter']
-    return sum(not any(c.type == '=' for c in item.children) for item in items), len(items)
+    return sum(not any(c.type == '=' for c in item.children) for item in items), float('inf') if params else len(items)
 
 
 def argument_count(invocation):
@@ -479,6 +482,11 @@ def build_index(project, evaluated, replace=False):
                                  for c in node.named_children if c.type == 'modifier'}
                     owner = min(owners)[1]
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    parameters = node.child_by_field_name('parameters')
+                    first = next((c for c in parameters.named_children if c.type == 'parameter'), None) if parameters else None
+                    first_type = (all_signatures[key][0] if all_signatures[key] else
+                                  bindings.value_type(first.child_by_field_name('type'), projected, codec, owner, node, aliases)
+                                  if first else None)
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {
@@ -492,7 +500,8 @@ def build_index(project, evaluated, replace=False):
                             c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
                             for c in node.named_children),
                         'arity': arity,
-                        'parameter_range': parameter_range(node),
+                        'parameter_range': parameter_range(node, allow_params=True),
+                        'first_parameter': first_type,
                         'inference_blockers': (scalar_inference_blockers(node, projected, codec, bindings, owner)
                                                if arity and signature is None else ()),
                     }
@@ -943,6 +952,10 @@ def build_index(project, evaluated, replace=False):
                 lookup_mode = 'this' if receiver_kind == 'this' else 'typed'
                 target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                 targets = methods.get((target_owner, target), [])
+            if arguments is not None:
+                targets = [i for i in targets if not incompatible_leading_argument(
+                    arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
+                        'first_parameter'), bindings)]
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]

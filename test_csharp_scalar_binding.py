@@ -1,12 +1,22 @@
 import unittest
 
-from csharp_scalar_binding import (ScalarSignature, constraints_satisfied, infer_external_arguments, scalar_arguments,
+from csharp_scalar_binding import (ScalarArguments, ScalarSignature, constraints_satisfied, incompatible_leading_argument,
+                                   infer_external_arguments, scalar_arguments,
                                    scalar_signature, select_overload, substitute_external_parameter)
 from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
+        bindings = ReceiverBindings(['N.Connection'])
+        bindings.classes.add('N.Connection')
+        connection = '@global::N.Connection'
+        self.assertTrue(incompatible_leading_argument(['string'], connection, bindings))
+        self.assertFalse(incompatible_leading_argument(ScalarArguments(['string'], ['sql']), connection, bindings))
+        bindings.user_conversions.add('N.Connection')
+        self.assertFalse(incompatible_leading_argument(['string'], connection, bindings))
+
     def test_constructor_constraint_requires_public_concrete_source_type(self):
         bindings = ReceiverBindings(['N.Child'])
         signature = ScalarSignature(['~0'], ['value'], [False], 1, constraints=[(0, None, True)])

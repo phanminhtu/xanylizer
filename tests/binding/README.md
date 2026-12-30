@@ -51,6 +51,7 @@ fixtures when their binding rules differ.
 | Extension overloads | `extension_overload` | Select scalar receivers and omit optional arguments |
 | Extension methods | `extension` | Choose between string and object receivers |
 | External member chains | `external_chain` | Resolve an external property, indexer and method chain |
+| External parameter arrays | `external_params` | Exclude incompatible overloads before binding expanded arguments |
 | Generic methods | `generic` | Infer or supply a type argument |
 | External generic classes | `generic_collection` | Infer the direct type argument of an exact class match |
 | Inheritance | `inheritance` | Find an inherited method |

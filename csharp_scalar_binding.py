@@ -457,6 +457,23 @@ def constraints_satisfied(signature, inferred, bindings):
     return True
 
 
+def incompatible_leading_argument(arguments, formal, bindings):
+    """Exclude a string/class mismatch even if later parameters are unknown."""
+    if not arguments or not formal or any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())):
+        return False
+    actual = arguments[0]
+    if actual == 'string':
+        other = formal
+    elif formal == 'string':
+        other = actual
+    else:
+        return False
+    if not other.startswith('@global::') or not bindings.conversion_safe((other,)):
+        return False
+    owner = bindings.resolve(('', other[1:]))
+    return owner in bindings.classes and bindings.source_hierarchy(owner) is not None
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
