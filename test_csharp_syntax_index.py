@@ -441,10 +441,12 @@ namespace E {
         self.assertIsNone(extensions.resolve_array('Unknown', 0, {'N'}))
 
     def test_source_indexer_choice_requires_exact_known_access(self):
-        from csharp_syntax_index import source_indexer_choice
+        from csharp_syntax_index import source_indexer_choice, source_indexer_match
         rows = [('text', ['string'], (True, True), (True, False)),
                 ('number', ['long'], (True, True), (True, True))]
         self.assertEqual(source_indexer_choice(rows, ['string'], 1, False), 'text')
+        results = [(*rows[0], ('N.Catalog', '#string')), (*rows[1], ('N.Catalog', '#int'))]
+        self.assertEqual(source_indexer_match(results, ['long'], 1, False)[4], ('N.Catalog', '#int'))
         self.assertIsNone(source_indexer_choice(rows, ['string'], 2, False))
         self.assertEqual(source_indexer_choice(rows, ['string'], 2, True), 'text')
         self.assertEqual(source_indexer_choice(rows, ['long'], 3, False), 'number')

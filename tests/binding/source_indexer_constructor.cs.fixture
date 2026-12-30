@@ -1,0 +1,13 @@
+namespace N;
+class Catalog {
+    public int this[string key] => 1; // target:text
+    public int this[long key] => 2;
+}
+static class Registry {
+    public static Catalog Tables => new Catalog(); // target:tables
+}
+class Reader {
+    Reader(int value) {}
+    Reader(string name) : this(
+        Registry.Tables[name]) {} // read:tables,text
+}

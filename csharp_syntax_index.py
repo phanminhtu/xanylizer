@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import ExtensionBindings, array_lambda_receiver, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -153,10 +153,11 @@ def source_indexer_declaration(node, owner, file, raw, projected, codec, binding
         own_read = any(c.type == 'arrow_expression_clause' for c in node.named_children)
         own_write = write = False
         read = own_read and assembly_accessible(modifiers)
-    return location, signature, (own_read, own_write), (read, write)
+    result = bindings.reference(kind, owner, node, projected, codec, aliases) if signature else None
+    return location, signature, (own_read, own_write), (read, write), result
 
 
-def source_indexer_choice(rows, arguments, access, same_type):
+def source_indexer_match(rows, arguments, access, same_type):
     # One exact parameter identity beats other single-parameter conversions.
     # Unknown signatures, params/optional, inheritance and named/ref arguments
     # require more complete overload analysis.
@@ -167,9 +168,14 @@ def source_indexer_choice(rows, arguments, access, same_type):
     matches = [row for row in rows if row[1][0] == arguments[0]]
     if len(matches) != 1:
         return None
-    location, _, own, assembly = matches[0]
+    _, _, own, assembly = matches[0][:4]
     read, write = own if same_type else assembly
-    return location if (access == 1 and read or access == 2 and write or access == 3 and read and write) else None
+    return matches[0] if (access == 1 and read or access == 2 and write or access == 3 and read and write) else None
+
+
+def source_indexer_choice(rows, arguments, access, same_type):
+    match = source_indexer_match(rows, arguments, access, same_type)
+    return match[0] if match else None
 
 
 def member_context(node, types, raw, codec):
@@ -452,7 +458,14 @@ def build_index(project, evaluated, replace=False):
             key = parent.id, 'receivers'
             if key not in shadows:
                 shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
-            return bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+            fallback = bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+            expression = receiver.child_by_field_name('expression')
+            target = source_indexer_receiver(expression, parent, owner, projected, codec, bindings, aliases) if expression else None
+            if target and target[1]:
+                arguments = scalar_arguments(receiver, parent, projected, codec, bindings, owner, aliases)
+                if arguments is not None:
+                    return 'source_indexer_result', (target, arguments, fallback)
+            return fallback
 
         def top_level(node):
             while node and node.type != 'global_statement':
@@ -683,6 +696,10 @@ def build_index(project, evaluated, replace=False):
                                     break
                                 chain.append(projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
                                 root_node = root_node.child_by_field_name('expression')
+                            if root_node and root_node.type == 'element_access_expression':
+                                element_root = element_target(root_node, parent, owner)
+                                if element_root and chain:
+                                    target = ('chain', (element_root, tuple(reversed(chain)), owner))
                             if root_node and root_node.type == 'identifier':
                                 spelling = projected[root_node.start_byte:root_node.end_byte].decode(codec).removeprefix('@')
                                 scoped = anonymous_shadows(root_node, parent, projected, codec)
@@ -987,7 +1004,7 @@ def build_index(project, evaluated, replace=False):
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec, bindings, owner, aliases),
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
-                    target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result')):
+                    target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result')):
                 if owner not in extension_scopes:
                     extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
                 if extension_scopes[owner]:
@@ -1021,6 +1038,43 @@ def build_index(project, evaluated, replace=False):
                         methods.setdefault((owner, name), []).append(i)
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
+        def indexer_match(receiver, arguments, caller, access=1):
+            if receiver[0] == 'static':
+                reference, qualifier, name = receiver[1]
+                if not bindings.unshadowed_qualifier(caller, qualifier, methods, nonmethods):
+                    return None
+                target = bindings.resolve(bindings.static_chain_reference(reference, (name,), caller))
+            else:
+                target = receiver[1]
+            if (not target or target not in bindings.classes or target in bindings.base_types or
+                    '\x60' in target):
+                return None
+            return source_indexer_match(indexer_declarations.get(target), arguments, access, target == caller)
+
+        def has_indexer(receiver):
+            return bool(receiver and (receiver[0] == 'source_indexer_result' or
+                                      receiver[0] == 'chain' and has_indexer(receiver[1][0])))
+
+        def receiver_ref(receiver, caller):
+            if receiver and receiver[0] == 'source_indexer_result':
+                target, arguments, fallback = receiver[1]
+                match = indexer_match(target, arguments, caller)
+                if match:
+                    return match[4]
+                return bindings.receiver_reference(fallback, caller) if fallback else None
+            if receiver and receiver[0] == 'chain' and has_indexer(receiver):
+                root, names, owner = receiver[1]
+                reference = receiver_ref(root, owner)
+                for name in names:
+                    reference = bindings.instance_member_reference(bindings.resolve(reference), name, owner, reference)
+                    if not reference:
+                        return None
+                return reference
+            return bindings.receiver_reference(receiver, caller) if receiver else None
+
+        def receiver_target(receiver, caller):
+            return bindings.resolve(receiver_ref(receiver, caller)) if has_indexer(receiver) else bindings.resolve_receiver(receiver)
+
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension'):
@@ -1046,8 +1100,8 @@ def build_index(project, evaluated, replace=False):
                     edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
             receiver_reference = None
-            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result'):
-                receiver_reference = bindings.receiver_reference(target_owner, owner)
+            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result'):
+                receiver_reference = receiver_ref(target_owner, owner)
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):
@@ -1125,9 +1179,9 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
-                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration', 'call_result'):
+                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration', 'call_result', 'source_indexer_result'):
                         lookup_mode = 'typed'
-                    target_owner = bindings.resolve_receiver(target_owner)
+                    target_owner = receiver_target(target_owner, owner)
                     if lookup_mode == 'typed' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                     if is_base and target_owner and (target_owner, target) not in methods:
@@ -1187,17 +1241,22 @@ def build_index(project, evaluated, replace=False):
             if receiver[0] == 'name':
                 caller, spelling, _, instance = receiver[1]
                 receiver = ('member', (caller, spelling)) if instance else None
-            source_type = bindings.resolve_receiver(receiver)
-            hierarchy = bindings.source_hierarchy(source_type) if source_type else None
-            if hierarchy:
-                if (bindings.kinds.get(source_type) not in ('class', 'struct', 'interface', 'record') or
-                        any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
+            reference = receiver_ref(receiver, owner)
+            primitive = (reference[1][1:] if has_indexer(receiver) and reference and
+                         reference[1].startswith('#') else None)
+            if primitive in PRIMITIVES:
+                location = extensions.resolve(target[1:], primitive, count, namespaces, arguments, bindings=bindings)
+            else:
+                source_type = receiver_target(receiver, owner)
+                hierarchy = bindings.source_hierarchy(source_type) if source_type else None
+                if hierarchy:
+                    if (bindings.kinds.get(source_type) not in ('class', 'struct', 'interface', 'record') or
+                            any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
+                        continue
+                elif not bindings.external_extension_safe(reference, target[1:]):
                     continue
-            elif not bindings.external_extension_safe(bindings.receiver_reference(receiver, owner) if receiver else None,
-                                                      target[1:]):
-                continue
-            location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
-                                          source_type, bindings)
+                location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
+                                              source_type, bindings)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))
@@ -1237,7 +1296,7 @@ def build_index(project, evaluated, replace=False):
                     if info.get('assembly_accessible') or declaring == owner:
                         target_owner = bindings.resolve(entry[0])
             else:
-                target_owner = receiver[1][0] if unqualified else bindings.resolve_receiver(receiver)
+                target_owner = receiver[1][0] if unqualified else receiver_target(receiver, owner)
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
             if (unqualified and not target_owner and receiver[1][3] and owner not in bindings.base_types and
                     (owner, '.' + name) not in methods and owner + '+' + name not in bindings.types):
@@ -1270,18 +1329,9 @@ def build_index(project, evaluated, replace=False):
             if len(targets) == 1 and enclosing is not None:
                 edges.append((target_owner, targets[0], owner, enclosing, file, line, column, access))
         for receiver, arguments, owner, file, line, column, enclosing_line, enclosing_column, access in indexer_accesses:
-            if receiver[0] == 'static':
-                reference, qualifier, name = receiver[1]
-                if not bindings.unshadowed_qualifier(owner, qualifier, methods, nonmethods):
-                    continue
-                result = bindings.static_chain_reference(reference, (name,), owner)
-                target_owner = bindings.resolve(result)
-            else:
-                target_owner = receiver[1]
-            if (not target_owner or target_owner not in bindings.classes or target_owner in bindings.base_types or
-                    '\x60' in target_owner):
-                continue
-            location = source_indexer_choice(indexer_declarations.get(target_owner), arguments, access, target_owner == owner)
+            match = indexer_match(receiver, arguments, owner, access)
+            location = match[0] if match else None
+            target_owner = location[0] if location else None
             target_id = ids.get(location) if location else None
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if target_id is not None and enclosing is not None:

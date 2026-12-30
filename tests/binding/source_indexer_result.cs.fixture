@@ -1,0 +1,33 @@
+namespace N;
+class Item {
+    public string Name => ""; // target:name
+    public void Touch() {} // target:touch
+}
+class Catalog {
+    public Item this[string key] => new Item(); // target:item
+    public int this[long key] => 1; // target:number
+}
+class TextCatalog {
+    public string this[string key] => ""; // target:text
+}
+static class Registry {
+    public static Catalog Tables => new Catalog(); // target:tables
+}
+static class Extensions {
+    public static int ConvertValue(this string text) => 0; // target:convert
+    public static int ConvertValue(this int value) => 1; // target:convertInt
+}
+class Reader {
+    void Run(string key, TextCatalog texts) {
+        _ = Registry.Tables[key] // read:tables,item
+            .Name; // read:name
+        Registry.Tables[key] // read:tables,item
+            .Touch(); // call:touch
+        texts[key] // read:text
+            .ConvertValue(); // call:convert
+        Registry.Tables[key].Name // read:tables,item,name
+            .ConvertValue(); // call:convert
+        Registry.Tables[1L] // read:tables,number
+            .ConvertValue(); // call:convertInt
+    }
+}

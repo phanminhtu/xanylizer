@@ -245,12 +245,16 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     from csharp_receiver_binding import ReceiverBindings, local_names, static_scope
 
     blocks, switch_names, current = [], set(), invocation
+    setter_value = False
     while current != method:
         current = current.parent
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
                 'catch_clause'):
             return None
+        if (method.type == 'property_declaration' and current.type == 'accessor_declaration' and
+                any(c.type in ('set', 'init') for c in current.children)):
+            setter_value = True
         if current.type == 'switch_statement':
             names = local_names(current, raw, codec)
             if names is None:
@@ -281,6 +285,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
         if spelling in parameter_names:
             return parameter_types.get(spelling)
+        if spelling == 'value' and setter_value:
+            return value_type(method.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
         if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
         return bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
