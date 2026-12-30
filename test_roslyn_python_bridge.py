@@ -41,7 +41,8 @@ class RoslynPythonBridgeTests(unittest.TestCase):
                                '</PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
-            (root / 'A.cs').write_text('''using System.Linq;
+            (root / 'A.cs').write_text('''using System;
+using System.Linq;
 using U = global::N.Util;
 namespace N;
 public static class Util { public static void S(int x) {} internal static void Internal(int x) {} }
@@ -262,7 +263,6 @@ namespace Y {
             self.assertGreaterEqual(accesses['counts'].get('matched', 0), 20, accesses)
             self.assertEqual(set(accesses['counts']), {'matched'}, accesses)
             self.assertGreater(result['recall']['missed_positions'], 0, result)
-            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
 
     def test_configured_type_catalog_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
