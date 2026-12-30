@@ -163,9 +163,14 @@ def scope_shadows(scope, name, raw, codec):
 class ReceiverBindings:
     def __init__(self, types, implicit_collections=False):
         self.types = set(types)
+        self.qualified_types = {}
+        for name in self.types:
+            if '`' not in name and not name.startswith('file:'):
+                self.qualified_types.setdefault(name.replace('+', '.'), set()).add(name)
         self.simple_type_names = {name.rsplit('.', 1)[-1].rsplit('+', 1)[-1].split('`')[0] for name in self.types}
         self.nested_names = {(name.rsplit('+', 1)[0], name.rsplit('+', 1)[1].split('`')[0])
                              for name in self.types if '+' in name}
+        self.accessible_nested = set()
         self.members = {}
         self.method_returns = {}
         self.public_members = set()
@@ -180,6 +185,8 @@ class ReceiverBindings:
         self.classes = set()
         self.bases = {}
         self.global_aliases = {}
+        self.global_static_import = False
+        self.static_scopes = {}
         self.kinds = {}
         self.implicit_collections = implicit_collections
         self.global_collections = False
@@ -193,6 +200,8 @@ class ReceiverBindings:
         for node in tree.root_node.named_children:
             if node.type == 'using_directive':
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
+                if re.match(r'global\s+using\s+static\b', spelling):
+                    self.global_static_import = True
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.global_collections = True
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Linq\s*;', spelling):
@@ -204,6 +213,7 @@ class ReceiverBindings:
         aliases, pending = {}, [tree.root_node]
         self.collection_scopes = set()
         self.linq_scopes = set()
+        self.static_scopes = {}
         while pending:
             scope = pending.pop()
             for node in scope.named_children:
@@ -213,6 +223,19 @@ class ReceiverBindings:
                 if node.type != 'using_directive':
                     continue
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
+                imported = re.fullmatch(r'using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                if imported:
+                    current, namespaces = scope, []
+                    while current:
+                        if current.type == 'namespace_declaration':
+                            name = current.child_by_field_name('name')
+                            namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
+                        current = current.parent
+                    # File-scoped namespace directives share the root node with global directives.
+                    if scope != tree.root_node or not any(c.type == 'file_scoped_namespace_declaration'
+                                                         for c in tree.root_node.named_children):
+                        namespace = '.'.join(reversed(namespaces))
+                        self.static_scopes.setdefault(scope.id, []).append((namespace + '.<scope>' if namespace else '', imported[1]))
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.collection_scopes.add(scope.id)
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Linq\s*;', spelling):
@@ -232,6 +255,15 @@ class ReceiverBindings:
                 if re.match(r'global\s+using\b', spelling):
                     self.global_aliases[name] = value if name not in self.global_aliases else None
         return aliases
+
+    def static_imports(self, node):
+        if self.global_static_import:
+            return ()
+        imports = []
+        while node:
+            imports.extend(self.static_scopes.get(node.id, ()))
+            node = node.parent
+        return tuple(imports)
 
     def reference(self, node, owner, context, raw, codec, aliases):
         if node and node.type in ('generic_name', 'qualified_name'):
@@ -297,7 +329,21 @@ class ReceiverBindings:
         if not absolute and qualified:
             alias = self.global_aliases.get(qualified[1])
             if not alias:
-                return None
+                if '::' in spelling:
+                    return None
+                target = self.resolve((owner, qualified[1]), base=base)
+                if not target:
+                    namespace = owner.rpartition('.')[0]
+                    for prefix in ((namespace + '.') if namespace else '', ''):
+                        matches = self.qualified_types.get(prefix + spelling, set())
+                        if matches:
+                            return self.visible_type(matches)
+                    return None
+                for part in qualified[2].split('.'):
+                    target = target + '+' + part if target else None
+                    if target not in self.accessible_nested:
+                        return None
+                return target
             spelling = alias + '.' + qualified[2]
             absolute = GLOBAL_TYPE.fullmatch(spelling)
         if not absolute and spelling in self.global_aliases:
@@ -306,7 +352,7 @@ class ReceiverBindings:
                 return None
             absolute = GLOBAL_TYPE.fullmatch(spelling)
         if absolute:
-            target = absolute.group(1)
+            return self.visible_type(self.qualified_types.get(absolute.group(1), set()))
         else:
             nested = owner + '+' + spelling
             if nested in self.types:
@@ -331,6 +377,17 @@ class ReceiverBindings:
             target = (namespace + '.' if namespace else '') + spelling
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 
+    def visible_type(self, matches):
+        if len(matches) != 1:
+            return None
+        target = next(iter(matches))
+        current = target
+        while '+' in current:
+            if current not in self.accessible_nested:
+                return None
+            current = current.rsplit('+', 1)[0]
+        return target
+
     def add_member(self, owner, name, reference, public=False, readable_instance=False,
                    writable_instance=False, public_writable=False, static=False,
                    readable=False, writable=False, public_write=False):
@@ -354,8 +411,10 @@ class ReceiverBindings:
                 if public_write:
                     self.public_static_writable.add(key)
 
-    def add_type(self, owner, kind, base_list, reference):
+    def add_type(self, owner, kind, base_list, reference, modifiers=()):
         self.kinds[owner] = kind
+        if '+' in owner and ('public' in modifiers or 'internal' in modifiers) and 'private' not in modifiers:
+            self.accessible_nested.add(owner)
         if kind == 'class':
             self.classes.add(owner)
             if base_list:

@@ -32,6 +32,49 @@ compare_syntax = runpy.run_path(str(Path(__file__).parent / 'tools/compare-cshar
                      importlib.util.find_spec('tree_sitter') and importlib.util.find_spec('tree_sitter_c_sharp'),
                      'Requires .NET, Git, Tree-sitter and XANYLIZER_TEST_DLL')
 class RoslynPythonBridgeTests(unittest.TestCase):
+    def test_nested_static_receivers_against_roslyn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'Fixture.csproj'
+            project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                               '<TargetFramework>net9.0</TargetFramework>'
+                               '</PropertyGroup></Project>', encoding='utf-8')
+            (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
+            (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N {
+using static Constants.Indent;
+class Constants {
+    public static class Indent { public const string Text = ""; public static void Run() {} }
+}
+class Other { public string Text = ""; }
+class Holder { public Other Indent = new(); }
+class Caller {
+    void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); var imported = Text; Run(); }
+    void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
+}
+}
+''', encoding='utf-8')
+
+            def run(args):
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+                return result.stdout
+
+            run(['git', 'init', '-q'])
+            run(['git', 'add', '.'])
+            run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'])
+            run(['dotnet', 'restore', str(project), '--nologo'])
+            run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'index', str(project)])
+            export = root / 'msbuild.json'
+            export.write_text(run(['dotnet', 'msbuild', str(project), '-nologo',
+                                   '-getProperty:MSBuildProjectFullPath,TargetFramework,DefineConstants',
+                                   '-getItem:Compile']), encoding='utf-8')
+            syntax = build_index(project, export)
+            result = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)
+            self.assertEqual(result['counts'], {'matched': 2}, result)
+            self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
+            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 3, result)
+
     def test_simple_and_inherited_invocations_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

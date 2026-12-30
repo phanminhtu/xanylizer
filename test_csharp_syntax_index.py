@@ -18,6 +18,46 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_nested_static_type_receivers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'a.cs').write_text('''namespace N {
+using static Constants.Indent;
+class Constants {
+    public static class Indent { public const string Text = ""; public static void Run() {} }
+    private static class Hidden { public const string Text = ""; }
+}
+class Other { public string Text; }
+class Holder { public Other Indent; }
+class Caller {
+    void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); }
+    void Imported() { var text = Text; Run(); }
+    void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
+    void Hidden() { var text = Constants.Hidden.Text; }
+}
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            def calls(method):
+                return [(item['member'], item['kind']) for row in index.query('calls', 'N.Caller.' + method, detail=True, limit=0)
+                        for item in row['items']]
+            self.assertCountEqual(calls('Good'), [('N.Constants+Indent.Text', 'SyntaxRead'),
+                                                  ('N.Constants+Indent.Run', 'SyntaxInvocation')])
+            self.assertCountEqual(calls('Imported'), [('N.Constants+Indent.Text', 'SyntaxRead'),
+                                                      ('N.Constants+Indent.Run', 'SyntaxInvocation')])
+            self.assertNotIn(('N.Constants+Indent.Text', 'SyntaxRead'), calls('Shadow'))
+            self.assertEqual(calls('Hidden'), [])
+
     def test_source_extensions_on_known_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

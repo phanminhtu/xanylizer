@@ -294,7 +294,9 @@ def build_index(project, evaluated, replace=False):
                     kind = node.type.removesuffix('_declaration')
                     first = base_list.named_children[0] if base_list and base_list.named_children else None
                     base = bindings.reference(first, owner, node, projected, codec, aliases)
-                    bindings.add_type(owner, kind, base_list, base)
+                    modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                                 for c in node.named_children if c.type == 'modifier'}
+                    bindings.add_type(owner, kind, base_list, base, modifiers)
                     if node.type == 'record_declaration' and not base_list and not any(
                             c.type == 'type_parameter_list' for c in node.named_children):
                         parameters = next((c for c in node.named_children if c.type == 'parameter_list'), None)
@@ -422,6 +424,15 @@ def build_index(project, evaluated, replace=False):
                                     names.add('value')
                                 shadows[key] = names
                             target = bindings.chain_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
+                            root_node = receiver
+                            while root_node and root_node.type == 'member_access_expression':
+                                root_node = root_node.child_by_field_name('expression')
+                            if root_node and root_node.type == 'identifier':
+                                spelling = projected[root_node.start_byte:root_node.end_byte].decode(codec).removeprefix('@')
+                                scoped = anonymous_shadows(root_node, parent, projected, codec)
+                                reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
+                                if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
+                                    target = ('static_qualifier', (owner, spelling, reference, target))
                         else:
                             target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                             if not target:
@@ -478,7 +489,8 @@ def build_index(project, evaluated, replace=False):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             qualifier = parent_node.type == 'member_access_expression'
-                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier)),
+                            imports = bindings.static_imports(parent)
+                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier, imports)),
                                              spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression':
@@ -596,7 +608,7 @@ def build_index(project, evaluated, replace=False):
                 if spelling in shadows[parent.id]:
                     continue
                 static = static_scope(parent, projected, codec)
-                target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static))
+                target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static, bindings.static_imports(parent)))
             elif receiver.type == 'this' and arity is not None:
                 target_owner = ('lookup', (owner, None, 'this', False))
             elif receiver.type == 'base':
@@ -648,8 +660,9 @@ def build_index(project, evaluated, replace=False):
                                     shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
                                 root_receiver = bindings.implicit_member(current, parent, owner, projected, codec, shadows[key])
                                 reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
-                                if root_receiver and reference:
-                                    spelling = projected[current.start_byte:current.end_byte].decode(codec).removeprefix('@')
+                                scoped = anonymous_shadows(current, parent, projected, codec)
+                                spelling = projected[current.start_byte:current.end_byte].decode(codec).removeprefix('@')
+                                if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
                                     target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference))
                         elif current and current.type == 'element_access_expression':
                             root_receiver = element_target(current, parent, owner)
@@ -718,8 +731,18 @@ def build_index(project, evaluated, replace=False):
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):
                 if target_owner[0] == 'lookup':
-                    owner_key, _, lookup_mode, static_context = target_owner[1]
+                    owner_key, _, lookup_mode, static_context, *imports = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
+                    if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
+                            owner_key not in bindings.base_types and (owner_key, target) not in methods and
+                            (owner_key, target) not in nonmethods and owner_key + '+' + target[1:] not in bindings.types):
+                        imported = [bindings.resolve(reference) for reference in imports[0]]
+                        candidates = {item for item in imported if (item, target) in methods or (item, target) in nonmethods}
+                        if all(imported) and len(candidates) == 1:
+                            candidate = candidates.pop()
+                            if (candidate, target) in methods and (candidate, target) not in nonmethods:
+                                target_owner = candidate
+                                lookup_mode = 'static_type'
                     if (not target_owner and lookup_mode in ('unqualified', 'this') and
                             (owner_key, target) not in nonmethods):
                         own = methods.get((owner_key, target), [])
@@ -849,6 +872,15 @@ def build_index(project, evaluated, replace=False):
             else:
                 target_owner = receiver[1][0] if unqualified else bindings.resolve_receiver(receiver)
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
+            if (unqualified and not target_owner and receiver[1][3] and owner not in bindings.base_types and
+                    (owner, '.' + name) not in methods and owner + '+' + name not in bindings.types):
+                imports = [bindings.resolve(reference) for reference in receiver[1][3]]
+                if all(imports):
+                    candidates = {item for item in imports if (item, '.' + name) in nonmethods or
+                                  (item, '.' + name) in methods}
+                    if len(candidates) == 1:
+                        target_owner = candidates.pop()
+                        static_qualified = True
             key = target_owner, name
             if unqualified and receiver[1][2]:
                 reference = bindings.members.get(key)
