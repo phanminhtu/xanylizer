@@ -1,0 +1,21 @@
+using E;
+namespace N {
+    class Reader {
+        void Run(int? number, decimal? money) {
+            number.Value.ConvertValue(); // call:integer
+            money.GetValueOrDefault().ConvertValue(); // call:decimal
+            number.HasValue.ConvertValue(); // call:object
+            var price = money.Value;
+            price.ConvertValue(); // call:decimal
+            int? local = 1;
+            local.GetValueOrDefault().ConvertValue(); // call:integer
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this int value) => 1; // target:integer
+        public static int ConvertValue(this decimal value) => 2; // target:decimal
+    }
+}

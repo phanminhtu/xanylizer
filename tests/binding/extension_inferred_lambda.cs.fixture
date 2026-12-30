@@ -1,0 +1,17 @@
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    class Reader {
+        void Run(object[] values, List<string> labels) {
+            var result = values.Select(value => value.ConvertValue()); // call:object
+            var groups = labels.GroupBy(label => label.ConvertValue()); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}

@@ -1,0 +1,20 @@
+using E;
+namespace N {
+    class Reader {
+        void Run(string text, int number) {
+            text.ConvertValue(); // call:generic
+            number.ConvertValue(); // call:generic
+            text.ConvertValue<string>(); // call:generic
+            text.Choose(); // call:specific
+            number.Choose(); // call:genericChoice
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue<T>(this T value) => 1; // target:generic
+        public static int Choose<T>(this T value) => 1; // target:genericChoice
+        public static int Choose(this string value) => 2; // target:specific
+    }
+}

@@ -54,6 +54,9 @@ fixtures when their binding rules differ.
 | Expression extension receivers | `extension_expression_receivers` | Resolve parenthesized and cast scalar expressions and strings |
 | Numeric and scalar literal receivers | `extension_numeric_literals` | Resolve supported literals, parenthesized literals and inferred scalar locals |
 | Inferred iteration receivers | `extension_inferred_iteration` | Resolve scalar elements of known arrays and lists in `foreach (var ...)` |
+| Generic scalar receivers | `extension_generic_receiver` | Bind unconstrained `this T` on concrete scalar, identity explicit type arguments and competing non-generic overloads |
+| Nullable member receivers | `extension_nullable_members` | Resolve `Value`, `HasValue` and parameterless `GetValueOrDefault` on explicitly typed scalar nullable values |
+| Inferred LINQ selector receivers | `extension_inferred_lambda` | Resolve single implicit selector parameter from known scalar arrays/lists, when no source Select/GroupBy could compete |
 | Explicit lambda parameter receivers | `extension_typed_lambda` | Use explicitly typed scalar lambda parameters, not speculative delegate inference |
 | Scalar element extension receivers | `extension_scalar_elements` | Resolve params, array/List elements, and typed loop variables |
 | External value-type extension overloads | `extension_external_value_overload` | Reject unrelated verified structs and normalize scalar aliases |

@@ -477,6 +477,14 @@ class ReceiverBindings:
             from csharp_method_candidates import SCALAR_TYPES
             spelling = raw[node.start_byte:node.end_byte].decode(codec)
             return (owner, '#' + spelling) if spelling in SCALAR_TYPES or spelling == 'object' else None
+        if node and node.type == 'nullable_type':
+            from csharp_method_candidates import SCALAR_TYPES
+            underlying = node.child_by_field_name('type')
+            if underlying and underlying.type == 'predefined_type':
+                spelling = raw[underlying.start_byte:underlying.end_byte].decode(codec)
+                if spelling in SCALAR_TYPES - {'string'}:
+                    return owner, '#' + spelling + '?'
+            return None
         if node and node.type in ('generic_name', 'qualified_name'):
             constructed = self.constructed_reference(node, owner, context, raw, codec, aliases)
             if constructed:

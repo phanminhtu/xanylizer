@@ -87,6 +87,13 @@ class ExtensionBindings:
             return
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
+        type_parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+        if receiver_node and receiver_node.type == 'identifier' and type_parameters:
+            name_text = raw[receiver_node.start_byte:receiver_node.end_byte].decode(codec).removeprefix('@')
+            if any((n := parameter.child_by_field_name('name')) and
+                   raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == name_text
+                   for parameter in type_parameters.named_children):
+                receiver = 'generic'
         known_other = bool(receiver_node and receiver_node.type == 'array_type')
         receiver_type = '[]' if known_other else None
         if not receiver and bindings and receiver_node:
@@ -134,7 +141,7 @@ class ExtensionBindings:
             from csharp_scalar_binding import scalar_signature
             full_signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
-            if full_signature:
+            if full_signature and receiver != 'generic':
                 full_signature[0] = receiver
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
@@ -186,16 +193,26 @@ class ExtensionBindings:
             return not bindings.implicit_conversion('@global::' + source_type.replace('+', '.'), formal)
 
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
-                   and row[2] in (receiver, 'object', None)
+                   and row[2] in (receiver, 'object', 'generic', None)
                    and not (receiver == 'object' and row[6])
                    and not unrelated(row)
                    and not (row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)))]
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
         special = any(row[10] and (row[10].generic_arity or row[10].params or any(row[10].modes)) for row in matches)
+        # Generic receiver inference is supported only for known concrete scalars.
+        # Explicit receiver type arguments must be identical (not numeric conversions).
+        for row in matches:
+            if row[2] != 'generic':
+                continue
+            if receiver not in PRIMITIVES or not row[10] or not row[10][0].startswith('~'):
+                return None
+            index = int(row[10][0][1:])
+            if explicit and (index >= len(arguments.type_arguments) or arguments.type_arguments[index] != receiver):
+                return None
         if ((len(matches) > 1 or named or explicit or by_reference or special) and actual_receiver and arguments is not None and
                 len({row[0] for row in matches}) == 1 and all(
-                    row[10] and row[2] in (receiver, 'object') for row in matches)):
+                    row[10] and row[2] in (receiver, 'object', 'generic') for row in matches)):
             from csharp_scalar_binding import ScalarArguments, select_overload
             signatures = {i: row[10] for i, row in enumerate(matches)}
             values = (ScalarArguments([actual_receiver, *arguments], [None, *arguments.names],
@@ -228,10 +245,10 @@ class ExtensionBindings:
         row = matches[0]
         _, location, kind, arity, supported = row[:5]
         if row[10] and row[10].params:
-            return location if kind == receiver or kind == 'object' else None
+            return location if kind in (receiver, 'object', 'generic') else None
         accepts_optional = row[8] and row[9] <= count <= arity
         return location if (supported and arity == count or accepts_optional) and (
-            kind == receiver or kind == 'object') else None
+            kind in (receiver, 'object', 'generic')) else None
 
 
 def primitive_type(node, raw, codec):
@@ -296,6 +313,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         if function and function.type == 'member_access_expression' and arguments:
             shapes = STRING_RESULT_ARGUMENTS.get(name(function.child_by_field_name('name')))
             receiver = function.child_by_field_name('expression')
+            nullable = reference(receiver) if receiver and name(function.child_by_field_name('name')) == 'GetValueOrDefault' else None
+            if (nullable and nullable[1].startswith('#') and nullable[1].endswith('?') and
+                    not any(c.type == 'argument' for c in arguments.named_children)):
+                return nullable[1][1:-1]
             if shapes and receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) == 'string':
                 if () in shapes and not any(c.type == 'argument' for c in arguments.named_children):
                     return 'string'
@@ -323,6 +344,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         field = node.child_by_field_name('name')
         if not receiver or not field:
             return None
+        if name(field) in ('Value', 'HasValue'):
+            nullable = reference(receiver)
+            if nullable and nullable[1].startswith('#') and nullable[1].endswith('?'):
+                return nullable[1][1:-1] if name(field) == 'Value' else 'bool'
         if receiver.type == 'this':
             target, ref = owner, None
         else:
@@ -348,6 +373,15 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             return None
         if current.type in ('lambda_expression', 'anonymous_method_expression'):
             parameters = current.child_by_field_name('parameters')
+            if parameters and parameters.type == 'implicit_parameter' and name(parameters) == spelling:
+                iteration = bindings.linq_parameter(current, method, owner, raw, codec, aliases or {})
+                if iteration and iteration[1][2] not in bindings.linq_methods:
+                    root, caller, _ = iteration[1]
+                    ref = bindings.receiver_reference(root, caller)
+                    if ref and ref[1].startswith('#') and ref[1].endswith('[]'):
+                        scalar = ref[1][1:-2]
+                        return scalar if scalar in PRIMITIVES else None
+                return None
             # An explicit parameter is a local declaration, not an inferred delegate type.
             for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                 if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:

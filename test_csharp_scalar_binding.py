@@ -213,6 +213,44 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
         self.assertEqual(kinds, ['string', None, None, 'string'])
 
+    def test_nullable_receiver_is_not_underlying_type_without_value_access(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'class Reader { void Run(int? value) { value.Flag(); value.Value.Flag(); value.GetValueOrDefault().Flag(); } }'
+        codec, tree = parse_source(raw)
+        methods, receivers, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if raw[function.start_byte:function.end_byte].endswith(b'.Flag'):
+                    receivers.append(function.child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
+        self.assertEqual(kinds, [None, 'int', 'int'])
+
+    def test_inferred_extension_lambda_rejects_possible_source_select(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'using System.Linq; class Reader { void Run(string[] values) { values.Select(value => value.Flag()); } }'
+        codec, tree = parse_source(raw)
+        method, receiver, pending = None, None, [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if raw[function.start_byte:function.end_byte].endswith(b'.Flag'):
+                    receiver = function.child_by_field_name('expression')
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        aliases = bindings.aliases(tree, raw, codec)
+        self.assertEqual(primitive_receiver(receiver, method, 'Reader', raw, codec, bindings, aliases), 'string')
+        bindings.linq_methods.add('Select')
+        self.assertIsNone(primitive_receiver(receiver, method, 'Reader', raw, codec, bindings, aliases))
+
     def test_numeric_literal_types_remain_conservative(self):
         from csharp_scalar_binding import numeric_literal_type
         self.assertEqual(numeric_literal_type('integer_literal', '0x7fffffff'), 'int')
