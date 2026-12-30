@@ -13,6 +13,8 @@ ReplaceLineEndings Split StartsWith Substring ToCharArray ToLower ToLowerInvaria
 ToString ToUpper ToUpperInvariant ToUpperOrdinal Trim TrimEnd TrimStart TryCopyTo Finalize
 """.split())
 OBJECT_MEMBERS = set('Equals GetHashCode GetType ToString MemberwiseClone Finalize ReferenceEquals'.split())
+SCALAR_MEMBERS = OBJECT_MEMBERS | set('CompareTo GetTypeCode TryFormat'.split())
+PRIMITIVES = SCALAR_TYPES | {'object'}
 
 
 def namespace_import(spelling):
@@ -91,15 +93,16 @@ class ExtensionBindings:
         if (getattr(arguments, 'names', None) and any(arguments.names) or
                 getattr(arguments, 'type_arguments', ())):
             return None
-        if not namespaces or self.static_import or name in (STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS):
+        members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver == 'object' else SCALAR_MEMBERS
+        if not namespaces or self.static_import or name in members:
             return None
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
-                   and not (receiver == 'object' and row[2] == 'string')
+                   and row[2] in (receiver, 'object', None)
                    and not (row[4] and row[3] != count)]
-        if (receiver == 'string' and count == 0 and len(matches) > 1 and
+        if (receiver != 'object' and count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(
-                    row[4] and row[2] in ('string', 'object') for row in matches)):
-            exact = [row for row in matches if row[2] == 'string']
+                    row[4] and row[2] in (receiver, 'object') for row in matches)):
+            exact = [row for row in matches if row[2] == receiver]
             if exact:
                 matches = exact
         if (len(matches) > 1 and len({row[0] for row in matches}) == 1 and
@@ -117,7 +120,7 @@ def primitive_type(node, raw, codec):
     if not node:
         return None
     spelling = raw[node.start_byte:node.end_byte].decode(codec)
-    return spelling if node.type == 'predefined_type' and spelling in ('string', 'object') else None
+    return spelling if node.type == 'predefined_type' and spelling in PRIMITIVES else None
 
 
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
@@ -164,7 +167,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             target = bindings.resolve_receiver(root)
             ref = bindings.receiver_reference(root, owner) if root else None
         kind = bindings.scalar_member(target, name(field), owner, False, ref) if target else None
-        return kind if kind in ('string', 'object') else None
+        return kind if kind in PRIMITIVES else None
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
         return None
     spelling = name(node)
@@ -198,4 +201,4 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     if shadows is None or spelling in shadows:
         return None
     kind = bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
-    return kind if kind in ('string', 'object') else None
+    return kind if kind in PRIMITIVES else None

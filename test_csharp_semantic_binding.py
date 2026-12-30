@@ -39,7 +39,7 @@ public class Caller {
     void Identity<T>(T value) {}
     void Only(System.Func<int> action) {}
     Item Make(int count) => new Item();
-    public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder, System.Data.DataRow row) {
+    public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder, System.Data.DataRow row, bool trueValue) {
         F(item);
         F(new Item());
         Options(label: "hello");
@@ -60,6 +60,8 @@ public class Caller {
         row["x"].Flag();
         var cell = row["x"];
         cell.Flag();
+        n.Flag();
+        trueValue.Flag();
     }
 }
 """
@@ -198,7 +200,7 @@ public class Caller : Base {
             self.assertGreaterEqual(result['recall']['matched_positions'], 10, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
             calls = Index(syntax).query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 4)
+            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 6)
 
 
 if __name__ == '__main__':

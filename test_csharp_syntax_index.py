@@ -130,6 +130,8 @@ static class Ext {
         raw = b'''static class Ext {
             public static void Pick(this string text, int value) {}
             public static void Pick(this string text, long value) {}
+            public static void Number(this object value) {}
+            public static void Number(this int value) {}
         }'''
         codec, tree = parse_source(raw)
         bindings = ExtensionBindings()
@@ -139,11 +141,14 @@ static class Ext {
             node = pending.pop()
             pending.extend(reversed(node.named_children))
             if node.type == 'method_declaration':
-                bindings.add_method('N.Ext', 'Pick', index, node, raw, codec)
+                name = node.child_by_field_name('name')
+                bindings.add_method('N.Ext', raw[name.start_byte:name.end_byte].decode(codec), index, node, raw, codec)
                 index += 1
         self.assertEqual(bindings.resolve('Pick', 'string', 1, {'N'}, ['int']), 0)
         self.assertEqual(bindings.resolve('Pick', 'string', 1, {'N'}, ['long']), 1)
         self.assertIsNone(bindings.resolve('Pick', 'string', 1, {'N'}))
+        self.assertEqual(bindings.resolve('Number', 'int', 0, {'N'}, []), 3)
+        self.assertEqual(bindings.resolve('Number', 'long', 0, {'N'}, []), 2)
 
     def test_inferred_local_from_unique_parameterless_method(self):
         with tempfile.TemporaryDirectory() as directory:
