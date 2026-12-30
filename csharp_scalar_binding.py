@@ -37,6 +37,13 @@ def value_type(node, raw, codec, bindings, owner, context, aliases):
     return bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
 
 
+def external_enum(value, bindings):
+    if not value or not value.startswith('@external::'):
+        return False
+    info = bindings.external_types.get(value[11:])
+    return bool(info and info[1][:1] == ('System.Enum',))
+
+
 def open_external_parameter(node, raw, codec, bindings, owner, context, aliases, generic_names):
     """Represent a direct generic argument of a known external class."""
     name = node if node.type == 'generic_name' else node.child_by_field_name('name')
@@ -253,7 +260,13 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return 'string'
         if node.type == 'binary_expression':
             operator = node.child_by_field_name('operator')
-            if not operator or text(operator, raw, codec) != '+':
+            if not operator:
+                return None
+            operation = text(operator, raw, codec)
+            if operation == '|':
+                left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
+                return left if left == right and external_enum(left, bindings) else None
+            if operation != '+':
                 return None
             left = expression(node.child_by_field_name('left'))
             right = expression(node.child_by_field_name('right'))
@@ -285,8 +298,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 target = bindings.resolve(reference)
                 if reference and reference[1].startswith('external::'):
                     info = bindings.external_types.get(reference[1][10:])
-                    if info and info[1][:1] == ('System.Enum',) and spelling != 'value__' and spelling in info[2]:
-                        return '@' + reference[1]
+                    kind = '@' + reference[1]
+                    if external_enum(kind, bindings) and spelling != 'value__' and spelling in info[2]:
+                        return kind
                 return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
             return bindings.scalar_member(target, spelling, owner, False, reference) if target else None
         if node.type == 'identifier':

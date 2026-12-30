@@ -52,6 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -74,21 +76,30 @@ jobs:
             args+=(--roslyn-dll "$GITHUB_WORKSPACE/bin/Release/net9.0/Xanylizer.dll")
           fi
           python tools/test-binding-cases.py "${args[@]}"
-      - name: Compare isolated overload with Roslyn
+      - name: Test binding units
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types
+      - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py overload --roslyn-dll bin/Release/net9.0/Xanylizer.dll
-      - name: Compare isolated generic collection with Roslyn
-        if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py generic_collection --roslyn-dll bin/Release/net9.0/Xanylizer.dll
-      - name: Compare isolated call argument with Roslyn
-        if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py call_argument --roslyn-dll bin/Release/net9.0/Xanylizer.dll
-      - name: Compare isolated extension overloads with Roslyn
-        if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py extension_overload --roslyn-dll bin/Release/net9.0/Xanylizer.dll
-      - name: Compare isolated extension arguments with Roslyn
-        if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py extension_arguments --roslyn-dll bin/Release/net9.0/Xanylizer.dll
-      - name: Compare isolated extension enum with Roslyn
-        if: github.event_name == 'push'
-        run: python tools/test-binding-cases.py extension_enum --roslyn-dll bin/Release/net9.0/Xanylizer.dll
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            git fetch --depth=1 origin "$BEFORE" || true
+          fi
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- 'tests/binding/*.cs.fixture')
+          else
+            files=$(git diff --name-only HEAD^ HEAD -- 'tests/binding/*.cs.fixture')
+          fi
+          cases=()
+          while IFS= read -r file; do
+            if [[ -f "$file" ]]; then
+              name=${file##*/}
+              cases+=("${name%.cs.fixture}")
+            fi
+          done <<< "$files"
+          if (( ${#cases[@]} == 0 )); then cases=(overload); fi
+          for name in "${cases[@]}"; do
+            python tools/test-binding-cases.py "$name" --roslyn-dll bin/Release/net9.0/Xanylizer.dll
+          done

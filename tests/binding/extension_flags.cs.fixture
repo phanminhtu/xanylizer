@@ -1,0 +1,16 @@
+using System.Text.RegularExpressions;
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text) {
+            text.Scan("x", RegexOptions.IgnoreCase | RegexOptions.Multiline); // call:pattern
+            text.Scan(2, RegexOptions.IgnoreCase); // call:index
+        }
+    }
+}
+namespace N.Extensions {
+    static class Search {
+        public static void Scan(this string text, string pattern, RegexOptions options = RegexOptions.None) {} // target:pattern
+        public static void Scan(this string text, int index, RegexOptions options = RegexOptions.None) {} // target:index
+    }
+}
