@@ -91,12 +91,13 @@ class SemanticBindingTests(unittest.TestCase):
             assembly.write_bytes(managed_fixture())
             (root / 'Caller.cs').write_text("""using Example;
 namespace Consumer;
-public class Caller {
+public class Caller : Base {
     void Pick(Base value) {}
     void Pick(Derived value) {}
-    public void Run(Derived value) { Pick(value); value.Flag(); }
+    public void Run(Derived value) { Pick(value); value.Flag(); Utilities.Log(); }
 }
 public static class Extensions { public static void Flag(this object value) {} }
+public static class Utilities { public static void Log() {} }
 """, encoding='utf-8')
             data = json.loads(evidence.read_text(encoding='utf-8'))
             data['Items']['ReferencePath'] = [{'Identity': assembly.name}]
@@ -104,7 +105,7 @@ public static class Extensions { public static void Flag(this object value) {} }
             index = Index(build_index(project, evidence))
             calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual({c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'},
-                             {'Consumer.Caller.Pick', 'Consumer.Extensions.Flag'})
+                             {'Consumer.Caller.Pick', 'Consumer.Extensions.Flag', 'Consumer.Utilities.Log'})
             self.assertNotIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
             assembly.write_bytes(b'changed')
             self.assertIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
@@ -123,6 +124,21 @@ public static class Extensions { public static void Flag(this object value) {} }
             self.assertIn('Only', names)
             self.assertIn('Flag', names)
             self.assertEqual(index.query('status')['complete'], False)
+
+    def test_global_static_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, evidence = fixture(root)
+            (root / 'Library.cs').write_text("""global using static Library.Helpers;
+namespace Library;
+public static class Helpers { public static void MarkGlobal() {} }
+""", encoding='utf-8')
+            (root / 'Caller.cs').write_text("""namespace Consumer;
+public class Caller { public void Run() { MarkGlobal(); } }
+""", encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([c['member'] for c in calls], ['Library.Helpers.MarkGlobal'])
 
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
                          'Requires .NET and XANYLIZER_TEST_DLL')

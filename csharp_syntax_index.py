@@ -143,7 +143,8 @@ def build_index(project, evaluated, replace=False):
     member_names = set()
     evidence = msbuild_evidence(evaluated, project)
     properties = evidence['properties']
-    extension_names = set()
+    extension_names = {row['key'].rsplit('.', 1)[-1].rsplit('+', 1)[-1].split(chr(96))[0]
+                       for row in catalog['types']}
     if evidence['items'].get('ReferencePath'):
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
@@ -882,10 +883,9 @@ def build_index(project, evaluated, replace=False):
                         owner_key, spelling, reference, instance = target_owner[1]
                         if (owner_key, '.' + spelling) in nonmethods:
                             target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
-                        elif (owner_key in bindings.base_types or (owner_key, '.' + spelling) in methods):
-                            target_owner = None
                         else:
-                            target_owner = bindings.resolve(reference)
+                            target_owner = (bindings.resolve(reference) if bindings.unshadowed_qualifier(
+                                owner_key, spelling, methods, nonmethods) else None)
                             lookup_mode = 'static_type'
                     else:
                         target_owner = bindings.resolve(target_owner[1])

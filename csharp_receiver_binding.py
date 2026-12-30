@@ -236,6 +236,7 @@ class ReceiverBindings:
         self.bases = {}
         self.global_aliases = {}
         self.global_namespaces = set()
+        self.global_static_scopes = set()
         self.namespace_imports = {}
         self.scoped_types = {}
         self.type_parameters = {}
@@ -266,6 +267,9 @@ class ReceiverBindings:
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
                 if re.match(r'global\s+using\s+static\b', spelling):
                     self.global_static_import = True
+                    imported = re.fullmatch(r'global\s+using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                    if imported:
+                        self.global_static_scopes.add(('', imported[1]))
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.global_collections = True
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Linq\s*;', spelling):
@@ -341,9 +345,7 @@ class ReceiverBindings:
         return aliases
 
     def static_imports(self, node):
-        if self.global_static_import:
-            return ()
-        imports = []
+        imports = list(self.global_static_scopes)
         while node:
             imports.extend(self.static_scopes.get(node.id, ()))
             node = node.parent
@@ -827,6 +829,27 @@ class ReceiverBindings:
                 return False
             seen.add(current)
             pending.extend(info[1][:1] if info[0] == 'class' else info[1])
+        return True
+
+    def unshadowed_qualifier(self, owner, name, methods, nonmethods):
+        """Check inherited members before treating a simple name as a type."""
+        pending, seen = [owner], set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if ((current, '.' + name) in methods or (current, '.' + name) in nonmethods or
+                    current + '+' + name in self.types):
+                return False
+            if current in self.base_types and not self.type_bases.get(current):
+                return False
+            for base in self.type_bases.get(current, ()):
+                parent = self.resolve(base, base=True)
+                if parent:
+                    pending.append(parent)
+                elif name not in self.simple_type_names or not self.external_extension_safe(base, name):
+                    return False
         return True
 
     def conversion_safe(self, values):
