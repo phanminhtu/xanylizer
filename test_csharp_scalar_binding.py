@@ -8,6 +8,21 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_inherited_method_requires_external_base_name_evidence(self):
+        external = {'Lib.Base': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['N.Parent', 'N.Child'], external_types=external)
+        bindings.kinds.update({'N.Parent': 'class', 'N.Child': 'class'})
+        bindings.classes.update(bindings.kinds)
+        bindings.base_types.update(bindings.kinds)
+        bindings.bases.update({'N.Parent': ('N.Parent', 'external::Lib.Base'),
+                               'N.Child': ('N.Child', 'Parent')})
+        methods = {('N.Parent', '.ShowForm'): [0]}
+        self.assertEqual(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'), 'N.Parent')
+        bindings.external_types['Lib.Base'] = ('class', (), frozenset({'ShowForm'}), '')
+        self.assertIsNone(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'))
+        del bindings.external_types['Lib.Base']
+        self.assertIsNone(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'))
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;

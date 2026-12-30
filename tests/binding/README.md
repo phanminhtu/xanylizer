@@ -57,6 +57,7 @@ fixtures when their binding rules differ.
 | Inheritance | `inheritance` | Find an inherited method |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Source member chains | `member_chain` | Resolve a method through a source property |
+| Inherited switch calls | `switch_form` | Resolve source overloads above a verified external base |
 | Named and optional arguments | `named_optional` | Bind omitted and reordered arguments |
 | Overloads | `overload` | Select between scalar signatures |
 | Parameter arrays | `params` | Bind empty and expanded arguments |

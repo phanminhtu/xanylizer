@@ -954,7 +954,7 @@ class ReceiverBindings:
                                     if supported and parameter_range and key not in self.method_returns else None)
 
     def method_owner(self, owner, name, methods, nonmethods, mode):
-        """Find one declaring type only when the whole source hierarchy is known."""
+        """Find a source declaration when the remaining base cannot hide it."""
         chain, seen = [], set()
         current = owner
         while current:
@@ -966,8 +966,11 @@ class ReceiverBindings:
                 break
             if current not in self.classes:
                 return None
-            base = self.resolve(self.bases.get(current), base=True)
+            reference = self.bases.get(current)
+            base = self.resolve(reference, base=True)
             if not base:
+                if reference and reference[1].startswith('external::') and self.external_extension_safe(reference, name.removeprefix('.')):
+                    break
                 return None
             if self.kinds.get(base) == 'interface':
                 break

@@ -808,6 +808,10 @@ Classes whose first base-list entry is a verified interface retain their
 implicit object base. Source methods can be found through derived classes
 even when the interface comes from a reference assembly. Unknown base types
 remain unresolved.
+Inherited source methods can also bind when the remaining external base
+hierarchy is available in reference metadata and contains no member with
+the requested name. Missing metadata or a matching external member keeps
+the lookup unresolved.
 For an exact `object` receiver, extension lookup excludes known unrelated
 receiver types. Unknown or generic receiver types remain conservative blockers.
 An unsupported generic overload can be excluded when a type parameter occurs

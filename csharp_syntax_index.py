@@ -158,6 +158,7 @@ def build_index(project, evaluated, replace=False):
             source = projected.decode(codec)
             extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', source))
             member_names.update(re.findall(r'\.\s*([A-Za-z_]\w*)', source))
+            member_names.update(re.findall(r'(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^<>\r\n]+>)?\s*\(', source))
     external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()),
                                                       project, member_names | extension_names)
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and

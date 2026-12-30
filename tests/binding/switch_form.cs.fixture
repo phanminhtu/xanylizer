@@ -1,0 +1,25 @@
+using System.Data;
+using System.ComponentModel;
+namespace N;
+class Parent : Component {
+    protected void ShowForm(DataTable form) {} // target:form
+    protected void ShowForm(object form) {} // target:object
+    protected DataTable CheckExistFormShow(string name) => new DataTable(); // target:name
+    protected DataTable CheckExistFormShow(int id) => new DataTable(); // target:id
+}
+class MainForm : Parent {
+    void Click(string key) {
+        switch (key) {
+            case "open": {
+                DataTable form82 = CheckExistFormShow("report"); // call:name
+                if (form82 != null) {
+                    ShowForm(form82); // call:form
+                    break;
+                }
+                form82 = new DataTable();
+                ShowForm(form82); // call:form
+                break;
+            }
+        }
+    }
+}

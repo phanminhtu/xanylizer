@@ -1,0 +1,4 @@
+{
+  "System.Data.DataTable": ["class", [], [], ""],
+  "System.ComponentModel.Component": ["class", [], ["Dispose"], ""]
+}
