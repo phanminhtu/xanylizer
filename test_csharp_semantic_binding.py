@@ -40,6 +40,10 @@ public class Caller {
     void Identity<T>(T value) {}
     void Only(System.Func<int> action) {}
     Item Make(int count) => new Item();
+    string Label() => "text";
+    object GetValue() => new object();
+    string Ambiguous(int value) => "text";
+    object Ambiguous(string value) => new object();
     public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder, System.Data.DataRow row, bool trueValue, System.DateTime date) {
         F(item);
         F(new Item());
@@ -65,6 +69,11 @@ public class Caller {
         trueValue.Flag();
         new Point().Flag();
         date.Flag();
+        Label().Flag();
+        this.GetValue().Flag();
+        var label = Label();
+        label.Flag();
+        Ambiguous(1).Flag();
     }
 }
 """
@@ -142,7 +151,7 @@ public static class Utilities { public static int Value; public static void Log(
             self.assertEqual(names.count('Act'), 4)
             self.assertIn('Only', names)
             self.assertIn('Flag', names)
-            self.assertEqual(names.count('Flag'), 4)
+            self.assertEqual(names.count('Flag'), 7)
             self.assertEqual(index.query('status')['complete'], False)
 
     def test_global_static_import(self):
@@ -204,7 +213,7 @@ public class Caller : Base {
             self.assertGreaterEqual(result['recall']['matched_positions'], 10, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
             calls = Index(syntax).query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 8)
+            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 11)
 
 
 if __name__ == '__main__':

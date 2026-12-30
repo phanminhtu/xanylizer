@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import ExtensionBindings, primitive_receiver, visible_namespaces
+from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
@@ -233,6 +233,17 @@ def build_index(project, evaluated, replace=False):
                 if name:
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                     bindings.scalar_members.setdefault((owner, spelling), None)
+                    if node.type == 'method_declaration':
+                        modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                                     for c in node.named_children if c.type == 'modifier'}
+                        returns = node.child_by_field_name('returns')
+                        primitive = primitive_type(returns, projected, codec)
+                        reference = ((owner, '#' + primitive) if primitive else
+                                     bindings.reference(returns, owner, node, projected, codec, aliases))
+                        supported = (reference and node.child_by_field_name('parameters') and not any(
+                            c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children))
+                        bindings.add_method_return(owner, spelling, reference, 'static' in modifiers,
+                                                   bool(supported), parameter_range(node))
                 continue
             if node.type not in ('field_declaration', 'property_declaration', 'event_field_declaration'):
                 continue
@@ -442,13 +453,6 @@ def build_index(project, evaluated, replace=False):
                                  for c in node.named_children if c.type == 'modifier'}
                     owner = min(owners)[1]
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                    parameter_list = node.child_by_field_name('parameters')
-                    return_type = bindings.reference(node.child_by_field_name('returns'), owner, node,
-                                                     projected, codec, aliases)
-                    bindings.add_method_return(owner, spelling, return_type, 'static' in modifiers,
-                                               bool(return_type and parameter_list and not arity and
-                                                    not any(c.type == 'explicit_interface_specifier'
-                                                            for c in node.named_children)), parameter_range(node))
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {
@@ -597,7 +601,7 @@ def build_index(project, evaluated, replace=False):
             owner = min(owners)[1]
             if receiver and arity is None and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
-                    'cast_expression', 'object_creation_expression', 'string_literal', 'verbatim_string_literal',
+                    'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression'):
                 primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                 if primitive:

@@ -796,7 +796,9 @@ type identities and base types directly from CLI metadata. It checks external
 type member names before binding source object extensions, and supports
 source methods returning a known type in receiver chains. Public external
 indexers with a consistent string or object return type can bind extensions,
-including through inferred local variables. Static type
+including through inferred local variables. Unique source methods returning
+a supported primitive can supply extension receivers directly or through
+`var`. Overloaded methods remain unresolved for this inference. Static type
 qualifiers on derived classes are checked against inherited member names.
 Global static imports are also included. Reference hashes
 are stored in the index and checked for freshness. Use `--compiler-inputs`

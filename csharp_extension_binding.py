@@ -146,6 +146,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases) if len(children) == 1 else None
     if node.type in ('cast_expression', 'object_creation_expression'):
         return primitive_type(node.child_by_field_name('type'), raw, codec)
+    if node.type == 'invocation_expression':
+        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        reference = bindings.receiver_reference(root, owner) if root else None
+        return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None
     if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
         return 'string' if not name(node).endswith('u8') else None
     if node.type == 'element_access_expression':
