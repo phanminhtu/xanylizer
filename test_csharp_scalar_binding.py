@@ -164,6 +164,55 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
         self.assertEqual(kinds, ['object', None, 'object', 'string'])
 
+    def test_property_setter_receiver_uses_implicit_parameter_type(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            string value;
+            int Number {
+                get { return value.Flag(); }
+                set { value.Flag(); this.value.Flag(); }
+            }
+            Reader Other {
+                set { value.Flag(); }
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        calls, pending = [], [(tree.root_node, None)]
+        while pending:
+            node, member = pending.pop()
+            if node.type == 'property_declaration':
+                member = node
+            if node.type == 'invocation_expression':
+                calls.append((node.child_by_field_name('function').child_by_field_name('expression'), member))
+            pending.extend((child, member) for child in reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        bindings.scalar_members['Reader', 'value'] = ('string', False, True, False)
+        kinds = [primitive_receiver(receiver, member, 'Reader', raw, codec, bindings) for receiver, member in calls]
+        self.assertEqual(kinds, ['string', 'int', 'string', None])
+
+    def test_expression_receivers_do_not_infer_unknown_cast_or_utf8_string(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            void Run(object value) {
+                ((string)value).Flag();
+                ((Reader)value).Flag();
+                "abc"u8.Flag();
+                "abc".Flag();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        calls, pending = [], [(tree.root_node, None)]
+        while pending:
+            node, method = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append((node.child_by_field_name('function').child_by_field_name('expression'), method))
+            pending.extend((child, method) for child in reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
+        self.assertEqual(kinds, ['string', None, None, 'string'])
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

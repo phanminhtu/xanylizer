@@ -314,7 +314,8 @@ def build_index(project, evaluated, replace=False):
                 readable = getter is not None
                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
             scalar = bindings.value_type(kind, projected, codec, owner, node, aliases)
-            reference = bindings.reference(kind, owner, node, projected, codec, aliases) if not scalar else None
+            collection = scalar and (scalar.endswith('[]') or '<' in scalar)
+            reference = bindings.reference(kind, owner, node, projected, codec, aliases) if not scalar or collection else None
             if not scalar:
                 if reference and reference[1].startswith('!'):
                     scalar = reference[1]
@@ -673,7 +674,9 @@ def build_index(project, evaluated, replace=False):
                 name = next((c for c in name.named_children if c.type == 'identifier'), None)
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
-                    'element_access_expression', 'invocation_expression', 'object_creation_expression'):
+                    'element_access_expression', 'invocation_expression', 'object_creation_expression',
+                    'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
+                    'raw_string_literal', 'interpolated_string_expression'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -718,6 +721,9 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
+            if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
+                    'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
+                continue
             if arity is not None and receiver and receiver.type != 'this':
                 continue
             target_owner = owner

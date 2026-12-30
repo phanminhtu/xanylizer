@@ -50,6 +50,8 @@ fixtures when their binding rules differ.
 | Extension receivers in switch | `extension_switch` | Bind scalar fields, parameters and block locals without crossing possible switch shadows |
 | Extension array receivers | `extension_array_receivers` | Resolve external element types before reading properties or indexers |
 | Extension string results | `extension_string_results` | Infer string results from verified Substring and Replace signatures |
+| Property extension receivers | `extension_property_receivers` | Resolve getter, setter value and expression-bodied scalar properties |
+| Expression extension receivers | `extension_expression_receivers` | Resolve parenthesized and cast scalar expressions and strings |
 | Scalar element extension receivers | `extension_scalar_elements` | Resolve params, array/List elements, and typed loop variables |
 | External value-type extension overloads | `extension_external_value_overload` | Reject unrelated verified structs and normalize scalar aliases |
 | Extension arguments | `extension_arguments` | Select overloads using receiver, scalar arguments and optional parameters |

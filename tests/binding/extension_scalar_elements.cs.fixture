@@ -3,6 +3,7 @@ using E;
 namespace N {
     class Reader {
         List<object> Values = new List<object>();
+        string[] Labels = new string[1];
         void Run(params object[] input) {
             input[2].ConvertValue(); // call:object
         }
@@ -12,6 +13,7 @@ namespace N {
             for (int i = 0; i < values.Length; i++) {
                 values[i].ConvertValue(); // call:object
                 Values[i].ConvertValue(); // call:object
+                Labels[i].ConvertValue(); // call:text
             }
             foreach (string text in texts) {
                 text.ConvertValue(); // call:text

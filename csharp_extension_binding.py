@@ -332,7 +332,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None
-    if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
+    if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
         return None
     spelling = name(node)
     current, blocks, switch_names = node, [], set()
@@ -341,6 +341,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement', 'using_statement', 'catch_clause', 'declaration_pattern', 'query_expression'):
             return None
+        if (current.type == 'accessor_declaration' and spelling == 'value' and
+                any(c.type in ('set', 'init') for c in current.children)):
+            return primitive_type(method.child_by_field_name('type'), raw, codec)
         if current.type == 'for_statement':
             shadowed = scope_shadows(current, spelling, raw, codec)
             if shadowed is None:

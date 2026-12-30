@@ -1,0 +1,26 @@
+using E;
+namespace N {
+    class Reader {
+        string text;
+        object value;
+        int Result => text.ConvertValue(); // call:text
+        int Number {
+            get {
+                return text.ConvertValue(); // call:text
+            }
+            set {
+                value.ConvertValue(); // call:number
+                this.value.ConvertValue(); // call:object
+            }
+        }
+        static string shared;
+        static int Shared => shared.ConvertValue(); // call:text
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+        public static int ConvertValue(this int value) => 2; // target:number
+    }
+}

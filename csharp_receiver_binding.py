@@ -1199,6 +1199,9 @@ class ReceiverBindings:
         while current != method:
             if not current:
                 return None
+            if (current.type == 'accessor_declaration' and name == 'value' and
+                    any(c.type in ('set', 'init') for c in current.children)):
+                return None
             if current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
                 if (not variable or variable.type != 'identifier' or
