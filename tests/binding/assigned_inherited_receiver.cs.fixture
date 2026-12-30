@@ -1,0 +1,26 @@
+namespace N;
+class Panel {
+    public Widget Widget = new Widget(); // target:widget
+}
+class Widget {
+    public int Size; // target:size
+    public void Show() {} // target:show
+}
+class Parent {
+    protected Panel Container; // target:panel
+    protected Widget Direct; // target:direct
+}
+class Child : Parent {
+    void Run() {
+        Container = new Panel(); // write:panel
+        Direct = new Widget(); // write:direct
+        Direct // read:direct
+            .Show(); // call:show
+        Container // read:panel
+            .Widget // read:widget
+            .Size = 1; // write:size
+        Container // read:panel
+            .Widget // read:widget
+            .Show(); // call:show
+    }
+}

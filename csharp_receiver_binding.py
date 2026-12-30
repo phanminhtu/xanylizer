@@ -1087,6 +1087,19 @@ class ReceiverBindings:
         # Overload sets spanning multiple types require full C# member lookup.
         return found[0] if len(found) == 1 else None
 
+    def declared_value_member(self, owner, name):
+        """Find a known source value declaration before the full member pass."""
+        seen = set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            key = owner, name
+            if key in self.scalar_members:
+                return owner
+            if key in self.method_returns or key in self.nested_names or owner not in self.classes:
+                return None
+            owner = self.resolve(self.bases.get(owner), base=True)
+        return None
+
     def member_owner(self, owner, name, methods, nonmethods):
         """Find the first source declaration, stopping at hidden or unknown members."""
         seen = set()

@@ -437,6 +437,7 @@ def build_index(project, evaluated, replace=False):
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
 
     bindings.finalize_class_bases()
+    declared_value_names = {name for _, name in bindings.scalar_members}
 
     for entry in catalog['files']:
         file = entry['file']
@@ -486,14 +487,23 @@ def build_index(project, evaluated, replace=False):
             declared = local_names(parent, projected, codec)
             if declared is not None:
                 names.difference_update(name for name in names.copy()
-                                        if name in bindings.simple_type_names and name not in declared
-                                        and (owner, name) in bindings.scalar_members)
+                                        if name in declared_value_names and name not in declared
+                                        and bindings.declared_value_member(owner, name))
+            # A local-function receiver must not bypass a capture in the
+            # enclosing scope. The implicit setter parameter is also a shadow.
+            if parent.type == 'local_function_statement':
+                outer = enclosing_shadows(parent, projected, codec)
+                if outer is None:
+                    return possible_shadows(parent, projected, codec, ignore_receivers=False)
+                names.update(outer)
+            if parent.type == 'property_declaration':
+                names.add('value')
             return names
 
         def element_target(receiver, parent, owner):
             key = parent.id, 'receivers'
             if key not in shadows:
-                shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                shadows[key] = receiver_shadows(parent, owner)
             fallback = bindings.element_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
             expression = receiver.child_by_field_name('expression')
             target = source_indexer_receiver(expression, parent, owner, projected, codec, bindings, aliases) if expression else None
@@ -1073,7 +1083,7 @@ def build_index(project, evaluated, replace=False):
                                 if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
                                     root_reference = bindings.reference(current, owner, parent, projected, codec, aliases)
                                     target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference,
-                                                                           root_reference))
+                                                                           root_reference, bool(root_receiver)))
                         elif current and current.type == 'element_access_expression':
                             root_receiver = element_target(current, parent, owner)
                         if root_receiver and names:
@@ -1261,9 +1271,10 @@ def build_index(project, evaluated, replace=False):
                                                                           require_scalar=True, bindings=bindings) is not None):
                                 target_owner = owner_key
                 elif target_owner[0] == 'qualified_receiver':
-                    owner_key, spelling, names, reference, root_reference = target_owner[1]
-                    if (owner_key, '.' + spelling) in nonmethods:
-                        target_owner = bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
+                    owner_key, spelling, names, reference, root_reference, instance = target_owner[1]
+                    if bindings.member_owner(owner_key, '.' + spelling, methods, nonmethods):
+                        target_owner = (bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
+                                        if instance else None)
                         lookup_mode = 'typed'
                     elif (bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
                           (member := bindings.static_chain_reference(root_reference, names, owner_key))):
@@ -1279,7 +1290,7 @@ def build_index(project, evaluated, replace=False):
                 elif target_owner[0] in ('name', 'static_type'):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]
-                        if (owner_key, '.' + spelling) in nonmethods:
+                        if bindings.member_owner(owner_key, '.' + spelling, methods, nonmethods):
                             same = same_name_instance_type(owner_key, spelling, reference)
                             if same:
                                 target_owner, lookup_mode = same_name_method_mode(same, target)

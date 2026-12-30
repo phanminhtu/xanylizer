@@ -60,6 +60,41 @@ namespace E {
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.ToDecimal'] * 2)
 
+    def test_assignment_receiver_does_not_override_unknown_shadow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # The unresolved local (including deliberately invalid syntax-only
+            # access on object) must never fall back to the instance field.
+            (root / 'A.cs').write_text('''namespace N;
+class Widget { public void Show() {} public int Size; }
+class Other { public void Show() {} public int Size; }
+class Case {
+    Widget Grid;
+    void Capture(Other Grid) {
+        void Local() { Grid.Show(); }
+    }
+    void Lambda() {
+        System.Action<Other> action = Grid => { Grid.Show(); Grid.Size = 2; };
+    }
+    void Unknown() {
+        var Grid = System.Activator.CreateInstance(typeof(Other));
+        Grid.Show();
+    }
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            self.assertEqual(index.query('refs', 'N.Case.Grid', detail=True, limit=0)[0]['items'], [])
+            self.assertEqual(index.query('refs', 'N.Widget.Show', detail=True, limit=0)[0]['items'], [])
+            self.assertEqual(index.query('refs', 'N.Widget.Size', detail=True, limit=0)[0]['items'], [])
+
     def test_initializer_access_uses_exact_source_declaration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

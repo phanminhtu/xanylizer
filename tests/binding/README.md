@@ -86,6 +86,8 @@ fixtures when their binding rules differ.
 | Same-name property/type | `same_name_property_type` | Bind instance chains and verified object extensions, static property writes and static context |
 | Property initializers | `property_initializer_chain` | Read source static properties and their instance member chains in auto-property initializers |
 | Field initializers | `field_initializer_chain` | Bind static member chains to individual field declarators, including multi-field declarations and unqualified static reads |
+| Assigned member receivers | `assigned_member_receiver` | Bind property/member receiver after assignment; preserve typed parameter shadows |
+| Assigned inherited receivers | `assigned_inherited_receiver` | Bind protected inherited receiver after assignment, including direct calls and chained members |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Static member chains | `static_member_chain` | Resolve source members through assembly-visible static fields or properties |
 | Static call result access | `static_result_access` | Bind members on the result of a unique accessible source static method |

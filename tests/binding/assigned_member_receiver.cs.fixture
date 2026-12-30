@@ -1,0 +1,26 @@
+namespace N;
+class Widget {
+    public int Size; // target:size
+    public void Show() {} // target:show
+}
+class Other {
+    public void Show() {} // target:otherShow
+}
+class Case {
+    public Widget Grid { get; set; } // target:grid
+    void Run() {
+        Grid = new Widget(); // write:grid
+        Grid // read:grid
+            .Size = 1; // write:size
+        Grid // read:grid
+            .Show(); // call:show
+    }
+    void ShadowOther(Other Grid) {
+        Grid.Show(); // call:otherShow
+    }
+    void Shadow(Widget Grid) {
+        Grid = new Widget(); // skip
+        Grid.Size = 2; // write:size
+        Grid.Show(); // call:show
+    }
+}
