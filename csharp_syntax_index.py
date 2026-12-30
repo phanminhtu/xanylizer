@@ -463,6 +463,15 @@ def build_index(project, evaluated, replace=False):
         extension_scopes = {}
         array_lambda_cache = {}
 
+        def receiver_shadows(parent, owner):
+            names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+            declared = local_names(parent, projected, codec)
+            if declared is not None:
+                names.difference_update(name for name in names.copy()
+                                        if name in bindings.simple_type_names and name not in declared
+                                        and (owner, name) in bindings.scalar_members)
+            return names
+
         def element_target(receiver, parent, owner):
             key = parent.id, 'receivers'
             if key not in shadows:
@@ -719,7 +728,7 @@ def build_index(project, evaluated, replace=False):
                         elif receiver.type == 'member_access_expression':
                             key = parent.id, 'member_chain'
                             if key not in shadows:
-                                names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                names = receiver_shadows(parent, owner)
                                 if parent.type == 'property_declaration':
                                     names.add('value')
                                 if parent.type == 'local_function_statement':
@@ -754,7 +763,7 @@ def build_index(project, evaluated, replace=False):
                             if not target:
                                 key = parent.id, 'member_chain'
                                 if key not in shadows:
-                                    names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                    names = receiver_shadows(parent, owner)
                                     if parent.type == 'property_declaration':
                                         names.add('value')
                                     if parent.type == 'local_function_statement':
@@ -805,7 +814,22 @@ def build_index(project, evaluated, replace=False):
                                 and owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
-                            qualifier = parent_node.type == 'member_access_expression'
+                            qualifier = None
+                            if parent_node.type == 'member_access_expression' and spelling in bindings.simple_type_names:
+                                part = parent_node.child_by_field_name('name')
+                                called = (parent_node.parent.type == 'invocation_expression' and
+                                          parent_node.parent.child_by_field_name('function') == parent_node)
+                                if called and part and part.type == 'generic_name':
+                                    part = next((c for c in part.named_children if c.type == 'identifier'), None)
+                                if part and part.type == 'identifier':
+                                    location = source_position(raw, part, codec, file)
+                                    qualifier = (projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'),
+                                                 called, location['line'], location['column'],
+                                                 bindings.reference(node, owner, parent, projected, codec, aliases))
+                                else:
+                                    qualifier = (None, False, 0, 0, None)
+                            elif parent_node.type == 'member_access_expression':
+                                qualifier = (None, False, 0, 0, None)
                             imports = bindings.static_imports(parent)
                             accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier, imports)),
                                              spelling, owner, file, at['line'], at['column'],
@@ -990,7 +1014,7 @@ def build_index(project, evaluated, replace=False):
                 elif not target_owner and receiver.type == 'identifier':
                     key = parent.id, 'receivers'
                     if key not in shadows:
-                        names = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                        names = receiver_shadows(parent, owner)
                         if parent.type == 'local_function_statement':
                             outer = enclosing_shadows(parent, projected, codec)
                             if outer is None:
@@ -1022,7 +1046,7 @@ def build_index(project, evaluated, replace=False):
                             if not root_receiver:
                                 key = parent.id, 'receivers'
                                 if key not in shadows:
-                                    shadows[key] = possible_shadows(parent, projected, codec, ignore_receivers=True)
+                                    shadows[key] = receiver_shadows(parent, owner)
                                 root_receiver = bindings.implicit_member(current, parent, owner, projected, codec, shadows[key])
                                 reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
                                 scoped = anonymous_shadows(current, parent, projected, codec)
@@ -1078,6 +1102,30 @@ def build_index(project, evaluated, replace=False):
                         methods.setdefault((owner, name), []).append(i)
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
+
+        def same_name_instance_type(caller, spelling, type_reference):
+            # C# permits the same simple name to denote both a value and its
+            # type in a member access. Prove identity before allowing the type
+            # interpretation; generic definitions alone are not type identity.
+            value = bindings.members.get((caller, spelling))
+            target = bindings.resolve(type_reference)
+            if (value and target and '<' not in value[1] and '<' not in type_reference[1] and
+                    bindings.resolve(value) == target and
+                    bindings.instance_accessible((caller, spelling), caller, caller)):
+                return target
+            return None
+
+        def same_name_method_mode(target_type, target):
+            declaring = bindings.method_owner(target_type, target, methods, nonmethods, 'typed')
+            candidates = methods.get((declaring, target), ())
+            modes = {method_info.get((declaring, *rows_by_owner[declaring][i][2:5]), {}).get('static')
+                     for i in candidates}
+            if modes == {True}:
+                return declaring, 'static_type'
+            if modes == {False}:
+                return declaring, 'typed'
+            return None, None
+
         def indexer_match(receiver, arguments, caller, access=1):
             if receiver[0] == 'static':
                 reference, qualifier, name = receiver[1]
@@ -1116,6 +1164,11 @@ def build_index(project, evaluated, replace=False):
             return bindings.resolve(receiver_ref(receiver, caller)) if has_indexer(receiver) else bindings.resolve_receiver(receiver)
 
         edges = []
+        same_name_call_sites = {(file, receiver[1][2][2], receiver[1][2][3], owner)
+                                for receiver, name, owner, file, *_ in accesses
+                                if receiver[0] == 'unqualified' and name in bindings.simple_type_names
+                                and receiver[1][2] and receiver[1][2][1]}
+        value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension'):
                 if target_owner[0] == 'array_lambda_extension':
@@ -1208,7 +1261,13 @@ def build_index(project, evaluated, replace=False):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]
                         if (owner_key, '.' + spelling) in nonmethods:
-                            target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
+                            same = same_name_instance_type(owner_key, spelling, reference)
+                            if same:
+                                target_owner, lookup_mode = same_name_method_mode(same, target)
+                                if not instance and lookup_mode != 'static_type':
+                                    target_owner = None
+                            else:
+                                target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
                         else:
                             target_owner = (bindings.resolve(reference) if bindings.unshadowed_qualifier(
                                 owner_key, spelling, methods, nonmethods) else None)
@@ -1276,10 +1335,15 @@ def build_index(project, evaluated, replace=False):
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+                if ((file, line, column, owner) in same_name_call_sites and
+                        method_info.get((target_owner, *rows_by_owner[target_owner][target_id][2:5]), {}).get('static') is False):
+                    value_call_sites.add((file, line, column, owner))
         for (receiver, target, owner, file, line, column, enclosing_line, enclosing_column,
              count, namespaces, arguments) in source_extensions:
+            same_name = False
             if receiver[0] == 'name':
-                caller, spelling, _, instance = receiver[1]
+                caller, spelling, type_reference, instance = receiver[1]
+                same_name = bool(instance and same_name_instance_type(caller, spelling, type_reference))
                 receiver = ('member', (caller, spelling)) if instance else None
             reference = receiver_ref(receiver, owner)
             primitive = (reference[1][1:] if has_indexer(receiver) and reference and
@@ -1303,6 +1367,8 @@ def build_index(project, evaluated, replace=False):
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                 if target_id is not None and enclosing is not None:
                     edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+                    if same_name:
+                        value_call_sites.add((file, line, column, owner))
         member_ids = {}
         for owner_key, rows in rows_by_owner.items():
             for i, (name, kind, *_) in enumerate(rows):
@@ -1316,6 +1382,13 @@ def build_index(project, evaluated, replace=False):
                 caller, spelling, reference, fallback, root_reference, chain = receiver[1]
                 if not bindings.unshadowed_qualifier(caller, spelling, methods, nonmethods):
                     target_owner = bindings.resolve_receiver(fallback)
+                    same = same_name_instance_type(caller, spelling, reference) if not chain else None
+                    if same:
+                        declaring = bindings.member_owner(same, '.' + name, methods, nonmethods)
+                        member_key = declaring, name
+                        if member_key in bindings.static_readable or member_key in bindings.static_writable:
+                            target_owner = same
+                            static_qualified = True
                 elif chain and (member := bindings.static_chain_reference(root_reference, chain, caller)):
                     target_owner = bindings.resolve(member)
                 else:
@@ -1352,7 +1425,18 @@ def build_index(project, evaluated, replace=False):
             if unqualified and receiver[1][2]:
                 reference = bindings.members.get(key)
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
-                    continue
+                    member_name, called, member_line, member_column, type_reference = receiver[1][2]
+                    same = same_name_instance_type(owner, name, type_reference)
+                    if not same or not member_name:
+                        continue
+                    if called:
+                        if (file, member_line, member_column, owner) not in value_call_sites:
+                            continue
+                    else:
+                        declaring = bindings.member_owner(same, '.' + member_name, methods, nonmethods)
+                        if not (bindings.instance_accessible((declaring, member_name), owner, same) or
+                                bindings.instance_accessible((declaring, member_name), owner, same, write=True)):
+                            continue
             readable = bindings.instance_accessible(key, owner, receiver_owner, base_access=receiver[0] == 'base')
             writable = bindings.instance_accessible(key, owner, receiver_owner, write=True,
                                                     base_access=receiver[0] == 'base')

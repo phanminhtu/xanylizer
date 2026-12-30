@@ -611,7 +611,12 @@ overload argument inference still has narrower access support.
 Member access can follow field and property chains rooted in `this`, `base`,
 a typed local or parameter, or an unshadowed instance member. Each
 intermediate member must have a known source type and be readable from the
-calling type.
+calling type. A same-name instance field/property and source type can qualify
+a member when their exact types agree: an instance member or verified value
+call uses the field, while a static member or homogeneous static method group
+uses the type. Local shadows remain excluded. Mixed static/instance overload
+groups, external member visibility and static-result chains through ambiguous
+names remain conservative.
 
 One-dimensional arrays of known source types also support element receivers
 such as `items[i].Name` and `this.Items[i].Run()`, including subsequent

@@ -1,0 +1,27 @@
+namespace N;
+class Details {
+    public int Count; // target:count
+}
+class State {
+    public Details Item = new Details(); // target:item
+    public static int Counter { get; set; } // target:counter
+    public static void Reset() {} // target:reset
+}
+static class Extensions {
+    public static void Update(this object value) {} // target:update
+}
+class Case {
+    private State State { get; set; } = new State(); // target:state
+    void Run() {
+        State // read:state
+            .Item // read:item
+            .Count++; // readwrite:count
+        State // read:state
+            .Update(); // call:update
+        State.Counter = 1; // write:counter
+    }
+    static void StaticRun() {
+        State.Counter++; // readwrite:counter
+        State.Reset(); // call:reset
+    }
+}

@@ -1,0 +1,26 @@
+namespace N;
+class Register {
+    public int Value; // target:value
+    public static int Counter; // target:counter
+    public void Save() {} // target:save
+    public static void Reset() {} // target:reset
+}
+class Dialog {
+    private Register Register = new Register(); // target:register
+    void Run() {
+        Register // read:register
+            .Value++; // readwrite:value
+        Register // read:register
+            .Save(); // call:save
+        Register.Counter++; // readwrite:counter
+        Register.Reset(); // call:reset
+        Register = new Register(); // write:register
+        this.Register // read:register
+            .Value = 1; // write:value
+        global::N.Register.Reset(); // call:reset
+    }
+    void Shadow(Register Register) {
+        Register.Value++; // readwrite:value
+        Register.Save(); // call:save
+    }
+}
