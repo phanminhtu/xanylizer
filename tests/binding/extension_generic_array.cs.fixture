@@ -1,0 +1,22 @@
+using E;
+namespace N {
+    class Reader {
+        void Run(int[] values, string[] names, global::System.Collections.Generic.List<int> list) {
+            values.CountItems(); // call:count
+            names.CountItems(); // call:count
+            values.Visit(value => { }); // call:array
+            names.Visit(name => { }); // call:array
+            int[] local = values;
+            local.Visit(value => { }); // call:array
+            list.Sort(); // skip
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int CountItems<T>(this T[] values) => 0; // target:count
+        public static void Visit<T>(this T[] values, global::System.Action<T> action) {} // target:array
+        public static void Visit<T>(this global::System.Collections.Generic.IEnumerable<T> values, global::System.Action<T> action) {} // target:sequence
+        public static void Visit<T>(this global::System.Collections.Generic.List<T> values, global::System.Action<T> action) {} // target:list
+    }
+}

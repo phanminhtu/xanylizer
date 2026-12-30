@@ -17,6 +17,7 @@ STRING_RESULT_ARGUMENTS = {
     'Substring': {('int',), ('int', 'int')},
     'Replace': {('string', 'string'), ('char', 'char')},
 }
+ARRAY_MEMBERS = set('Length LongLength Rank IsReadOnly IsFixedSize IsSynchronized SyncRoot Clone CopyTo GetEnumerator GetLength GetLongLength GetLowerBound GetUpperBound GetValue SetValue Initialize'.split())
 OBJECT_MEMBERS = set('Equals GetHashCode GetType ToString MemberwiseClone Finalize ReferenceEquals'.split())
 SCALAR_MEMBERS = OBJECT_MEMBERS | set('CompareTo GetTypeCode TryFormat'.split())
 PRIMITIVES = SCALAR_TYPES | {'object'}
@@ -71,6 +72,7 @@ class ExtensionBindings:
         self.imports = set()
         self.static_import = False
         self.methods = {}
+        self.array_shapes = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -146,9 +148,38 @@ class ExtensionBindings:
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
+        shape = generic_array_shape(method, rows, raw, codec, bindings, owner, aliases)
+        if shape:
+            self.array_shapes[location] = shape
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
+
+    def resolve_array(self, name, count, namespaces):
+        """Prefer identity array conversion over known generic collection conversions."""
+        if self.static_import or not namespaces or name in ARRAY_MEMBERS | OBJECT_MEMBERS:
+            return None
+        rows = [row for row in self.methods.get(name, ()) if row[0] in namespaces
+                and not (row[8] and (count < row[9] or
+                         count > row[3] and not (row[10] and row[10].params)))]
+        possible = []
+        for row in rows:
+            if row[2] in PRIMITIVES - {'object'}:
+                continue  # Arrays cannot convert to scalar receivers.
+            shape = self.array_shapes.get(row[1])
+            if not shape:
+                return None  # An unverified overload may compete.
+            receiver, arguments = shape
+            if arguments != count:
+                continue
+            if receiver == 'concrete_collection':
+                continue  # No array conversion to List<T>, Stack<T>, etc.
+            possible.append((row, receiver))
+        if len({row[0] for row, _ in possible}) != 1:
+            return None
+        exact = [row[1] for row, receiver in possible if receiver == 'array']
+        return exact[0] if len(exact) == 1 else None
+
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
@@ -249,6 +280,121 @@ class ExtensionBindings:
         accepts_optional = row[8] and row[9] <= count <= arity
         return location if (supported and arity == count or accepts_optional) and (
             kind in (receiver, 'object', 'generic')) else None
+
+
+def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
+    """Recognize a single unconstrained T, with no argument or an Action<T>."""
+    def spelling(node):
+        return re.sub(r'\s+', '', raw[node.start_byte:node.end_byte].decode(codec)) if node else ''
+
+    parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    if not parameters or len(parameters.named_children) != 1 or len(rows) not in (1, 2):
+        return None
+    name = spelling(parameters.named_children[0].child_by_field_name('name'))
+    modifiers = {spelling(c) for c in method.named_children if c.type == 'modifier'}
+    if (not name or 'static' not in modifiers or not modifiers.intersection({'public', 'internal'}) or
+            modifiers.intersection({'private', 'protected'}) or '+' in owner or '\x60' in owner or
+            any(c.type == 'type_parameter_constraints_clause' for c in method.named_children) or
+            any(c.type == 'params' for c in method.child_by_field_name('parameters').children) or
+            [spelling(c) for c in rows[0].named_children if c.type == 'modifier'] != ['this'] or
+            any(c.type in ('modifier', '=') for row in rows[1:] for c in row.children)):
+        return None
+
+    def framework_generic(node, full):
+        kind = spelling(node)
+        suffix = '<' + name + '>'
+        if not kind.endswith(suffix):
+            return False
+        prefix = kind[:-len(suffix)]
+        simple = full.rpartition('.')[2]
+        if not bindings or (full + '`1') in bindings.types:
+            return False
+        if prefix == 'global::' + full:
+            return True
+        if (prefix not in (simple, full) or prefix.split('.')[0] in bindings.global_aliases or
+                any(prefix.split('.')[0] in scope for scope in (aliases or {}).values())):
+            return False
+        return (not bindings.scoped_type(prefix, owner, method, 1) and
+                bindings.scoped_type(prefix, owner, method, 1, external=True) == full + '`1')
+
+    if len(rows) == 2 and not framework_generic(rows[1].child_by_field_name('type'), 'System.Action'):
+        return None
+    receiver = rows[0].child_by_field_name('type')
+    if receiver.type == 'array_type' and spelling(receiver) == name + '[]':
+        return 'array', len(rows) - 1
+    prefix = 'System.Collections.Generic.'
+    if any(framework_generic(receiver, prefix + kind) for kind in ('IEnumerable', 'ICollection', 'IList',
+                                                                    'IReadOnlyCollection', 'IReadOnlyList')):
+        return 'interface', len(rows) - 1
+    if any(framework_generic(receiver, prefix + kind) for kind in ('List', 'Queue', 'Stack', 'HashSet')):
+        return 'concrete_collection', len(rows) - 1
+    return None
+
+
+def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
+    """Prove an explicitly declared one-dimensional array; List encoding is not evidence."""
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows
+
+    if receiver.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
+        return None
+    name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+    current, kind = receiver.parent, None
+    while current != method:
+        if not current or current.type in SCOPED_EXPRESSIONS:
+            return None
+        if current.type == 'block':
+            entry = bindings.local_declarations(current, raw, codec).get(name)
+            if entry:
+                statement, declaration, _, _ = entry
+                if statement.end_byte > receiver.start_byte:
+                    return None
+                kind = declaration.child_by_field_name('type')
+                break
+        current = current.parent
+    if kind is None:
+        parameters = method.child_by_field_name('parameters')
+        matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                   (n := p.child_by_field_name('name')) and
+                   raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == name] if parameters else []
+        if len(matches) != 1:
+            return None
+        kind = matches[0].child_by_field_name('type')
+    if not kind or kind.type != 'array_type':
+        return None
+    rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
+    if not rank or not element or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]' or element.type == 'array_type':
+        return None
+    if not bindings.value_type(element, raw, codec, owner, method, aliases):
+        return None
+    scope = anonymous_shadows(receiver, method, raw, codec)
+    reference = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+    if scope is None or name in scope or not reference or reference[0] != 'type':
+        return None
+    if reference[1] != bindings.reference(kind, owner, method, raw, codec, aliases):
+        return None
+    function = invocation.child_by_field_name('function')
+    if function.child_by_field_name('name').type != 'identifier':
+        return None
+    arguments = invocation.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    if not rows:
+        return 0
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    expressions = [c for c in rows[0].named_children if c.type != 'comment']
+    if len(expressions) != 1 or expressions[0].type != 'lambda_expression':
+        return None
+    expression = expressions[0]
+    parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+    if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'block':
+        return None
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':
+            return None
+        pending.extend(node.named_children)
+    return 1
 
 
 def primitive_type(node, raw, codec):

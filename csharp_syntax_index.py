@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import ExtensionBindings, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -709,6 +709,19 @@ def build_index(project, evaluated, replace=False):
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
+                array_count = declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
+                if array_count is not None:
+                    if owner not in extension_scopes:
+                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                    namespaces = extension_scopes[owner]
+                    if namespaces:
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        calls.append((('array_extension', (spelling, array_count, namespaces)),
+                                      '.' + spelling, owner, file, at['line'], at['column'],
+                                      enclosing['line'], enclosing['column'], None, receiver.type, None, array_count))
+                        continue
                 primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                 if primitive:
                     if owner not in extension_scopes:
@@ -899,8 +912,9 @@ def build_index(project, evaluated, replace=False):
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
-            if isinstance(target_owner, tuple) and target_owner[0] == 'extension':
-                location = extensions.resolve(*target_owner[1], bindings=bindings)
+            if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension'):
+                location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
+                            else extensions.resolve(*target_owner[1], bindings=bindings))
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))

@@ -400,6 +400,46 @@ namespace E {
         self.assertEqual(bindings.resolve('Number', 'int', 0, {'N'}, []), 3)
         self.assertEqual(bindings.resolve('Number', 'long', 0, {'N'}, []), 2)
 
+    def test_generic_array_extension_rejects_unknown_competitors(self):
+        from csharp_extension_binding import ExtensionBindings, declared_array_call
+        raw = b"""namespace N;
+        static class Ext {
+            public static void Visit<T>(this T[] values, global::System.Action<T> action) {}
+            public static void Visit<T>(this global::System.Collections.Generic.IEnumerable<T> values,
+                                        global::System.Action<T> action) {}
+            public static void Unknown<T>(this T[] values) {}
+            public static void Unknown<T>(this T value) {}
+        }
+        class Caller {
+            void Run(int[] array, global::System.Collections.Generic.List<int> list) {
+                array.Visit(x => {});
+                list.Visit(x => {});
+                array.Unknown();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        types = ReceiverBindings(['N.Ext', 'N.Caller'])
+        aliases = types.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        pending = [tree.root_node]
+        found = []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type == 'method_declaration':
+                name = node.child_by_field_name('name')
+                extensions.add_method('N.Ext', raw[name.start_byte:name.end_byte].decode(codec),
+                                      node.start_byte, node, raw, codec, types, aliases)
+            elif node.type == 'invocation_expression':
+                method = node.parent
+                while method and method.type != 'method_declaration':
+                    method = method.parent
+                receiver = node.child_by_field_name('function').child_by_field_name('expression')
+                found.append(declared_array_call(node, receiver, method, 'N.Caller', raw, codec, types, aliases))
+        self.assertEqual(found, [1, None, 0])
+        self.assertIsNotNone(extensions.resolve_array('Visit', 1, {'N'}))
+        self.assertIsNone(extensions.resolve_array('Unknown', 0, {'N'}))
+
     def test_object_receiver_excludes_known_unrelated_extension_types(self):
         from csharp_extension_binding import ExtensionBindings
         from csharp_receiver_binding import ReceiverBindings
