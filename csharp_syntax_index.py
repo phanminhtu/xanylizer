@@ -136,6 +136,7 @@ def build_index(project, evaluated, replace=False):
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
+    source_extensions = []
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
@@ -661,6 +662,14 @@ def build_index(project, evaluated, replace=False):
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
                           receiver_kind, arity, argument_count(node)))
+            if (receiver and arity is None and isinstance(target_owner, tuple) and
+                    target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result')):
+                if owner not in extension_scopes:
+                    extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                if extension_scopes[owner]:
+                    source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
+                                              enclosing['line'], enclosing['column'], argument_count(node),
+                                              extension_scopes[owner]))
 
     for owner, name, reference, file, line, column in positional:
         if any(row[0] == '.' + name for row in groups[owner]):
@@ -803,6 +812,21 @@ def build_index(project, evaluated, replace=False):
                 for i in targets}, require_scalar=arity is not None or is_base and not lookup_mode)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+        for receiver, target, owner, file, line, column, enclosing_line, enclosing_column, count, namespaces in source_extensions:
+            if receiver[0] == 'name':
+                caller, spelling, _, instance = receiver[1]
+                receiver = ('member', (caller, spelling)) if instance else None
+            source_type = bindings.resolve_receiver(receiver)
+            if (not source_type or bindings.kinds.get(source_type) != 'class' or source_type in bindings.base_types or
+                    (source_type, target) in methods or (source_type, target) in nonmethods):
+                continue
+            location = extensions.resolve(target[1:], 'object', count, namespaces)
+            if location:
+                target_owner, target_file, target_line, target_column = location
+                target_id = ids.get((target_owner, target_file, target_line, target_column))
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if target_id is not None and enclosing is not None:
+                    edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
         member_ids = {}
         for owner_key, rows in rows_by_owner.items():
             for i, (name, kind, *_) in enumerate(rows):

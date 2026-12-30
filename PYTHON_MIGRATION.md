@@ -672,7 +672,8 @@ generic methods, inherited factories, shadowed names and unresolved return
 types are skipped.
 
 The syntax index also considers source extension methods on explicitly typed
-`string` and `object` receivers. It requires a single visible source
+`string` and `object` receivers, and `object` extensions on source classes
+without a declared base. It requires a single visible source
 declaration, a fixed parameter count and a non-generic static method.
 Built-in member names, nested namespace imports, static imports and ambiguous
 extension names are skipped. External extension methods are outside this

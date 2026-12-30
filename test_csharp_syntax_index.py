@@ -18,7 +18,7 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
-    def test_source_extensions_on_primitive_receivers(self):
+    def test_source_extensions_on_known_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / 'A.csproj'
@@ -28,13 +28,15 @@ namespace N;
 class Caller {
     string Text;
     object Value;
+    Item Item;
     void Run(string input) {
         Text.xFind("a"); this.Text.xFind("b"); input.xFind("c");
-        Value.ToText(); Text.Contains("x"); Text.Ambiguous(1);
+        Value.ToText(); Item.ToText(); Text.Contains("x"); Text.Ambiguous(1);
         string local = ""; local.xFind("d");
     }
     void Shadow(int Text) { Text.xFind("x"); }
 }
+class Item {}
 ''', encoding='utf-8')
             (root / 'Extensions.cs').write_text('''namespace E;
 static class Ext {
@@ -57,7 +59,7 @@ static class Ext {
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertCountEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'],
-                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'])
+                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'] * 2)
             shadow = index.query('calls', 'N.Caller.Shadow', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in shadow if r['kind'] == 'SyntaxInvocation'])
 
