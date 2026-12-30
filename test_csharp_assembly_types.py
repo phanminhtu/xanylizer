@@ -20,14 +20,16 @@ def managed_fixture():
     system, example = string('System'), string('Example')
     obj, value_type = string('Object'), string('ValueType')
     module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
-    valid = (1 << 1) | (1 << 2) | (1 << 9)
-    tables = bytearray(struct.pack('<IBBBBQQIII', 0, 2, 0, 0, 1, valid, 0, 2, 5, 1))
+    reserved = string('Reserved')
+    valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
+    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 1, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
-    for flags, name, namespace, parent in (
-            (0, module, 0, 0), (1, base, example, 5), (1, derived, example, 8),
-            (0x21, interface, example, 0), (1, point, example, 9)):
-        tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, 1))
+    for flags, name, namespace, parent, method in (
+            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 2),
+            (0x21, interface, example, 0, 2), (1, point, example, 9, 2), (1, obj, system, 0, 2)):
+        tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<HH', 3, 16))
     version = b'v4.0.30319\0\0'
     header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
@@ -54,15 +56,19 @@ def managed_fixture():
 
 class AssemblyTypeTests(unittest.TestCase):
     def test_metadata_and_base_types(self):
-        types = assembly_types(managed_fixture())
-        self.assertEqual(types['Example.Base'], ('class', ('System.Object',)))
-        self.assertEqual(types['Example.Derived'], ('class', ('Example.Base', 'Example.IWork')))
-        self.assertEqual(types['Example.IWork'], ('interface', ()))
-        self.assertEqual(types['Example.Point'], ('struct', ('System.ValueType',)))
+        types = assembly_types(managed_fixture(), {'Reserved'})
+        self.assertEqual(types['Example.Base'], ('class', ('System.Object',), frozenset({'Reserved'})))
+        self.assertEqual(types['Example.Derived'], ('class', ('Example.Base', 'Example.IWork'), frozenset()))
+        self.assertEqual(types['Example.IWork'], ('interface', (), frozenset()))
+        self.assertEqual(types['Example.Point'], ('struct', ('System.ValueType',), frozenset()))
         bindings = ReceiverBindings([], external_types=types)
         self.assertTrue(bindings.implicit_conversion('@external::Example.Derived', '@external::Example.Base'))
         self.assertTrue(bindings.implicit_conversion('@external::Example.Derived', '@external::Example.IWork'))
         self.assertFalse(bindings.implicit_conversion('@external::Example.Point', '@external::Example.Base'))
+        self.assertTrue(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
+        self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Reserved'))
+        types['Example.Base'] = ('class', ('System.Object',), frozenset({'Flag'}))
+        self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
 
     def test_reference_hashes_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -39,7 +39,7 @@ public class Caller {
     void Identity<T>(T value) {}
     void Only(System.Func<int> action) {}
     Item Make(int count) => new Item();
-    public void Run(Box<Item> box, Item item, int n) {
+    public void Run(Box<Item> box, Item item, int n, System.Text.StringBuilder builder) {
         F(item);
         F(new Item());
         Options(label: "hello");
@@ -56,6 +56,7 @@ public class Caller {
         new Item().Act();
         Only(() => 1);
         item.Flag();
+        builder.Flag();
     }
 }
 """
@@ -84,7 +85,7 @@ def fixture(root):
 class SemanticBindingTests(unittest.TestCase):
     def test_external_reference_binding_and_freshness(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project, evidence = fixture(root)
             assembly = root / 'Example.dll'
             assembly.write_bytes(managed_fixture())
@@ -93,16 +94,17 @@ namespace Consumer;
 public class Caller {
     void Pick(Base value) {}
     void Pick(Derived value) {}
-    public void Run(Derived value) { Pick(value); }
+    public void Run(Derived value) { Pick(value); value.Flag(); }
 }
+public static class Extensions { public static void Flag(this object value) {} }
 """, encoding='utf-8')
             data = json.loads(evidence.read_text(encoding='utf-8'))
             data['Items']['ReferencePath'] = [{'Identity': assembly.name}]
             evidence.write_text(json.dumps(data), encoding='utf-8')
             index = Index(build_index(project, evidence))
             calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'],
-                             ['Consumer.Caller.Pick'])
+            self.assertEqual({c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'},
+                             {'Consumer.Caller.Pick', 'Consumer.Extensions.Flag'})
             self.assertNotIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
             assembly.write_bytes(b'changed')
             self.assertIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
@@ -135,12 +137,18 @@ public class Caller {
 
             run(['dotnet', 'restore', str(project), '--nologo'])
             run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'index', str(project)])
+            from python_index import evaluate_project
+            evaluated = json.loads(evaluate_project(project, compiler_inputs=True))
+            self.assertTrue(evaluated['Items']['ReferencePath'])
+            evidence.write_text(json.dumps(evaluated), encoding='utf-8')
             syntax = build_index(project, evidence)
             compare = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-syntax-index.py'))['compare_indexes']
             result = compare(syntax, root / 'analysis-out/index.json', member_accesses=True)
             self.assertEqual(set(result['counts']), {'matched'}, result)
             self.assertGreaterEqual(result['recall']['matched_positions'], 10, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
+            calls = Index(syntax).query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual(sum(c['member'] == 'Library.Extensions.Flag' for c in calls), 2)
 
 
 if __name__ == '__main__':

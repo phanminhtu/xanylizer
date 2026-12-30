@@ -763,7 +763,7 @@ class ReceiverBindings:
                 definition = parts[0] if parts else name
                 info = self.external_types.get(definition)
                 if info and not parts:
-                    pending.extend('external::' + base for base in info[1])
+                    pending.extend('external::' + base for base in info[1] if base)
                 continue
             reference = ('', spelling)
             definition = self.resolve(reference)
@@ -804,6 +804,30 @@ class ReceiverBindings:
                     return None
                 pending.append(parent)
         return seen
+
+    def external_extension_safe(self, reference, name):
+        if not reference:
+            return False
+        spelling = reference[1]
+        if spelling.startswith('external::'):
+            spelling = spelling[10:]
+        elif spelling.startswith('global::'):
+            spelling = spelling[8:]
+        else:
+            return False
+        if self.external_types.get(spelling, (None,))[0] not in ('class', 'interface'):
+            return False
+        pending, seen = [spelling], set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            info = self.external_types.get(current)
+            if not info or name in info[2]:
+                return False
+            seen.add(current)
+            pending.extend(info[1][:1] if info[0] == 'class' else info[1])
+        return True
 
     def conversion_safe(self, values):
         for value in values:

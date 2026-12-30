@@ -1,5 +1,6 @@
 """Read public top-level type identities and base types from CLI metadata."""
 import hashlib
+from functools import lru_cache
 import mmap
 from pathlib import Path
 import struct
@@ -7,7 +8,7 @@ import struct
 from project_evidence import pe_info
 
 
-def assembly_types(data):
+def assembly_types(data, member_names=()):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -82,6 +83,7 @@ def assembly_types(data):
     def integer(at, width):
         return number('H' if width == 2 else 'I', at)
 
+    @lru_cache(maxsize=None)
     def string(value):
         if not value:
             return ''
@@ -105,7 +107,10 @@ def assembly_types(data):
         name = qualified(at, 4)
         base = integer(at + 4 + 2 * string_size, type_size)
         definitions.append(name)
-        details.append((flags, base))
+        lists = at + 4 + 2 * string_size + type_size
+        fields = integer(lists, index(4))
+        methods = integer(lists + index(4), index(6))
+        details.append((flags, base, fields, methods))
 
     def type_name(encoded):
         tag, row = encoded & 3, encoded >> 2
@@ -117,21 +122,40 @@ def assembly_types(data):
         at = offsets[9] + i * sizes[9]
         owner = integer(at, index(2))
         interface = type_name(integer(at + index(2), type_size))
-        if owner and interface:
+        if owner:
             interfaces.setdefault(owner, []).append(interface)
     result = {}
     for i in range(1, len(definitions)):
-        flags, base = details[i]
+        flags, base, fields, methods = details[i]
         if flags & 7 != 1:
             continue
         parent = type_name(base)
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
-        result[definitions[i]] = (kind, tuple(n for n in (parent, *interfaces.get(i, ())) if n))
+        names = set()
+        if member_names:
+            end_fields, end_methods = details[i + 1][2:] if i + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
+            if rows[3] or rows[5] or not (1 <= fields <= end_fields <= rows[4] + 1 and
+                                           1 <= methods <= end_methods <= rows[6] + 1):
+                raise ValueError('Unsupported CLI member lists.')
+            for row in range(fields, end_fields):
+                at = offsets[4] + (row - 1) * sizes[4]
+                name = string(integer(at + 2, string_size))
+                if name in member_names:
+                    names.add(name)
+            for row in range(methods, end_methods):
+                at = offsets[6] + (row - 1) * sizes[6]
+                name = string(integer(at + 8, string_size))
+                if name in member_names:
+                    names.add(name)
+                elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
+                    names.add(name[4:])
+        bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
+        result[definitions[i]] = (kind, bases, frozenset(names))
     return result
 
 
-def reference_types(items, project):
+def reference_types(items, project, member_names=()):
     """Return only unambiguous globally visible reference types and their hashes."""
     types, hashes, seen = {}, {}, set()
     for item in items:
@@ -152,7 +176,7 @@ def reference_types(items, project):
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                     if pe_info(data)['format'] != 'managed_pe':
                         return {}, {}
-                    found = assembly_types(data)
+                    found = assembly_types(data, member_names)
                     hashes[str(path)] = hashlib.sha256(data).hexdigest()
         except (OSError, ValueError, UnicodeError, struct.error, OverflowError):
             return {}, {}

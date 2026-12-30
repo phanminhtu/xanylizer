@@ -792,7 +792,9 @@ member chains, and restricted overload selection for known types. Supported
 calls include named and optional arguments, explicit by-reference arguments,
 simple generic inference, and expanded scalar or source-type `params` arrays.
 When MSBuild supplies resolved reference assemblies, Python reads their public
-type identities and base types directly from CLI metadata. Reference hashes
+type identities and base types directly from CLI metadata. It checks external
+type member names before binding source object extensions, and supports
+source methods returning a known type in receiver chains. Reference hashes
 are stored in the index and checked for freshness. Use `--compiler-inputs`
 to resolve references through the build. Missing or ambiguous assemblies and
 unsupported conversions remain unresolved.

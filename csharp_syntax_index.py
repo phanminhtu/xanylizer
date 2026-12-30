@@ -143,7 +143,12 @@ def build_index(project, evaluated, replace=False):
     member_names = set()
     evidence = msbuild_evidence(evaluated, project)
     properties = evidence['properties']
-    external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()), project)
+    extension_names = set()
+    if evidence['items'].get('ReferencePath'):
+        for projected in projections.values():
+            codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
+            extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', projected.decode(codec)))
+    external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()), project, extension_names)
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
@@ -851,7 +856,7 @@ def build_index(project, evaluated, replace=False):
                             own_signatures[i] = signature
                         else:
                             single_by_arity = False
-                            if len(own) == 1 and arguments is None:
+                            if len(own) == 1 and arguments is None and owner_key not in bindings.base_types:
                                 row = rows_by_owner[owner_key][own[0]]
                                 info = method_info.get((owner_key, *row[2:5]), {})
                                 bounds = info.get('parameter_range')
@@ -944,8 +949,12 @@ def build_index(project, evaluated, replace=False):
                 receiver = ('member', (caller, spelling)) if instance else None
             source_type = bindings.resolve_receiver(receiver)
             hierarchy = bindings.source_hierarchy(source_type) if source_type else None
-            if (not hierarchy or bindings.kinds.get(source_type) != 'class' or
-                    any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
+            if hierarchy:
+                if (bindings.kinds.get(source_type) != 'class' or
+                        any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
+                    continue
+            elif not bindings.external_extension_safe(bindings.receiver_reference(receiver, owner) if receiver else None,
+                                                      target[1:]):
                 continue
             location = extensions.resolve(target[1:], 'object', count, namespaces, arguments)
             if location:
@@ -1049,7 +1058,7 @@ def build_index(project, evaluated, replace=False):
             'SourceRoot': os.path.relpath(root, output).replace('\\', '/'),
             'SourceCommit': commit, 'SourceFingerprint': fingerprint, 'IsDirty': dirty,
             'Project': project.name, 'Engine': 'PythonTreeSitter', 'AnalysisLevel': 'Syntax',
-            'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and restricted scalar overload, this-qualified and typed-parameter invocation candidates. No full semantic binding or inheritance.',
+            'Scope': 'Evaluated Compile list and DefineConstants. Source type, inheritance, member and overload candidates with restricted external type metadata. Full C# semantic binding is not guaranteed.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'ReferenceAssemblies': reference_hashes,
             'CompileListVerified': False,

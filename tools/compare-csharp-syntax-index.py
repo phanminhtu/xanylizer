@@ -208,7 +208,9 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                 status = 'mismatched' if actual else 'unverified'
             counts[status] += 1
             if status != 'matched' and (not limit or len(examples) < limit):
-                examples.append({'owner': owner, 'file': file, 'line': line, 'column': column, 'status': status})
+                examples.append({'owner': owner, 'file': file, 'line': line, 'column': column, 'status': status,
+                                 'python_declarations': sorted(target_declarations),
+                                 'roslyn_declarations': [sorted(item) for item in actual]})
     missed = set(expected) - matched
     result = {'counts': dict(counts), 'examples': examples,
             'recall': {'roslyn_positions': len(expected), 'matched_positions': len(matched),
