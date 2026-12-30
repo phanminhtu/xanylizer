@@ -795,6 +795,18 @@ class ReceiverBindings:
 
     def source_hierarchy(self, owner):
         """Return a complete source hierarchy, or None if a base is unknown."""
+        if owner in self.classes:
+            chain, current = set(), owner
+            while current:
+                if current in chain or current not in self.classes:
+                    return None
+                chain.add(current)
+                if current not in self.base_types:
+                    return chain
+                current = self.resolve(self.bases.get(current), base=True)
+                if not current:
+                    return None
+            return None
         pending, seen = [owner], set()
         while pending:
             current = pending.pop()

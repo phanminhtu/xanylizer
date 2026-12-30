@@ -70,12 +70,14 @@ class ExtensionBindings:
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
         known_other = bool(receiver_node and receiver_node.type == 'array_type')
+        receiver_type = None
         if not receiver and bindings and receiver_node:
             value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
             if value in ('@external::System.Object', '@external::System.String'):
                 receiver = 'object' if value.endswith('.Object') else 'string'
             elif value and (value.startswith('@') or value.endswith('[]')):
                 known_other = True
+                receiver_type = value
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         supported = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
@@ -95,18 +97,39 @@ class ExtensionBindings:
                 break
             signature.append(spelling)
         self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
-                                                  bool(supported), signature, known_other))
+                                                  bool(supported), signature, known_other, receiver_type))
 
-    def resolve(self, name, receiver, count, namespaces, arguments=None):
+    def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         if (getattr(arguments, 'names', None) and any(arguments.names) or
                 getattr(arguments, 'type_arguments', ())):
             return None
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
         if not namespaces or self.static_import or name in members:
             return None
+        hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
+        def unrelated(row):
+            if receiver != 'boxed' or not source_type or not bindings or not row[6]:
+                return False
+            formal = row[7]
+            if not formal:
+                return True
+            if formal.endswith('[]'):
+                return source_type in bindings.classes
+            if not hierarchy or any('`' in owner for owner in hierarchy) or '`' in formal or '<' in formal:
+                return False
+            spelling = formal[1:]
+            if spelling.startswith('external::'):
+                kind = bindings.external_types.get(spelling[10:], (None,))[0]
+            else:
+                kind = bindings.kinds.get(bindings.resolve(('', spelling)))
+            if kind != 'class' or source_type not in bindings.classes:
+                return False
+            return not bindings.implicit_conversion('@global::' + source_type.replace('+', '.'), formal)
+
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
                    and row[2] in (receiver, 'object', None)
                    and not (receiver == 'object' and row[6])
+                   and not unrelated(row)
                    and not (row[4] and row[3] != count)]
         if (receiver != 'object' and count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(
@@ -121,7 +144,7 @@ class ExtensionBindings:
                 matches = [matches[winner]]
         if len(matches) != 1:
             return None
-        _, location, kind, arity, supported, _, _ = matches[0]
+        _, location, kind, arity, supported, _, _, _ = matches[0]
         return location if supported and arity == count and (kind == receiver or kind == 'object') else None
 
 

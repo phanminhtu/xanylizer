@@ -812,6 +812,9 @@ An unsupported generic overload can be excluded when a type parameter occurs
 only inside a verified external generic class and its positional argument is
 a scalar or null. Named arguments, by-reference arguments and explicit type
 arguments remain outside this inference check.
+Object extensions on source classes can ignore unrelated class receivers
+when the source class hierarchy is known and nongeneric. Interface and unknown
+receiver conversions remain conservative.
 Global static imports are also included. Reference hashes
 are stored in the index and checked for freshness. Use `--compiler-inputs`
 to resolve references through the build. Missing or ambiguous assemblies and

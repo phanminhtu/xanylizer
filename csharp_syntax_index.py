@@ -957,7 +957,8 @@ def build_index(project, evaluated, replace=False):
             elif not bindings.external_extension_safe(bindings.receiver_reference(receiver, owner) if receiver else None,
                                                       target[1:]):
                 continue
-            location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments)
+            location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
+                                          source_type, bindings)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))
