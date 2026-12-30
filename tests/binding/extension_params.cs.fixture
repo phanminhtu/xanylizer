@@ -1,0 +1,20 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text, int[] numbers) {
+            text.AddValues(); // call:values
+            text.AddValues(1, 2); // call:values
+            text.AddValues(numbers); // call:values
+            text.AddValues(values: numbers); // call:values
+            text.Print(1); // call:single
+            text.Print(1, 2); // call:many
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static void AddValues(this string value, params int[] values) {} // target:values
+        public static void Print(this string value, int item) {} // target:single
+        public static void Print(this string value, params int[] items) {} // target:many
+    }
+}
