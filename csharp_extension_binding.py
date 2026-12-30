@@ -98,12 +98,21 @@ class ExtensionBindings:
                 signature = None
                 break
             signature.append(spelling)
+        full_signature = None
+        if simple:
+            types = [primitive_type(row.child_by_field_name('type'), raw, codec) for row in rows[1:]]
+            names = [raw[row.child_by_field_name('name').start_byte:row.child_by_field_name('name').end_byte].decode(codec)
+                     for row in rows]
+            if all(types):
+                from csharp_scalar_binding import ScalarSignature
+                full_signature = ScalarSignature([receiver, *types], names, [False, *optional])
         self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
                                                   bool(supported), signature, known_other, receiver_type,
-                                                  bool(simple), sum(not item for item in optional)))
+                                                  bool(simple), sum(not item for item in optional), full_signature))
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         if (getattr(arguments, 'names', None) and any(arguments.names) or
+                getattr(arguments, 'modes', None) and any(arguments.modes) or
                 getattr(arguments, 'type_arguments', ())):
             return None
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
@@ -137,6 +146,17 @@ class ExtensionBindings:
                    and not (receiver == 'object' and row[6])
                    and not unrelated(row)
                    and not (row[8] and not row[9] <= count <= row[3])]
+        actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
+                           else receiver if receiver in PRIMITIVES else None)
+        if (len(matches) > 1 and actual_receiver and arguments is not None and
+                len({row[0] for row in matches}) == 1 and all(
+                    row[10] and row[2] in (receiver, 'object') for row in matches)):
+            from csharp_scalar_binding import select_overload
+            signatures = {i: row[10] for i, row in enumerate(matches)}
+            winner = select_overload([actual_receiver, *arguments], list(signatures), signatures,
+                                     require_scalar=True, bindings=bindings)
+            if winner is not None:
+                matches = [matches[winner]]
         if (count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(
                     row[8] and row[2] in (receiver, 'object') for row in matches)):
@@ -155,8 +175,8 @@ class ExtensionBindings:
             return None
         row = matches[0]
         _, location, kind, arity, supported = row[:5]
-        accepts_no_arguments = count == 0 and row[8] and row[9] == 0
-        return location if (supported and arity == count or accepts_no_arguments) and (
+        accepts_optional = row[8] and row[9] <= count <= arity
+        return location if (supported and arity == count or accepts_optional) and (
             kind == receiver or kind == 'object') else None
 
 

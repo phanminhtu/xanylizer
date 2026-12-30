@@ -800,7 +800,7 @@ def build_index(project, evaluated, replace=False):
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] == 'extension':
-                location = extensions.resolve(*target_owner[1])
+                location = extensions.resolve(*target_owner[1], bindings=bindings)
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))

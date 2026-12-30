@@ -1,0 +1,23 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text, object value) {
+            text.Numformat("N2"); // call:format
+            text.Numformat(); // call:format
+            value.ToInt(5); // call:fallback
+            value.ToInt(); // call:integer
+            text.Render(2); // call:digits
+            text.Render("x"); // call:pattern
+            text.Render(); // call:digits
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static string Numformat(this object value, string format = "") => ""; // target:format
+        public static int ToInt(this object value) => 0; // target:integer
+        public static int ToInt(this object value, object fallback = null) => 0; // target:fallback
+        public static void Render(this string value, int digits = 0) {} // target:digits
+        public static void Render(this object value, string pattern) {} // target:pattern
+    }
+}
