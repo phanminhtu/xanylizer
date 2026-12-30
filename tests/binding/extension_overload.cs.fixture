@@ -1,0 +1,22 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text, object value, bool flag) {
+            text.ToText(); // call:text
+            value.ToText(); // call:object
+            flag.ToText(); // call:bool
+            value.ToInt(); // call:int
+        }
+    }
+}
+namespace N.Extensions {
+    static class ConvertType {
+        public static string ToText(this object value) => ""; // target:object
+        public static string ToText(this string value) => ""; // target:text
+        public static string ToText(this bool value) => ""; // target:bool
+        public static string ToText(this byte[] value) => ""; // target:bytes
+        public static string ToText(this object value, object fallback) => ""; // target:fallback
+        public static int ToInt(this object value) => 0; // target:int
+        public static int ToInt(this object value, object fallback = null) => 0; // target:optional
+    }
+}

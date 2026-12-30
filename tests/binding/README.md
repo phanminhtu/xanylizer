@@ -39,6 +39,7 @@ fixtures when their binding rules differ.
 | --- | --- | --- |
 | Call arguments | `call_argument` | Use a unique source method’s scalar return type |
 | Type aliases | `alias` | Resolve a receiver through a using alias |
+| Extension overloads | `extension_overload` | Select scalar receivers and omit optional arguments |
 | Extension methods | `extension` | Choose between string and object receivers |
 | External member chains | `external_chain` | Resolve an external property, indexer and method chain |
 | Generic methods | `generic` | Infer or supply a type argument |

@@ -70,7 +70,7 @@ class ExtensionBindings:
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
         known_other = bool(receiver_node and receiver_node.type == 'array_type')
-        receiver_type = None
+        receiver_type = '[]' if known_other else None
         if not receiver and bindings and receiver_node:
             value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
             if value in ('@external::System.Object', '@external::System.String'):
@@ -79,14 +79,16 @@ class ExtensionBindings:
                 known_other = True
                 receiver_type = value
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
-        supported = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
+        simple = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
                       if c.type == 'modifier'] == ['this'] and
                      not any(c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in method.named_children)
-                     and all(c.type == 'parameter' and not any(x.type in ('modifier', '=') for x in c.children)
+                     and all(c.type == 'parameter' and not any(x.type == 'modifier' for x in c.children)
                              for c in rows[1:]) and
                      not any(c.type == 'params' for c in parameters.children) and
                      '+' not in owner and '\x60' not in owner)
+        optional = [any(c.type == '=' for c in row.children) for row in rows[1:]]
+        supported = simple and not any(optional)
         namespace = owner.rpartition('.')[0]
         signature = []
         for parameter in rows[1:]:
@@ -97,7 +99,8 @@ class ExtensionBindings:
                 break
             signature.append(spelling)
         self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
-                                                  bool(supported), signature, known_other, receiver_type))
+                                                  bool(supported), signature, known_other, receiver_type,
+                                                  bool(simple), sum(not item for item in optional)))
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         if (getattr(arguments, 'names', None) and any(arguments.names) or
@@ -108,6 +111,9 @@ class ExtensionBindings:
             return None
         hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
         def unrelated(row):
+            # A scalar's static type cannot be converted to an array for an extension receiver.
+            if receiver in PRIMITIVES and row[7] == '[]':
+                return True
             if receiver != 'boxed' or not source_type or not bindings or not row[6]:
                 return False
             formal = row[7]
@@ -130,13 +136,16 @@ class ExtensionBindings:
                    and row[2] in (receiver, 'object', None)
                    and not (receiver == 'object' and row[6])
                    and not unrelated(row)
-                   and not (row[4] and row[3] != count)]
-        if (receiver != 'object' and count == 0 and len(matches) > 1 and
+                   and not (row[8] and not row[9] <= count <= row[3])]
+        if (count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(
-                    row[4] and row[2] in (receiver, 'object') for row in matches)):
+                    row[8] and row[2] in (receiver, 'object') for row in matches)):
             exact = [row for row in matches if row[2] == receiver]
             if exact:
                 matches = exact
+            without_optional = [row for row in matches if row[3] == 0]
+            if without_optional:
+                matches = without_optional
         if (len(matches) > 1 and len({row[0] for row in matches}) == 1 and
                 len({row[2] for row in matches}) == 1 and all(row[4] for row in matches)):
             winner = scalar_best(arguments, [row[5] for row in matches])
@@ -144,8 +153,11 @@ class ExtensionBindings:
                 matches = [matches[winner]]
         if len(matches) != 1:
             return None
-        _, location, kind, arity, supported, _, _, _ = matches[0]
-        return location if supported and arity == count and (kind == receiver or kind == 'object') else None
+        row = matches[0]
+        _, location, kind, arity, supported = row[:5]
+        accepts_no_arguments = count == 0 and row[8] and row[9] == 0
+        return location if (supported and arity == count or accepts_no_arguments) and (
+            kind == receiver or kind == 'object') else None
 
 
 def primitive_type(node, raw, codec):
