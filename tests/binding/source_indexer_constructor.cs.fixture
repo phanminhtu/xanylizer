@@ -7,7 +7,7 @@ static class Registry {
     public static Catalog Tables => new Catalog(); // target:tables
 }
 class Reader {
-    Reader(int value) {}
-    Reader(string name) : this(
+    Reader(int value) {} // target:ctor
+    Reader(string name) : this( // call:ctor
         Registry.Tables[name]) {} // read:tables,text
 }

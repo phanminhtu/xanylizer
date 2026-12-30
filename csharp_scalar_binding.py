@@ -379,7 +379,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         return None if kind == 'string' and spelling.lower().endswith('u8') else kind
 
     arguments = (invocation.child_by_field_name('subscript') if invocation.type == 'element_access_expression'
-                 else invocation.child_by_field_name('arguments'))
+                 else next((c for c in invocation.named_children if c.type == 'argument_list'), None)
+                 if invocation.type == 'constructor_initializer' else invocation.child_by_field_name('arguments'))
     if not arguments:
         return None
     result, names, modes = [], [], []

@@ -63,8 +63,8 @@ fixtures when their binding rules differ.
 | Source indexer access | `source_indexer` | Select exact single-argument source indexer overloads on typed locals or static source members; distinguish read/write/readwrite |
 | External scalar indexer argument | `source_indexer_external_argument` | Bind an indexer with a scalar argument from a verified external property getter |
 | Source indexer results | `source_indexer_result` | Resolve source member/method and scalar extension receivers from the exact selected indexer result |
-| Setter value indexer arguments | `source_indexer_setter_value` | Infer property setter value type when selecting an indexer |
-| Constructor initializer indexers | `source_indexer_constructor` | Resolve a source indexer in a constructor initializer |
+| Setter value indexer arguments | `source_indexer_setter_value` | Infer property setter/init value type when selecting an indexer |
+| Constructor initializer indexers | `source_indexer_constructor` | Resolve a source indexer and exact same-type constructor delegation |
 | Generic scalar receivers | `extension_generic_receiver` | Bind unconstrained `this T` on concrete scalar, identity explicit type arguments and competing non-generic overloads |
 | Nullable member receivers | `extension_nullable_members` | Resolve `Value`, `HasValue` and parameterless `GetValueOrDefault` on explicitly typed scalar nullable values |
 | Inferred LINQ selector receivers | `extension_inferred_lambda` | Resolve single implicit selector parameter from known scalar arrays/lists, when no source Select/GroupBy could compete |

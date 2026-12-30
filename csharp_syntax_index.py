@@ -256,6 +256,7 @@ def build_index(project, evaluated, replace=False):
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     source_extensions = []
     indexer_declarations, indexer_accesses = {}, []
+    constructors, constructor_initializers = {}, []
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
@@ -611,6 +612,32 @@ def build_index(project, evaluated, replace=False):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if owners and 'public' in modifiers and 'static' not in modifiers and parameters and not parameters.named_children:
                     bindings.public_default_constructors.add(min(owners)[1])
+                if owners and 'static' not in modifiers:
+                    owner = min(owners)[1]
+                    name = node.child_by_field_name('name')
+                    if name:
+                        at = source_position(raw, name, codec, file)
+                        location = owner, file, at['line'], at['column']
+                        signature = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
+                        if signature is not None and (signature.params or any(signature.optional) or any(signature.modes)):
+                            signature = None
+                        constructors.setdefault(owner, []).append((location, signature))
+                        initializer = next((c for c in node.named_children if c.type == 'constructor_initializer'), None)
+                        this = next((c for c in initializer.children if c.type == 'this'), None) if initializer else None
+                        if this:
+                            values = scalar_arguments(initializer, node, projected, codec, bindings, owner, aliases)
+                            result = None
+                            if values is None:
+                                items = next((c for c in initializer.named_children if c.type == 'argument_list'), None)
+                                args = [c for c in items.named_children if c.type != 'comment'] if items else []
+                                if (len(args) == 1 and args[0].type == 'argument' and not args[0].child_by_field_name('name') and
+                                        not any(c.type in ('ref', 'out', 'in') for c in args[0].children)):
+                                    expressions = [c for c in args[0].named_children if c.type != 'comment']
+                                    if len(expressions) == 1 and expressions[0].type == 'element_access_expression':
+                                        result = element_target(expressions[0], node, owner)
+                            if values is not None or result:
+                                position_ = source_position(raw, this, codec, file)
+                                constructor_initializers.append((location, position_['line'], position_['column'], values, result))
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 if name:
@@ -1336,6 +1363,24 @@ def build_index(project, evaluated, replace=False):
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, access))
+        for enclosing_location, line, column, arguments, result in constructor_initializers:
+            owner, file, _, _ = enclosing_location
+            if arguments is None and result:
+                reference = receiver_ref(result, owner)
+                if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES:
+                    arguments = [reference[1][1:]]
+            if (arguments is None or 'null' in arguments or any(getattr(arguments, 'names', ())) or
+                    any(getattr(arguments, 'modes', ())) or '\x60' in owner):
+                continue
+            rows = constructors.get(owner, ())
+            if not rows or any(signature is None for _, signature in rows):
+                continue
+            matches = [location for location, signature in rows if list(signature) == list(arguments)]
+            if len(matches) == 1 and matches[0] != enclosing_location:
+                target_id = ids.get(matches[0])
+                enclosing = ids.get(enclosing_location)
+                if target_id is not None and enclosing is not None:
+                    edges.append((owner, target_id, owner, enclosing, file, line, column, 0))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge

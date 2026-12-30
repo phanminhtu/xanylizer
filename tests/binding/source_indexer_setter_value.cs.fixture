@@ -7,6 +7,11 @@ static class Registry {
     public static Catalog Tables => new Catalog(); // target:tables
 }
 class Reader {
+    public string Code {
+        init {
+            _ = Registry.Tables[value]; // read:tables,text
+        }
+    }
     public string Name {
         set {
             _ = Registry.Tables[value]; // read:tables,text

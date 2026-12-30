@@ -18,10 +18,12 @@ static class Extensions {
     public static int ConvertValue(this int value) => 1; // target:convertInt
 }
 class Reader {
-    void Run(string key, TextCatalog texts) {
+    void Run(string key, TextCatalog texts, Catalog catalog) {
         _ = Registry.Tables[key] // read:tables,item
             .Name; // read:name
         Registry.Tables[key] // read:tables,item
+            .Touch(); // call:touch
+        catalog[key] // read:item
             .Touch(); // call:touch
         texts[key] // read:text
             .ConvertValue(); // call:convert
