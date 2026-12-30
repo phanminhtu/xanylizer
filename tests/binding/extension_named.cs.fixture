@@ -1,0 +1,19 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text) {
+            text.ReadValue(format: "x"); // call:format
+            text.ReadValue(fallback: 0); // call:fallback
+            text.Route(second: "x", first: 1); // call:number
+            text.Route(first: "x", second: 1); // call:text
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static void ReadValue(this object value, object fallback = null) {} // target:fallback
+        public static void ReadValue(this string value, string format) {} // target:format
+        public static void Route(this string value, int first, string second) {} // target:number
+        public static void Route(this string value, string first, int second) {} // target:text
+    }
+}
