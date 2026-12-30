@@ -209,6 +209,20 @@ class ReceiverBindings:
                 if re.match(r'global\s+using\s+@?var\s*=', spelling):
                     self.global_var_alias = True
 
+    def namespace_at(self, scope, root, offset, raw, codec):
+        namespaces, current = [], scope
+        while current:
+            if current.type == 'namespace_declaration':
+                name = current.child_by_field_name('name')
+                namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
+            current = current.parent
+        if scope == root:
+            namespace = next((c for c in root.named_children if c.type == 'file_scoped_namespace_declaration'), None)
+            if namespace and offset > namespace.start_byte:
+                name = namespace.child_by_field_name('name')
+                namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
+        return '.'.join(reversed(namespaces))
+
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
         self.collection_scopes = set()
@@ -225,20 +239,7 @@ class ReceiverBindings:
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
                 imported = re.fullmatch(r'using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
                 if imported:
-                    current, namespaces = scope, []
-                    while current:
-                        if current.type == 'namespace_declaration':
-                            name = current.child_by_field_name('name')
-                            namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
-                        current = current.parent
-                    # File-scoped namespace directives share the root node with global directives.
-                    if scope == tree.root_node:
-                        file_namespace = next((c for c in scope.named_children
-                                               if c.type == 'file_scoped_namespace_declaration'), None)
-                        if file_namespace and node.start_byte > file_namespace.start_byte:
-                            name = file_namespace.child_by_field_name('name')
-                            namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
-                    namespace = '.'.join(reversed(namespaces))
+                    namespace = self.namespace_at(scope, tree.root_node, node.start_byte, raw, codec)
                     self.static_scopes.setdefault(scope.id, []).append((namespace + '.<scope>' if namespace else '', imported[1]))
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.collection_scopes.add(scope.id)
@@ -249,11 +250,12 @@ class ReceiverBindings:
                     continue
                 name = alias[1].removeprefix('@')
                 match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*(global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
-                if not match and scope.type == 'compilation_unit':
+                if not match:
                     match = re.fullmatch(r'(?:global\s+)?using\s+(@?\w+)\s*=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
                 value = match[2] if match else None
                 if value and not value.startswith('global::'):
-                    value = 'global::' + value
+                    namespace = self.namespace_at(scope, tree.root_node, node.start_byte, raw, codec)
+                    value = 'global::' + (namespace + '.' if namespace else '') + value
                 local = aliases.setdefault(scope.id, {})
                 local[name] = value if name not in local else None
                 if re.match(r'global\s+using\b', spelling):

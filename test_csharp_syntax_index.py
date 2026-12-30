@@ -25,6 +25,7 @@ class SyntaxIndexTests(unittest.TestCase):
             project.write_text('<Project />', encoding='utf-8')
             (root / 'a.cs').write_text('''namespace N {
 using static Constants.Indent;
+using Named = Constants.Indent;
 class Constants {
     public static class Indent { public const string Text = ""; public static void Run() {} }
     private static class Hidden { public const string Text = ""; }
@@ -39,6 +40,7 @@ class Settings {
 class Caller {
     void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); }
     void Imported() { var text = Text; Run(); var formatted = $"{Text}"; }
+    void Alias() { var text = Named.Text; Named.Run(); }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
     void Hidden() { var text = Constants.Hidden.Text; }
     void Nested(Settings settings) { var value = settings.Root.Child.Value; settings.Root.Child.Run(); }
@@ -66,6 +68,8 @@ class Caller { void Imported() { var text = Text; Run(); } }
             self.assertCountEqual(calls('Imported'), [('N.Constants+Indent.Text', 'SyntaxRead'),
                                                       ('N.Constants+Indent.Text', 'SyntaxRead'),
                                                       ('N.Constants+Indent.Run', 'SyntaxInvocation')])
+            self.assertCountEqual(calls('Alias'), [('N.Constants+Indent.Text', 'SyntaxRead'),
+                                                 ('N.Constants+Indent.Run', 'SyntaxInvocation')])
             self.assertNotIn(('N.Constants+Indent.Text', 'SyntaxRead'), calls('Shadow'))
             self.assertEqual(calls('Hidden'), [])
             imported = [item['member'] for row in index.query('calls', 'M.Caller.Imported', detail=True, limit=0)

@@ -43,6 +43,7 @@ class RoslynPythonBridgeTests(unittest.TestCase):
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
             (root / 'A.cs').write_text('''namespace N {
 using static Constants.Indent;
+using Named = Constants.Indent;
 class Constants {
     public static class Indent { public const string Text = ""; public static void Run() {} }
 }
@@ -57,6 +58,7 @@ class Caller {
     void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); var imported = Text; Run(); var formatted = $"{Text}"; }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
     void Nested(Settings settings) { var value = settings.Root.Child.Value; settings.Root.Child.Run(); }
+    void Alias() { var text = Named.Text; Named.Run(); }
 }
 }
 ''', encoding='utf-8')
@@ -77,9 +79,9 @@ class Caller {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)
-            self.assertEqual(result['counts'], {'matched': 3}, result)
+            self.assertEqual(result['counts'], {'matched': 4}, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
-            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 7, result)
+            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 8, result)
 
     def test_simple_and_inherited_invocations_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
