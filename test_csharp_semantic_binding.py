@@ -94,7 +94,12 @@ namespace Consumer;
 public class Caller : Base {
     void Pick(Base value) {}
     void Pick(Derived value) {}
-    public void Run(Derived value) { Pick(value); value.Flag(); Utilities.Log(); int n = Utilities.Value; }
+    void Many(params Derived[] values) {}
+    void Many(int value) {}
+    public void Run(Derived value) {
+        Pick(value); value.Flag(); Utilities.Log(); int n = Utilities.Value;
+        Many(); Many(value, value);
+    }
 }
 public static class Extensions { public static void Flag(this object value) {} }
 public static class Utilities { public static int Value; public static void Log() {} }
@@ -105,7 +110,9 @@ public static class Utilities { public static int Value; public static void Log(
             index = Index(build_index(project, evidence))
             calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual({c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'},
-                             {'Consumer.Caller.Pick', 'Consumer.Extensions.Flag', 'Consumer.Utilities.Log'})
+                             {'Consumer.Caller.Pick', 'Consumer.Caller.Many', 'Consumer.Extensions.Flag',
+                              'Consumer.Utilities.Log'})
+            self.assertEqual(sum(c['member'] == 'Consumer.Caller.Many' for c in calls), 2)
             accesses = index.query('refs', 'Consumer.Utilities.Value', detail=True, limit=0)[0]['items']
             self.assertTrue(any(r['kind'] == 'SyntaxRead' for r in accesses))
             self.assertNotIn('reference_changed:' + str(assembly), index.query('status')['reasons'])

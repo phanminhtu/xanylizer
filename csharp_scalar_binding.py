@@ -268,18 +268,18 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     convert = bindings.implicit_conversion if bindings else lambda a, b: a == b or b in WIDENING.get(a, ())
     if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
         return None
-    # Unknown external conversions could make another overload applicable.
-    # Bind only when every external argument has a known standard conversion.
-    if any(t.startswith('@external::') for t in [*arguments, *(t for s in candidates for t in s)]):
-        if any(len(s) != len(arguments) or any((a.startswith('@external::') or t.startswith('@external::')) and not convert(a, t)
-               for a, t in zip(arguments, s)) for s in candidates):
-            return None
+    def external_conversions_known(types):
+        # An unknown user conversion could make another overload applicable.
+        return all(not (a.startswith('@external::') or t.startswith('@external::')) or convert(a, t)
+                   for a, t in zip(arguments, types))
 
     applicable = []
     for i, signature in enumerate(candidates):
         if not isinstance(signature, ScalarSignature):
             if any(names) or len(signature) != len(arguments):
                 continue
+            if not external_conversions_known(signature):
+                return None
             if all(convert(a, t) for a, t in zip(arguments, signature)):
                 applicable.append((i, signature, 0, False, False))
             continue
@@ -340,11 +340,15 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                         if len(inferred) != generic_arity:
                             continue
                         types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+                        if not external_conversions_known(types):
+                            return None
                         if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):
                             applicable.append((i, types, len(signature) - len(used), True, expanded))
                         continue
                     continue
                 types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+            if not external_conversions_known(types):
+                return None
             if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):
                 applicable.append((i, types, len(signature) - len(used), bool(generic_arity), expanded))
     if len(applicable) == 1:
