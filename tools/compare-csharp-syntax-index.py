@@ -206,6 +206,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                                     'missed_positions': len(access_missed)}
         if classify:
             result['member_accesses']['missed_forms'] = classify_access_misses(syntax, access_missed)
+            result['member_accesses']['missed_examples'] = [list(key) for key in sorted(access_missed)[:limit or None]]
     return result
 
 

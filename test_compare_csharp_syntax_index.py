@@ -88,6 +88,32 @@ class CompareSyntaxIndexTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare('syntax', 'roslyn', -1)
 
+    def test_reports_missing_member_access_positions(self):
+        class FakeIndex:
+            def __init__(self, path):
+                self.path = Path(path).resolve()
+                self.syntax = str(path) == 'syntax'
+                self.data = {'Engine': 'PythonTreeSitter' if self.syntax else 'Roslyn',
+                             'AnalysisLevel': 'Syntax' if self.syntax else 'Semantic',
+                             'Project': 'A.csproj', 'SourceFingerprint': 'same',
+                             'PythonSyntaxSources': {'a.cs': 'hash'},
+                             'Types': [['A', 'types/a.json', None, [], None, 'hash']],
+                             'Kinds': ['SyntaxRead'] if self.syntax else ['Read']}
+
+            def query(self, command):
+                return {'fresh': True}
+
+            def verified_shard(self, path, digest):
+                return {'Files': ['a.cs'], 'Members': [['.Field', 'Field', [[0, 2, 3]]]],
+                        'References': [[0, 0, 5, 1, 0, 0]] if self.syntax else
+                                      [[0, 0, 5, 1, 0, 0], [0, 0, 6, 4, 0, 0]]}
+
+        with patch.dict(compare.__globals__, {'Index': FakeIndex, 'classify_misses': lambda *_: {},
+                                             'classify_access_misses': lambda *_: {'unqualified': 1}}):
+            result = compare('syntax', 'roslyn', limit=1, classify=True, member_accesses=True)['member_accesses']
+        self.assertEqual(result['missed_examples'], [['a.cs', 6, 4, 'Read']])
+        self.assertEqual(result['matched_positions'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()
