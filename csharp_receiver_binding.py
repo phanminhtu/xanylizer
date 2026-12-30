@@ -891,6 +891,30 @@ class ReceiverBindings:
                 pending.extend(info[1][:1] if info[0] == 'class' else info[1])
         return next(iter(values)) if len(values) == 1 and None not in values else None
 
+    def external_array_overloads(self, reference, name):
+        """Find a visible external overload set with a common vector result."""
+        if not reference or not reference[1].startswith('external::'):
+            return None
+        spelling, seen = reference[1][10:], set()
+        while spelling and spelling not in seen:
+            seen.add(spelling)
+            info = self.external_types.get(spelling)
+            if not info or info[0] not in ('class', 'struct'):
+                return None
+            if name in info[2]:
+                return info[5].get(name) if len(info) > 5 else None
+            spelling = info[1][0] if info[0] == 'class' and info[1] else None
+        return None
+
+    def external_array_result(self, reference, name, arguments):
+        entry = self.external_array_overloads(reference, name)
+        if not entry or not any(tuple(arguments) == tuple(signature) for signature in entry[1]):
+            return None
+        element = entry[0]
+        if element.startswith('@external::') and element[11:] not in self.external_types:
+            return None
+        return element
+
     def external_member(self, reference, name):
         if not reference or not reference[1].startswith('external::'):
             return None

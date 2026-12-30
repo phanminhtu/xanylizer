@@ -1,0 +1,23 @@
+using System;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataTable table) {
+            var rows = table.Select("Active = 1");
+            rows.Visit(row => { // call:visit
+                row[0].ConvertValue(); // call:object
+            });
+            var names = table.Select();
+            names.Visit(row => { // call:visit
+                row["Name"].ConvertValue(); // call:object
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:visit
+        public static int ConvertValue(this object value) => 0; // target:object
+    }
+}

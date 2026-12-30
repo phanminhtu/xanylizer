@@ -1,0 +1,5 @@
+{
+  "System.Data.DataTable": ["class", [], ["Select"], "", {}, {"Select": ["@external::System.Data.DataRow", [[], ["string"], ["string", "string"], ["string", "string", "@external::System.Data.DataViewRowState"]]]}],
+  "System.Data.DataRow": ["class", [], [], "object"],
+  "System.Action`1": ["class", [], [], ""]
+}

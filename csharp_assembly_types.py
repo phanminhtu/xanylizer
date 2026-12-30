@@ -161,6 +161,55 @@ def assembly_types(data, member_names=()):
                 name, '@external::' + name if name else None)
         return None
 
+    def array_method_signature(at):
+        """Decode a public instance method returning a vector with scalar/nominal arguments."""
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end:
+            raise ValueError('Invalid CLI method signature.')
+        # Default instance convention; reject generic, vararg, explicit-this, etc.
+        if number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count > 32 or cursor >= end or number('B', cursor) != 0x1d:
+            return None
+        cursor += 1
+        primitives = {0x02: 'bool', 0x03: 'char', 0x04: 'sbyte', 0x05: 'byte',
+                      0x06: 'short', 0x07: 'ushort', 0x08: 'int', 0x09: 'uint',
+                      0x0a: 'long', 0x0b: 'ulong', 0x0c: 'float', 0x0d: 'double',
+                      0x0e: 'string', 0x1c: 'object'}
+
+        def read_type():
+            nonlocal cursor
+            if cursor >= end:
+                return None
+            kind = number('B', cursor)
+            cursor += 1
+            if kind in primitives:
+                return primitives[kind]
+            if kind in (0x11, 0x12):
+                encoded, cursor = compressed(cursor, end)
+                name = type_name(encoded)
+                return {'System.String': 'string', 'System.Object': 'object',
+                        'System.Decimal': 'decimal'}.get(name, '@external::' + name if name else None)
+            return None
+
+        element = read_type()
+        if not element:
+            return None
+        arguments = []
+        for _ in range(count):
+            value = read_type()
+            if not value:
+                return None
+            arguments.append(value)
+        return (element, tuple(arguments)) if cursor == end else None
+
     interfaces = {}
     for i in range(rows[9]):
         at = offsets[9] + i * sizes[9]
@@ -176,7 +225,7 @@ def assembly_types(data, member_names=()):
         parent = type_name(base)
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
-        names, indexers, getters = set(), [], {}
+        names, indexers, getters, overloads = set(), [], {}, {}
         if member_names:
             end_fields, end_methods = details[i + 1][2:] if i + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
             if rows[3] or rows[5] or not (1 <= fields <= end_fields <= rows[4] + 1 and
@@ -201,12 +250,20 @@ def assembly_types(data, member_names=()):
                         getters[name[4:]] = value
                 if name in member_names:
                     names.add(name)
+                    signature = (array_method_signature(at) if method_flags & 7 == 6 and
+                                 not method_flags & (0x10 | 0x800) else None)
+                    overloads.setdefault(name, []).append(signature)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
         indexer = '' if not indexers else indexers[0] if len(set(indexers)) == 1 else None
         info = (kind, bases, frozenset(names), indexer)
-        result[definitions[i]] = info + (getters,) if getters else info
+        array_methods = {}
+        for name, signatures in overloads.items():
+            if all(signatures) and len({signature[0] for signature in signatures}) == 1:
+                array_methods[name] = (signatures[0][0], tuple(signature[1] for signature in signatures))
+        result[definitions[i]] = (info + (getters, array_methods) if array_methods else
+                                  info + (getters,) if getters else info)
     return result
 
 

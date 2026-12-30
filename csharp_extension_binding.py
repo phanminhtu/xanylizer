@@ -368,14 +368,43 @@ def array_lambda_indexer(node, parameter, element, owner, raw, codec, bindings):
     return None
 
 
-def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
+def external_array_invocation(invocation, method, owner, raw, codec, bindings, aliases):
+    """Prove an external array result from reference metadata, not method spelling."""
+    from csharp_scalar_binding import scalar_arguments
+    function = invocation.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    if not root or root[0] != 'type':
+        return None
+    reference = bindings.receiver_reference(root, owner)
+    if not reference or not reference[1].startswith('external::'):
+        return None
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if not bindings.external_array_overloads(reference, spelling):
+        return None
+    values = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+    if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+            getattr(values, 'type_arguments', ())):
+        return None
+    return bindings.external_array_result(reference, spelling, values)
+
+
+def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
     """Prove an explicitly declared one-dimensional array; List encoding is not evidence."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows
 
-    if receiver.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
+    if method.type not in ('method_declaration', 'constructor_declaration'):
+        return None
+    if receiver.type == 'invocation_expression':
+        return external_array_invocation(receiver, method, owner, raw, codec, bindings, aliases)
+    if receiver.type != 'identifier':
         return None
     name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
-    current, kind = receiver.parent, None
+    current, kind, local = receiver.parent, None, None
     while current != method:
         if not current or current.type in SCOPED_EXPRESSIONS:
             return None
@@ -386,6 +415,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
                 if statement.end_byte > receiver.start_byte:
                     return None
                 kind = declaration.child_by_field_name('type')
+                local = entry
                 break
         current = current.parent
     if kind is None:
@@ -396,6 +426,16 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         if len(matches) != 1:
             return None
         kind = matches[0].child_by_field_name('type')
+    if local and kind and kind.type == 'implicit_type':
+        statement, _, variables, variable = local
+        scope = anonymous_shadows(receiver, method, raw, codec)
+        if (scope is None or name in scope or len(variables) != 1 or bindings.global_var_alias or
+                'var' in bindings.simple_type_names or any('var' in scope for scope in aliases.values()) or
+                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+            return None
+        initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+        return (external_array_invocation(initializer, method, owner, raw, codec, bindings, aliases)
+                if initializer and initializer.type == 'invocation_expression' else None)
     if not kind or kind.type != 'array_type':
         return None
     rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
@@ -409,6 +449,13 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     if scope is None or name in scope or not reference or reference[0] != 'type':
         return None
     if reference[1] != bindings.reference(kind, owner, method, raw, codec, aliases):
+        return None
+    return element_value
+
+
+def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
+    element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
+    if not element_value:
         return None
     function = invocation.child_by_field_name('function')
     if function.child_by_field_name('name').type != 'identifier':

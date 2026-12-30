@@ -21,18 +21,30 @@ def managed_fixture():
     obj, value_type = string('Object'), string('ValueType')
     module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
+    find, mixed, static = map(string, ('Find', 'Mixed', 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
-    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 4, 1))
+    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
     for flags, name, namespace, parent, method in (
-            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 5),
-            (0x21, interface, example, 0, 5), (1, point, example, 9, 5), (1, obj, system, 0, 5)):
+            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
+            (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
         tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_child, 10, 1))
+    blob = bytearray(b'\0\x04\x20\x01\x1c\x08\x03\x20\x00\x0e\x04\x20\x00\x12\x08')
+    def signature(data):
+        offset = len(blob)
+        blob.extend(bytes([len(data)]) + data)
+        return offset
+    no_args = signature(b'\x20\x00\x1d\x12\x08')
+    with_string = signature(b'\x20\x01\x1d\x12\x08\x0e')
+    object_result = signature(b'\x20\x01\x1c\x0e')
+    for flags, name, sig in ((6, find, no_args), (6, find, with_string), (6, mixed, no_args),
+                              (6, mixed, object_result), (0x16, static, no_args)):
+        tables.extend(struct.pack('<IHHHHH', 0, 0, flags, name, sig, 1))
     tables.extend(struct.pack('<HH', 3, 16))
     version = b'v4.0.30319\0\0'
     header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
@@ -41,7 +53,6 @@ def managed_fixture():
     start = len(header) + stream_header_size
     header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
     header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
-    blob = b'\0\x04\x20\x01\x1c\x08\x03\x20\x00\x0e\x04\x20\x00\x12\x08'
     header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
     metadata = header + tables + strings + blob
     data = bytearray(0x400 + len(metadata))
@@ -86,6 +97,17 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Point'), 'Flag'))
         types['Example.Base'] = ('class', ('System.Object',), frozenset({'Flag'}), 'object')
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
+
+    def test_verified_external_array_return_overloads(self):
+        types = assembly_types(managed_fixture(), {'Find', 'Mixed', 'Static'})
+        bindings = ReceiverBindings([], external_types=types)
+        reference = ('', 'external::Example.Derived')
+        self.assertEqual(bindings.external_array_result(reference, 'Find', []), '@external::Example.Base')
+        self.assertEqual(bindings.external_array_result(reference, 'Find', ['string']), '@external::Example.Base')
+        self.assertIsNone(bindings.external_array_result(reference, 'Find', ['int']))
+        self.assertIsNone(bindings.external_array_result(reference, 'Mixed', []))
+        self.assertIsNone(bindings.external_array_result(reference, 'Static', []))
+        self.assertIsNone(bindings.external_array_result(reference, 'Missing', []))
 
     def test_reference_hashes_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
