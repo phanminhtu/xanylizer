@@ -13,7 +13,10 @@ from deepfull import project_path
 
 def evaluate_project(project, configuration=None, framework=None, compiler_inputs=False, env=None):
     """Evaluate MSBuild, optionally building to include generated compiler inputs."""
-    command = [os.environ.get('DOTNET_HOST_PATH') or 'dotnet', 'msbuild', str(project), '-nologo',
+    environment = os.environ if env is None else env
+    msbuild = environment.get('XANYLIZER_MSBUILD')
+    host = [msbuild] if msbuild else [environment.get('DOTNET_HOST_PATH') or 'dotnet', 'msbuild']
+    command = [*host, str(project), '-nologo',
                '-verbosity:quiet',
                '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk',
                '-getItem:Compile']

@@ -9,6 +9,14 @@ from python_index import evaluate_project, index_project
 
 
 class PythonIndexTests(unittest.TestCase):
+    def test_explicit_msbuild_matches_roslyn_host(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / 'A.csproj'
+            export = json.dumps({'Properties': {'MSBuildProjectFullPath': str(project)}, 'Items': {'Compile': []}})
+            with patch('python_index.subprocess.run', return_value=subprocess.CompletedProcess([], 0, export, '')) as run:
+                evaluate_project(project, env={'XANYLIZER_MSBUILD': 'MSBuild.exe'})
+            self.assertEqual(run.call_args.args[0][:2], ['MSBuild.exe', str(project)])
+
     def test_compiler_inputs_build_and_capture(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / 'A.csproj'
