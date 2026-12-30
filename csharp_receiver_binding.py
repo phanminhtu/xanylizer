@@ -232,10 +232,14 @@ class ReceiverBindings:
                             namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
                         current = current.parent
                     # File-scoped namespace directives share the root node with global directives.
-                    if scope != tree.root_node or not any(c.type == 'file_scoped_namespace_declaration'
-                                                         for c in tree.root_node.named_children):
-                        namespace = '.'.join(reversed(namespaces))
-                        self.static_scopes.setdefault(scope.id, []).append((namespace + '.<scope>' if namespace else '', imported[1]))
+                    if scope == tree.root_node:
+                        file_namespace = next((c for c in scope.named_children
+                                               if c.type == 'file_scoped_namespace_declaration'), None)
+                        if file_namespace and node.start_byte > file_namespace.start_byte:
+                            name = file_namespace.child_by_field_name('name')
+                            namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
+                    namespace = '.'.join(reversed(namespaces))
+                    self.static_scopes.setdefault(scope.id, []).append((namespace + '.<scope>' if namespace else '', imported[1]))
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.collection_scopes.add(scope.id)
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Linq\s*;', spelling):

@@ -465,7 +465,8 @@ def build_index(project, evaluated, replace=False):
                 expression_roles = ('argument', 'assignment_expression', 'binary_expression', 'prefix_unary_expression',
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',
-                                    'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression')
+                                    'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression',
+                                    'interpolation')
                 role = (parent_node.type in expression_roles or
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)

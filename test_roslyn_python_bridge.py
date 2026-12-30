@@ -49,7 +49,7 @@ class Constants {
 class Other { public string Text = ""; }
 class Holder { public Other Indent = new(); }
 class Caller {
-    void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); var imported = Text; Run(); }
+    void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); var imported = Text; Run(); var formatted = $"{Text}"; }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
 }
 }
@@ -73,7 +73,7 @@ class Caller {
             result = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)
             self.assertEqual(result['counts'], {'matched': 2}, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
-            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 3, result)
+            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 4, result)
 
     def test_simple_and_inherited_invocations_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

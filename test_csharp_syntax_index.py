@@ -33,11 +33,15 @@ class Other { public string Text; }
 class Holder { public Other Indent; }
 class Caller {
     void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); }
-    void Imported() { var text = Text; Run(); }
+    void Imported() { var text = Text; Run(); var formatted = $"{Text}"; }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
     void Hidden() { var text = Constants.Hidden.Text; }
 }
 }
+''', encoding='utf-8')
+            (root / 'b.cs').write_text('''namespace M;
+using static N.Constants.Indent;
+class Caller { void Imported() { var text = Text; Run(); } }
 ''', encoding='utf-8')
             def git(*args):
                 subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
@@ -46,7 +50,7 @@ class Caller {
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
             export = root / 'msbuild.json'
             export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
-                                          'Items': {'Compile': [{'Identity': 'a.cs'}]}}), encoding='utf-8')
+                                          'Items': {'Compile': [{'Identity': 'a.cs'}, {'Identity': 'b.cs'}]}}), encoding='utf-8')
             index = Index(build_index(project, export))
             def calls(method):
                 return [(item['member'], item['kind']) for row in index.query('calls', 'N.Caller.' + method, detail=True, limit=0)
@@ -54,9 +58,13 @@ class Caller {
             self.assertCountEqual(calls('Good'), [('N.Constants+Indent.Text', 'SyntaxRead'),
                                                   ('N.Constants+Indent.Run', 'SyntaxInvocation')])
             self.assertCountEqual(calls('Imported'), [('N.Constants+Indent.Text', 'SyntaxRead'),
+                                                      ('N.Constants+Indent.Text', 'SyntaxRead'),
                                                       ('N.Constants+Indent.Run', 'SyntaxInvocation')])
             self.assertNotIn(('N.Constants+Indent.Text', 'SyntaxRead'), calls('Shadow'))
             self.assertEqual(calls('Hidden'), [])
+            imported = [item['member'] for row in index.query('calls', 'M.Caller.Imported', detail=True, limit=0)
+                        for item in row['items']]
+            self.assertCountEqual(imported, ['N.Constants+Indent.Text', 'N.Constants+Indent.Run'])
 
     def test_source_extensions_on_known_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
