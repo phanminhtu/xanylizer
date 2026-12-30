@@ -1,0 +1,81 @@
+"""CLI metadata and reference freshness tests without a .NET runtime."""
+import hashlib
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from csharp_assembly_types import assembly_types, reference_types
+from csharp_receiver_binding import ReceiverBindings
+
+
+def managed_fixture():
+    strings = bytearray(b'\0')
+
+    def string(value):
+        offset = len(strings)
+        strings.extend(value.encode() + b'\0')
+        return offset
+
+    system, example = string('System'), string('Example')
+    obj, value_type = string('Object'), string('ValueType')
+    module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
+    valid = (1 << 1) | (1 << 2) | (1 << 9)
+    tables = bytearray(struct.pack('<IBBBBQQIII', 0, 2, 0, 0, 1, valid, 0, 2, 5, 1))
+    tables.extend(struct.pack('<HHH', 0, obj, system))
+    tables.extend(struct.pack('<HHH', 0, value_type, system))
+    for flags, name, namespace, parent in (
+            (0, module, 0, 0), (1, base, example, 5), (1, derived, example, 8),
+            (0x21, interface, example, 0), (1, point, example, 9)):
+        tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, 1))
+    tables.extend(struct.pack('<HH', 3, 16))
+    version = b'v4.0.30319\0\0'
+    header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
+    header.extend(struct.pack('<HH', 0, 2))
+    stream_header_size = 12 + 20
+    start = len(header) + stream_header_size
+    header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
+    header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
+    metadata = header + tables + strings
+    data = bytearray(0x400 + len(metadata))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x14c, 1)
+    struct.pack_into('<H', data, 0x94, 224)
+    struct.pack_into('<H', data, 0x98, 0x10b)
+    struct.pack_into('<I', data, 0x98 + 92, 16)
+    struct.pack_into('<II', data, 0x98 + 96 + 14 * 8, 0x2000, 72)
+    struct.pack_into('<IIII', data, 0x98 + 224 + 8, len(data) - 0x200, 0x2000, len(data) - 0x200, 0x200)
+    struct.pack_into('<II', data, 0x208, 0x2200, len(metadata))
+    data[0x400:] = metadata
+    return data
+
+
+class AssemblyTypeTests(unittest.TestCase):
+    def test_metadata_and_base_types(self):
+        types = assembly_types(managed_fixture())
+        self.assertEqual(types['Example.Base'], ('class', ('System.Object',)))
+        self.assertEqual(types['Example.Derived'], ('class', ('Example.Base', 'Example.IWork')))
+        self.assertEqual(types['Example.IWork'], ('interface', ()))
+        self.assertEqual(types['Example.Point'], ('struct', ('System.ValueType',)))
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertTrue(bindings.implicit_conversion('@external::Example.Derived', '@external::Example.Base'))
+        self.assertTrue(bindings.implicit_conversion('@external::Example.Derived', '@external::Example.IWork'))
+        self.assertFalse(bindings.implicit_conversion('@external::Example.Point', '@external::Example.Base'))
+
+    def test_reference_hashes_and_invalid_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assembly = root / 'Example.dll'
+            assembly.write_bytes(managed_fixture())
+            types, hashes = reference_types([{'Identity': assembly.name}], root / 'Example.csproj')
+            self.assertIn('Example.Derived', types)
+            self.assertEqual(hashes[str(assembly.resolve())], hashlib.sha256(assembly.read_bytes()).hexdigest())
+            (root / 'Invalid.dll').write_bytes(b'invalid')
+            self.assertEqual(reference_types([{'Identity': 'Invalid.dll'}], root / 'Example.csproj'), ({}, {}))
+            self.assertEqual(reference_types([{'Identity': 'Missing.dll'}], root / 'Example.csproj'), ({}, {}))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -89,6 +89,9 @@ class ExtensionBindings:
                                                   bool(supported), signature))
 
     def resolve(self, name, receiver, count, namespaces, arguments=None):
+        if (getattr(arguments, 'names', None) and any(arguments.names) or
+                getattr(arguments, 'type_arguments', ())):
+            return None
         if not namespaces or self.static_import or name in (STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS):
             return None
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces

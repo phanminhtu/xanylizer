@@ -1,0 +1,161 @@
+"""Read public top-level type identities and base types from CLI metadata."""
+import hashlib
+import mmap
+from pathlib import Path
+import struct
+
+from project_evidence import pe_info
+
+
+def assembly_types(data):
+    def number(fmt, offset):
+        return struct.unpack_from('<' + fmt, data, offset)[0]
+
+    pe = number('I', 0x3c)
+    sections, optional_size = number('H', pe + 6), number('H', pe + 20)
+    optional = pe + 24
+    directory = optional + (96 if number('H', optional) == 0x10b else 112)
+
+    def offset(rva, size):
+        for i in range(sections):
+            row = optional + optional_size + i * 40
+            virtual_size, virtual, raw_size, raw = struct.unpack_from('<IIII', data, row + 8)
+            delta = rva - virtual
+            if 0 <= delta < max(virtual_size, raw_size) and delta + size <= raw_size:
+                result = raw + delta
+                if result + size <= len(data):
+                    return result
+        raise ValueError('Unmapped CLI metadata RVA.')
+
+    cli = offset(number('I', directory + 14 * 8), 16)
+    rva, size = struct.unpack_from('<II', data, cli + 8)
+    root = offset(rva, size)
+    if data[root:root + 4] != b'BSJB':
+        raise ValueError('Invalid CLI metadata.')
+    cursor = root + 16 + number('I', root + 12)
+    streams = number('H', cursor + 2)
+    cursor += 4
+    heaps = {}
+    for _ in range(streams):
+        start, length = struct.unpack_from('<II', data, cursor)
+        end = data.find(b'\0', cursor + 8, min(cursor + 40, root + size))
+        if end < 0 or start + length > size:
+            raise ValueError('Invalid CLI stream.')
+        name = data[cursor + 8:end].decode('ascii')
+        heaps[name] = (root + start, length)
+        cursor = (end + 4) & ~3
+    table, table_size = heaps.get('#~', heaps.get('#-', (0, 0)))
+    strings, strings_size = heaps.get('#Strings', (0, 0))
+    if not table or not strings or table_size < 24:
+        raise ValueError('Missing CLI metadata streams.')
+    flags = number('B', table + 6)
+    valid = number('Q', table + 8)
+    rows, cursor = [0] * 64, table + 24
+    for i in range(64):
+        if valid & (1 << i):
+            rows[i] = number('I', cursor)
+            cursor += 4
+    string_size = 4 if flags & 1 else 2
+    guid_size = 4 if flags & 2 else 2
+    blob_size = 4 if flags & 4 else 2
+
+    def index(table_id):
+        return 4 if rows[table_id] >= 65536 else 2
+
+    def coded(bits, tables):
+        return 4 if max(rows[t] for t in tables) >= (1 << (16 - bits)) else 2
+
+    scope_size = coded(2, (0, 26, 35, 1))
+    type_size = coded(2, (2, 1, 27))
+    sizes = (2 + string_size + 3 * guid_size, scope_size + 2 * string_size,
+             4 + 2 * string_size + type_size + index(4) + index(6),
+             index(4), 2 + string_size + blob_size, index(6),
+             8 + string_size + blob_size + index(8), index(8),
+             4 + string_size, index(2) + type_size)
+    offsets = []
+    for i, width in enumerate(sizes):
+        offsets.append(cursor)
+        cursor += rows[i] * width
+    if cursor > table + table_size:
+        raise ValueError('Invalid CLI table sizes.')
+
+    def integer(at, width):
+        return number('H' if width == 2 else 'I', at)
+
+    def string(value):
+        if not value:
+            return ''
+        if value >= strings_size:
+            raise ValueError('Invalid CLI string index.')
+        end = data.find(b'\0', strings + value, strings + strings_size)
+        if end < 0:
+            raise ValueError('Unterminated CLI string.')
+        return data[strings + value:end].decode('utf-8')
+
+    def qualified(at, skip):
+        name = string(integer(at + skip, string_size))
+        namespace = string(integer(at + skip + string_size, string_size))
+        return (namespace + '.' if namespace else '') + name
+
+    refs = [None] + [qualified(offsets[1] + i * sizes[1], scope_size) for i in range(rows[1])]
+    definitions, details = [None], [None]
+    for i in range(rows[2]):
+        at = offsets[2] + i * sizes[2]
+        flags = number('I', at)
+        name = qualified(at, 4)
+        base = integer(at + 4 + 2 * string_size, type_size)
+        definitions.append(name)
+        details.append((flags, base))
+
+    def type_name(encoded):
+        tag, row = encoded & 3, encoded >> 2
+        table_rows = definitions if tag == 0 else refs if tag == 1 else ()
+        return table_rows[row] if row < len(table_rows) else None
+
+    interfaces = {}
+    for i in range(rows[9]):
+        at = offsets[9] + i * sizes[9]
+        owner = integer(at, index(2))
+        interface = type_name(integer(at + index(2), type_size))
+        if owner and interface:
+            interfaces.setdefault(owner, []).append(interface)
+    result = {}
+    for i in range(1, len(definitions)):
+        flags, base = details[i]
+        if flags & 7 != 1:
+            continue
+        parent = type_name(base)
+        kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
+                else 'class')
+        result[definitions[i]] = (kind, tuple(n for n in (parent, *interfaces.get(i, ())) if n))
+    return result
+
+
+def reference_types(items, project):
+    """Return only unambiguous globally visible reference types and their hashes."""
+    types, hashes, seen = {}, {}, set()
+    for item in items:
+        aliases = item.get('Aliases', '')
+        if aliases and 'global' not in (a.strip() for a in aliases.split(',')):
+            continue
+        path = Path(item.get('FullPath') or item['Identity'])
+        path = (Path(project).parent / path).resolve()
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.is_file():
+            return {}, {}
+        try:
+            with path.open('rb') as stream:
+                if not path.stat().st_size:
+                    return {}, {}
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if pe_info(data)['format'] != 'managed_pe':
+                        return {}, {}
+                    found = assembly_types(data)
+                    hashes[str(path)] = hashlib.sha256(data).hexdigest()
+        except (OSError, ValueError, UnicodeError, struct.error, OverflowError):
+            return {}, {}
+        for name, info in found.items():
+            types[name] = info if name not in types else None
+    return {name: info for name, info in types.items() if info}, hashes

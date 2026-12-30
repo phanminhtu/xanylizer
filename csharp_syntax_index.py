@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
+from csharp_assembly_types import reference_types
 from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -140,10 +141,12 @@ def build_index(project, evaluated, replace=False):
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
-    properties = msbuild_evidence(evaluated, project)['properties']
+    evidence = msbuild_evidence(evaluated, project)
+    properties = evidence['properties']
+    external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()), project)
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
-    bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections)
+    bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
     extensions = ExtensionBindings()
     # Global imports apply to files that precede their declaration in the Compile list.
     for entry in catalog['files']:
@@ -169,6 +172,92 @@ def build_index(project, evaluated, replace=False):
         groups[key] = []
         for declaration in row['declarations']:
             declarations[(declaration['file'], declaration['start_byte'])] = key
+
+    # Collect source type and scalar member declarations before binding any calls.
+    # Compile item order must not change the result.
+    type_nodes = ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration')
+    containers = ('compilation_unit', 'namespace_declaration', 'file_scoped_namespace_declaration', 'declaration_list')
+    for entry in catalog['files']:
+        file = entry['file']
+        projected = projections[file]
+        codec, tree = parse_source(projected)
+        aliases = bindings.aliases(tree, projected, codec)
+        pending = [(tree.root_node, None)]
+        while pending:
+            node, owner = pending.pop()
+            if node.type in containers:
+                pending.extend((child, owner) for child in node.named_children)
+                continue
+            if node.type in type_nodes:
+                name = node.child_by_field_name('name')
+                owner = declarations.get((file, name.start_byte)) if name else None
+                if not owner:
+                    continue
+                base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
+                first = base_list.named_children[0] if base_list and base_list.named_children else None
+                base = bindings.reference(first, owner, node, projected, codec, aliases)
+                modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                             for c in node.named_children if c.type == 'modifier'}
+                parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
+                names = [p.child_by_field_name('name') for p in parameters.named_children
+                         if p.type == 'type_parameter'] if parameters else []
+                kind = node.type.removesuffix('_declaration')
+                if kind == 'record' and any(c.type == 'struct' for c in node.children):
+                    kind = 'struct'
+                bindings.add_type(owner, kind, base_list, base, modifiers,
+                                  [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
+                if base_list:
+                    bases = bindings.type_bases.setdefault(owner, [])
+                    for child in base_list.named_children:
+                        ref = bindings.reference(child, owner, node, projected, codec, aliases)
+                        value = bindings.value_type(child, projected, codec, owner, node, aliases)
+                        if value and value.startswith('@external::'):
+                            ref = owner, value[1:]
+                        if ref:
+                            bases.append(ref)
+                pending.extend((child, owner) for child in node.named_children if child.type == 'declaration_list')
+                continue
+            if not owner:
+                continue
+            if node.type == 'conversion_operator_declaration' and any(c.type == 'implicit' for c in node.children):
+                bindings.user_conversions.add(owner)
+                continue
+            if node.type in ('method_declaration', 'event_declaration'):
+                name = node.child_by_field_name('name')
+                if name:
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    bindings.scalar_members.setdefault((owner, spelling), None)
+                continue
+            if node.type not in ('field_declaration', 'property_declaration', 'event_field_declaration'):
+                continue
+            if any(c.type == 'explicit_interface_specifier' for c in node.named_children):
+                continue
+            variables = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
+            kind = variables.child_by_field_name('type') if variables else node.child_by_field_name('type')
+            names = ([c.child_by_field_name('name') for c in variables.named_children if c.type == 'variable_declarator']
+                     if variables else [node.child_by_field_name('name')])
+            modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                         for c in node.named_children if c.type == 'modifier'}
+            readable = node.type != 'event_field_declaration'
+            public = 'public' in modifiers
+            accessors = next((c for c in node.named_children if c.type == 'accessor_list'), None)
+            if accessors:
+                getter = next((c for c in accessors.named_children if c.type == 'accessor_declaration'
+                               and any(a.type == 'get' for a in c.children)), None)
+                readable = getter is not None
+                public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
+            scalar = bindings.value_type(kind, projected, codec, owner, node, aliases)
+            if not scalar:
+                reference = bindings.reference(kind, owner, node, projected, codec, aliases)
+                if reference and reference[1].startswith('!'):
+                    scalar = reference[1]
+            for name in names:
+                if not name:
+                    continue
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                key = owner, spelling
+                value = (scalar, bool(modifiers & {'static', 'const'}), readable, public) if scalar else None
+                bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
 
     for entry in catalog['files']:
         file = entry['file']
@@ -293,11 +382,6 @@ def build_index(project, evaluated, replace=False):
                 if owners:
                     owner = min(owners)[1]
                     kind = node.type.removesuffix('_declaration')
-                    first = base_list.named_children[0] if base_list and base_list.named_children else None
-                    base = bindings.reference(first, owner, node, projected, codec, aliases)
-                    modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
-                                 for c in node.named_children if c.type == 'modifier'}
-                    bindings.add_type(owner, kind, base_list, base, modifiers)
                     if node.type == 'record_declaration' and not base_list and not any(
                             c.type == 'type_parameter_list' for c in node.named_children):
                         parameters = next((c for c in node.named_children if c.type == 'parameter_list'), None)
@@ -369,7 +453,8 @@ def build_index(project, evaluated, replace=False):
                     at = source_position(raw, name, codec, file)
                     key = (min(owners)[1], file, at['line'], at['column'])
                     extensions.add_method(min(owners)[1], spelling, key, node, projected, codec)
-                    signature = scalar_signature(node, projected, codec)
+                    owner = min(owners)[1]
+                    signature = scalar_signature(node, projected, codec, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
                     signatures[key] = signature
                     parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
                     arity = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0
@@ -395,14 +480,14 @@ def build_index(project, evaluated, replace=False):
                                                 'internal' in modifiers and 'private' not in modifiers),
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
                                      'private' not in modifiers,
-                        'supported': not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
+                        'supported': not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
                                              for c in node.named_children),
                         'arity': arity,
                         'parameter_range': parameter_range(node),
                     }
-                    all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True)
+                    all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
                     if arity:
-                        generic_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True)
+                        generic_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
             if node.type == 'member_access_expression':
                 receiver = node.child_by_field_name('expression')
                 name = node.child_by_field_name('name')
@@ -487,7 +572,7 @@ def build_index(project, evaluated, replace=False):
                         names = locals_by_method[parent.id]
                         scoped = anonymous_shadows(node, parent, projected, codec)
                         if (names is not None and scoped is not None and spelling not in names and spelling not in scoped
-                                and owner in bindings.kinds and '`' not in owner):
+                                and owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             qualifier = parent_node.type == 'member_access_expression'
@@ -543,7 +628,7 @@ def build_index(project, evaluated, replace=False):
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         calls.append((('extension', (spelling, primitive, argument_count(node), namespaces,
-                                                     scalar_arguments(node, parent, projected, codec, bindings))),
+                                                     scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
@@ -589,7 +674,7 @@ def build_index(project, evaluated, replace=False):
                 at = source_position(raw, name, codec, file)
                 calls.append((target_owner, '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                               owner, file, at['line'], at['column'], entry['line'], entry['column'],
-                              scalar_arguments(node, parent, projected, codec, bindings), receiver_kind, arity, argument_count(node)))
+                              scalar_arguments(node, parent, projected, codec, bindings, owner, aliases), receiver_kind, arity, argument_count(node)))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)
@@ -676,7 +761,7 @@ def build_index(project, evaluated, replace=False):
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec, bindings),
+                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec, bindings, owner, aliases),
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
                     target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result')):
@@ -685,7 +770,7 @@ def build_index(project, evaluated, replace=False):
                 if extension_scopes[owner]:
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
-                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec, bindings)))
+                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)))
 
         clear_scope_caches()
 
@@ -731,6 +816,9 @@ def build_index(project, evaluated, replace=False):
                 if target_id is not None and enclosing is not None:
                     edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
+            receiver_reference = None
+            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration'):
+                receiver_reference = bindings.receiver_reference(target_owner, owner)
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             if isinstance(target_owner, tuple):
@@ -764,7 +852,7 @@ def build_index(project, evaluated, replace=False):
                                 break
                             own_signatures[i] = signature
                         else:
-                            if own and select_overload(arguments, own, own_signatures, require_scalar=True) is not None:
+                            if own and select_overload(arguments, own, own_signatures, require_scalar=True, bindings=bindings) is not None:
                                 target_owner = owner_key
                 elif target_owner[0] == 'qualified_receiver':
                     owner_key, spelling, names, reference = target_owner[1]
@@ -834,10 +922,13 @@ def build_index(project, evaluated, replace=False):
                 candidate_signatures = generic_signatures if arity is not None else all_signatures
             else:
                 candidate_signatures = generic_signatures if arity is not None else base_signatures if is_base else signatures
+            has_generic = any(method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('arity', 0)
+                              for i in targets)
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=arity is not None or is_base and not lookup_mode)
+                for i in targets}, require_scalar=bool(has_generic or arity is not None or is_base and not lookup_mode),
+                bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
         for (receiver, target, owner, file, line, column, enclosing_line, enclosing_column,
@@ -953,7 +1044,8 @@ def build_index(project, evaluated, replace=False):
             'Project': project.name, 'Engine': 'PythonTreeSitter', 'AnalysisLevel': 'Syntax',
             'Scope': 'Evaluated Compile list and DefineConstants. Named declarations and restricted scalar overload, this-qualified and typed-parameter invocation candidates. No full semantic binding or inheritance.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
-            'PythonSyntaxSources': sources, 'CompileListVerified': False,
+            'PythonSyntaxSources': sources, 'ReferenceAssemblies': reference_hashes,
+            'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
             'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
             'SymbolCount': sum(counts.values()), 'ReferenceCount': reference_count, 'Types': entries,
@@ -963,6 +1055,9 @@ def build_index(project, evaluated, replace=False):
         if git('rev-parse', 'HEAD') != commit or any(
                 hashlib.sha256((root / file).read_bytes()).hexdigest() != digest for file, digest in sources.items()):
             raise ValueError('Source changed during indexing.')
+        if any(not Path(file).is_file() or hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest
+               for file, digest in reference_hashes.items()):
+            raise ValueError('Reference assembly changed during indexing.')
         lock = output.parent / '.python-syntax.lock'
         with lock.open('x') as handle:
             handle.write(str(os.getpid()))

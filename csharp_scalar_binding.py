@@ -1,43 +1,111 @@
 """Restricted scalar overload candidates for the syntax index. Never authorizes edits."""
 import re
 
-from csharp_method_candidates import SCALAR_TYPES, scalar_best
+from csharp_method_candidates import SCALAR_TYPES, WIDENING
 
 
 def text(node, raw, codec):
     return raw[node.start_byte:node.end_byte].decode(codec)
 
 
-def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False):
+
+class ScalarSignature(list):
+    def __init__(self, types, names, optional, generic_arity=0, modes=(), params=False):
+        super().__init__(types)
+        self.names = names
+        self.optional = optional
+        self.generic_arity = generic_arity
+        self.modes = modes or [''] * len(types)
+        self.params = params
+
+
+class ScalarArguments(list):
+    def __init__(self, types, names, type_arguments=(), modes=()):
+        super().__init__(types)
+        self.names = names
+        self.type_arguments = type_arguments
+        self.modes = modes or [''] * len(types)
+
+
+
+def value_type(node, raw, codec, bindings, owner, context, aliases):
+    if not node:
+        return None
+    if node.type == 'predefined_type':
+        spelling = text(node, raw, codec)
+        return spelling if spelling in SCALAR_TYPES or spelling == 'object' else None
+    return bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
+
+
+def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None):
     if any(c.type in ('explicit_interface_specifier', 'type_parameter_constraints_clause') or
            c.type == 'type_parameter_list' and not allow_generic or
            not allow_static and c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children):
         return None
     parameters = method.child_by_field_name('parameters')
-    if not parameters or any(c.type == 'params' for c in parameters.children):
+    if not parameters:
         return None
-    result = []
-    for parameter in parameters.named_children:
-        if parameter.type == 'comment':
-            continue
-        if parameter.type != 'parameter' or any(c.type in ('modifier', '=') for c in parameter.children):
+    type_parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    generic_names = [text(name, raw, codec).removeprefix('@') for p in type_parameters.named_children
+                     if p.type == 'type_parameter' and (name := p.child_by_field_name('name'))] if type_parameters else []
+    result, names, optional, modes = [], [], [], []
+    has_params = any(c.type == 'params' for c in parameters.children)
+    items = [c for c in parameters.named_children if c.type == 'parameter']
+    for parameter in items:
+        modifiers = [text(c, raw, codec) for c in parameter.named_children if c.type == 'modifier']
+        if modifiers == ['params']:
+            has_params = True
+            modifiers = []
+        if modifiers and (len(modifiers) != 1 or modifiers[0] not in ('ref', 'out', 'in')):
             return None
-        kind = parameter.child_by_field_name('type')
-        if not kind or kind.type != 'predefined_type' or text(kind, raw, codec) not in SCALAR_TYPES:
+        modes.append(modifiers[0] if modifiers else '')
+        kind, name = parameter.child_by_field_name('type'), parameter.child_by_field_name('name')
+        if not kind or not name:
             return None
-        result.append(text(kind, raw, codec))
-    return result
+        spelling = text(kind, raw, codec).removeprefix('@') if kind.type == 'identifier' else None
+        value = '~' + str(generic_names.index(spelling)) if spelling in generic_names else value_type(
+            kind, raw, codec, bindings, owner, method, aliases)
+        if not value and bindings and owner:
+            reference = bindings.reference(kind, owner, method, raw, codec, aliases or {})
+            if reference and reference[1].startswith('!'):
+                value = reference[1]
+        if not value:
+            return None
+        result.append(value)
+        names.append(text(name, raw, codec).removeprefix('@'))
+        optional.append(any(c.type == '=' for c in parameter.children))
+    # The grammar also represents a trailing params declaration directly on
+    # the parameter list instead of as a parameter node.
+    if has_params and len(result) == len(items) and not (items and any(
+            c.type == 'modifier' and text(c, raw, codec) == 'params' for c in items[-1].named_children)):
+        kind, name = parameters.child_by_field_name('type'), parameters.child_by_field_name('name')
+        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if not value or not value.endswith('[]') or not name:
+            return None
+        result.append(value)
+        names.append(text(name, raw, codec).removeprefix('@'))
+        optional.append(True)
+        modes.append('')
+    if has_params and (not result or not result[-1].endswith('[]')):
+        return None
+    return ScalarSignature(result, names, optional, len(generic_names), modes, has_params)
 
 
-def scalar_arguments(invocation, method, raw, codec, bindings=None):
+def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None):
     parameters = method.child_by_field_name('parameters')
-    names = {}
+    parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
-        if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.children):
+        if parameter.type != 'parameter':
             continue
         name, kind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
-        if name and kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES:
-            names[text(name, raw, codec).removeprefix('@')] = text(kind, raw, codec)
+        if name:
+            parameter_names.add(text(name, raw, codec).removeprefix('@'))
+        modifiers = [text(c, raw, codec) for c in parameter.named_children if c.type == 'modifier']
+        if modifiers and (len(modifiers) != 1 or modifiers[0] not in ('ref', 'out', 'in')):
+            continue
+        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if name and value:
+            parameter_types[text(name, raw, codec).removeprefix('@')] = value
 
     blocks, current = [], invocation
     while current != method:
@@ -48,8 +116,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
             return None
         if current.type == 'block':
             blocks.append(current)
+    from csharp_receiver_binding import ReceiverBindings, local_names, static_scope
     if bindings is None:
-        from csharp_receiver_binding import ReceiverBindings
         bindings = ReceiverBindings(())
 
     def identifier_type(spelling):
@@ -59,11 +127,20 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
                 continue
             statement, declaration, _, _ = entry
             kind = declaration.named_children[0]
-            supported = (kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES and
-                         all(c.type in ('variable_declaration', ';') for c in statement.children) and
+            value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+            if kind.type == 'implicit_type':
+                variable = entry[3]
+                initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+                if initializer and initializer.type in ('object_creation_expression', 'cast_expression'):
+                    value = value_type(initializer.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+            supported = (value and all(c.type in ('variable_declaration', ';') for c in statement.children) and
                          statement.end_byte <= invocation.start_byte)
-            return text(kind, raw, codec) if supported else None
-        return names.get(spelling)
+            return value if supported else None
+        if spelling in parameter_names:
+            return parameter_types.get(spelling)
+        if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        return bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
 
     def expression(node):
         while node.type == 'parenthesized_expression':
@@ -72,9 +149,14 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
                 return None
             node = children[0]
         if node.type == 'cast_expression':
-            kind = node.child_by_field_name('type')
-            return text(kind, raw, codec) if kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES else None
+            return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
         spelling = text(node, raw, codec)
+        if node.type in ('object_creation_expression', 'array_creation_expression'):
+            return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+        if node.type == 'null_literal':
+            return 'null'
+        if node.type == 'this' and owner and chr(96) not in owner:
+            return '@global::' + owner.replace('+', '.')
         if node.type == 'interpolated_string_expression':
             return 'string'
         if node.type == 'binary_expression':
@@ -84,6 +166,33 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
             left = expression(node.child_by_field_name('left'))
             right = expression(node.child_by_field_name('right'))
             return 'string' if left in SCALAR_TYPES and right in SCALAR_TYPES and 'string' in (left, right) else None
+        if node.type == 'member_access_expression' and owner:
+            receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not receiver or not name or name.type != 'identifier':
+                return None
+            spelling = text(name, raw, codec).removeprefix('@')
+            if receiver.type in ('this', 'base'):
+                target = owner if receiver.type == 'this' else bindings.resolve(bindings.bases.get(owner), base=True)
+            else:
+                shadows = local_names(method, raw, codec)
+                if shadows is None:
+                    return None
+                root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+                if not root and receiver.type == 'identifier':
+                    root = bindings.implicit_member(receiver, method, owner, raw, codec, shadows)
+                elif not root and receiver.type == 'member_access_expression':
+                    root = bindings.chain_receiver(receiver, method, owner, raw, codec, aliases or {}, shadows)
+                target = bindings.resolve_receiver(root)
+            reference = bindings.receiver_reference(root, owner) if receiver.type not in ('this', 'base') and root else None
+            if not target and receiver.type == 'identifier':
+                qualifier = text(receiver, raw, codec).removeprefix('@')
+                shadows = local_names(method, raw, codec)
+                if shadows is None or qualifier in shadows or (owner, qualifier) in bindings.scalar_members:
+                    return None
+                reference = bindings.reference(receiver, owner, method, raw, codec, aliases or {})
+                target = bindings.resolve(reference)
+                return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
+            return bindings.scalar_member(target, spelling, owner, False, reference) if target else None
         if node.type == 'identifier':
             return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':
@@ -112,22 +221,147 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
     arguments = invocation.child_by_field_name('arguments')
     if not arguments:
         return None
-    result = []
+    result, names, modes = [], [], []
     for argument in arguments.named_children:
         if argument.type == 'comment':
             continue
-        if (argument.type != 'argument' or argument.child_by_field_name('name') or
-                any(c.type in ('ref', 'out', 'in') for c in argument.children) or len(argument.named_children) != 1):
+        if argument.type != 'argument':
             return None
-        kind = expression(argument.named_children[0])
+        mode = next((c.type for c in argument.children if c.type in ('ref', 'out', 'in')), '')
+        modes.append(mode)
+        name = argument.child_by_field_name('name')
+        children = [c for c in argument.named_children if c != name and c.type != 'comment']
+        if len(children) != 1:
+            return None
+        kind = expression(children[0])
         if kind is None:
             return None
         result.append(kind)
-    return result
+        names.append(text(name, raw, codec).removeprefix('@') if name else None)
+    function = invocation.child_by_field_name('function')
+    if function and function.type == 'member_access_expression':
+        function = function.child_by_field_name('name')
+    type_arguments = []
+    if function and function.type == 'generic_name':
+        items = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+        if not items:
+            return None
+        for item in items.named_children:
+            if item.type == 'comment':
+                continue
+            value = value_type(item, raw, codec, bindings, owner, method, aliases)
+            if not value:
+                return None
+            type_arguments.append(value)
+    return ScalarArguments(result, names, type_arguments, modes) if any(names) or type_arguments or any(modes) else result
 
 
-def select_overload(arguments, targets, signatures, require_scalar=False):
-    if len(targets) == 1 and not require_scalar:
+def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments):
         return targets[0]
-    winner = scalar_best(arguments, [signatures.get(target) for target in targets])
-    return targets[winner] if winner is not None else None
+    candidates = [signatures.get(target) for target in targets]
+    if arguments is None or not candidates or any(signature is None for signature in candidates):
+        return None
+    names = arguments.names if isinstance(arguments, ScalarArguments) else [None] * len(arguments)
+    modes = arguments.modes if isinstance(arguments, ScalarArguments) else [''] * len(arguments)
+    type_arguments = arguments.type_arguments if isinstance(arguments, ScalarArguments) else ()
+    convert = bindings.implicit_conversion if bindings else lambda a, b: a == b or b in WIDENING.get(a, ())
+    if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
+        return None
+    # Unknown external conversions could make another overload applicable.
+    # Bind only when every external argument has a known standard conversion.
+    if any(t.startswith('@external::') for t in [*arguments, *(t for s in candidates for t in s)]):
+        if any(len(s) != len(arguments) or any((a.startswith('@external::') or t.startswith('@external::')) and not convert(a, t)
+               for a, t in zip(arguments, s)) for s in candidates):
+            return None
+
+    applicable = []
+    for i, signature in enumerate(candidates):
+        if not isinstance(signature, ScalarSignature):
+            if any(names) or len(signature) != len(arguments):
+                continue
+            if all(convert(a, t) for a, t in zip(arguments, signature)):
+                applicable.append((i, signature, 0, False, False))
+            continue
+        positions, used, named_out_of_order = [], set(), False
+        expanded = False
+        for position, name in enumerate(names):
+            if name:
+                if name not in signature.names:
+                    break
+                index = signature.names.index(name)
+                named_out_of_order |= index != position
+            else:
+                if named_out_of_order:
+                    break
+                index = position
+                if signature.params and index >= len(signature) - 1:
+                    index = len(signature) - 1
+                    expanded |= position >= len(signature) or not convert(arguments[position], signature[index])
+            if index >= len(signature) or index in used and not (signature.params and index == len(signature) - 1):
+                break
+            used.add(index)
+            positions.append(index)
+        else:
+            expanded |= signature.params and len(signature) - 1 not in used
+            if any(not optional and p not in used for p, optional in enumerate(signature.optional)):
+                continue
+            parameter_modes = [signature.modes[p] for p in positions]
+            if any(a != p for a, p in zip(modes, parameter_modes)):
+                # An omitted 'in' can still be applicable.
+                if any(p == 'in' and not a for a, p in zip(modes, parameter_modes)):
+                    return None
+                continue
+            types = [signature[p] for p in positions]
+            if expanded:
+                if any(name for name, p in zip(names, positions) if p == len(signature) - 1):
+                    continue
+                types = [t[:-2] if p == len(signature) - 1 else t for t, p in zip(types, positions)]
+            if any(t.startswith('!') for t in types):
+                if not bindings or not receiver or not declaring:
+                    return None
+                types = [bindings.bound_value(receiver, declaring, t) if t.startswith('!') else t for t in types]
+                if any(t is None for t in types):
+                    return None
+            generic_arity = signature.generic_arity
+            if type_arguments and len(type_arguments) != generic_arity:
+                continue
+            if generic_arity:
+                inferred = dict(enumerate(type_arguments))
+                if not type_arguments:
+                    for argument, kind in zip(arguments, types):
+                        if not kind.startswith('~') or argument == 'null':
+                            continue
+                        index = int(kind[1:])
+                        if index in inferred and inferred[index] != argument:
+                            break
+                        inferred[index] = argument
+                    else:
+                        if len(inferred) != generic_arity:
+                            continue
+                        types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+                        if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):
+                            applicable.append((i, types, len(signature) - len(used), True, expanded))
+                        continue
+                    continue
+                types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+            if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):
+                applicable.append((i, types, len(signature) - len(used), bool(generic_arity), expanded))
+    if len(applicable) == 1:
+        return targets[applicable[0][0]]
+    winners = []
+    for i, types, omitted, generic, expanded in applicable:
+        better = True
+        for j, other, other_omitted, other_generic, other_expanded in applicable:
+            if i == j:
+                continue
+            if types == other:
+                better &= ((not expanded and other_expanded) or
+                           expanded == other_expanded and ((omitted == 0 and other_omitted > 0) or
+                           omitted == other_omitted and not generic and other_generic))
+            else:
+                better &= all(t == u or a == t or (a != u and convert(t, u) and not convert(u, t))
+                              for a, t, u in zip(arguments, types, other))
+        if better:
+            winners.append(i)
+    return targets[winners[0]] if len(winners) == 1 else None

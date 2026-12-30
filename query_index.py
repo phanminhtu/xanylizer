@@ -427,6 +427,15 @@ def index_status(path, data):
                             hashlib.sha256(source.read_bytes()).hexdigest() != digest):
                         reasons.append('syntax_source_changed:' + name)
                         break
+            for name, digest in data.get('ReferenceAssemblies', {}).items():
+                reference = Path(name)
+                try:
+                    unchanged = reference.is_file() and hashlib.sha256(reference.read_bytes()).hexdigest() == digest
+                except OSError:
+                    unchanged = False
+                if not unchanged:
+                    reasons.append('reference_changed:' + name)
+                    break
         if data.get('AnalysisLevel', 'Semantic') not in ('Syntax', 'Hybrid', 'CompilerIndex', 'PartialCompilerIndex') and (data.get('CompilerErrors') or data.get('WorkspaceDiagnostics')):
             reasons.append('diagnostics')
         for entry in data['Types']:

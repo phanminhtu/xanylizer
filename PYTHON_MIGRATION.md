@@ -783,3 +783,20 @@ member accesses/invocations took 0.792–0.839 seconds before and 0.079–0.092
 seconds after the block and scalar lookup changes. The complete output hashes
 matched for this fixture. These timings are not a substitute for the Windows
 project verification.
+
+### Source type and overload binding
+
+The Python index resolves source types through scoped namespace imports and
+supports closed source generic types, their member substitutions, inherited
+member chains, and restricted overload selection for known types. Supported
+calls include named and optional arguments, explicit by-reference arguments,
+simple generic inference, and expanded scalar or source-type `params` arrays.
+When MSBuild supplies resolved reference assemblies, Python reads their public
+type identities and base types directly from CLI metadata. Reference hashes
+are stored in the index and checked for freshness. Use `--compiler-inputs`
+to resolve references through the build. Missing or ambiguous assemblies and
+unsupported conversions remain unresolved.
+
+Source-defined implicit conversions, complex inference, external member
+signatures and unsupported signatures remain unresolved. The index continues to report
+`complete: false`; Roslyn remains the default for semantic operations.

@@ -11,6 +11,28 @@ SCOPED_EXPRESSIONS = {
 }
 
 
+def generic_parts(spelling):
+    """Split a constructed type, preserving nested type arguments."""
+    opening = spelling.find('<')
+    if opening < 0 or not spelling.endswith('>'):
+        return None
+    arguments, start, depth = [], opening + 1, 0
+    for i in range(start, len(spelling) - 1):
+        char = spelling[i]
+        if char == '<':
+            depth += 1
+        elif char == '>':
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == ',' and not depth:
+            arguments.append(spelling[start:i].strip())
+            start = i + 1
+    arguments.append(spelling[start:-1].strip())
+    return (spelling[:opening], arguments) if not depth and all(arguments) else None
+
+
+
 def scope_cache(function):
     """Cache scope walks while keeping returned sets independent."""
     @lru_cache(maxsize=4096)
@@ -186,8 +208,9 @@ def clear_scope_caches():
 
 
 class ReceiverBindings:
-    def __init__(self, types, implicit_collections=False):
+    def __init__(self, types, implicit_collections=False, external_types=None):
         self.types = set(types)
+        self.external_types = external_types or {}
         self.block_locals = {}
         self.qualified_types = {}
         for name in self.types:
@@ -198,6 +221,7 @@ class ReceiverBindings:
                              for name in self.types if '+' in name}
         self.accessible_nested = set()
         self.members = {}
+        self.scalar_members = {}
         self.method_returns = {}
         self.public_members = set()
         self.instance_members = set()
@@ -211,6 +235,20 @@ class ReceiverBindings:
         self.classes = set()
         self.bases = {}
         self.global_aliases = {}
+        self.global_namespaces = set()
+        self.namespace_imports = {}
+        self.scoped_types = {}
+        self.type_parameters = {}
+        self.type_bases = {}
+        self.user_conversions = set()
+        self.namespaces = set()
+        for name in self.types | self.external_types.keys():
+            if name.startswith('file:'):
+                continue
+            namespace = name.split('+', 1)[0].rpartition('.')[0]
+            while namespace:
+                self.namespaces.add(namespace)
+                namespace = namespace.rpartition('.')[0]
         self.global_static_import = False
         self.static_scopes = {}
         self.kinds = {}
@@ -232,6 +270,12 @@ class ReceiverBindings:
                     self.global_collections = True
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Linq\s*;', spelling):
                     self.global_linq = True
+                imported = re.fullmatch(r'global\s+using\s+(?:global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                if imported:
+                    self.global_namespaces.add(imported[1])
+                alias = re.fullmatch(r'global\s+using\s+(@?\w+)\s*=\s*(global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                if alias:
+                    self.global_aliases[alias[1].removeprefix('@')] = alias[2]
                 if re.match(r'global\s+using\s+@?var\s*=', spelling):
                     self.global_var_alias = True
 
@@ -255,6 +299,8 @@ class ReceiverBindings:
         self.collection_scopes = set()
         self.linq_scopes = set()
         self.static_scopes = {}
+        self.namespace_imports = {}
+        self.scoped_types = {}
         while pending:
             scope = pending.pop()
             for node in scope.named_children:
@@ -268,6 +314,11 @@ class ReceiverBindings:
                 if imported:
                     namespace = self.namespace_at(scope, tree.root_node, node.start_byte, raw, codec)
                     self.static_scopes.setdefault(scope.id, []).append((namespace + '.<scope>' if namespace else '', imported[1]))
+                imported_namespace = re.fullmatch(
+                    r'using\s+(?:global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+                if imported_namespace:
+                    namespace = self.namespace_at(scope, tree.root_node, node.start_byte, raw, codec)
+                    self.namespace_imports.setdefault(scope.id, []).append((namespace, imported_namespace[1]))
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.collection_scopes.add(scope.id)
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Linq\s*;', spelling):
@@ -286,7 +337,7 @@ class ReceiverBindings:
                 local = aliases.setdefault(scope.id, {})
                 local[name] = value if name not in local else None
                 if re.match(r'global\s+using\b', spelling):
-                    self.global_aliases[name] = value if name not in self.global_aliases else None
+                    self.global_aliases[name] = value if name not in self.global_aliases or self.global_aliases[name] == value else None
         return aliases
 
     def static_imports(self, node):
@@ -298,8 +349,123 @@ class ReceiverBindings:
             node = node.parent
         return tuple(imports)
 
+    def scoped_type(self, spelling, owner, context, arity=0, external=False):
+        key = spelling, owner, context.id, arity, external
+        if key not in self.scoped_types:
+            self.scoped_types[key] = self.find_scoped_type(spelling, owner, context, arity, external)
+        return self.scoped_types[key]
+
+    def find_scoped_type(self, spelling, owner, context, arity, external):
+        """Resolve source types in lexical namespace and using scopes."""
+        suffix = chr(96) + str(arity) if arity else ''
+        name = spelling + suffix
+        if spelling.startswith('global::'):
+            candidates = {spelling.removeprefix('global::') + suffix}
+            return next(iter(candidates)) if candidates <= (self.external_types.keys() if external else self.types) else None
+        if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', spelling):
+            return None
+        enclosing = owner.split('+', 1)[0]
+        namespace = enclosing.rpartition('.')[0]
+        scope_ids, current = set(), context
+        while current:
+            scope_ids.add(current.id)
+            current = current.parent
+        imports = {}
+        for scope_id in scope_ids:
+            for scope_namespace, imported in self.namespace_imports.get(scope_id, ()):
+                imports.setdefault(scope_namespace, set()).add(imported)
+        imports.setdefault('', set()).update(self.global_namespaces)
+
+        def matches(prefix):
+            key = (prefix + '.' if prefix else '') + name
+            if external:
+                return {key} if key in self.external_types else set()
+            if arity:
+                return {key} if key in self.types else set()
+            return self.qualified_types.get(key, set())
+
+        while namespace:
+            direct = matches(namespace)
+            if direct:
+                return self.visible_type(direct)
+            found = set()
+            for imported in imports.get(namespace, ()):
+                prefix = namespace
+                while prefix and prefix + '.' + imported not in self.namespaces:
+                    prefix = prefix.rpartition('.')[0]
+                resolved = (prefix + '.' if prefix else '') + imported
+                found.update(matches(resolved))
+            if found:
+                return self.visible_type(found)
+            namespace = namespace.rpartition('.')[0]
+        direct = matches('')
+        if direct:
+            return self.visible_type(direct)
+        found = set()
+        for imported in imports.get('', ()):
+            found.update(matches(imported))
+        return self.visible_type(found)
+
+    def constructed_reference(self, node, owner, context, raw, codec, aliases):
+        name = node if node.type == 'generic_name' else node.child_by_field_name('name')
+        if not name or name.type != 'generic_name':
+            return None
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        if not identifier or not arguments:
+            return None
+        prefix = raw[node.start_byte:name.start_byte].decode(codec)
+        spelling = prefix + raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        if prefix and not prefix.endswith('.'):
+            return None
+        parts = [c for c in arguments.named_children if c.type != 'comment']
+        definition = self.scoped_type(spelling.removesuffix('.'), owner, context, len(parts))
+        if not definition or '+' in definition or not parts:
+            return None
+        values = []
+        for part in parts:
+            if part.type == 'predefined_type':
+                values.append('#' + raw[part.start_byte:part.end_byte].decode(codec))
+                continue
+            reference = self.reference(part, owner, context, raw, codec, aliases)
+            if not reference:
+                return None
+            value = reference[1]
+            if value.startswith(('!', 'global::', 'external::')):
+                values.append(value)
+            else:
+                resolved = self.resolve(reference)
+                if not resolved:
+                    return None
+                values.append('global::' + resolved.replace('+', '.'))
+        return owner, 'global::' + definition + '<' + ','.join(values) + '>'
+
+    def substitute(self, receiver, reference):
+        if not receiver or not reference or '!' not in reference[1]:
+            return reference
+        parts = generic_parts(receiver[1])
+        definition = self.resolve(receiver)
+        parameters = self.type_parameters.get(definition, ())
+        if not parts or len(parameters) != len(parts[1]):
+            return None
+        values = dict(zip(parameters, parts[1]))
+        missing = False
+
+        def replace(match):
+            nonlocal missing
+            value = values.get(match[1])
+            if value is None:
+                missing = True
+            return value or match[0]
+
+        spelling = re.sub(r'!([A-Za-z_]\w*)', replace, reference[1])
+        return None if missing else (receiver[0], spelling)
+
     def reference(self, node, owner, context, raw, codec, aliases):
         if node and node.type in ('generic_name', 'qualified_name'):
+            constructed = self.constructed_reference(node, owner, context, raw, codec, aliases)
+            if constructed:
+                return constructed
             name = node if node.type == 'generic_name' else node.child_by_field_name('name')
             if name and name.type == 'generic_name':
                 identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
@@ -338,25 +504,50 @@ class ReceiverBindings:
         if GLOBAL_TYPE.fullmatch(spelling):
             return owner, spelling
         qualified = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)', spelling)
-        if not (SIMPLE_TYPE.fullmatch(spelling) or qualified) or '\x60' in owner:
+        if not (SIMPLE_TYPE.fullmatch(spelling) or qualified):
             return None
+        if SIMPLE_TYPE.fullmatch(spelling):
+            current = context
+            while current:
+                parameters = next((c for c in current.named_children if c.type == 'type_parameter_list'), None)
+                if parameters and any(raw[c.start_byte:c.end_byte].decode(codec).removeprefix('@') == spelling
+                                      for p in parameters.named_children
+                                      if (c := p.child_by_field_name('name'))):
+                    if current.type in ('class_declaration', 'struct_declaration', 'record_declaration',
+                                        'interface_declaration') and '+' not in owner:
+                        return owner, '!' + spelling
+                    return None
+                current = current.parent
         current = context
         alias_name = qualified[1] if qualified else spelling
         alias = None
         while current:
-            if any(c.type == 'type_parameter_list' for c in current.named_children):
-                return None
             if alias is None and alias_name in aliases.get(current.id, {}):
                 alias = (aliases[current.id][alias_name],)
             current = current.parent
         if alias is not None:
             return (owner, alias[0] + ('.' + qualified[2] if qualified else '')) if alias[0] else None
+        if SIMPLE_TYPE.fullmatch(spelling) and not owner.startswith('file:'):
+            direct = self.resolve((owner, spelling))
+            if direct and '+' in direct:
+                return owner, spelling
+            resolved = self.scoped_type(spelling, owner, context)
+            if resolved and resolved != direct:
+                return owner, 'global::' + resolved.replace('+', '.')
+        if self.external_types:
+            external = self.scoped_type(spelling, owner, context, external=True)
+            if external and not self.resolve((owner, spelling)):
+                return owner, 'external::' + external
         return owner, spelling
 
     def resolve(self, reference, base=False):
         if not reference:
             return None
         owner, spelling = reference
+        constructed = generic_parts(spelling)
+        if constructed:
+            definition = constructed[0].removeprefix('global::')
+            return definition if definition in self.types else None
         absolute = GLOBAL_TYPE.fullmatch(spelling)
         qualified = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)', spelling)
         if not absolute and qualified:
@@ -449,7 +640,171 @@ class ReceiverBindings:
                 if public_write:
                     self.public_static_writable.add(key)
 
-    def add_type(self, owner, kind, base_list, reference, modifiers=()):
+    def specialize(self, reference, declaring):
+        pending, seen = [reference], set()
+        while pending:
+            current = pending.pop()
+            if not current or current in seen:
+                continue
+            seen.add(current)
+            owner = self.resolve(current)
+            if owner == declaring:
+                return current
+            for base in self.type_bases.get(owner, ()):
+                bound = self.substitute(current, base)
+                if bound:
+                    pending.append(bound)
+        return None
+
+    def bound_value(self, reference, owner, spelling):
+        bound = self.substitute(self.specialize(reference, owner), (owner, spelling))
+        if not bound:
+            return None
+        value = bound[1]
+        return value[1:] if value.startswith('#') else '@' + value if value.startswith('global::') else None
+
+    def scalar_member(self, owner, name, caller, static_only=None, receiver=None):
+        """Read a scalar member only when its declaration and access are known."""
+        seen = set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            key = owner, name
+            if key in self.scalar_members:
+                member = self.scalar_members[key]
+                if not member:
+                    return None
+                kind, static, readable, public = member
+                if (not readable or static_only is not None and static != static_only or
+                        owner != caller and not public):
+                    return None
+                if kind.startswith('!'):
+                    return self.bound_value(receiver, owner, kind)
+                return kind
+            owner = self.resolve(self.bases.get(owner), base=True)
+        return None
+
+    def external_value_type(self, node, raw, codec, owner, context, aliases):
+        name = node if node.type == 'generic_name' else node.child_by_field_name('name')
+        if not name or name.type != 'generic_name':
+            return None
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        if not identifier or not arguments:
+            return None
+        parts = [c for c in arguments.named_children if c.type != 'comment']
+        spelling = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        if self.scoped_type(spelling, owner, context, len(parts)):
+            return None
+        definition = self.scoped_type(spelling, owner, context, len(parts), external=True)
+        if not definition:
+            return None
+        values = [self.value_type(part, raw, codec, owner, context, aliases) for part in parts]
+        if not all(values):
+            return None
+        args = [v[1:] if v.startswith('@') else '#' + v for v in values]
+        return '@external::' + definition + '<' + ','.join(args) + '>'
+
+    def value_type(self, node, raw, codec, owner, context, aliases):
+        if not node:
+            return None
+        if node.type in ('generic_name', 'qualified_name'):
+            external = self.external_value_type(node, raw, codec, owner, context, aliases)
+            if external:
+                return external
+        if node.type == 'array_type':
+            rank = node.child_by_field_name('rank')
+            element = node.child_by_field_name('type')
+            if not rank or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]':
+                return None
+            value = self.value_type(element, raw, codec, owner, context, aliases)
+            return value + '[]' if value else None
+        if node.type == 'predefined_type':
+            from csharp_method_candidates import SCALAR_TYPES
+            spelling = raw[node.start_byte:node.end_byte].decode(codec)
+            return spelling if spelling in SCALAR_TYPES or spelling == 'object' else None
+        reference = self.reference(node, owner, context, raw, codec, aliases)
+        if not reference or '!' in reference[1]:
+            return None
+        spelling = reference[1]
+        if spelling.startswith('external::'):
+            return '@' + spelling
+        if spelling.startswith('global::') and spelling[8:] in self.external_types:
+            return '@external::' + spelling[8:]
+        target = self.resolve(reference)
+        if not target:
+            return None
+        spelling = reference[1] if reference[1].startswith('global::') else 'global::' + target.replace('+', '.')
+        return '@' + spelling
+
+    def implicit_conversion(self, source, target):
+        from csharp_method_candidates import WIDENING
+        if source == target or target in WIDENING.get(source, ()):
+            return True
+        if target == 'object':
+            return source != 'void'
+        if source == 'null':
+            return self.reference_type(target)
+        if source.endswith('[]') and target.endswith('[]'):
+            left, right = source[:-2], target[:-2]
+            return self.reference_type(left) and self.reference_type(right) and self.implicit_conversion(left, right)
+        if not source.startswith('@') or not target.startswith('@'):
+            return False
+        pending, seen = [source[1:]], set()
+        while pending:
+            spelling = pending.pop()
+            if spelling in seen:
+                continue
+            seen.add(spelling)
+            if spelling == target[1:]:
+                return True
+            if spelling.startswith('external::'):
+                name = spelling[10:]
+                parts = generic_parts(name)
+                definition = parts[0] if parts else name
+                info = self.external_types.get(definition)
+                if info and not parts:
+                    pending.extend('external::' + base for base in info[1])
+                continue
+            reference = ('', spelling)
+            definition = self.resolve(reference)
+            for base in self.type_bases.get(definition, ()):
+                bound = self.substitute(reference, base)
+                if bound:
+                    value = bound[1] if bound[1].startswith(('global::', 'external::')) else None
+                    if value:
+                        pending.append(value)
+        return False
+
+    def reference_type(self, value):
+        if value in ('string', 'object') or value and value.endswith('[]'):
+            return True
+        if not value or not value.startswith('@'):
+            return False
+        spelling = value[1:]
+        if spelling.startswith('external::'):
+            parts = generic_parts(spelling[10:])
+            name = parts[0] if parts else spelling[10:]
+            return self.external_types.get(name, (None,))[0] in ('class', 'interface')
+        kind = self.kinds.get(self.resolve(('', spelling)))
+        return kind in ('class', 'interface', 'record')
+
+    def conversion_safe(self, values):
+        for value in values:
+            if not value or not value.startswith('@'):
+                continue
+            pending, seen = [self.resolve(('', value[1:]))], set()
+            while pending:
+                owner = pending.pop()
+                if not owner or owner in seen:
+                    continue
+                if owner in self.user_conversions:
+                    return False
+                seen.add(owner)
+                pending.extend(self.resolve(base) for base in self.type_bases.get(owner, ()))
+        return True
+
+    def add_type(self, owner, kind, base_list, reference, modifiers=(), parameters=()):
+        self.type_parameters[owner] = tuple(parameters)
         self.kinds[owner] = kind
         if '+' in owner and ('public' in modifiers or 'internal' in modifiers) and 'private' not in modifiers:
             self.accessible_nested.add(owner)
@@ -741,23 +1096,51 @@ class ReceiverBindings:
             root = self.chain_receiver(expression, method, owner, raw, codec, aliases, shadows)
         return ('element', (root, owner)) if root else None
 
+    def instance_member_reference(self, target, name, caller, reference=None):
+        pending, seen = [(target, reference)], set()
+        while pending:
+            level, found, next_level = pending, [], []
+            for owner, current in level:
+                if not owner or owner in seen:
+                    continue
+                seen.add(owner)
+                key = owner, name
+                if key in self.members or key in self.method_returns:
+                    if key not in self.instance_members or owner != caller and key not in self.public_members:
+                        return None
+                    found.append(self.substitute(self.specialize(current, owner), self.members.get(key)))
+                    continue
+                for base in self.type_bases.get(owner, ()):
+                    bound = self.substitute(current, base)
+                    parent = self.resolve(bound, base=True)
+                    if parent:
+                        next_level.append((parent, bound))
+            if found:
+                return found[0] if len(found) == 1 else None
+            pending = next_level
+        return None
+
     def receiver_reference(self, receiver, owner):
         kind, value = receiver
         if kind == 'type':
             return value
         if kind == 'member':
-            return self.members.get(value) if value in self.instance_members else None
+            target, name = value
+            return self.instance_member_reference(target, name, owner)
         if kind == 'chain':
-            root, names, _ = value
+            root, names, caller = value
             target = self.resolve_receiver(root)
-            for i, name in enumerate(names):
-                key = target, name
-                if not target or key not in self.instance_members or target != owner and key not in self.public_members:
-                    return None
-                reference = self.members.get(key)
-                if i == len(names) - 1:
-                    return reference
+            reference = self.receiver_reference(root, caller)
+            for name in names:
+                reference = self.instance_member_reference(target, name, caller, reference)
                 target = self.resolve(reference)
+            return reference
+        if kind in ('element', 'iteration'):
+            root, caller = value
+            reference = self.receiver_reference(root, caller)
+            if reference and reference[1].endswith(('[]', '[key]')):
+                suffix = '[]' if reference[1].endswith('[]') else '[key]'
+                return reference[0], reference[1][:-len(suffix)]
         return None
 
     def resolve_receiver(self, receiver):
@@ -797,12 +1180,7 @@ class ReceiverBindings:
                 return None
             return self.resolve_receiver(('iteration', (root, owner)))
         if kind == 'chain':
-            root, names, owner = value
-            target = self.resolve_receiver(root)
-            for name in names:
-                key = target, name
-                if not target or (target != owner and key not in self.public_members):
-                    return None
-                target = self.resolve(self.members.get(key))
-            return target
-        return self.resolve(self.members.get(value) if kind == 'member' else value)
+            return self.resolve(self.receiver_reference(receiver, value[2]))
+        if kind == 'member':
+            return self.resolve(self.receiver_reference(receiver, value[0]))
+        return self.resolve(value)

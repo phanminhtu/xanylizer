@@ -231,8 +231,9 @@ class Instance { public void Run() {} }
         self.assertIsNone(reference(body % 'List<Child>'))
         self.assertEqual(reference('using System.Collections.Generic; ' + body % 'List<Child>'), ('N.C', 'Child[]'))
         self.assertEqual(reference(body % 'List<Child>', implicit=True), ('N.C', 'Child[]'))
-        self.assertIsNone(reference('using System.Collections.Generic; ' + body % 'List<Child>',
-                                    types=('N.Child', 'N.List\x601')))
+        self.assertEqual(reference('using System.Collections.Generic; ' + body % 'List<Child>',
+                                   types=('N.Child', 'N.List`1')),
+                         ('N.C', 'global::N.List`1<global::N.Child>'))
         self.assertIsNone(reference('using List = global::N.Child; using System.Collections.Generic; ' +
                                     body % 'List<Child>'))
         self.assertEqual(reference(body % 'global::System.Collections.Generic.List<Child>'), ('N.C', 'Child[]'))
@@ -679,8 +680,8 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.Leaf.Shadow'), ['N.Alternative.H'])
             self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
             self.assertEqual(calls('N.StaticCaller.Shadow'), [])
-            self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own'])
-            self.assertEqual(calls('N.Unknown.GenericRun'), ['N.Unknown.Gen'] * 3)
+            self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own', 'N.Unknown.Unsupported'])
+            self.assertEqual(calls('N.Unknown.GenericRun'), ['N.Unknown.Gen'] * 3 + ['N.Unknown.Generic'])
 
     def test_syntax_index_dependencies_are_packaged(self):
         root = Path(__file__).resolve().parent
@@ -751,8 +752,8 @@ class Derived : A {
             self.assertEqual(len(calls), 7, calls)
             derived = [c for c in index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
                        if c['kind'] == 'SyntaxInvocation']
-            self.assertEqual(len(derived), 5, derived)
-            self.assertEqual(index.query('stats')['references'], 17)
+            self.assertEqual(len(derived), 6, derived)
+            self.assertEqual(index.query('stats')['references'], 18)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

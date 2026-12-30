@@ -19,7 +19,7 @@ def evaluate_project(project, configuration=None, framework=None, compiler_input
     command = [*host, str(project), '-nologo',
                '-verbosity:quiet',
                '-getProperty:MSBuildProjectFullPath,TargetFramework,TargetFrameworks,DefineConstants,ImplicitUsings,UsingMicrosoftNETSdk',
-               '-getItem:Compile']
+               '-getItem:Compile,ReferencePath']
     if configuration:
         command.append('-p:Configuration=' + configuration)
     if framework:

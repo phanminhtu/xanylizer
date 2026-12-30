@@ -66,12 +66,13 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append(node)
             pending.extend(reversed(node.named_children))
         signatures = [scalar_signature(m, raw, codec) for m in methods]
-        self.assertEqual(signatures[:6], [['long'], ['float'], None, None, None, None])
+        self.assertEqual(signatures[:6], [['long'], ['float'], None, None, ['int'], ['int']])
         arguments = [scalar_arguments(c, methods[-1], raw, codec) for c in calls]
-        self.assertEqual(arguments, [['int'], ['float'], None])
+        self.assertEqual(arguments, [['int'], ['float'], ['int']])
+        self.assertEqual(arguments[2].names, ['x'])
         self.assertEqual(select_overload(arguments[0], [0, 1], {0: signatures[0], 1: signatures[1]}), 0)
         self.assertEqual(select_overload(arguments[1], [0, 1], {0: signatures[0], 1: signatures[1]}), 1)
-        self.assertIsNone(select_overload(arguments[2], [0, 1], {0: signatures[0], 1: signatures[1]}))
+        self.assertEqual(select_overload(arguments[2], [0, 1], {0: signatures[0], 1: signatures[1]}), 0)
 
     def test_string_expressions_are_conservative(self):
         raw = b'''class A {
