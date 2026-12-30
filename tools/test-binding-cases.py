@@ -94,9 +94,13 @@ def run_case(case, roslyn_dll=None):
             shutil.rmtree(root / 'analysis-out')
             evidence.unlink()
             subprocess.run(['dotnet', 'build', str(project), '--nologo'], check=True, capture_output=True)
-            subprocess.run([sys.executable, str(ROOT / 'tools' / 'verify-csharp-project.py'),
-                            '--dll', str(roslyn_dll), '--project', str(project), '--require-complete'],
-                           check=True, capture_output=True)
+            comparison = subprocess.run([sys.executable, str(ROOT / 'tools' / 'verify-csharp-project.py'),
+                                         '--dll', str(roslyn_dll), '--project', str(project), '--require-complete'],
+                                        capture_output=True, text=True, encoding='utf-8')
+            if comparison.returncode:
+                report = root / 'analysis-out' / 'csharp-verification-summary.json'
+                detail = report.read_text(encoding='utf-8') if report.exists() else comparison.stdout
+                raise ValueError((comparison.stderr + '\n' + detail)[-6000:])
     return len(expected)
 
 

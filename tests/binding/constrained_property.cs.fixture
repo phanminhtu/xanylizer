@@ -1,4 +1,5 @@
 namespace N;
+// Direct generic constraints and calls inside accessors.
 class Form {}
 class Child : Form {
     public Child() {}
