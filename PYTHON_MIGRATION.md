@@ -808,6 +808,10 @@ even when the interface comes from a reference assembly. Unknown base types
 remain unresolved.
 For an exact `object` receiver, extension lookup excludes known unrelated
 receiver types. Unknown or generic receiver types remain conservative blockers.
+An unsupported generic overload can be excluded when a type parameter occurs
+only inside a verified external generic class and its positional argument is
+a scalar or null. Named arguments, by-reference arguments and explicit type
+arguments remain outside this inference check.
 Global static imports are also included. Reference hashes
 are stored in the index and checked for freshness. Use `--compiler-inputs`
 to resolve references through the build. Missing or ambiguous assemblies and

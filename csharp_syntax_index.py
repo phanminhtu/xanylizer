@@ -12,7 +12,8 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
+from csharp_scalar_binding import (scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+                                   scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
@@ -471,6 +472,8 @@ def build_index(project, evaluated, replace=False):
                                              for c in node.named_children),
                         'arity': arity,
                         'parameter_range': parameter_range(node),
+                        'inference_blockers': (scalar_inference_blockers(node, projected, codec, bindings, owner)
+                                               if arity and signature is None else ()),
                     }
                     all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
                     if arity:
@@ -830,6 +833,9 @@ def build_index(project, evaluated, replace=False):
                     if (not target_owner and lookup_mode in ('unqualified', 'this') and
                             (owner_key, target) not in nonmethods):
                         own = methods.get((owner_key, target), [])
+                        if arity is None:
+                            own = [i for i in own if not scalar_cannot_infer(arguments, method_info.get(
+                                (owner_key, *rows_by_owner[owner_key][i][2:5]), {}).get('inference_blockers', ()))]
                         if arity is not None:
                             own = [i for i in own if method_info.get((owner_key, *rows_by_owner[owner_key][i][2:5]), {}).get('arity') == arity]
                         own_signatures = {}
@@ -896,6 +902,9 @@ def build_index(project, evaluated, replace=False):
                 if not target_owner:
                     continue
             targets = methods.get((target_owner, target), [])
+            if arity is None:
+                targets = [i for i in targets if not scalar_cannot_infer(arguments, method_info.get(
+                    (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('inference_blockers', ()))]
             if count is not None:
                 targets = [i for i in targets if not (bounds := method_info.get(
                     (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('parameter_range'))

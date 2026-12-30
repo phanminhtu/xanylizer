@@ -97,6 +97,53 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
     return ScalarSignature(result, names, optional, len(generic_names), modes, has_params)
 
 
+def scalar_inference_blockers(method, raw, codec, bindings, owner):
+    """Find type parameters inferable only through an external generic class."""
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    parameters = method.child_by_field_name('parameters')
+    if not generic or not parameters or any(c.type == 'params' for c in parameters.children):
+        return ()
+    names = {text(n, raw, codec).removeprefix('@') for p in generic.named_children
+             if (n := p.child_by_field_name('name'))}
+    occurrences = {name: set() for name in names}
+    classes = set()
+    for index, parameter in enumerate(c for c in parameters.named_children if c.type == 'parameter'):
+        kind = parameter.child_by_field_name('type')
+        if not kind:
+            continue
+        pending = [kind]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type == 'identifier':
+                spelling = text(node, raw, codec).removeprefix('@')
+                if spelling in occurrences:
+                    occurrences[spelling].add(index)
+        name = kind if kind.type == 'generic_name' else kind.child_by_field_name('name')
+        if not name or name.type != 'generic_name':
+            continue
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        if not identifier or not arguments:
+            continue
+        spelling = raw[kind.start_byte:identifier.end_byte].decode(codec)
+        arity = len([c for c in arguments.named_children if c.type != 'comment'])
+        if bindings.scoped_type(spelling, owner, method, arity):
+            continue
+        definition = bindings.scoped_type(spelling, owner, method, arity, external=True)
+        if definition and bindings.external_types[definition][0] == 'class':
+            classes.add(index)
+    return tuple(sorted(next(iter(indices)) for indices in occurrences.values()
+                        if len(indices) == 1 and indices <= classes))
+
+
+def scalar_cannot_infer(arguments, blockers):
+    if arguments is None or getattr(arguments, 'type_arguments', ()) or any(getattr(arguments, 'names', ())) or any(
+            getattr(arguments, 'modes', ())):
+        return False
+    return any(index < len(arguments) and arguments[index] in SCALAR_TYPES | {'object', 'null'} for index in blockers)
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()

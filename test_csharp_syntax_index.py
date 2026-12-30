@@ -152,6 +152,36 @@ class Unknown : Missing { void Run() { Go(); } }
             unknown = index.query('calls', 'N.Unknown.Run', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in unknown if r['kind'] == 'SyntaxInvocation'])
 
+    def test_scalar_arguments_cannot_infer_external_generic_class(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''using Lib;
+namespace N;
+class Base {
+    public void Get(object value) {}
+    public void Get<T>(Expr<T> expression, bool child = false) where T : Base {}
+    void Run(Expr<Base> expression) {
+        Get("text"); Get(42); Get(null); Get(new object());
+        Get(expression); Get<Base>(expression);
+    }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {'Lib.Expr`1': ('class', (), frozenset(), '')}
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Base.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['N.Base.Get'] * 4)
+
     def test_extension_scalar_overloads(self):
         from csharp_extension_binding import ExtensionBindings
         raw = b'''static class Ext {
