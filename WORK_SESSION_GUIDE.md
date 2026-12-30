@@ -154,15 +154,37 @@ CI Verify chạy Windows và Ubuntu, gồm kiểm thử tích hợp Roslyn, đó
 self-check. Test Python cục bộ có thể bỏ qua test cần .NET. Khi thiếu SDK,
 theo dõi CI của đúng commit và đọc log nếu thất bại.
 
+### Làm việc theo nhóm trường hợp
+
+Áp dụng cho mọi loại công việc có nhiều trường hợp tương tự nhau.
+
+1. Xác định phạm vi và liệt kê các loại cần xử lý từ index, báo cáo hoặc
+   dữ liệu đã có. Ghi rõ phần chưa biết. Không quét toàn repo nếu chưa cần.
+2. Gom các trường hợp dùng chung quy tắc xử lý. Mỗi nhóm ghi phạm vi,
+   ví dụ đại diện và điều kiện đạt.
+3. Tách một ví dụ nhỏ của từng nhóm. Chạy thử, sửa quy tắc và đối chiếu
+   kết quả mong đợi. Nếu xuất hiện khác biệt có ý nghĩa, tách nhóm hoặc
+   thêm ví dụ cho nhánh đó.
+4. Áp dụng quy tắc đã kiểm chứng cho mọi thành viên trong phạm vi.
+   Dùng index hoặc danh sách đã có để theo dõi các trường hợp còn thiếu.
+5. Xác minh độ phủ từng nhóm và các trường hợp chưa phân loại. Chỉ kết luận
+   hoàn tất toàn bộ khi mọi trường hợp trong phạm vi đã được xử lý và kiểm
+   chứng. Ví dụ đạt cho thấy quy tắc hoạt động với ví dụ đó.
+
+Với binding, xem tests/binding/README.md để chọn ca nhỏ. Chạy
+`python tools/test-binding-cases.py overload` để kiểm tra riêng một loại.
+Đối chiếu Roslyn từng ca qua workflow Binding cases khi cần. Index toàn project
+chỉ chạy theo yêu cầu qua Verify với full_index.
+
 ## 7. Tiếp tục migration ở phiên khác
 
 1. Đọc AGENTS.md, task XANY-013 và mục liên quan trong PYTHON_MIGRATION.md.
 2. Kiểm tra commit main và CI mới nhất. Không coi báo cáo cũ là bằng chứng mới.
 3. Dùng index để xác định phần cần sửa. Chỉ đọc source có mục tiêu khi đã
    được phép. Nêu rõ nếu thiếu quyền hoặc dữ liệu.
-4. Triển khai theo nhóm chức năng. So sánh với Roslyn trên cùng nguồn,
-   cấu hình và reference. Ghi nhận matched, mismatched, unverified và phần
-   chưa được đo.
+4. Phân loại trường hợp theo nhóm chức năng, kiểm chứng ví dụ nhỏ rồi áp dụng
+   cho các thành viên trong nhóm. So sánh với Roslyn trên cùng nguồn, cấu hình
+   và reference. Ghi nhận matched, mismatched, unverified và phần chưa được đo.
 5. Chạy test, sửa lỗi, commit các thay đổi được phép và kiểm tra CI.
 6. Cập nhật XANY-013 trên Task main sau khi xác minh. Ghi rõ phần còn thiếu.
 7. Giữ Roslyn cho các trường hợp chưa xác minh. Chỉ bỏ Roslyn khi có phê duyệt.

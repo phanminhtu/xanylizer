@@ -15,6 +15,8 @@ on:
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
       - 'PYTHON_MIGRATION.md'
+      - 'AGENTS.md'
+      - 'WORK_SESSION_GUIDE.md'
       - '.github/workflows/binding.yml'
       - '.github/workflows/verify.yml'
   pull_request:
@@ -30,6 +32,8 @@ on:
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
       - 'PYTHON_MIGRATION.md'
+      - 'AGENTS.md'
+      - 'WORK_SESSION_GUIDE.md'
       - '.github/workflows/binding.yml'
       - '.github/workflows/verify.yml'
   workflow_dispatch:

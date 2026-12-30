@@ -26,3 +26,29 @@ Invocation checks ignore unrelated property accesses on that same line.
 
 The full project comparison remains available through the **Verify** workflow
 with `full_index` enabled on a manual run.
+
+## Group coverage
+
+Each row names a small representative fixture and its current scope. These
+groups cover the listed scenarios. Additional variants may need their own
+fixtures when their binding rules differ.
+
+| Group | Fixture | Scope |
+| --- | --- | --- |
+| Type aliases | `alias` | Resolve a receiver through a using alias |
+| Extension methods | `extension` | Choose between string and object receivers |
+| External member chains | `external_chain` | Resolve an external property, indexer and method chain |
+| Generic methods | `generic` | Infer or supply a type argument |
+| Inheritance | `inheritance` | Find an inherited method |
+| Member access | `member_access` | Distinguish reads, writes and updates |
+| Source member chains | `member_chain` | Resolve a method through a source property |
+| Named and optional arguments | `named_optional` | Bind omitted and reordered arguments |
+| Overloads | `overload` | Select between scalar signatures |
+| Parameter arrays | `params` | Bind empty and expanded arguments |
+| Reference arguments | `ref_out` | Bind explicit ref and out arguments |
+| Local scope | `scope` | Exclude an unrelated receiver |
+
+For a new binding issue, classify the observed cases first. Reproduce one
+representative per group here, then verify the rule against the other known
+members of that group. Record unclassified or unsupported cases separately.
+A passing fixture alone does not establish full-project equivalence.
