@@ -31,11 +31,17 @@ class Constants {
 }
 class Other { public string Text; }
 class Holder { public Other Indent; }
+class Settings {
+    public Node Root { get; } = new Node();
+    public class Node { public Leaf Child { get; } = new Leaf(); }
+    public class Leaf { public int Value; public void Run() {} }
+}
 class Caller {
     void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); }
     void Imported() { var text = Text; Run(); var formatted = $"{Text}"; }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
     void Hidden() { var text = Constants.Hidden.Text; }
+    void Nested(Settings settings) { var value = settings.Root.Child.Value; settings.Root.Child.Run(); }
 }
 }
 ''', encoding='utf-8')
@@ -65,6 +71,8 @@ class Caller { void Imported() { var text = Text; Run(); } }
             imported = [item['member'] for row in index.query('calls', 'M.Caller.Imported', detail=True, limit=0)
                         for item in row['items']]
             self.assertCountEqual(imported, ['N.Constants+Indent.Text', 'N.Constants+Indent.Run'])
+            self.assertIn(('N.Settings+Leaf.Value', 'SyntaxRead'), calls('Nested'))
+            self.assertIn(('N.Settings+Leaf.Run', 'SyntaxInvocation'), calls('Nested'))
 
     def test_source_extensions_on_known_receivers(self):
         with tempfile.TemporaryDirectory() as directory:

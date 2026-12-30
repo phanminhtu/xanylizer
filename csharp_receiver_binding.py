@@ -309,7 +309,7 @@ class ReceiverBindings:
         if GLOBAL_TYPE.fullmatch(spelling):
             return owner, spelling
         qualified = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)', spelling)
-        if not (SIMPLE_TYPE.fullmatch(spelling) or qualified) or '+' in owner or '\x60' in owner:
+        if not (SIMPLE_TYPE.fullmatch(spelling) or qualified) or '\x60' in owner:
             return None
         current = context
         alias_name = qualified[1] if qualified else spelling
@@ -358,26 +358,31 @@ class ReceiverBindings:
         if absolute:
             return self.visible_type(self.qualified_types.get(absolute.group(1), set()))
         else:
-            nested = owner + '+' + spelling
-            if nested in self.types:
-                return nested
-            if owner in self.base_types and not base:
-                current, seen = owner, set()
-                while current in self.base_types:
-                    if current in seen or (current, spelling) in self.nested_names:
+            scope = owner
+            while scope:
+                nested = scope + '+' + spelling
+                if nested in self.types:
+                    return nested
+                if scope in self.base_types and not base:
+                    current, seen = scope, set()
+                    while current in self.base_types:
+                        if current in seen or (current, spelling) in self.nested_names:
+                            return None
+                        seen.add(current)
+                        parent = self.resolve(self.bases.get(current), base=True)
+                        if not parent:
+                            return None
+                        current = parent
+                        if self.kinds.get(current) == 'interface':
+                            break
+                    if (current, spelling) in self.nested_names:
                         return None
-                    seen.add(current)
-                    parent = self.resolve(self.bases.get(current), base=True)
-                    if not parent:
-                        return None
-                    current = parent
-                    if self.kinds.get(current) == 'interface':
-                        break
-                if (current, spelling) in self.nested_names:
+                if (scope, spelling) in self.nested_names:
                     return None
-            if (owner, spelling) in self.nested_names:
-                return None
-            namespace = owner.rpartition('.')[0]
+                if '+' not in scope:
+                    break
+                scope = scope.rsplit('+', 1)[0]
+            namespace = scope.rpartition('.')[0]
             target = (namespace + '.' if namespace else '') + spelling
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 

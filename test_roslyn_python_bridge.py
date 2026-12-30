@@ -48,9 +48,15 @@ class Constants {
 }
 class Other { public string Text = ""; }
 class Holder { public Other Indent = new(); }
+class Settings {
+    public Node Root { get; } = new Node();
+    public class Node { public Leaf Child { get; } = new Leaf(); }
+    public class Leaf { public int Value; public void Run() {} }
+}
 class Caller {
     void Good() { var text = Constants.Indent.Text; Constants.Indent.Run(); var imported = Text; Run(); var formatted = $"{Text}"; }
     void Shadow(Holder Constants) { var text = Constants.Indent.Text; }
+    void Nested(Settings settings) { var value = settings.Root.Child.Value; settings.Root.Child.Run(); }
 }
 }
 ''', encoding='utf-8')
@@ -71,9 +77,9 @@ class Caller {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json', member_accesses=True)
-            self.assertEqual(result['counts'], {'matched': 2}, result)
+            self.assertEqual(result['counts'], {'matched': 3}, result)
             self.assertEqual(set(result['member_accesses']['counts']), {'matched'}, result)
-            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 4, result)
+            self.assertGreaterEqual(result['member_accesses']['matched_positions'], 7, result)
 
     def test_simple_and_inherited_invocations_against_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:
