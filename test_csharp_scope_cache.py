@@ -50,8 +50,8 @@ class ScopeCacheTests(unittest.TestCase):
         bindings = ReceiverBindings([])
         bindings.aliases(tree, raw, codec)
         receivers = [n.child_by_field_name('expression') for n in nodes(tree.root_node, 'member_access_expression')]
-        self.assertEqual(primitive_receiver(receivers[0], method, 'A', raw, codec, {}, bindings), 'string')
-        self.assertIsNone(primitive_receiver(receivers[1], method, 'A', raw, codec, {}, bindings))
+        self.assertEqual(primitive_receiver(receivers[0], method, 'A', raw, codec, bindings), 'string')
+        self.assertIsNone(primitive_receiver(receivers[1], method, 'A', raw, codec, bindings))
         block = next(nodes(tree.root_node, 'block'))
         self.assertEqual(set(bindings.local_declarations(block, raw, codec)), {'first', 'second'})
         self.assertIs(bindings.local_declarations(block, raw, codec), bindings.local_declarations(block, raw, codec))

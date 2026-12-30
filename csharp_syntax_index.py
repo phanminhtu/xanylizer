@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import ExtensionBindings, primitive_receiver, visible_namespaces
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
@@ -303,32 +303,6 @@ def build_index(project, evaluated, replace=False):
 
         _, tree = parsed
         aliases = bindings.aliases(tree, projected, codec)
-        fields = [tree.root_node]
-        while fields:
-            declaration = fields.pop()
-            if declaration.type in ('compilation_unit', 'namespace_declaration', 'declaration_list',
-                                    'class_declaration', 'struct_declaration', 'record_declaration',
-                                    'interface_declaration', 'file_scoped_namespace_declaration'):
-                fields.extend(declaration.named_children)
-                continue
-            if declaration.type not in ('field_declaration', 'property_declaration') or any(
-                    c.type == 'explicit_interface_specifier' for c in declaration.named_children):
-                continue
-            owners = [(end - begin, key) for begin, end, key in types if begin <= declaration.start_byte < end]
-            if not owners:
-                continue
-            owner = min(owners)[1]
-            variables = next((c for c in declaration.named_children if c.type == 'variable_declaration'), None)
-            kind = variables.child_by_field_name('type') if variables else declaration.child_by_field_name('type')
-            primitive = primitive_type(kind, projected, codec)
-            if not primitive:
-                continue
-            names = ([c.child_by_field_name('name') for c in variables.named_children if c.type == 'variable_declarator']
-                     if variables else [declaration.child_by_field_name('name')])
-            for name in names:
-                if name:
-                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                    extensions.members[(owner, spelling)] = primitive
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
         top_shadows = None
         extension_scopes = {}
@@ -622,7 +596,7 @@ def build_index(project, evaluated, replace=False):
                 continue
             owner = min(owners)[1]
             if receiver and arity is None and receiver.type in ('identifier', 'member_access_expression'):
-                primitive = primitive_receiver(receiver, parent, owner, projected, codec, extensions.members, bindings)
+                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings)
                 if primitive:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)

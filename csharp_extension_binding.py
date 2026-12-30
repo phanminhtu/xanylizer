@@ -50,7 +50,6 @@ class ExtensionBindings:
     def __init__(self):
         self.imports = set()
         self.static_import = False
-        self.members = {}
         self.methods = {}
 
     def global_import(self, spelling):
@@ -121,8 +120,8 @@ def primitive_type(node, raw, codec):
     return spelling if node.type == 'predefined_type' and spelling in ('string', 'object') else None
 
 
-def primitive_receiver(node, method, owner, raw, codec, members, bindings):
-    from csharp_receiver_binding import local_names
+def primitive_receiver(node, method, owner, raw, codec, bindings):
+    from csharp_receiver_binding import local_names, possible_shadows, static_scope
 
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
@@ -130,7 +129,20 @@ def primitive_receiver(node, method, owner, raw, codec, members, bindings):
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')
         field = node.child_by_field_name('name')
-        return members.get((owner, name(field))) if receiver and receiver.type == 'this' else None
+        if not receiver or not field:
+            return None
+        if receiver.type == 'this':
+            target, reference = owner, None
+        else:
+            root = bindings.receiver(receiver, method, owner, raw, codec, {})
+            if not root and receiver.type == 'identifier':
+                shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
+                if shadows is not None:
+                    root = bindings.implicit_member(receiver, method, owner, raw, codec, shadows)
+            target = bindings.resolve_receiver(root)
+            reference = bindings.receiver_reference(root, owner) if root else None
+        kind = bindings.scalar_member(target, name(field), owner, False, reference) if target else None
+        return kind if kind in ('string', 'object') else None
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
         return None
     spelling = name(node)
@@ -153,4 +165,7 @@ def primitive_receiver(node, method, owner, raw, codec, members, bindings):
         if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
             return primitive_type(parameter.child_by_field_name('type'), raw, codec)
     shadows = local_names(method, raw, codec)
-    return members.get((owner, spelling)) if shadows is not None and spelling not in shadows else None
+    if shadows is None or spelling in shadows:
+        return None
+    kind = bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
+    return kind if kind in ('string', 'object') else None

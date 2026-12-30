@@ -149,6 +149,26 @@ public class Caller { public void Run() { MarkGlobal(); } }
             calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([c['member'] for c in calls], ['Library.Helpers.MarkGlobal'])
 
+    def test_inherited_and_chained_scalar_extensions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, evidence = fixture(root)
+            (root / 'Library.cs').write_text("""namespace Library;
+public class Base { public string Text; }
+public class Item : Base {}
+public static class Extensions { public static void Flag(this string value) {} }
+""", encoding='utf-8')
+            (root / 'Caller.cs').write_text("""using Library;
+namespace Consumer;
+public class Caller : Base {
+    public void Run(Item item) { Text.Flag(); this.Text.Flag(); item.Text.Flag(); }
+}
+""", encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'],
+                             ['Library.Extensions.Flag'] * 3)
+
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
                          'Requires .NET and XANYLIZER_TEST_DLL')
     def test_source_bindings_against_roslyn(self):
