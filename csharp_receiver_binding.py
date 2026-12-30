@@ -839,8 +839,7 @@ class ReceiverBindings:
             if current in seen:
                 continue
             seen.add(current)
-            if ((current, '.' + name) in methods or (current, '.' + name) in nonmethods or
-                    current + '+' + name in self.types):
+            if (current, '.' + name) in methods or (current, '.' + name) in nonmethods:
                 return False
             if current in self.base_types and not self.type_bases.get(current):
                 return False

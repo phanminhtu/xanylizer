@@ -94,10 +94,10 @@ namespace Consumer;
 public class Caller : Base {
     void Pick(Base value) {}
     void Pick(Derived value) {}
-    public void Run(Derived value) { Pick(value); value.Flag(); Utilities.Log(); }
+    public void Run(Derived value) { Pick(value); value.Flag(); Utilities.Log(); int n = Utilities.Value; }
 }
 public static class Extensions { public static void Flag(this object value) {} }
-public static class Utilities { public static void Log() {} }
+public static class Utilities { public static int Value; public static void Log() {} }
 """, encoding='utf-8')
             data = json.loads(evidence.read_text(encoding='utf-8'))
             data['Items']['ReferencePath'] = [{'Identity': assembly.name}]
@@ -106,6 +106,8 @@ public static class Utilities { public static void Log() {} }
             calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual({c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'},
                              {'Consumer.Caller.Pick', 'Consumer.Extensions.Flag', 'Consumer.Utilities.Log'})
+            accesses = index.query('refs', 'Consumer.Utilities.Value', detail=True, limit=0)[0]['items']
+            self.assertTrue(any(r['kind'] == 'SyntaxRead' for r in accesses))
             self.assertNotIn('reference_changed:' + str(assembly), index.query('status')['reasons'])
             assembly.write_bytes(b'changed')
             self.assertIn('reference_changed:' + str(assembly), index.query('status')['reasons'])

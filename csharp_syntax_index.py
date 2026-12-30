@@ -974,8 +974,7 @@ def build_index(project, evaluated, replace=False):
             static_qualified = False
             if receiver[0] == 'static_qualifier':
                 caller, spelling, reference, fallback = receiver[1]
-                if (caller in bindings.base_types or (caller, '.' + spelling) in nonmethods or
-                        (caller, '.' + spelling) in methods):
+                if not bindings.unshadowed_qualifier(caller, spelling, methods, nonmethods):
                     target_owner = bindings.resolve_receiver(fallback)
                 else:
                     target_owner = bindings.resolve(reference)
