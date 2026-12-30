@@ -768,6 +768,8 @@ The Python syntax build reuses each file's configured projection and parsed
 tree, indexes local declarations once per block, and caches scope walks within
 a file. Returned shadow sets remain independent. Scope caches are cleared
 after each file. Scalar argument inference uses the same block index.
+Interpolated strings and concatenations of known scalar values can be
+inferred as string arguments. Unsupported overloads remain unresolved.
 
 On Linux, three builds of the Xanylizer source with synthetic MSBuild evidence
 took 1.427, 1.502 and 1.572 seconds before this change, and 0.859, 0.813 and

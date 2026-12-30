@@ -73,6 +73,26 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(select_overload(arguments[1], [0, 1], {0: signatures[0], 1: signatures[1]}), 1)
         self.assertIsNone(select_overload(arguments[2], [0, 1], {0: signatures[0], 1: signatures[1]}))
 
+    def test_string_expressions_are_conservative(self):
+        raw = b'''class A {
+            void F(string x) {}
+            void Run(int n, object value) {
+                F($"value {n}"); F(@"text" + n); F(n + "text");
+                F(n + 1); F("text" + value); F($"value {n}" + "!");
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, calls, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        self.assertEqual([scalar_arguments(call, methods[-1], raw, codec) for call in calls],
+                         [['string'], ['string'], ['string'], None, None, ['string']])
+
     def test_ambiguous_or_unsupported_groups_are_skipped(self):
         self.assertIsNone(select_overload(['int'], [0, 1], {0: ['float'], 1: ['decimal']}))
         self.assertIsNone(select_overload(['int'], [0, 1], {0: ['int'], 1: None}))

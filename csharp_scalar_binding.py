@@ -75,6 +75,15 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None):
             kind = node.child_by_field_name('type')
             return text(kind, raw, codec) if kind and kind.type == 'predefined_type' and text(kind, raw, codec) in SCALAR_TYPES else None
         spelling = text(node, raw, codec)
+        if node.type == 'interpolated_string_expression':
+            return 'string'
+        if node.type == 'binary_expression':
+            operator = node.child_by_field_name('operator')
+            if not operator or text(operator, raw, codec) != '+':
+                return None
+            left = expression(node.child_by_field_name('left'))
+            right = expression(node.child_by_field_name('right'))
+            return 'string' if left in SCALAR_TYPES and right in SCALAR_TYPES and 'string' in (left, right) else None
         if node.type == 'identifier':
             return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':
