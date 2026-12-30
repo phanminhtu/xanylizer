@@ -80,7 +80,7 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(bindings.scalar_member('Child', 'StaticProtected', 'Child', True))
         self.assertIsNone(bindings.scalar_member('Child', 'Value', 'Child', True))
 
-    def test_captured_index_key_proof_excludes_unknown_and_lambda_local_shadow(self):
+    def test_scoped_index_key_proof_excludes_unknown_and_unproved_shadow(self):
         from csharp_extension_binding import array_lambda_indexer
         raw = b'''class C {
             string key;
@@ -89,6 +89,14 @@ class ScalarBindingTests(unittest.TestCase):
                 Call(row => { row[index].Use(); });
                 Call(row => { row[unknown].Use(); });
                 Call(row => { int key = 1; row[key].Use(); });
+                Call(row => { string local = captured; { row[local].Use(); } });
+                Call(row => { object key = unknown; row[key].Use(); });
+                Call(row => { var key = captured; row[key].Use(); });
+                Call(row => { row[key].Use(); int key = 1; });
+                Call(key => { row[key].Use(); });
+                Call(row => { { int key = 1; } row[key].Use(); });
+                Call(row => { for (int key = 0; key < 1; ++key) { row[key].Use(); } });
+                Call(row => { string key = captured; Call(key => row[key].Use()); });
             }
         }'''
         codec, tree = parse_source(raw)
@@ -105,7 +113,8 @@ class ScalarBindingTests(unittest.TestCase):
         bindings = ReceiverBindings(['C'], external_types=external)
         values = [array_lambda_indexer(node, 'row', '@external::Example.Row', method, 'C',
                                        raw, codec, bindings, {}) for node in indexes]
-        self.assertEqual(values, ['object', 'object', None, None])
+        self.assertEqual(values, ['object', 'object', None, 'object', 'object',
+                                  None, None, None, None, None, None, None])
         external['Example.Row'] = ('class', (), frozenset(), 'object', {}, {}, (('int',),))
         self.assertIsNone(array_lambda_indexer(indexes[0], 'row', '@external::Example.Row', method, 'C',
                                                 raw, codec, bindings, {}))

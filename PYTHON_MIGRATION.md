@@ -825,7 +825,10 @@ when all public getters have a common result. For an array extension lambda,
 a captured explicitly typed int/string parameter, local or instance member (or a verified
 getter on it) can serve as the index key only when that one-argument signature
 is known. This proves the competing Action<object> cannot index the parameter.
-Unknown keys and lambda-local shadows remain excluded.
+An ordinary lambda-local int/string declaration in an enclosing block can
+also provide the key after the declaration, including when it shadows an
+instance member. Unknown, implicit, out-of-scope and lambda-parameter keys
+remain excluded; no fallback to a shadowed outer declaration.
 An implicit local initialized by a verified external indexer chain can retain
 its known nominal or primitive result type (for example DataTable.Rows[int]
 and DataRow[string]). Each external getter and indexer in the chain must be

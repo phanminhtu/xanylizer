@@ -346,8 +346,30 @@ def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
     return None
 
 
+def lambda_local_index_type(node, method, raw, codec, bindings):
+    """Prove an ordinary explicitly typed local in the nearest anonymous body."""
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS
+
+    spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+    current = node.parent
+    while current and current != method:
+        if current.type in SCOPED_EXPRESSIONS:
+            return None
+        if current.type == 'block':
+            entry = bindings.local_declarations(current, raw, codec).get(spelling)
+            if entry:
+                statement, declaration, _, _ = entry
+                if (statement.end_byte > node.start_byte or
+                        any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                    return None
+                kind = primitive_type(declaration.child_by_field_name('type'), raw, codec)
+                return kind if kind in ('int', 'string') else None
+        current = current.parent
+    return None
+
+
 def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
-    """Prove an explicitly typed captured scalar or a getter on that value."""
+    """Prove a scoped scalar index key or a getter on a captured value."""
     from csharp_receiver_binding import anonymous_shadows, local_names, static_scope
 
     root = node if node.type == 'identifier' else node.child_by_field_name('expression')
@@ -356,10 +378,12 @@ def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
     if root.type == 'identifier':
         spelling = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
         shadows = anonymous_shadows(root, method, raw, codec)
-        # Do not infer the lambda parameter or a lambda-local shadow from its
-        # outer declaration. Unknown scope stays unresolved.
-        if shadows is None or spelling in shadows:
+        # A shadow must have its own proven declaration. Never fall back
+        # to the outer type for a lambda parameter or unknown local.
+        if shadows is None:
             return None
+        if spelling in shadows:
+            return lambda_local_index_type(root, method, raw, codec, bindings) if node == root else None
         receiver = bindings.receiver(root, method, owner, raw, codec, aliases)
         if receiver and receiver[0] == 'type':
             reference = receiver[1]
@@ -392,7 +416,7 @@ def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
 
 
 def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bindings, aliases):
-    """Accept a literal or a verified captured scalar key on the element."""
+    """Accept a literal or a verified scoped scalar key on the element."""
     if node.type != 'element_access_expression':
         return None
     receiver = node.child_by_field_name('expression')
