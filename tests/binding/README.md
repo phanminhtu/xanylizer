@@ -39,6 +39,7 @@ fixtures when their binding rules differ.
 | --- | --- | --- |
 | Call arguments | `call_argument` | Use a unique source method’s scalar return type |
 | Type aliases | `alias` | Resolve a receiver through a using alias |
+| Extension enums | `extension_enum` | Resolve enum constants and distinguish string from string sequences |
 | Extension arguments | `extension_arguments` | Select overloads using receiver, scalar arguments and optional parameters |
 | Extension overloads | `extension_overload` | Select scalar receivers and omit optional arguments |
 | Extension methods | `extension` | Choose between string and object receivers |

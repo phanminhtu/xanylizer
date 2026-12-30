@@ -1,0 +1,4 @@
+{
+  "System.StringComparison": ["struct", ["System.Enum"], ["Ordinal"], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", [], [], ""]
+}

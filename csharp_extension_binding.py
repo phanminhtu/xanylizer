@@ -15,6 +15,12 @@ ToString ToUpper ToUpperInvariant ToUpperOrdinal Trim TrimEnd TrimStart TryCopyT
 OBJECT_MEMBERS = set('Equals GetHashCode GetType ToString MemberwiseClone Finalize ReferenceEquals'.split())
 SCALAR_MEMBERS = OBJECT_MEMBERS | set('CompareTo GetTypeCode TryFormat'.split())
 PRIMITIVES = SCALAR_TYPES | {'object'}
+STRING_SEQUENCE = '@external::System.Collections.Generic.IEnumerable`1<#string>'
+
+
+def incompatible_string_sequence(source, target):
+    # String implements IEnumerable<char>, which cannot vary to IEnumerable<string>.
+    return (source, target) in (('string', STRING_SEQUENCE), (STRING_SEQUENCE, 'string'))
 
 
 def namespace_import(spelling):
@@ -100,7 +106,9 @@ class ExtensionBindings:
             signature.append(spelling)
         full_signature = None
         if simple:
-            types = [primitive_type(row.child_by_field_name('type'), raw, codec) for row in rows[1:]]
+            types = [primitive_type(row.child_by_field_name('type'), raw, codec) or
+                     (bindings.value_type(row.child_by_field_name('type'), raw, codec, owner, method, aliases or {})
+                      if bindings else None) for row in rows[1:]]
             names = [raw[row.child_by_field_name('name').start_byte:row.child_by_field_name('name').end_byte].decode(codec)
                      for row in rows]
             if all(types):
@@ -122,6 +130,11 @@ class ExtensionBindings:
         def unrelated(row):
             # A scalar's static type cannot be converted to an array for an extension receiver.
             if receiver in PRIMITIVES and row[7] == '[]':
+                return True
+            if incompatible_string_sequence(receiver, row[7]):
+                return True
+            if arguments is not None and row[10] and any(
+                    incompatible_string_sequence(a, t) for a, t in zip(arguments, row[10][1:])):
                 return True
             if receiver != 'boxed' or not source_type or not bindings or not row[6]:
                 return False

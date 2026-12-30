@@ -283,6 +283,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     return None
                 reference = bindings.reference(receiver, owner, method, raw, codec, aliases or {})
                 target = bindings.resolve(reference)
+                if reference and reference[1].startswith('external::'):
+                    info = bindings.external_types.get(reference[1][10:])
+                    if info and info[1][:1] == ('System.Enum',) and spelling != 'value__' and spelling in info[2]:
+                        return '@' + reference[1]
                 return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
             return bindings.scalar_member(target, spelling, owner, False, reference) if target else None
         if node.type == 'identifier':

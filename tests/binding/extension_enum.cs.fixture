@@ -1,0 +1,20 @@
+using System;
+using System.Collections.Generic;
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text, IEnumerable<string> words) {
+            text.MatchText("x", StringComparison.Ordinal); // call:strings
+            text.MatchText(words, StringComparison.Ordinal); // call:sequence
+            text.MatchText("x"); // call:strings
+        }
+    }
+}
+namespace N.Extensions {
+    static class Search {
+        public static bool MatchText(this string text, string value, StringComparison comparison = StringComparison.Ordinal) => true; // target:strings
+        public static bool MatchText(this string text, IEnumerable<string> values, StringComparison comparison = StringComparison.Ordinal) => true; // target:sequence
+        public static bool MatchText(this IEnumerable<string> values, string value, StringComparison comparison = StringComparison.Ordinal) => true; // target:reverse
+        public static bool MatchText(this object value, object other, StringComparison comparison = StringComparison.Ordinal) => true; // target:object
+    }
+}
