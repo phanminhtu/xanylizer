@@ -228,6 +228,7 @@ class ReceiverBindings:
         self.writable_members = set()
         self.public_writable_members = set()
         self.static_readable = set()
+        self.static_member_types = {}
         self.static_writable = set()
         self.public_static_readable = set()
         self.public_static_writable = set()
@@ -623,7 +624,9 @@ class ReceiverBindings:
                    writable_instance=False, public_writable=False, static=False,
                    readable=False, writable=False, public_write=False):
         key = owner, name
-        self.members[key] = reference if key not in self.members else None
+        self.members[key] = reference if key not in self.members and not static else None
+        if static:
+            self.static_member_types[key] = reference if key not in self.static_member_types else None
         if public:
             self.public_members.add(key)
         if readable_instance:
@@ -1220,7 +1223,7 @@ class ReceiverBindings:
         key = target, names[0]
         if key not in self.static_readable or target != caller and key not in self.public_static_readable:
             return None
-        current = self.members.get(key)
+        current = self.static_member_types.get(key)
         for name in names[1:]:
             current = self.instance_member_reference(self.resolve(current), name, caller, current)
             if not current:
