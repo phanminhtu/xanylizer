@@ -817,7 +817,7 @@ class ReceiverBindings:
             spelling = spelling[8:]
         else:
             return False
-        if self.external_types.get(spelling, (None,))[0] not in ('class', 'interface'):
+        if self.external_types.get(spelling, (None,))[0] not in ('class', 'interface', 'struct'):
             return False
         pending, seen = [spelling], set()
         while pending:
@@ -828,7 +828,7 @@ class ReceiverBindings:
             if not info or name in info[2]:
                 return False
             seen.add(current)
-            pending.extend(info[1][:1] if info[0] == 'class' else info[1])
+            pending.extend(info[1][:1] if info[0] in ('class', 'struct') else info[1])
         return True
 
     def external_indexer(self, reference):

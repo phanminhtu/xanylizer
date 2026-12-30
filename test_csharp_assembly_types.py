@@ -70,6 +70,11 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertFalse(bindings.implicit_conversion('@external::Example.Point', '@external::Example.Base'))
         self.assertTrue(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Reserved'))
+        types['System.ValueType'] = ('class', ('System.Object',), frozenset(), '')
+        types['System.Object'] = ('class', (), frozenset(), '')
+        self.assertTrue(bindings.external_extension_safe(('', 'external::Example.Point'), 'Flag'))
+        types['System.ValueType'] = ('class', ('System.Object',), frozenset({'Flag'}), '')
+        self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Point'), 'Flag'))
         types['Example.Base'] = ('class', ('System.Object',), frozenset({'Flag'}), 'object')
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
 

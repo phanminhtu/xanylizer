@@ -927,7 +927,7 @@ def build_index(project, evaluated, replace=False):
             source_type = bindings.resolve_receiver(receiver)
             hierarchy = bindings.source_hierarchy(source_type) if source_type else None
             if hierarchy:
-                if (bindings.kinds.get(source_type) != 'class' or
+                if (bindings.kinds.get(source_type) not in ('class', 'struct', 'interface', 'record') or
                         any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
                     continue
             elif not bindings.external_extension_safe(bindings.receiver_reference(receiver, owner) if receiver else None,
