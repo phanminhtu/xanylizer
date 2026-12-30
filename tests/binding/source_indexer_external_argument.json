@@ -1,0 +1,5 @@
+{
+  "System.Type": ["class", [], [], ""],
+  "System.Reflection.PropertyInfo": ["class", ["System.Reflection.MemberInfo"], [], ""],
+  "System.Reflection.MemberInfo": ["class", [], ["Name"], "", {"Name": "string"}]
+}

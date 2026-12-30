@@ -1,0 +1,24 @@
+using System;
+namespace N;
+class Model {}
+class Catalog {
+    public int this[string name] => 1; // target:text
+    public int this[long id] { get => 2; set {} } // target:number
+    public int this[Type type] => 3;
+    public int this[Model model] => 4;
+}
+static class Registry {
+    public static Catalog Tables = new Catalog(); // target:tables
+}
+class Reader {
+    Reader(string tableName) {
+        _ = Registry.Tables[tableName]; // read:tables,text
+    }
+    void Run(Catalog local, string name, long id) {
+        _ = local[name]; // read:text
+        _ = Registry.Tables["Room"]; // read:tables,text
+        _ = local[id]; // read:number
+        local[id] = 3; // write:number
+        local[id]++; // readwrite:number
+    }
+}

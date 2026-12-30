@@ -340,6 +340,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     root = bindings.chain_receiver(receiver, method, owner, raw, codec, aliases or {}, shadows)
                 target = bindings.resolve_receiver(root)
             reference = bindings.receiver_reference(root, owner) if receiver.type not in ('this', 'base') and root else None
+            if not target and reference:
+                external = bindings.external_member(reference, spelling)
+                if external in SCALAR_TYPES | {'object'}:
+                    return external
             if not target and receiver.type == 'identifier':
                 qualifier = text(receiver, raw, codec).removeprefix('@')
                 shadows = local_names(method, raw, codec)
@@ -368,7 +372,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
         return None if kind == 'string' and spelling.lower().endswith('u8') else kind
 
-    arguments = invocation.child_by_field_name('arguments')
+    arguments = (invocation.child_by_field_name('subscript') if invocation.type == 'element_access_expression'
+                 else invocation.child_by_field_name('arguments'))
     if not arguments:
         return None
     result, names, modes = [], [], []

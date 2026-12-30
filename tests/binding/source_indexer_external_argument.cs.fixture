@@ -1,0 +1,16 @@
+using System;
+using System.Reflection;
+namespace N;
+class Catalog {
+    public int this[string name] => 1; // target:text
+    public int this[long id] => 2;
+    public int this[Type type] => 3;
+}
+static class Registry {
+    public static Catalog Tables => new Catalog(); // target:tables
+}
+class Reader {
+    void Run(PropertyInfo info) {
+        _ = Registry.Tables[info.Name]; // read:tables,text
+    }
+}

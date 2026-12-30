@@ -102,6 +102,76 @@ def static_result_candidate(node, method, owner, raw, codec, bindings, aliases):
     return None
 
 
+def source_indexer_receiver(node, method, owner, raw, codec, bindings, aliases):
+    """Recognize an explicitly typed instance or a static member of a source type."""
+    if node.type == 'this' and not static_scope(method, raw, codec):
+        return 'instance', owner
+    if node.type == 'identifier':
+        root = bindings.receiver(node, method, owner, raw, codec, aliases)
+        if root and root[0] == 'type':
+            return 'instance', bindings.resolve_receiver(root)
+        return None
+    if node.type != 'member_access_expression':
+        return None
+    qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+    if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+        return None
+    if bindings.receiver(qualifier, method, owner, raw, codec, aliases):
+        return None
+    spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    locals_ = local_names(method, raw, codec)
+    scoped = anonymous_shadows(qualifier, method, raw, codec)
+    outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
+    if (locals_ is None or scoped is None or outer is None or spelling in locals_ | scoped | outer or
+            method.type == 'property_declaration' and spelling == 'value'):
+        return None
+    reference = bindings.reference(qualifier, owner, method, raw, codec, aliases)
+    name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    return ('static', (reference, spelling, name)) if reference else None
+
+
+def source_indexer_declaration(node, owner, file, raw, projected, codec, bindings, aliases):
+    name = next((c for c in node.children if c.type == 'this'), None)
+    if not name:
+        return None
+    at = source_position(raw, name, codec, file)
+    location = owner, file, at['line'], at['column']
+    signature = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
+    kind = node.child_by_field_name('type')
+    if (not signature or len(signature) != 1 or signature.params or any(signature.optional) or
+            any(signature.modes) or not kind or kind.type == 'ref_type'):
+        signature = None
+    modifiers = {projected[c.start_byte:c.end_byte].decode(codec) for c in node.named_children if c.type == 'modifier'}
+    accessors = node.child_by_field_name('accessors')
+    if accessors:
+        getter = next((c for c in accessors.named_children if any(a.type == 'get' for a in c.children)), None)
+        setter = next((c for c in accessors.named_children if any(a.type == 'set' for a in c.children)), None)
+        own_read, own_write = getter is not None, setter is not None
+        read = accessor_assembly_accessible(getter, assembly_accessible(modifiers), projected, codec)
+        write = accessor_assembly_accessible(setter, assembly_accessible(modifiers), projected, codec)
+    else:
+        own_read = any(c.type == 'arrow_expression_clause' for c in node.named_children)
+        own_write = write = False
+        read = own_read and assembly_accessible(modifiers)
+    return location, signature, (own_read, own_write), (read, write)
+
+
+def source_indexer_choice(rows, arguments, access, same_type):
+    # One exact parameter identity beats other single-parameter conversions.
+    # Unknown signatures, params/optional, inheritance and named/ref arguments
+    # require more complete overload analysis.
+    if (arguments is None or len(arguments) != 1 or arguments[0] == 'null' or
+            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+            not rows or any(row[1] is None for row in rows)):
+        return None
+    matches = [row for row in rows if row[1][0] == arguments[0]]
+    if len(matches) != 1:
+        return None
+    location, _, own, assembly = matches[0]
+    read, write = own if same_type else assembly
+    return location if (access == 1 and read or access == 2 and write or access == 3 and read and write) else None
+
+
 def member_context(node, types, raw, codec):
     parent, property_body = node.parent, False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -179,6 +249,7 @@ def build_index(project, evaluated, replace=False):
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     source_extensions = []
+    indexer_declarations, indexer_accesses = {}, []
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
@@ -499,6 +570,27 @@ def build_index(project, evaluated, replace=False):
                                                     c.type == 'explicit_interface_specifier' for c in node.named_children),
                                                 readable=readable, writable=writable, assembly_readable=assembly_readable,
                                                 assembly_writable=assembly_writable)
+            if node.type == 'indexer_declaration':
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                if owners:
+                    owner = min(owners)[1]
+                    row = source_indexer_declaration(node, owner, file, raw, projected, codec, bindings, aliases)
+                    if row:
+                        indexer_declarations.setdefault(owner, []).append(row)
+            if node.type == 'element_access_expression':
+                receiver = node.child_by_field_name('expression')
+                access = access_kind(node)
+                context = member_context(node, types, projected, codec) if receiver and access else None
+                if context:
+                    parent, owner, member = context
+                    target = source_indexer_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
+                    if target and target[1]:
+                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                        if values is not None:
+                            at = source_position(raw, node, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            indexer_accesses.append((target, values, owner, file, at['line'], at['column'],
+                                                     enclosing['line'], enclosing['column'], access))
             if node.type == 'constructor_declaration':
                 modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                              for c in node.named_children if c.type == 'modifier'}
@@ -1177,6 +1269,23 @@ def build_index(project, evaluated, replace=False):
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if len(targets) == 1 and enclosing is not None:
                 edges.append((target_owner, targets[0], owner, enclosing, file, line, column, access))
+        for receiver, arguments, owner, file, line, column, enclosing_line, enclosing_column, access in indexer_accesses:
+            if receiver[0] == 'static':
+                reference, qualifier, name = receiver[1]
+                if not bindings.unshadowed_qualifier(owner, qualifier, methods, nonmethods):
+                    continue
+                result = bindings.static_chain_reference(reference, (name,), owner)
+                target_owner = bindings.resolve(result)
+            else:
+                target_owner = receiver[1]
+            if (not target_owner or target_owner not in bindings.classes or target_owner in bindings.base_types or
+                    '\x60' in target_owner):
+                continue
+            location = source_indexer_choice(indexer_declarations.get(target_owner), arguments, access, target_owner == owner)
+            target_id = ids.get(location) if location else None
+            enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            if target_id is not None and enclosing is not None:
+                edges.append((target_owner, target_id, owner, enclosing, file, line, column, access))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge

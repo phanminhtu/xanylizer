@@ -440,6 +440,18 @@ namespace E {
         self.assertIsNotNone(extensions.resolve_array('Visit', 1, {'N'}))
         self.assertIsNone(extensions.resolve_array('Unknown', 0, {'N'}))
 
+    def test_source_indexer_choice_requires_exact_known_access(self):
+        from csharp_syntax_index import source_indexer_choice
+        rows = [('text', ['string'], (True, True), (True, False)),
+                ('number', ['long'], (True, True), (True, True))]
+        self.assertEqual(source_indexer_choice(rows, ['string'], 1, False), 'text')
+        self.assertIsNone(source_indexer_choice(rows, ['string'], 2, False))
+        self.assertEqual(source_indexer_choice(rows, ['string'], 2, True), 'text')
+        self.assertEqual(source_indexer_choice(rows, ['long'], 3, False), 'number')
+        self.assertIsNone(source_indexer_choice(rows, ['int'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
+                                                ['string'], 1, False))
+
     def test_generic_array_action_object_overload_requires_context(self):
         from csharp_extension_binding import ExtensionBindings
         raw = b"""static class Ext {
