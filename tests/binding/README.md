@@ -42,6 +42,7 @@ fixtures when their binding rules differ.
 | Type aliases | `alias` | Resolve a receiver through a using alias |
 | Generic extension methods | `extension_generic` | Infer or supply type arguments on a concrete receiver |
 | Extension parameter arrays | `extension_params` | Bind empty, expanded, array and named arguments |
+| Extension reference arguments | `extension_ref` | Match ref, out and in arguments by mode and type |
 | Named extension arguments | `extension_named` | Match named and reordered arguments across overloads |
 | Extension flags | `extension_flags` | Combine verified external enum constants with bitwise OR |
 | Extension enums | `extension_enum` | Resolve enum constants and distinguish string from string sequences |

@@ -89,12 +89,14 @@ class ExtensionBindings:
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
                       if c.type == 'modifier'] == ['this'] and
                      not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier') for c in method.named_children)
-                     and all(c.type == 'parameter' and not any(x.type == 'modifier' for x in c.children)
+                     and all([raw[x.start_byte:x.end_byte].decode(codec) for x in c.named_children
+                              if x.type == 'modifier'] in ([], ['ref'], ['out'], ['in'])
                              for c in rows[1:]) and
                      '+' not in owner and '\x60' not in owner)
         generic = any(c.type == 'type_parameter_list' for c in method.named_children)
         params = any(c.type == 'params' for c in parameters.children)
-        simple = base_simple and not generic and not params
+        by_reference = any(c.type == 'modifier' for row in rows[1:] for c in row.named_children)
+        simple = base_simple and not generic and not params and not by_reference
         optional = [any(c.type == '=' for c in row.children) for row in rows[1:]]
         supported = simple and not any(optional)
         namespace = owner.rpartition('.')[0]
@@ -116,7 +118,7 @@ class ExtensionBindings:
             if all(types):
                 from csharp_scalar_binding import ScalarSignature
                 full_signature = ScalarSignature([receiver, *types], names, [False, *optional])
-        elif base_simple and (generic or params):
+        elif base_simple and (generic or params or by_reference):
             from csharp_scalar_binding import scalar_signature
             full_signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
@@ -132,8 +134,7 @@ class ExtensionBindings:
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
         explicit = bool(getattr(arguments, 'type_arguments', ()))
-        if getattr(arguments, 'modes', None) and any(arguments.modes):
-            return None
+        by_reference = bool(getattr(arguments, 'modes', None) and any(arguments.modes))
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
         if not namespaces or self.static_import or name in members:
             return None
@@ -172,8 +173,8 @@ class ExtensionBindings:
                    and not (row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)))]
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
-        special = any(row[10] and (row[10].generic_arity or row[10].params) for row in matches)
-        if ((len(matches) > 1 or named or explicit or special) and actual_receiver and arguments is not None and
+        special = any(row[10] and (row[10].generic_arity or row[10].params or any(row[10].modes)) for row in matches)
+        if ((len(matches) > 1 or named or explicit or by_reference or special) and actual_receiver and arguments is not None and
                 len({row[0] for row in matches}) == 1 and all(
                     row[10] and row[2] in (receiver, 'object') for row in matches)):
             from csharp_scalar_binding import ScalarArguments, select_overload
@@ -185,9 +186,9 @@ class ExtensionBindings:
                                      require_scalar=True, bindings=bindings)
             if winner is not None:
                 matches = [matches[winner]]
-            elif named or explicit or special:
+            elif named or explicit or by_reference or special:
                 return None
-        elif named or explicit or special:
+        elif named or explicit or by_reference or special:
             return None
         if (count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(

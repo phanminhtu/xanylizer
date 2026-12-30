@@ -1,0 +1,21 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text, int number) {
+            text.Change(ref number); // call:ref
+            text.Read(out number); // call:out
+            text.Measure(in number); // call:in
+            text.Change(number); // call:value
+            text.Route(second: ref number, first: "x"); // call:named
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static void Change(this string value, ref int number) {} // target:ref
+        public static void Change(this string value, int number) {} // target:value
+        public static void Read(this string value, out int number) { number = 0; } // target:out
+        public static void Measure(this string value, in int number) {} // target:in
+        public static void Route(this string value, string first, ref int second) {} // target:named
+    }
+}
