@@ -276,7 +276,11 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
         return None
     def external_conversions_known(types):
-        # An unknown user conversion could make another overload applicable.
+        # An impossible argument rules out the overload even if another
+        # argument has an unknown external conversion.
+        if any(not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
+               for a, t in zip(arguments, types)):
+            return True
         return all(not t.startswith('?') and (not (a.startswith('@external::') or t.startswith('@external::')) or convert(a, t))
                    for a, t in zip(arguments, types))
 

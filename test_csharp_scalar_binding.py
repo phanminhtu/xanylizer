@@ -1,10 +1,27 @@
 import unittest
 
-from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
+from csharp_scalar_binding import ScalarSignature, scalar_arguments, scalar_signature, select_overload
+from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_inapplicable_overload_does_not_block_external_params(self):
+        connection = '@global::D_Connection'
+        parameter = '@external::System.Data.SqlClient.SqlParameter'
+        signatures = {
+            0: ScalarSignature([connection, 'string', parameter + '[]'], ['connection', 'sql', 'parameters'],
+                               [False, False, True], params=True),
+            1: ScalarSignature(['string', parameter + '[]'], ['sql', 'parameters'], [False, True], params=True),
+        }
+        bindings = ReceiverBindings(['D_Connection'])
+        self.assertEqual(select_overload(['string', parameter, parameter], [0, 1], signatures,
+                                         require_scalar=True, bindings=bindings), 1)
+        self.assertEqual(select_overload([connection, 'string', parameter], [0, 1], signatures,
+                                         require_scalar=True, bindings=bindings), 0)
+        self.assertIsNone(select_overload(['string', '@external::Unknown'], [0, 1], signatures,
+                                          require_scalar=True, bindings=bindings))
+
     def test_numeric_literals_are_conservative(self):
         raw = b'''class A {
             void F(long x) {} void F(float x) {}
