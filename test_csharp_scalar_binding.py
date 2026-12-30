@@ -6,6 +6,18 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_object_cannot_convert_to_external_class(self):
+        collection = '@external::System.Collections.Generic.List`1<#object>'
+        signatures = {
+            0: ScalarSignature(['object', 'string', 'bool'], ['value', 'name', 'child'], [True] * 3),
+            1: ScalarSignature([collection] * 3, ['first', 'second', 'third'], [True] * 3),
+        }
+        bindings = ReceiverBindings([])
+        self.assertEqual(select_overload(['object', 'string'], [0, 1], signatures,
+                                         require_scalar=True, bindings=bindings), 0)
+        self.assertIsNone(select_overload(['string', 'string'], [0, 1], signatures,
+                                          require_scalar=True, bindings=bindings))
+
     def test_inapplicable_overload_does_not_block_external_params(self):
         connection = '@global::D_Connection'
         parameter = '@external::System.Data.SqlClient.SqlParameter'

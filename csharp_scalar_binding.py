@@ -325,7 +325,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     def external_conversions_known(types):
         # An impossible argument rules out the overload even if another
         # argument has an unknown external conversion.
-        if any(not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
+        if any(a == 'object' and t.startswith('@external::') and t != '@external::System.Object' or
+               not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
                for a, t in zip(arguments, types)):
             return True
         return all(not t.startswith('?') and (not (a.startswith('@external::') or t.startswith('@external::')) or convert(a, t))
