@@ -58,6 +58,7 @@ fixtures when their binding rules differ.
 | Generic array Action receivers | `extension_generic_array_action` | Recognize framework Action<T> and collection overloads from reference metadata with an external array element |
 | Generic array Action overloads | `extension_array_action_overloads` | Match array overloads above generic collection, dictionary key/value and non-generic enumerable overloads when delegate context is proved |
 | Generic array lambda receivers | `extension_array_action_lambda` | Infer a scalar parameter or known external indexer receiver only after the enclosing array extension binds |
+| Captured array lambda index keys | `extension_array_captured_index` | Use verified scalar captures, instance members and getters with exact external indexer parameter metadata before selecting the outer array extension |
 | External array results | `extension_external_array_result` | Bind array extensions on external instance method results with a known exact overload and common array return type |
 | External array result locals | `extension_external_array_local` | Infer var from a verified external method array result without confusing List encoding |
 | Source indexer access | `source_indexer` | Select exact single-argument source indexer overloads on typed locals or static source members; distinguish read/write/readwrite |

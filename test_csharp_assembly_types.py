@@ -80,7 +80,7 @@ class AssemblyTypeTests(unittest.TestCase):
 
     def test_metadata_and_base_types(self):
         types = assembly_types(managed_fixture(), {'Reserved'})
-        self.assertEqual(types['Example.Base'], ('class', ('System.Object',), frozenset({'Reserved'}), 'object'))
+        self.assertEqual(types['Example.Base'], ('class', ('System.Object',), frozenset({'Reserved'}), 'object', {}, {}, (('int',),)))
         self.assertEqual(types['Example.Derived'], ('class', ('Example.Base', 'Example.IWork'), frozenset(), ''))
         self.assertEqual(types['Example.IWork'], ('interface', (), frozenset(), ''))
         self.assertEqual(types['Example.Point'], ('struct', ('System.ValueType',), frozenset(), ''))
@@ -97,6 +97,17 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Point'), 'Flag'))
         types['Example.Base'] = ('class', ('System.Object',), frozenset({'Flag'}), 'object')
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
+
+    def test_external_indexer_key_requires_exact_metadata(self):
+        types = assembly_types(managed_fixture(), {'Reserved'})
+        bindings = ReceiverBindings([], external_types=types)
+        reference = ('', 'external::Example.Derived')
+        self.assertEqual(bindings.external_indexer(reference, 'int'), 'object')
+        self.assertIsNone(bindings.external_indexer(reference, 'string'))
+        self.assertIsNone(bindings.external_indexer(reference, 'long'))
+        types['Example.Base'] = ('class', ('System.Object',), frozenset(), 'object')
+        self.assertIsNone(bindings.external_indexer(reference, 'int'))
+        self.assertEqual(bindings.external_indexer(reference), 'object')
 
     def test_verified_external_array_return_overloads(self):
         types = assembly_types(managed_fixture(), {'Find', 'Mixed', 'Static'})

@@ -80,6 +80,36 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(bindings.scalar_member('Child', 'StaticProtected', 'Child', True))
         self.assertIsNone(bindings.scalar_member('Child', 'Value', 'Child', True))
 
+    def test_captured_index_key_proof_excludes_unknown_and_lambda_local_shadow(self):
+        from csharp_extension_binding import array_lambda_indexer
+        raw = b'''class C {
+            string key;
+            void Run(string captured, int index, object unknown) {
+                Call(row => { row[captured].Use(); });
+                Call(row => { row[index].Use(); });
+                Call(row => { row[unknown].Use(); });
+                Call(row => { int key = 1; row[key].Use(); });
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = next(c for c in tree.root_node.named_children[0].child_by_field_name('body').named_children
+                      if c.type == 'method_declaration')
+        pending, indexes = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'element_access_expression':
+                indexes.append(node)
+            pending.extend(node.named_children)
+        indexes.sort(key=lambda node: node.start_byte)
+        external = {'Example.Row': ('class', (), frozenset(), 'object', {}, {}, (('int',), ('string',)))}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        values = [array_lambda_indexer(node, 'row', '@external::Example.Row', method, 'C',
+                                       raw, codec, bindings, {}) for node in indexes]
+        self.assertEqual(values, ['object', 'object', None, None])
+        external['Example.Row'] = ('class', (), frozenset(), 'object', {}, {}, (('int',),))
+        self.assertIsNone(array_lambda_indexer(indexes[0], 'row', '@external::Example.Row', method, 'C',
+                                                raw, codec, bindings, {}))
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;

@@ -932,7 +932,7 @@ class ReceiverBindings:
             pending.extend(info[1][:1] if info[0] in ('class', 'struct') else info[1])
         return True
 
-    def external_indexer(self, reference):
+    def external_indexer(self, reference, key_type=None):
         if not reference:
             return None
         spelling = reference[1]
@@ -952,6 +952,10 @@ class ReceiverBindings:
             if not info:
                 return None
             if info[3] != '':
+                if key_type is not None:
+                    signatures = info[6] if len(info) > 6 else ()
+                    if sum(tuple(signature) == (key_type,) for signature in signatures) != 1:
+                        return None
                 values.add(info[3])
             else:
                 pending.extend(info[1][:1] if info[0] == 'class' else info[1])

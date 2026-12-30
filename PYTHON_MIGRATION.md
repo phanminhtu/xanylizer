@@ -820,6 +820,12 @@ type member names before binding source object extensions, and supports
 source methods returning a known type in receiver chains. Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties.
+The CLI decoder also records exact supported indexer parameter signatures
+when all public getters have a common result. For an array extension lambda,
+a captured explicitly typed int/string parameter, local or instance member (or a verified
+getter on it) can serve as the index key only when that one-argument signature
+is known. This proves the competing Action<object> cannot index the parameter.
+Unknown keys and lambda-local shadows remain excluded.
 Only types decoded from reference metadata are used. A verified string
 receiver also supports the parameterless `Trim()` call. Unique source methods returning
 a supported primitive can supply extension receivers directly or through

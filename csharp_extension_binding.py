@@ -346,8 +346,53 @@ def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
     return None
 
 
-def array_lambda_indexer(node, parameter, element, owner, raw, codec, bindings):
-    """Accept a direct scalar literal index on an element with known indexer result."""
+def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
+    """Prove an explicitly typed captured scalar or a getter on that value."""
+    from csharp_receiver_binding import anonymous_shadows, local_names, static_scope
+
+    root = node if node.type == 'identifier' else node.child_by_field_name('expression')
+    if not root or root.type not in ('identifier', 'this'):
+        return None
+    if root.type == 'identifier':
+        spelling = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
+        shadows = anonymous_shadows(root, method, raw, codec)
+        # Do not infer the lambda parameter or a lambda-local shadow from its
+        # outer declaration. Unknown scope stays unresolved.
+        if shadows is None or spelling in shadows:
+            return None
+        receiver = bindings.receiver(root, method, owner, raw, codec, aliases)
+        if receiver and receiver[0] == 'type':
+            reference = receiver[1]
+        else:
+            names = local_names(method, raw, codec)
+            if names is None or not bindings.implicit_member(root, method, owner, raw, codec, names):
+                return None
+            kind = bindings.scalar_member(owner, spelling, owner, False)
+            if node.type == 'identifier':
+                return kind if kind in ('int', 'string') else None
+            if not kind or not kind.startswith('@'):
+                return None
+            reference = owner, kind[1:]
+    else:
+        if static_scope(method, raw, codec):
+            return None
+        reference = None
+    if node.type == 'identifier':
+        return reference[1][1:] if reference and reference[1] in ('#int', '#string') else None
+    if node.type != 'member_access_expression':
+        return None
+    member = node.child_by_field_name('name')
+    if not member or member.type != 'identifier':
+        return None
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    target = owner if root.type == 'this' else bindings.resolve(reference)
+    kind = (bindings.scalar_member(target, spelling, owner, False, reference) if target
+            else bindings.external_member(reference, spelling))
+    return kind if kind in ('int', 'string') else None
+
+
+def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """Accept a literal or a verified captured scalar key on the element."""
     if node.type != 'element_access_expression':
         return None
     receiver = node.child_by_field_name('expression')
@@ -358,12 +403,18 @@ def array_lambda_indexer(node, parameter, element, owner, raw, codec, bindings):
     if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
         return None
     expressions = [c for c in args[0].named_children if c.type != 'comment']
-    if len(expressions) != 1 or expressions[0].type not in ('integer_literal', 'string_literal'):
+    if len(expressions) != 1:
         return None
-    if element == 'string' and expressions[0].type == 'integer_literal':
+    key = expressions[0]
+    literal = key.type in ('integer_literal', 'string_literal')
+    key_type = ('int' if key.type == 'integer_literal' else 'string' if key.type == 'string_literal'
+                else captured_index_type(key, method, owner, raw, codec, bindings, aliases))
+    if key_type not in ('int', 'string'):
+        return None
+    if element == 'string' and key_type == 'int':
         return 'char'
     if element.startswith('@external::'):
-        result = bindings.external_indexer((owner, element[1:]))
+        result = bindings.external_indexer((owner, element[1:]), None if literal else key_type)
         return result if result in PRIMITIVES else None
     return None
 
@@ -480,7 +531,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         node = pending.pop()
         if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
             return None  # Nested scopes require their own contextual analysis.
-        if array_lambda_indexer(node, parameter_name, element_value, owner, raw, codec, bindings):
+        if array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases):
             # Indexing the parameter rules out Action<object>; object has no indexer.
             non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':
@@ -518,7 +569,7 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
     name, (count, element, non_generic_safe), parameter = context
     primitive = (element if receiver.type == 'identifier' and
                  raw[receiver.start_byte:receiver.end_byte].decode(codec) == parameter else
-                 array_lambda_indexer(receiver, parameter, element, owner, raw, codec, bindings))
+                 array_lambda_indexer(receiver, parameter, element, method, owner, raw, codec, bindings, aliases))
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
 
