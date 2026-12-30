@@ -84,6 +84,18 @@ def classify_access_misses(index, missed):
     return dict(counts)
 
 
+def summarize_targets(missed, targets, static_flag, limit):
+    """Summarize the source members behind missed Roslyn positions."""
+    names, kinds = Counter(), Counter()
+    for position in missed:
+        entries = targets.get(position, set())
+        names.update({owner + (name if name.startswith('.') else '.' + name) for owner, name, _ in entries})
+        kinds.update({('static' if flags & static_flag else 'instance')
+                      if flags is not None and static_flag else 'unknown'
+                      for _, _, flags in entries})
+    return {'kinds': dict(kinds), 'names': names.most_common(limit or None)}
+
+
 def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False, member_accesses=False):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
@@ -112,8 +124,12 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
 
     sources = set(syntax.data.get('PythonSyntaxSources', {}))
     expected, matched, excluded = {}, set(), 0
-    extension_targets = {}
+    extension_targets, invocation_targets, access_targets = {}, {}, {}
     extension_flag = roslyn.data.get('Flags', {}).get('Extension', 0)
+    static_flag = roslyn.data.get('Flags', {}).get('Static', 0)
+
+    def target_info(owner, member):
+        return owner, member[0], member[4] if len(member) > 4 else None
     read_expected, read_matched, read_counts, read_examples = {}, set(), Counter(), []
     access_expected, access_matched, access_counts, access_examples = {}, set(), Counter(), []
     for owner, shard in shards(roslyn):
@@ -126,6 +142,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                 if file in sources and any(d[0] in sources for d in decl):
                     key = file, line, column, roslyn.data['Kinds'][kind]
                     access_expected.setdefault(key, set()).add(decl)
+                    access_targets.setdefault(key, set()).add(target_info(owner, shard['Members'][target]))
             if (member_reads and target is not None and target >= 0 and
                     roslyn.data['Kinds'][kind] == 'Read' and shard['Members'][target][1] in ('Field', 'Property')):
                 file = shard['Files'][file_id].replace('\\', '/')
@@ -145,6 +162,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
                 continue
             key = file, line, column
             expected.setdefault(key, set()).add(target_declarations)
+            invocation_targets.setdefault(key, set()).add(target_info(owner, shard['Members'][target]))
             if extension_flag and len(shard['Members'][target]) > 4 and shard['Members'][target][4] & extension_flag:
                 extension_targets.setdefault(key, set()).add(owner + shard['Members'][target][0])
 
@@ -205,6 +223,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
         names = Counter(name for key in extension_misses for name in extension_targets[key])
         result['recall']['extension_misses'] = {
             'positions': len(extension_misses), 'targets': names.most_common(20)}
+        result['recall']['missed_targets'] = summarize_targets(missed, invocation_targets, static_flag, 20)
     if member_reads:
         result['member_reads'] = {'counts': dict(read_counts), 'examples': read_examples,
                                   'roslyn_positions': len(read_expected), 'matched_positions': len(read_matched),
@@ -217,6 +236,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
         if classify:
             result['member_accesses']['missed_forms'] = classify_access_misses(syntax, access_missed)
             result['member_accesses']['missed_examples'] = [list(key) for key in sorted(access_missed)[:limit or None]]
+            result['member_accesses']['missed_targets'] = summarize_targets(access_missed, access_targets, static_flag, 20)
     return result
 
 

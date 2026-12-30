@@ -11,9 +11,18 @@ module = runpy.run_path(str(Path(__file__).parent / 'tools/compare-csharp-syntax
 compare = module['compare_indexes']
 classify = module['classify_misses']
 classify_access = module['classify_access_misses']
+summarize = module['summarize_targets']
 
 
 class CompareSyntaxIndexTests(unittest.TestCase):
+    def test_summarizes_source_targets_once_per_position(self):
+        targets = {('a', 1, 1): {('A', '.Field', 64)},
+                   ('a', 2, 1): {('A', '.Field', 64)},
+                   ('a', 3, 1): {('B', '.Value', 0), ('B', '.Value', None)}}
+        result = summarize(set(targets), targets, 64, 20)
+        self.assertEqual(result['names'], [('A.Field', 2), ('B.Value', 1)])
+        self.assertEqual(result['kinds'], {'static': 2, 'instance': 1, 'unknown': 1})
+
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
     def test_classifies_member_access_receivers(self):
