@@ -705,3 +705,24 @@ Use a disposable clean checkout for each run to preserve existing indexes.
 Multi-target projects and sources outside the project directory are not
 supported by this runner. Projects requiring Windows-specific build tools must
 be verified on a suitable Windows machine.
+
+For several projects, use the batch runner after building Xanylizer. Supply
+each project in its own clean checkout and adjust the example paths to the
+actual project files.
+
+```powershell
+dotnet build Xanylizer.csproj -c Release
+if ($LASTEXITCODE -ne 0) { throw 'Xanylizer build failed' }
+python tools/verify-csharp-projects.py --dll bin/Release/net9.0/Xanylizer.dll `
+    --project R:\Star\Star.csproj `
+    --project R:\BMS\BMS\BMS.csproj `
+    --project R:\CreateModel\CreateModel.csproj
+```
+
+The runner processes projects sequentially and continues after individual
+failures. It prints a JSON summary with report paths and returns a nonzero
+exit code if any comparison fails. Existing `analysis-out` directories are
+preserved and reported as failures. Add `--require-complete` to fail on
+missing source references or differing compiler inputs. Add `--memory` to
+measure Python allocations. The project build targets run as part of each
+comparison, so use trusted checkouts and the appropriate SDKs.
