@@ -118,7 +118,7 @@ def primitive_type(node, raw, codec):
     return spelling if node.type == 'predefined_type' and spelling in ('string', 'object') else None
 
 
-def primitive_receiver(node, method, owner, raw, codec, members):
+def primitive_receiver(node, method, owner, raw, codec, members, bindings):
     from csharp_receiver_binding import local_names
 
     def name(n):
@@ -141,15 +141,10 @@ def primitive_receiver(node, method, owner, raw, codec, members):
         if current.type == 'block':
             blocks.append(current)
     for block in blocks:
-        for statement in block.named_children:
-            if statement.type != 'local_declaration_statement':
-                continue
-            declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
-            if not declaration:
-                continue
-            for variable in declaration.named_children:
-                if variable.type == 'variable_declarator' and name(variable.child_by_field_name('name')) == spelling:
-                    return primitive_type(declaration.child_by_field_name('type'), raw, codec) if statement.end_byte <= node.start_byte else None
+        entry = bindings.local_declarations(block, raw, codec).get(spelling)
+        if entry:
+            statement, declaration, _, _ = entry
+            return primitive_type(declaration.child_by_field_name('type'), raw, codec) if statement.end_byte <= node.start_byte else None
     parameters = method.child_by_field_name('parameters')
     for parameter in parameters.named_children if parameters else ():
         if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:

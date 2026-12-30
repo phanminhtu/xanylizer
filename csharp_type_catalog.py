@@ -14,7 +14,7 @@ def identifier(name):
     return '.'.join(part.removeprefix('@') for part in name.split('.'))
 
 
-def type_catalog(project, evaluated, root=None, configured=False, index=None):
+def type_catalog(project, evaluated, root=None, configured=False, index=None, projections=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root) or not project.is_file():
@@ -54,6 +54,8 @@ def type_catalog(project, evaluated, root=None, configured=False, index=None):
                 verified_sources += 1
             projected, projection = preprocess(raw, symbols) if configured else (raw, None)
             syntax = analyze(projected)
+            if projections is not None:
+                projections[file] = projected
         except (OSError, ValueError) as error:
             issues.append({'file': file, 'reason': str(error)})
             continue

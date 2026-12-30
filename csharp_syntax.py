@@ -64,9 +64,9 @@ def source_position(raw, node, codec, file):
     return {'file': file, 'line': node.start_point.row + 1, 'column': len(prefix.encode('utf-16-le')) // 2 + 1}
 
 
-def analyze(raw):
+def analyze(raw, parsed=None):
     """Return source-byte spans with exclusive ends. Accept UTF-8 and BOM-marked UTF-16."""
-    codec, tree = parse_source(raw)
+    codec, tree = parsed if parsed is not None else parse_source(raw)
 
     def text(node):
         return raw[node.start_byte:node.end_byte].decode(codec) if node else None

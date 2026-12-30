@@ -1,5 +1,6 @@
 """Conservative source-type candidates for explicit C# receivers."""
 import re
+from functools import lru_cache, wraps
 
 GLOBAL_TYPE = re.compile(r'global::([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\Z')
 SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
@@ -10,6 +11,23 @@ SCOPED_EXPRESSIONS = {
 }
 
 
+def scope_cache(function):
+    """Cache scope walks while keeping returned sets independent."""
+    @lru_cache(maxsize=4096)
+    def cached(*args, **kwargs):
+        result = function(*args, **kwargs)
+        return frozenset(result) if result is not None else None
+
+    @wraps(function)
+    def copy_result(*args, **kwargs):
+        result = cached(*args, **kwargs)
+        return set(result) if result is not None else None
+
+    copy_result.cache_clear = cached.cache_clear
+    return copy_result
+
+
+@scope_cache
 def possible_shadows(method, raw, codec, ignore_receivers=False):
     """Names that could bind before a simple method group in this body."""
     names, pending = set(), [method]
@@ -40,6 +58,7 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
     return names
 
 
+@scope_cache
 def local_names(method, raw, codec):
     """Collect names that can shadow an instance member anywhere in the body."""
     names, pending = set(), [method]
@@ -88,6 +107,7 @@ def anonymous_shadows(node, method, raw, codec):
     return names
 
 
+@scope_cache
 def enclosing_shadows(method, raw, codec):
     """Collect names in enclosing member and local-function scopes."""
     names, current = set(), method.parent
@@ -160,9 +180,15 @@ def scope_shadows(scope, name, raw, codec):
     return False
 
 
+def clear_scope_caches():
+    for function in (possible_shadows, local_names, enclosing_shadows):
+        function.cache_clear()
+
+
 class ReceiverBindings:
     def __init__(self, types, implicit_collections=False):
         self.types = set(types)
+        self.block_locals = {}
         self.qualified_types = {}
         for name in self.types:
             if '`' not in name and not name.startswith('file:'):
@@ -225,6 +251,7 @@ class ReceiverBindings:
 
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
+        self.block_locals = {}
         self.collection_scopes = set()
         self.linq_scopes = set()
         self.static_scopes = {}
@@ -484,6 +511,25 @@ class ReceiverBindings:
                 return None
         return None
 
+    def local_declarations(self, block, raw, codec):
+        """Index declarations once per block in source order."""
+        if block not in self.block_locals:
+            names = {}
+            for statement in block.named_children:
+                if statement.type != 'local_declaration_statement':
+                    continue
+                declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
+                if not declaration:
+                    continue
+                variables = [c for c in declaration.named_children if c.type == 'variable_declarator']
+                for variable in variables:
+                    name = variable.child_by_field_name('name')
+                    if name:
+                        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        names.setdefault(spelling, (statement, declaration, variables, variable))
+            self.block_locals[block] = names
+        return self.block_locals[block]
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
@@ -543,63 +589,57 @@ class ReceiverBindings:
             if current.type == 'block':
                 blocks.append(current)
         for block in blocks:
-            for statement in block.named_children:
-                if statement.type != 'local_declaration_statement':
-                    continue
-                declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
-                if not declaration:
-                    continue
-                variables = [c for c in declaration.named_children if c.type == 'variable_declarator']
-                matches = [v for v in variables if text(v.child_by_field_name('name')) == name]
-                if not matches:
-                    continue
-                if (statement.end_byte > node.start_byte or
-                        any(c.type == 'modifier' for c in statement.named_children) or
-                        any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+            entry = self.local_declarations(block, raw, codec).get(name)
+            if not entry:
+                continue
+            statement, declaration, variables, variable = entry
+            if (statement.end_byte > node.start_byte or
+                    any(c.type == 'modifier' for c in statement.named_children) or
+                    any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                return None
+            type_node = declaration.child_by_field_name('type')
+            if type_node.type == 'implicit_type':
+                if (len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
+                        any('var' in scope for scope in aliases.values())):
                     return None
-                type_node = declaration.child_by_field_name('type')
-                if type_node.type == 'implicit_type':
-                    if (len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
-                            any('var' in scope for scope in aliases.values())):
+                initializer = next((c for c in variable.named_children
+                                    if c.type not in ('identifier', 'comment')), None)
+                if initializer and initializer.type == 'implicit_array_creation_expression':
+                    values = next((c for c in initializer.named_children if c.type == 'initializer_expression'), None)
+                    elements = [c for c in values.named_children if c.type != 'comment'] if values else []
+                    if not elements or any(c.type != 'object_creation_expression' for c in elements):
                         return None
-                    initializer = next((c for c in matches[0].named_children
-                                        if c.type not in ('identifier', 'comment')), None)
-                    if initializer and initializer.type == 'implicit_array_creation_expression':
-                        values = next((c for c in initializer.named_children if c.type == 'initializer_expression'), None)
-                        elements = [c for c in values.named_children if c.type != 'comment'] if values else []
-                        if not elements or any(c.type != 'object_creation_expression' for c in elements):
-                            return None
-                        references = [self.reference(c.child_by_field_name('type'), owner, method, raw, codec, aliases)
-                                      for c in elements]
-                        if not references[0] or any(ref != references[0] for ref in references) or not self.resolve(references[0]):
-                            return None
-                        return 'type', (references[0][0], references[0][1] + '[]')
-                    if initializer and initializer.type == 'invocation_expression':
-                        arguments = initializer.child_by_field_name('arguments')
-                        function = initializer.child_by_field_name('function')
-                        if (method.type not in ('method_declaration', 'constructor_declaration') or
-                                not arguments or any(c.type != 'comment' for c in arguments.named_children) or
-                                not function):
-                            return None
-                        explicit_this = function.type == 'member_access_expression'
-                        if explicit_this:
-                            receiver = function.child_by_field_name('expression')
-                            function = function.child_by_field_name('name')
-                            if not receiver or receiver.type != 'this':
-                                return None
-                        if not function or function.type != 'identifier':
-                            return None
-                        spelling = text(function)
-                        scoped = anonymous_shadows(initializer, method, raw, codec)
-                        if scoped is None or spelling in scoped or (
-                                not explicit_this and spelling in possible_shadows(method, raw, codec)):
-                            return None
-                        return ('call_result', (owner, spelling, explicit_this, static_scope(method, raw, codec)))
-                    if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
+                    references = [self.reference(c.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                                  for c in elements]
+                    if not references[0] or any(ref != references[0] for ref in references) or not self.resolve(references[0]):
                         return None
-                    type_node = initializer.child_by_field_name('type')
-                ref = self.reference(type_node, owner, method, raw, codec, aliases)
-                return ('type', ref) if ref else None
+                    return 'type', (references[0][0], references[0][1] + '[]')
+                if initializer and initializer.type == 'invocation_expression':
+                    arguments = initializer.child_by_field_name('arguments')
+                    function = initializer.child_by_field_name('function')
+                    if (method.type not in ('method_declaration', 'constructor_declaration') or
+                            not arguments or any(c.type != 'comment' for c in arguments.named_children) or
+                            not function):
+                        return None
+                    explicit_this = function.type == 'member_access_expression'
+                    if explicit_this:
+                        receiver = function.child_by_field_name('expression')
+                        function = function.child_by_field_name('name')
+                        if not receiver or receiver.type != 'this':
+                            return None
+                    if not function or function.type != 'identifier':
+                        return None
+                    spelling = text(function)
+                    scoped = anonymous_shadows(initializer, method, raw, codec)
+                    if scoped is None or spelling in scoped or (
+                            not explicit_this and spelling in possible_shadows(method, raw, codec)):
+                        return None
+                    return ('call_result', (owner, spelling, explicit_this, static_scope(method, raw, codec)))
+                if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
+                    return None
+                type_node = initializer.child_by_field_name('type')
+            ref = self.reference(type_node, owner, method, raw, codec, aliases)
+            return ('type', ref) if ref else None
 
         parameters = method.child_by_field_name('parameters')
         if not parameters:

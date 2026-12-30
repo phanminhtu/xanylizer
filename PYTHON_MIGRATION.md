@@ -761,3 +761,17 @@ errors still fail validation.
 The Python engine remains incomplete. Keep Roslyn as the default until
 reference coverage, binding accuracy, compiler inputs and performance have
 been verified for the intended projects.
+
+### Scope and projection reuse
+
+The Python syntax build reuses each file's configured projection and parsed
+tree, indexes local declarations once per block, and caches scope walks within
+a file. Returned shadow sets remain independent. Scope caches are cleared
+after each file.
+
+On Linux, three builds of the Xanylizer source with synthetic MSBuild evidence
+took 1.427, 1.502 and 1.572 seconds before this change, and 0.859, 0.813 and
+0.830 seconds after it. The type shard hashes matched. This is a small local
+workload with 10 C# files, without a .NET SDK. It does not establish production
+project speed or compiler equivalence. Use `tools/verify-csharp-project.py`
+on the Windows runner to measure the real projects with compiler inputs.

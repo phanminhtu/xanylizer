@@ -10,11 +10,10 @@ import shutil
 import subprocess
 import tempfile
 
-from csharp_preprocessor import preprocess
 from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
-from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, enclosing_shadows, local_names,
-                                     possible_shadows, static_scope)
+from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
+                                     local_names, possible_shadows, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -130,7 +129,8 @@ def build_index(project, evaluated, replace=False):
     fingerprint = hashlib.sha256(tree.encode()).hexdigest()
     dirty = bool(git('status', '--porcelain', '--untracked-files=normal', '--', '.',
                      ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md'))
-    catalog = type_catalog(project, evaluated, configured=True)
+    projections = {}
+    catalog = type_catalog(project, evaluated, configured=True, projections=projections)
     if catalog['issues'] or any(t['conflict'] for t in catalog['types']):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
@@ -158,7 +158,7 @@ def build_index(project, evaluated, replace=False):
         codec = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         if not re.search(r'\bglobal\s+using\s+', raw.decode(codec)):
             continue
-        projected, _ = preprocess(raw, symbols)
+        projected = projections[entry['file']]
         codec, tree = parse_source(projected)
         bindings.global_imports(tree, projected, codec)
         for node in tree.root_node.named_children:
@@ -179,8 +179,9 @@ def build_index(project, evaluated, replace=False):
         if hashlib.sha256(raw).hexdigest() != entry['sha256']:
             raise ValueError('Source changed: ' + file)
         sources[file] = entry['sha256']
-        projected, _ = preprocess(raw, symbols)
-        syntax = analyze(projected)
+        projected = projections.pop(file)
+        parsed = parse_source(projected)
+        syntax = analyze(projected, parsed)
         codec = syntax['encoding']
         types = []
         for d in syntax['declarations']:
@@ -205,7 +206,7 @@ def build_index(project, evaluated, replace=False):
             if d['kind'] in ('field', 'property'):
                 member_names.add(name[1:])
 
-        _, tree = parse_source(projected)
+        _, tree = parsed
         aliases = bindings.aliases(tree, projected, codec)
         fields = [tree.root_node]
         while fields:
@@ -532,7 +533,7 @@ def build_index(project, evaluated, replace=False):
                 continue
             owner = min(owners)[1]
             if receiver and arity is None and receiver.type in ('identifier', 'member_access_expression'):
-                primitive = primitive_receiver(receiver, parent, owner, projected, codec, extensions.members)
+                primitive = primitive_receiver(receiver, parent, owner, projected, codec, extensions.members, bindings)
                 if primitive:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
@@ -685,6 +686,8 @@ def build_index(project, evaluated, replace=False):
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
                                               extension_scopes[owner], scalar_arguments(node, parent, projected, codec)))
+
+        clear_scope_caches()
 
     for owner, name, reference, file, line, column in positional:
         if any(row[0] == '.' + name for row in groups[owner]):
