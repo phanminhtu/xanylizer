@@ -90,8 +90,10 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
     syntax, roslyn = Index(syntax_path), Index(roslyn_path)
     if syntax.data.get('Engine') != 'PythonTreeSitter' or roslyn.data.get('Engine') != 'Roslyn':
         raise ValueError('Expected PythonTreeSitter and Roslyn indexes.')
-    if not syntax.query('status')['fresh'] or not roslyn.query('status')['fresh']:
-        raise ValueError('Both indexes must be fresh.')
+    syntax_status, roslyn_status = syntax.query('status'), roslyn.query('status')
+    if not syntax_status['fresh'] or not roslyn_status['fresh']:
+        raise ValueError('Both indexes must be fresh. Python: ' + str(syntax_status['reasons']) +
+                         '; Roslyn: ' + str(roslyn_status['reasons']))
     if roslyn.data.get('AnalysisLevel') != 'Semantic' or roslyn.data.get('CompilerErrors') or roslyn.data.get('WorkspaceDiagnostics'):
         raise ValueError('A clean semantic Roslyn index is required.')
     if (syntax.data['Project'] != roslyn.data['Project'] or

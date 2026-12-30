@@ -246,6 +246,7 @@ namespace Y {
             run(['git', 'add', '.'])
             run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'])
             run(['dotnet', 'restore', str(project), '--nologo'])
+            run(['dotnet', 'build', str(project), '--no-restore', '--nologo'])
             run(['dotnet', str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), 'index', str(project)])
             export = root / 'msbuild.json'
             export.write_text(run(['dotnet', 'msbuild', str(project), '-nologo',
