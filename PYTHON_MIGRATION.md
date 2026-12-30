@@ -665,6 +665,12 @@ member or unknown base could change their meaning. Static member chains,
 inherited protected access and constructor-only readonly writes remain outside
 this scope.
 
+An inferred local can use the return type of a unique parameterless source
+method declared on the same class. Calls may be unqualified or use `this`.
+Static methods are supported from a valid context. Overloaded methods,
+generic methods, inherited factories, shadowed names and unresolved return
+types are skipped.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

@@ -18,6 +18,45 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_inferred_local_from_unique_parameterless_method(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N;
+class Child { public void Hit() {} }
+class Parent {
+    Child Make() => new Child();
+    static Child StaticMake() => new Child();
+    Child Overloaded() => new Child();
+    Child Overloaded(int x) => new Child();
+    void Run() {
+        var a = Make(); a.Hit();
+        var b = this.Make(); b.Hit();
+        var c = StaticMake(); c.Hit();
+        var d = Overloaded(); d.Hit();
+    }
+    static void StaticRun() { var a = StaticMake(); a.Hit(); }
+    void Shadow(System.Func<Child> Make) { var a = Make(); a.Hit(); }
+}
+class Derived : Parent {
+    Child Make() => new Child();
+    void RunDerived() { var a = Make(); a.Hit(); }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            hits = index.query('refs', 'N.Child.Hit', detail=True, limit=0)[0]['items']
+            self.assertEqual(len(hits), 4, hits)
+            self.assertEqual({r['member'] for r in hits}, {'N.Parent.Run', 'N.Parent.StaticRun'})
+
     def test_top_level_local_functions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

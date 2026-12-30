@@ -337,6 +337,17 @@ def build_index(project, evaluated, replace=False):
                     arity = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0
                     modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                  for c in node.named_children if c.type == 'modifier'}
+                    owner = min(owners)[1]
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    parameter_list = node.child_by_field_name('parameters')
+                    return_type = bindings.reference(node.child_by_field_name('returns'), owner, node,
+                                                     projected, codec, aliases)
+                    bindings.add_method_return(owner, spelling, return_type, 'static' in modifiers,
+                                               bool(return_type and parameter_list and not arity and
+                                                    not any(c.type not in ('(', ')', 'comment')
+                                                            for c in parameter_list.children) and
+                                                    not any(c.type == 'explicit_interface_specifier'
+                                                            for c in node.named_children)))
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {

@@ -74,6 +74,16 @@ class DisposeChild : System.ComponentModel.Component {
     protected override void Dispose(bool disposing) {}
     void Run() { this.Dispose(); this.Dispose(true); }
 }
+class FactoryOwner {
+    Mid Make() => new Mid();
+    static Mid StaticMake() => new Mid();
+    void Run() {
+        var a = Make(); a.H(1); int field = a.Field;
+        var b = this.Make(); b.H(2);
+        var c = StaticMake(); c.H(3);
+    }
+    static void RunStatic() { var d = StaticMake(); d.H(4); }
+}
 class CollectionOwner {
     private record Item(int Value);
     void Read() {
@@ -255,7 +265,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 66}, result)
+            self.assertEqual(result['counts'], {'matched': 74}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
