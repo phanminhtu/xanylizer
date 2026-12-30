@@ -742,3 +742,22 @@ preserved and reported as failures. Add `--require-complete` to fail on
 missing source references or differing compiler inputs. Add `--memory` to
 measure Python allocations. The project build targets run as part of each
 comparison, so use trusted checkouts and the appropriate SDKs.
+
+
+### Nested types and static imports
+
+The Python syntax index resolves source-declared nested types in supported
+member signatures and recognizes scoped `using static` directives and
+relative type aliases. It also records supported field and property reads
+inside interpolated strings. Ambiguous, inaccessible and unsupported bindings
+are skipped. Static imports from external assemblies and global static
+imports remain outside this inference scope.
+
+Tree-sitter parsing uses an equal-width spelling for the contextual
+`async` identifier before a conditional operator when the original parse
+fails. Source bytes and reported positions remain unchanged. Genuine syntax
+errors still fail validation.
+
+The Python engine remains incomplete. Keep Roslyn as the default until
+reference coverage, binding accuracy, compiler inputs and performance have
+been verified for the intended projects.
