@@ -81,7 +81,15 @@ class ExtensionBindings:
     def resolve(self, name, receiver, count, namespaces):
         if not namespaces or self.static_import or name in (STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS):
             return None
-        matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces]
+        matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
+                   and not (receiver == 'object' and row[2] == 'string')
+                   and not (row[4] and row[3] != count)]
+        if (receiver == 'string' and count == 0 and len(matches) > 1 and
+                len({row[0] for row in matches}) == 1 and all(
+                    row[4] and row[2] in ('string', 'object') for row in matches)):
+            exact = [row for row in matches if row[2] == 'string']
+            if exact:
+                matches = exact
         if len(matches) != 1:
             return None
         _, location, kind, arity, supported = matches[0]

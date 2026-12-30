@@ -31,7 +31,7 @@ class Caller {
     Item Item;
     void Run(string input) {
         Text.xFind("a"); this.Text.xFind("b"); input.xFind("c");
-        Value.ToText(); Item.ToText(); Text.Contains("x"); Text.Ambiguous(1);
+        Value.ToText(); Item.ToText(); Text.ToText(); Value.ToText(1); Text.Contains("x"); Text.Ambiguous(1);
         string local = ""; local.xFind("d");
     }
     void Shadow(int Text) { Text.xFind("x"); }
@@ -42,6 +42,8 @@ class Item {}
 static class Ext {
     public static bool xFind(this string text, string value) => true;
     public static string ToText(this object value) => "";
+    public static string ToText(this string value) => "";
+    public static string ToText(this object value, int count) => "";
     public static bool Contains(this string text, string value) => true;
     public static bool Ambiguous(this string text, int value) => true;
     public static bool Ambiguous(this string text, long value) => true;
@@ -59,7 +61,7 @@ static class Ext {
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertCountEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'],
-                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'] * 2)
+                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'] * 4)
             shadow = index.query('calls', 'N.Caller.Shadow', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in shadow if r['kind'] == 'SyntaxInvocation'])
 

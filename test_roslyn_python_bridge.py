@@ -87,6 +87,8 @@ class FactoryOwner {
 static class TextExtensions {
     public static bool xContains(this string text, string value) => true;
     public static string ToText(this object value) => value.ToString();
+    public static string ToText(this string value) => value;
+    public static string ToText(this object value, int count) => value.ToString();
     public static bool Contains(this string text, string value) => false;
 }
 class ExtensionOwner {
@@ -94,7 +96,8 @@ class ExtensionOwner {
     object Value;
     ExtensionItem Item;
     void Run(string input) {
-        Text.xContains("x"); input.xContains("x"); Value.ToText(); Item.ToText(); Text.Contains("x");
+        Text.xContains("x"); input.xContains("x"); Value.ToText(); Item.ToText();
+        Text.ToText(); Value.ToText(1); Text.Contains("x");
     }
 }
 class ExtensionItem {}
@@ -279,7 +282,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 78}, result)
+            self.assertEqual(result['counts'], {'matched': 80}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
