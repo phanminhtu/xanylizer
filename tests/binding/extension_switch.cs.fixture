@@ -1,0 +1,32 @@
+using N.Extensions;
+namespace N {
+    class Reader {
+        string content = "";
+        void Run(int key, object value) {
+            string local = "";
+            switch (key) {
+                case 1:
+                    content.Extract("name"); // call:text
+                    value.Extract("name"); // call:object
+                    local.Extract("name"); // call:text
+                    break;
+                case 2: {
+                    string inner = "";
+                    inner.Extract(); // call:text
+                    switch (key) {
+                        default:
+                            content.Extract(); // call:text
+                            break;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static string Extract(this string value, string format = "") => ""; // target:text
+        public static string Extract(this object value, string format = "") => ""; // target:object
+    }
+}

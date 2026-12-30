@@ -47,6 +47,7 @@ fixtures when their binding rules differ.
 | Named extension arguments | `extension_named` | Match named and reordered arguments across overloads |
 | Extension flags | `extension_flags` | Combine verified external enum constants with bitwise OR |
 | Extension enums | `extension_enum` | Resolve enum constants and distinguish string from string sequences |
+| Extension receivers in switch | `extension_switch` | Bind scalar fields, parameters and block locals without crossing possible switch shadows |
 | Extension arguments | `extension_arguments` | Select overloads using receiver, scalar arguments and optional parameters |
 | Extension overloads | `extension_overload` | Select scalar receivers and omit optional arguments |
 | Extension methods | `extension` | Choose between string and object receivers |

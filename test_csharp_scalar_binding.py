@@ -53,6 +53,41 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(arguments[1])
         self.assertIsNone(arguments[2])
 
+    def test_switch_extension_receivers_exclude_shadowed_members(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class A {
+            string text;
+            void Run(object key, string parameter) {
+                switch (key) {
+                    case 0: text.Extract(); parameter.Extract(); break;
+                }
+                switch (key) {
+                    case int text: text.Extract(); break;
+                }
+                switch (key) {
+                    case 1: { object text = new object(); text.Extract(); break; }
+                }
+                switch (key) {
+                    case 2: { object text = new object(); break; }
+                    case 3: text.Extract(); break;
+                }
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, calls, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['A'])
+        bindings.scalar_members['A', 'text'] = ('string', False, True, False)
+        receivers = [call.child_by_field_name('function').child_by_field_name('expression') for call in calls]
+        kinds = [primitive_receiver(receiver, methods[0], 'A', raw, codec, bindings) for receiver in receivers]
+        self.assertEqual(kinds, [None, 'string', None, 'object', None])
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

@@ -292,13 +292,18 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
         return None
     spelling = name(node)
-    current, blocks = node, []
+    current, blocks, switch_names = node, [], set()
     while current != method:
         current = current.parent
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
-                'catch_clause', 'switch_statement', 'declaration_pattern', 'query_expression'):
+                'catch_clause', 'declaration_pattern', 'query_expression'):
             return None
+        if current.type == 'switch_statement':
+            names = local_names(current, raw, codec)
+            if names is None:
+                return None
+            switch_names.update(names)
         if current.type == 'block':
             blocks.append(current)
     for block in blocks:
@@ -314,6 +319,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                 initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
                 return primitive_receiver(initializer, method, owner, raw, codec, bindings, aliases) if initializer else None
             return primitive_type(kind, raw, codec)
+    if spelling in switch_names:
+        return None
     parameters = method.child_by_field_name('parameters')
     for parameter in parameters.named_children if parameters else ():
         if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
