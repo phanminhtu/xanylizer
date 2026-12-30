@@ -77,7 +77,8 @@ class Instance { public void Run() {} }
             root = Path(directory)
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
-            (root / 'A.cs').write_text('''namespace N;
+            (root / 'A.cs').write_text('''using System.Linq;
+namespace N;
 public record Point(int X, string Name);
 public record Custom(int X) { public int X { get; init; } = X; }
 public record Derived(int X) : Point(X, "d");
@@ -135,6 +136,8 @@ class CollectionOwner {
     void Read() {
         var items = new[] { new Item(1), new Item(2) };
         foreach (var item in items) { int x = item.Value; }
+        var selected = items.Select(item => item.Value);
+        var grouped = items.GroupBy(item => item.Value);
     }
     void Unsupported() {
         var items = new[] { new Item(1), null };
@@ -279,7 +282,7 @@ record Pair(int Number) {
                                   [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
             collection = index.query('calls', 'N.CollectionOwner.Read', detail=True, limit=0)[0]['items']
             self.assertEqual([(r['member'], r['kind']) for r in collection],
-                             [('N.CollectionOwner+Item.Value', 'SyntaxRead')])
+                             [('N.CollectionOwner+Item.Value', 'SyntaxRead')] * 3)
             self.assertEqual(index.query('calls', 'N.CollectionOwner.Unsupported', detail=True, limit=0)[0]['items'], [])
             inherited = index.query('calls', 'N.Child.Inherited', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in inherited],

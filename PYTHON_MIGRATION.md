@@ -644,6 +644,9 @@ checking their headers for shadowing.
 Explicitly typed iteration variables and `var` over known arrays and lists
 can also be receivers. Dictionary enumeration is skipped because its element
 type is a key-value pair. Dictionary indexing still uses the value type.
+Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
+can infer the element type when LINQ is imported. Source methods with either
+name disable that inference for the corresponding operation.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

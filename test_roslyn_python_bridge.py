@@ -41,7 +41,8 @@ class RoslynPythonBridgeTests(unittest.TestCase):
                                '</PropertyGroup></Project>', encoding='utf-8')
             (root / 'global.json').write_bytes(Path(__file__).with_name('global.json').read_bytes())
             (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
-            (root / 'A.cs').write_text('''using U = global::N.Util;
+            (root / 'A.cs').write_text('''using System.Linq;
+using U = global::N.Util;
 namespace N;
 public static class Util { public static void S(int x) {} internal static void Internal(int x) {} }
 public class Base {
@@ -66,6 +67,8 @@ class CollectionOwner {
     void Read() {
         var items = new[] { new Item(1), new Item(2) };
         foreach (var item in items) { int x = item.Value; }
+        var selected = items.Select(item => item.Value);
+        var grouped = items.GroupBy(item => item.Value);
     }
 }
 class Lambdas {

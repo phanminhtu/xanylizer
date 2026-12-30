@@ -310,6 +310,10 @@ def build_index(project, evaluated, replace=False):
                                                 readable=readable, writable=writable, public_write=public_write)
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
+                if name:
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    if spelling in ('Select', 'GroupBy'):
+                        bindings.linq_methods.add(spelling)
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if name and owners:
                     at = source_position(raw, name, codec, file)
@@ -670,7 +674,7 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
-                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration'):
+                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration'):
                         lookup_mode = 'typed'
                     target_owner = bindings.resolve_receiver(target_owner)
                     if lookup_mode == 'typed' and target_owner:

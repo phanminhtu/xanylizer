@@ -184,6 +184,9 @@ class ReceiverBindings:
         self.global_collections = False
         self.global_var_alias = False
         self.collection_scopes = set()
+        self.linq_scopes = set()
+        self.global_linq = False
+        self.linq_methods = set()
 
     def global_imports(self, tree, raw, codec):
         for node in tree.root_node.named_children:
@@ -191,12 +194,15 @@ class ReceiverBindings:
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
                 if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.global_collections = True
+                if re.fullmatch(r'global\s+using\s+(?:global::)?System\.Linq\s*;', spelling):
+                    self.global_linq = True
                 if re.match(r'global\s+using\s+@?var\s*=', spelling):
                     self.global_var_alias = True
 
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
         self.collection_scopes = set()
+        self.linq_scopes = set()
         while pending:
             scope = pending.pop()
             for node in scope.named_children:
@@ -208,6 +214,8 @@ class ReceiverBindings:
                 spelling = raw[node.start_byte:node.end_byte].decode(codec)
                 if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Collections\.Generic\s*;', spelling):
                     self.collection_scopes.add(scope.id)
+                if re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?System\.Linq\s*;', spelling):
+                    self.linq_scopes.add(scope.id)
                 alias = re.match(r'(?:global\s+)?using\s+(@?\w+)\s*=', spelling)
                 if not alias:
                     continue
@@ -422,7 +430,7 @@ class ReceiverBindings:
             if current.type in ('lambda_expression', 'anonymous_method_expression'):
                 parameters = current.child_by_field_name('parameters')
                 if parameters and parameters.type == 'implicit_parameter' and text(parameters) == name:
-                    return None
+                    return self.linq_parameter(current, method, owner, raw, codec, aliases)
                 for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
                         ref = self.reference(parameter.child_by_field_name('type'), owner, method, raw, codec, aliases)
@@ -506,6 +514,31 @@ class ReceiverBindings:
             return None
         ref = self.reference(matches[0].child_by_field_name('type'), owner, method, raw, codec, aliases)
         return ('type', ref) if ref else None
+
+    def linq_parameter(self, expression, method, owner, raw, codec, aliases):
+        """Infer a single selector parameter for a known array or list."""
+        argument = expression.parent
+        arguments = argument.parent if argument else None
+        invocation = arguments.parent if arguments else None
+        function = invocation.child_by_field_name('function') if invocation and invocation.type == 'invocation_expression' else None
+        if (not argument or argument.type != 'argument' or not arguments or arguments.type != 'argument_list' or
+                len(arguments.named_children) != 1 or not function or function.type != 'member_access_expression'):
+            return None
+        name, collection = function.child_by_field_name('name'), function.child_by_field_name('expression')
+        if not name or name.type != 'identifier' or not collection or collection.type != 'identifier':
+            return None
+        operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation not in ('Select', 'GroupBy'):
+            return None
+        scope, imported = expression, self.implicit_collections or self.global_linq
+        while scope:
+            imported = imported or scope.id in self.linq_scopes
+            scope = scope.parent
+        if not imported:
+            return None
+        root = self.receiver(collection, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root else None
+        return ('linq_iteration', (root, owner, operation)) if reference and reference[1].endswith('[]') else None
 
     def implicit_member(self, node, method, owner, raw, codec, shadows):
         if node.type != 'identifier':
@@ -613,6 +646,11 @@ class ReceiverBindings:
             if not reference or not reference[1].endswith('[]'):
                 return None
             return self.resolve((reference[0], reference[1][:-2]))
+        if kind == 'linq_iteration':
+            root, owner, operation = value
+            if operation in self.linq_methods:
+                return None
+            return self.resolve_receiver(('iteration', (root, owner)))
         if kind == 'chain':
             root, names, owner = value
             target = self.resolve_receiver(root)
