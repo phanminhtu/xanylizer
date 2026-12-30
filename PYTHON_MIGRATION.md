@@ -671,6 +671,13 @@ Static methods are supported from a valid context. Overloaded methods,
 generic methods, inherited factories, shadowed names and unresolved return
 types are skipped.
 
+The syntax index also considers source extension methods on explicitly typed
+`string` and `object` receivers. It requires a single visible source
+declaration, a fixed parameter count and a non-generic static method.
+Built-in member names, nested namespace imports, static imports and ambiguous
+extension names are skipped. External extension methods are outside this
+scope. Compare against Roslyn before relying on these inferred references.
+
 ### Whole-project verification
 
 Run the verifier in a clean Git checkout of the target project, with its

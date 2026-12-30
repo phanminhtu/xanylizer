@@ -1,0 +1,135 @@
+"""Restricted source extension candidates for string and object receivers."""
+import re
+
+# System.String public members, .NET 9 API surface. Static members are also excluded.
+# https://learn.microsoft.com/en-us/dotnet/api/system.string?view=net-9.0
+STRING_MEMBERS = set("""
+Empty Chars Length Clone Compare CompareOrdinal CompareTo Concat Contains Copy CopyTo Create
+EndsWith EnumerateRunes Equals Format GetEnumerator GetHashCode GetPinnableReference GetType
+GetTypeCode IndexOf IndexOfAny Insert Intern IsInterned IsNormalized IsNullOrEmpty IsNullOrWhiteSpace
+Join LastIndexOf LastIndexOfAny MemberwiseClone Normalize PadLeft PadRight Remove Replace
+ReplaceLineEndings Split StartsWith Substring ToCharArray ToLower ToLowerInvariant ToLowerOrdinal
+ToString ToUpper ToUpperInvariant ToUpperOrdinal Trim TrimEnd TrimStart TryCopyTo Finalize
+""".split())
+OBJECT_MEMBERS = set('Equals GetHashCode GetType ToString MemberwiseClone Finalize ReferenceEquals'.split())
+
+
+def namespace_import(spelling):
+    match = re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;', spelling)
+    return match[1] if match else None
+
+
+def visible_namespaces(owner, root, raw, codec, global_imports):
+    if '+' in owner or '\x60' in owner:
+        return None
+    namespace = owner.rpartition('.')[0]
+    visible = {''} | global_imports
+    while namespace:
+        visible.add(namespace)
+        namespace = namespace.rpartition('.')[0]
+    file_namespace = next((n.start_byte for n in root.named_children
+                           if n.type == 'file_scoped_namespace_declaration'), None)
+    pending = list(root.named_children)
+    while pending:
+        node = pending.pop()
+        if node.type in ('namespace_declaration', 'declaration_list'):
+            pending.extend(node.named_children)
+        if node.type == 'using_directive':
+            spelling = raw[node.start_byte:node.end_byte].decode(codec)
+            if (node.parent != root or file_namespace is not None and node.start_byte > file_namespace or
+                    re.match(r'(?:global\s+)?using\s+static\b', spelling)):
+                return None
+            imported = namespace_import(spelling)
+            if imported:
+                visible.add(imported)
+    return visible
+
+
+class ExtensionBindings:
+    def __init__(self):
+        self.imports = set()
+        self.static_import = False
+        self.members = {}
+        self.methods = {}
+
+    def global_import(self, spelling):
+        imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
+        if imported:
+            self.imports.add(imported)
+        if re.match(r'global\s+using\s+static\b', spelling):
+            self.static_import = True
+
+    def add_method(self, owner, name, location, method, raw, codec):
+        parameters = method.child_by_field_name('parameters')
+        rows = [c for c in parameters.named_children if c.type != 'comment'] if parameters else []
+        if not rows or rows[0].type != 'parameter' or not any(c.type == 'modifier' and
+                raw[c.start_byte:c.end_byte].decode(codec) == 'this' for c in rows[0].named_children):
+            return
+        receiver = primitive_type(rows[0].child_by_field_name('type'), raw, codec)
+        modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
+        supported = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
+                     [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                      if c.type == 'modifier'] == ['this'] and
+                     not any(c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in method.named_children)
+                     and all(c.type == 'parameter' and not any(x.type in ('modifier', '=') for x in c.children)
+                             for c in rows[1:]) and
+                     not any(c.type == 'params' for c in parameters.children) and
+                     '+' not in owner and '\x60' not in owner)
+        namespace = owner.rpartition('.')[0]
+        self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1, bool(supported)))
+
+    def resolve(self, name, receiver, count, namespaces):
+        if not namespaces or self.static_import or name in (STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS):
+            return None
+        matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces]
+        if len(matches) != 1:
+            return None
+        _, location, kind, arity, supported = matches[0]
+        return location if supported and arity == count and (kind == receiver or kind == 'object') else None
+
+
+def primitive_type(node, raw, codec):
+    if not node:
+        return None
+    spelling = raw[node.start_byte:node.end_byte].decode(codec)
+    return spelling if node.type == 'predefined_type' and spelling in ('string', 'object') else None
+
+
+def primitive_receiver(node, method, owner, raw, codec, members):
+    from csharp_receiver_binding import local_names
+
+    def name(n):
+        return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
+
+    if node.type == 'member_access_expression':
+        receiver = node.child_by_field_name('expression')
+        field = node.child_by_field_name('name')
+        return members.get((owner, name(field))) if receiver and receiver.type == 'this' else None
+    if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
+        return None
+    spelling = name(node)
+    current, blocks = node, []
+    while current != method:
+        current = current.parent
+        if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
+                'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
+                'catch_clause', 'switch_statement', 'declaration_pattern', 'query_expression'):
+            return None
+        if current.type == 'block':
+            blocks.append(current)
+    for block in blocks:
+        for statement in block.named_children:
+            if statement.type != 'local_declaration_statement':
+                continue
+            declaration = next((c for c in statement.named_children if c.type == 'variable_declaration'), None)
+            if not declaration:
+                continue
+            for variable in declaration.named_children:
+                if variable.type == 'variable_declarator' and name(variable.child_by_field_name('name')) == spelling:
+                    return primitive_type(declaration.child_by_field_name('type'), raw, codec) if statement.end_byte <= node.start_byte else None
+    parameters = method.child_by_field_name('parameters')
+    for parameter in parameters.named_children if parameters else ():
+        if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
+            return primitive_type(parameter.child_by_field_name('type'), raw, codec)
+    shadows = local_names(method, raw, codec)
+    return members.get((owner, spelling)) if shadows is not None and spelling not in shadows else None

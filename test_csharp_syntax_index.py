@@ -18,6 +18,49 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_source_extensions_on_primitive_receivers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'Caller.cs').write_text('''using E;
+namespace N;
+class Caller {
+    string Text;
+    object Value;
+    void Run(string input) {
+        Text.xFind("a"); this.Text.xFind("b"); input.xFind("c");
+        Value.ToText(); Text.Contains("x"); Text.Ambiguous(1);
+        string local = ""; local.xFind("d");
+    }
+    void Shadow(int Text) { Text.xFind("x"); }
+}
+''', encoding='utf-8')
+            (root / 'Extensions.cs').write_text('''namespace E;
+static class Ext {
+    public static bool xFind(this string text, string value) => true;
+    public static string ToText(this object value) => "";
+    public static bool Contains(this string text, string value) => true;
+    public static bool Ambiguous(this string text, int value) => true;
+    public static bool Ambiguous(this string text, long value) => true;
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'Caller.cs'}, {'Identity': 'Extensions.cs'}]}}),
+                              encoding='utf-8')
+            index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'],
+                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'])
+            shadow = index.query('calls', 'N.Caller.Shadow', detail=True, limit=0)[0]['items']
+            self.assertFalse([r for r in shadow if r['kind'] == 'SyntaxInvocation'])
+
     def test_inferred_local_from_unique_parameterless_method(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

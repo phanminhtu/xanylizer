@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_preprocessor import preprocess
+from csharp_extension_binding import ExtensionBindings, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import scalar_arguments, scalar_signature, select_overload
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, enclosing_shadows, local_names,
                                      possible_shadows, static_scope)
@@ -142,6 +143,7 @@ def build_index(project, evaluated, replace=False):
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections)
+    extensions = ExtensionBindings()
     # Global imports apply to files that precede their declaration in the Compile list.
     for entry in catalog['files']:
         path = (root / entry['file']).resolve()
@@ -158,6 +160,9 @@ def build_index(project, evaluated, replace=False):
         projected, _ = preprocess(raw, symbols)
         codec, tree = parse_source(projected)
         bindings.global_imports(tree, projected, codec)
+        for node in tree.root_node.named_children:
+            if node.type == 'using_directive':
+                extensions.global_import(projected[node.start_byte:node.end_byte].decode(codec))
     for row in catalog['types']:
         key = row['key']
         groups[key] = []
@@ -201,8 +206,35 @@ def build_index(project, evaluated, replace=False):
 
         _, tree = parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
+        fields = [tree.root_node]
+        while fields:
+            declaration = fields.pop()
+            if declaration.type in ('compilation_unit', 'namespace_declaration', 'declaration_list',
+                                    'class_declaration', 'struct_declaration', 'record_declaration',
+                                    'interface_declaration', 'file_scoped_namespace_declaration'):
+                fields.extend(declaration.named_children)
+                continue
+            if declaration.type not in ('field_declaration', 'property_declaration') or any(
+                    c.type == 'explicit_interface_specifier' for c in declaration.named_children):
+                continue
+            owners = [(end - begin, key) for begin, end, key in types if begin <= declaration.start_byte < end]
+            if not owners:
+                continue
+            owner = min(owners)[1]
+            variables = next((c for c in declaration.named_children if c.type == 'variable_declaration'), None)
+            kind = variables.child_by_field_name('type') if variables else declaration.child_by_field_name('type')
+            primitive = primitive_type(kind, projected, codec)
+            if not primitive:
+                continue
+            names = ([c.child_by_field_name('name') for c in variables.named_children if c.type == 'variable_declarator']
+                     if variables else [declaration.child_by_field_name('name')])
+            for name in names:
+                if name:
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    extensions.members[(owner, spelling)] = primitive
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
         top_shadows = None
+        extension_scopes = {}
 
         def element_target(receiver, parent, owner):
             key = parent.id, 'receivers'
@@ -311,9 +343,10 @@ def build_index(project, evaluated, replace=False):
                         names = [node.child_by_field_name('name')]
                     for name in names:
                         if name:
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                             instance = (not modifiers.intersection(('static', 'const', 'fixed')) and
                                         not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
-                            bindings.add_member(owner, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                            bindings.add_member(owner, spelling,
                                                 reference, public=public,
                                                 readable_instance=readable and instance,
                                                 writable_instance=writable and instance,
@@ -331,6 +364,7 @@ def build_index(project, evaluated, replace=False):
                 if name and owners:
                     at = source_position(raw, name, codec, file)
                     key = (min(owners)[1], file, at['line'], at['column'])
+                    extensions.add_method(min(owners)[1], spelling, key, node, projected, codec)
                     signature = scalar_signature(node, projected, codec)
                     signatures[key] = signature
                     parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
@@ -483,6 +517,20 @@ def build_index(project, evaluated, replace=False):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
+            if receiver and arity is None and receiver.type in ('identifier', 'member_access_expression'):
+                primitive = primitive_receiver(receiver, parent, owner, projected, codec, extensions.members)
+                if primitive:
+                    if owner not in extension_scopes:
+                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                    namespaces = extension_scopes[owner]
+                    if namespaces:
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        calls.append((('extension', (spelling, primitive, argument_count(node), namespaces)),
+                                      '.' + spelling, owner, file, at['line'], at['column'],
+                                      enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
+                        continue
             target_owner = owner
             receiver_kind = receiver.type if receiver else 'unqualified'
             local_target, found_local = None, False
@@ -640,6 +688,15 @@ def build_index(project, evaluated, replace=False):
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
+            if isinstance(target_owner, tuple) and target_owner[0] == 'extension':
+                location = extensions.resolve(*target_owner[1])
+                if location:
+                    target_owner, target_file, target_line, target_column = location
+                    target_id = ids.get((target_owner, target_file, target_line, target_column))
+                    enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                    if target_id is not None and enclosing is not None:
+                        edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+                continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 local_owner, local_file, local_line, local_column = target_owner[1]
                 target_id = ids.get((local_owner, local_file, local_line, local_column))
