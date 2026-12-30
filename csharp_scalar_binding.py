@@ -37,6 +37,36 @@ def value_type(node, raw, codec, bindings, owner, context, aliases):
     return bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
 
 
+def open_external_parameter(node, raw, codec, bindings, owner, context, aliases, generic_names):
+    """Represent a direct generic argument of a known external class."""
+    name = node if node.type == 'generic_name' else node.child_by_field_name('name')
+    if not name or name.type != 'generic_name':
+        return None
+    identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+    arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+    if not identifier or not arguments:
+        return None
+    parts = [c for c in arguments.named_children if c.type != 'comment']
+    spelling = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+    if bindings.scoped_type(spelling, owner, context, len(parts)):
+        return None
+    definition = bindings.scoped_type(spelling, owner, context, len(parts), external=True)
+    if not definition or bindings.external_types[definition][0] != 'class':
+        return None
+    values, has_parameter = [], False
+    for part in parts:
+        spelling = text(part, raw, codec).removeprefix('@')
+        if part.type == 'identifier' and spelling in generic_names:
+            values.append('#~' + str(generic_names.index(spelling)))
+            has_parameter = True
+        else:
+            value = value_type(part, raw, codec, bindings, owner, context, aliases)
+            if not value:
+                return None
+            values.append(value[1:] if value.startswith('@') else '#' + value)
+    return '@external::' + definition + '<' + ','.join(values) + '>' if has_parameter else None
+
+
 def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None):
     if any(c.type in ('explicit_interface_specifier', 'type_parameter_constraints_clause') or
            c.type == 'type_parameter_list' and not allow_generic or
@@ -65,6 +95,8 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
         spelling = text(kind, raw, codec).removeprefix('@') if kind.type == 'identifier' else None
         value = '~' + str(generic_names.index(spelling)) if spelling in generic_names else value_type(
             kind, raw, codec, bindings, owner, method, aliases)
+        if not value and generic_names and bindings and owner:
+            value = open_external_parameter(kind, raw, codec, bindings, owner, method, aliases, generic_names)
         if not value and has_params and kind.type == 'array_type' and kind.child_by_field_name('rank') and (
                 text(kind.child_by_field_name('rank'), raw, codec) == '[]'):
             value = '?[]'
@@ -309,6 +341,35 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     return ScalarArguments(result, names, type_arguments, modes) if any(names) or type_arguments or any(modes) else result
 
 
+def infer_external_arguments(formal, actual, inferred):
+    """Match an invariant external class by its exact constructed type."""
+    from csharp_receiver_binding import generic_parts
+    if actual in SCALAR_TYPES | {'object', 'null'}:
+        return False
+    if not actual.startswith('@external::'):
+        return None
+    left, right = generic_parts(formal), generic_parts(actual)
+    if not left or not right or left[0] != right[0] or len(left[1]) != len(right[1]):
+        return None
+    for pattern, value in zip(left[1], right[1]):
+        if pattern.startswith('#~'):
+            index = int(pattern[2:])
+            kind = value[1:] if value.startswith('#') else '@' + value
+            if index in inferred and inferred[index] != kind:
+                return None
+            inferred[index] = kind
+        elif pattern != value:
+            return None
+    return True
+
+
+def substitute_external_parameter(kind, inferred):
+    def replace(match):
+        value = inferred[int(match.group(1))]
+        return value[1:] if value.startswith('@') else '#' + value
+    return re.sub(r'#~(\d+)', replace, kind)
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
@@ -388,7 +449,16 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
             if generic_arity:
                 inferred = dict(enumerate(type_arguments))
                 if not type_arguments:
+                    applicable_inference = True
                     for argument, kind in zip(arguments, types):
+                        if '#~' in kind:
+                            match = infer_external_arguments(kind, argument, inferred)
+                            if match is None:
+                                return None
+                            if not match:
+                                applicable_inference = False
+                                break
+                            continue
                         if not kind.startswith('~') or argument == 'null':
                             continue
                         index = int(kind[1:])
@@ -396,16 +466,18 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                             break
                         inferred[index] = argument
                     else:
-                        if len(inferred) != generic_arity:
+                        if not applicable_inference or len(inferred) != generic_arity:
                             continue
-                        types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+                        types = [inferred[int(t[1:])] if t.startswith('~') else
+                                 substitute_external_parameter(t, inferred) for t in types]
                         if not external_conversions_known(types):
                             return None
                         if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):
                             applicable.append((i, types, len(signature) - len(used), True, expanded))
                         continue
                     continue
-                types = [inferred[int(t[1:])] if t.startswith('~') else t for t in types]
+                types = [inferred[int(t[1:])] if t.startswith('~') else
+                         substitute_external_parameter(t, inferred) for t in types]
             if not external_conversions_known(types):
                 return None
             if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):

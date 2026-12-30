@@ -1,11 +1,23 @@
 import unittest
 
-from csharp_scalar_binding import ScalarSignature, scalar_arguments, scalar_signature, select_overload
+from csharp_scalar_binding import (ScalarSignature, infer_external_arguments, scalar_arguments,
+                                   scalar_signature, select_overload, substitute_external_parameter)
 from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_external_generic_inference_requires_exact_class(self):
+        formal = '@external::System.Collections.Generic.List`1<#~0>'
+        actual = '@external::System.Collections.Generic.List`1<#int>'
+        inferred = {}
+        self.assertTrue(infer_external_arguments(formal, actual, inferred))
+        self.assertEqual(inferred, {0: 'int'})
+        self.assertEqual(substitute_external_parameter(formal, inferred), actual)
+        self.assertFalse(infer_external_arguments(formal, 'string', {}))
+        self.assertIsNone(infer_external_arguments(formal, '@external::Other`1<#int>', {}))
+        self.assertIsNone(infer_external_arguments(formal, actual, {0: 'string'}))
+
     def test_object_cannot_convert_to_external_class(self):
         collection = '@external::System.Collections.Generic.List`1<#object>'
         signatures = {

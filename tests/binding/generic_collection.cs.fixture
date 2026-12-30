@@ -1,0 +1,12 @@
+using System.Collections.Generic;
+namespace N;
+class Case {
+    void Pick<T>(List<T> values) {} // target:list
+    void Pick(object value) {} // target:object
+    void Run(List<int> numbers, List<string> words) {
+        Pick(numbers); // call:list
+        Pick(words); // call:list
+        Pick("x"); // call:object
+        Pick<int>(numbers); // call:list
+    }
+}

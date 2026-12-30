@@ -39,6 +39,7 @@ fixtures when their binding rules differ.
 | Extension methods | `extension` | Choose between string and object receivers |
 | External member chains | `external_chain` | Resolve an external property, indexer and method chain |
 | Generic methods | `generic` | Infer or supply a type argument |
+| External generic classes | `generic_collection` | Infer the direct type argument of an exact class match |
 | Inheritance | `inheritance` | Find an inherited method |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Source member chains | `member_chain` | Resolve a method through a source property |
