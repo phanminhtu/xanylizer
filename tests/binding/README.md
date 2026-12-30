@@ -84,6 +84,8 @@ fixtures when their binding rules differ.
 | Protected instance accessors | `protected_instance_accessors` | Respect narrower getter/setter visibility and same-compilation protected internal/private protected |
 | Same-name field/type | `same_name_field_type` | Distinguish value and type qualifiers, including static/instance methods and fields, explicit qualification and local shadowing |
 | Same-name property/type | `same_name_property_type` | Bind instance chains and verified object extensions, static property writes and static context |
+| Property initializers | `property_initializer_chain` | Read source static properties and their instance member chains in auto-property initializers |
+| Field initializers | `field_initializer_chain` | Bind static member chains to individual field declarators, including multi-field declarations and unqualified static reads |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Static member chains | `static_member_chain` | Resolve source members through assembly-visible static fields or properties |
 | Static call result access | `static_result_access` | Bind members on the result of a unique accessible source static method |

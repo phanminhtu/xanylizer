@@ -1,0 +1,15 @@
+namespace N;
+class Session {
+    public int SiteId { get; set; } // target:site
+}
+static class Settings {
+    public static Session Session { get; set; } = new Session(); // target:session
+}
+class Model {
+    private static int Default = 1; // target:defaultValue
+    public int DefaultCopy { get; set; } = Default; // read:defaultValue
+    public int SiteId { get; set; } = Settings.Session // read:session
+        .SiteId; // read:site
+    public static int DefaultSite { get; } = Settings.Session // read:session
+        .SiteId; // read:site
+}

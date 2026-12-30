@@ -60,6 +60,37 @@ namespace E {
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.ToDecimal'] * 2)
 
+    def test_initializer_access_uses_exact_source_declaration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # Include an invalid instance read and a lambda initializer to
+            # ensure this bounded syntax pass does not infer their references.
+            (root / 'A.cs').write_text('''namespace N;
+class Data { public int Count; }
+static class Settings { public static Data Current = new Data(); }
+class Model {
+    private int first = Settings.Current.Count, second = Settings.Current.Count;
+    public int Property { get; set; } = Settings.Current.Count;
+    private int invalid = first;
+    private System.Func<int> deferred = () => Settings.Current.Count;
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            for member in ('first', 'second', 'Property'):
+                calls = index.query('calls', 'N.Model.' + member, detail=True, limit=0)[0]['items']
+                self.assertCountEqual([(row['member'], row['kind']) for row in calls],
+                                      [('N.Settings.Current', 'SyntaxRead'), ('N.Data.Count', 'SyntaxRead')])
+            for member in ('invalid', 'deferred'):
+                self.assertEqual(index.query('calls', 'N.Model.' + member, detail=True, limit=0)[0]['items'], [])
+
     def test_internal_static_members_respect_accessor_visibility(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

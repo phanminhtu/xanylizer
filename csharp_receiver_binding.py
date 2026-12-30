@@ -177,6 +177,15 @@ def enclosing_shadows(method, raw, codec):
 
 
 def static_scope(method, raw, codec):
+    # Instance field and auto-property initializers cannot reference this or
+    # other instance members either; only their static context is supported.
+    if method.type == 'variable_declarator' and method.parent.type == 'variable_declaration' and (
+            method.parent.parent.type == 'field_declaration'):
+        return True
+    if method.type == 'property_declaration':
+        value = method.child_by_field_name('value')
+        if value and value.type != 'arrow_expression_clause':
+            return True
     current = method
     while current and current.type not in ('class_declaration', 'struct_declaration',
                                            'record_declaration', 'interface_declaration'):

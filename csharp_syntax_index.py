@@ -188,10 +188,25 @@ def source_indexer_choice(rows, arguments, access, same_type):
 
 def member_context(node, types, raw, codec):
     parent, property_body = node.parent, False
+    complex_initializer = False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
             'local_function_statement', 'property_declaration'):
+        if parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and (
+                parent.parent.parent.type == 'field_declaration'):
+            # The exact variable (not the whole field declaration) owns its
+            # initializer, including when the declaration has multiple fields.
+            equals = next((c for c in parent.children if c.type == '='), None)
+            if not equals or node.start_byte < equals.end_byte or complex_initializer:
+                return None
+            break
         if parent.type in ('accessor_declaration', 'arrow_expression_clause'):
             property_body = True
+        if parent.type in ('lambda_expression', 'anonymous_method_expression', 'initializer_expression',
+                           'with_expression', 'anonymous_object_creation_expression'):
+            complex_initializer = True
+        if parent.type in ('class_declaration', 'struct_declaration', 'record_declaration',
+                           'interface_declaration', 'attribute'):
+            return None
         if node.type == 'identifier' and parent.type in (
                 'initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
             return None
@@ -201,10 +216,13 @@ def member_context(node, types, raw, codec):
                 return None
         parent = parent.parent
     if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
-                                         'local_function_statement', 'property_declaration'):
+                                         'local_function_statement', 'property_declaration',
+                                         'variable_declarator'):
         return None
     if parent.type == 'property_declaration' and not property_body:
-        return None
+        value = parent.child_by_field_name('value')
+        if not value or complex_initializer or not value.start_byte <= node.start_byte < value.end_byte:
+            return None
     owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
     member = parent.child_by_field_name('name')
     return (parent, min(owners)[1], member) if owners and member else None
@@ -793,6 +811,7 @@ def build_index(project, evaluated, replace=False):
                                     'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression',
                                     'interpolation')
                 role = (parent_node.type in expression_roles or
+                        parent_node.type == 'property_declaration' and parent_node.child_by_field_name('value') == node or
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
@@ -805,7 +824,7 @@ def build_index(project, evaluated, replace=False):
                             if names is not None and parent.type == 'local_function_statement':
                                 outer = enclosing_shadows(parent, projected, codec)
                                 names = names | outer if outer is not None else None
-                            if names is not None and parent.type == 'property_declaration':
+                            if names is not None and parent.type == 'property_declaration' and not static_scope(parent, projected, codec):
                                 names.add('value')
                             locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]

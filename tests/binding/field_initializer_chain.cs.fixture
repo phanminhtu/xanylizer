@@ -1,0 +1,16 @@
+namespace N;
+class Data {
+    public int Count; // target:count
+}
+static class Settings {
+    internal static Data Current = new Data(); // target:current
+}
+class Model {
+    private int count = Settings.Current // read:current
+        .Count, copy = Settings.Current // read:current,count
+        .Count; // read:count
+    private static int shared = Settings.Current // read:current
+        .Count; // read:count
+    private static int seed = 1; // target:seed
+    private int initial = seed; // read:seed
+}

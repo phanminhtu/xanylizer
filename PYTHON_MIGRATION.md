@@ -587,7 +587,13 @@ member with the same name takes precedence. Directly nested non-generic
 types can be resolved from their containing type. Inherited positional
 properties and generated setter behavior remain outside this scope.
 
-Instance member accesses are also considered in property bodies. The
+Member accesses are considered in property bodies and in simple field and
+auto-property initializers (including a static member chain). The initializer
+uses the exact declared field or source property as the enclosing member;
+Roslyn may report the implicit backing field for auto-properties, which the
+syntax index does not synthesize. Initializers cannot read implicit instance
+members; nested lambdas and object initializer bindings remain excluded.
+The
 implicit setter parameter `value` is treated as a possible shadow.
 Unqualified accesses in simple class methods and constructors are considered
 when no parameter or local declaration can shadow the name. Loop variables,
