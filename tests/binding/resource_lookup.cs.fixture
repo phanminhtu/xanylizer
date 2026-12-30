@@ -1,0 +1,15 @@
+namespace BMS {
+    class BmsFormResources : System.Resources.ResourceManager {
+        public new object GetObject(string name) => new object(); // target:resource
+    }
+}
+namespace BMS.Barcode {
+    class Frm1 {
+        object Wrap(object value) => value; // target:wrap
+        void InitializeComponent() {
+            global::BMS.BmsFormResources resources = new global::BMS.BmsFormResources();
+            Wrap(resources.GetObject("Appearance50.Image")); // call:wrap,resource
+            resources.GetObject("other", null); // skip
+        }
+    }
+}

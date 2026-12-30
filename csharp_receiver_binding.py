@@ -234,6 +234,7 @@ class ReceiverBindings:
         self.public_static_writable = set()
         self.base_types = set()
         self.classes = set()
+        self.require_source_overload = set()
         self.public_default_constructors = set()
         self.abstract_types = set()
         self.bases = {}
@@ -970,6 +971,12 @@ class ReceiverBindings:
             base = self.resolve(reference, base=True)
             if not base:
                 if reference and reference[1].startswith('external::') and self.external_extension_safe(reference, name.removeprefix('.')):
+                    break
+                if (reference and reference[1].startswith('external::') and
+                        reference[1][10:] in self.external_types and
+                        any((item, name) in methods for item in chain)):
+                    # A viable source method takes precedence over external base methods.
+                    self.require_source_overload.update((item, name) for item in chain if (item, name) in methods)
                     break
                 return None
             if self.kinds.get(base) == 'interface':

@@ -19,7 +19,8 @@ class ScalarBindingTests(unittest.TestCase):
         methods = {('N.Parent', '.ShowForm'): [0]}
         self.assertEqual(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'), 'N.Parent')
         bindings.external_types['Lib.Base'] = ('class', (), frozenset({'ShowForm'}), '')
-        self.assertIsNone(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'))
+        self.assertEqual(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'), 'N.Parent')
+        self.assertIn(('N.Parent', '.ShowForm'), bindings.require_source_overload)
         del bindings.external_types['Lib.Base']
         self.assertIsNone(bindings.method_owner('N.Child', '.ShowForm', methods, set(), 'unqualified'))
 

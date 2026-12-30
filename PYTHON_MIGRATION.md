@@ -811,7 +811,8 @@ remain unresolved.
 Inherited source methods can also bind when the remaining external base
 hierarchy is available in reference metadata and contains no member with
 the requested name. Missing metadata or a matching external member keeps
-the lookup unresolved.
+the lookup unresolved unless an applicable source overload can be verified.
+In that case the source overload must pass argument binding before it is emitted.
 For an exact `object` receiver, extension lookup excludes known unrelated
 receiver types. Unknown or generic receiver types remain conservative blockers.
 An unsupported generic overload can be excluded when a type parameter occurs

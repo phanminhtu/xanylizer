@@ -979,7 +979,8 @@ def build_index(project, evaluated, replace=False):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(has_generic or arity is not None or is_base and not lookup_mode),
+                for i in targets}, require_scalar=bool(has_generic or arity is not None or is_base and not lookup_mode or
+                                                       (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
