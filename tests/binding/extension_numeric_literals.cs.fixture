@@ -1,0 +1,25 @@
+using E;
+namespace N {
+    class Reader {
+        void Run() {
+            2.ConvertValue(); // call:integer
+            2L.ConvertValue(); // call:object
+            2.5m.ConvertValue(); // call:decimal
+            2.5.ConvertValue(); // call:object
+            true.ConvertValue(); // call:object
+            'a'.ConvertValue(); // call:object
+            (2).ConvertValue(); // call:integer
+            var price = 2.5m;
+            price.ConvertValue(); // call:decimal
+            var count = 2;
+            count.ConvertValue(); // call:integer
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this int value) => 1; // target:integer
+        public static int ConvertValue(this decimal value) => 2; // target:decimal
+    }
+}

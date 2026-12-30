@@ -308,6 +308,11 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root else None
         return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None
+    if node.type in ('integer_literal', 'real_literal'):
+        from csharp_scalar_binding import numeric_literal_type
+        return numeric_literal_type(node.type, name(node))
+    if node.type in ('boolean_literal', 'character_literal'):
+        return {'boolean_literal': 'bool', 'character_literal': 'char'}[node.type]
     if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
         return 'string' if not name(node).endswith('u8') else None
     if node.type == 'element_access_expression':
@@ -338,8 +343,17 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     current, blocks, switch_names = node, [], set()
     while current != method:
         current = current.parent
-        if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
-                'local_function_statement', 'using_statement', 'catch_clause', 'declaration_pattern', 'query_expression'):
+        if not current or current.type in ('local_function_statement', 'using_statement',
+                'catch_clause', 'declaration_pattern', 'query_expression'):
+            return None
+        if current.type in ('lambda_expression', 'anonymous_method_expression'):
+            parameters = current.child_by_field_name('parameters')
+            # An explicit parameter is a local declaration, not an inferred delegate type.
+            for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
+                if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
+                    if any(c.type == 'modifier' for c in parameter.named_children):
+                        return None
+                    return primitive_type(parameter.child_by_field_name('type'), raw, codec)
             return None
         if (current.type == 'accessor_declaration' and spelling == 'value' and
                 any(c.type in ('set', 'init') for c in current.children)):
@@ -364,7 +378,20 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             if name(variable) == spelling:
                 body = current.child_by_field_name('body')
                 if body and body.start_byte <= node.start_byte < body.end_byte:
-                    return primitive_type(current.child_by_field_name('type'), raw, codec)
+                    kind = current.child_by_field_name('type')
+                    if kind and kind.type == 'implicit_type':
+                        iteration = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                        if not iteration or iteration[0] != 'iteration':
+                            return None
+                        root, caller = iteration[1]
+                        ref = bindings.receiver_reference(root, caller)
+                        # Reference encoding uses [key] for indexed dictionaries; those
+                        # enumerate KeyValuePair, not the indexed value.
+                        if ref and ref[1].startswith('#') and ref[1].endswith('[]'):
+                            scalar = ref[1][1:-2]
+                            return scalar if scalar in PRIMITIVES else None
+                        return None
+                    return primitive_type(kind, raw, codec)
                 return None
         if current.type == 'switch_statement':
             names = local_names(current, raw, codec)

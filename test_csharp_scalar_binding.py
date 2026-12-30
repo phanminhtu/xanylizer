@@ -213,6 +213,15 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
         self.assertEqual(kinds, ['string', None, None, 'string'])
 
+    def test_numeric_literal_types_remain_conservative(self):
+        from csharp_scalar_binding import numeric_literal_type
+        self.assertEqual(numeric_literal_type('integer_literal', '0x7fffffff'), 'int')
+        self.assertEqual(numeric_literal_type('integer_literal', '2147483648L'), 'long')
+        self.assertEqual(numeric_literal_type('real_literal', '1.25m'), 'decimal')
+        self.assertIsNone(numeric_literal_type('integer_literal', '2147483648'))
+        self.assertIsNone(numeric_literal_type('integer_literal', '1u'))
+        self.assertIsNone(numeric_literal_type('integer_literal', '9223372036854775808L'))
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

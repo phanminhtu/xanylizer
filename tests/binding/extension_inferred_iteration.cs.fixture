@@ -1,0 +1,20 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Reader {
+        void Run(object[] values, List<string> labels) {
+            foreach (var value in values) {
+                value.ConvertValue(); // call:object
+            }
+            foreach (var label in labels) {
+                label.ConvertValue(); // call:text
+            }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}

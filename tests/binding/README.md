@@ -52,6 +52,9 @@ fixtures when their binding rules differ.
 | Extension string results | `extension_string_results` | Infer string results from verified Substring and Replace signatures |
 | Property extension receivers | `extension_property_receivers` | Resolve getter, setter value and expression-bodied scalar properties |
 | Expression extension receivers | `extension_expression_receivers` | Resolve parenthesized and cast scalar expressions and strings |
+| Numeric and scalar literal receivers | `extension_numeric_literals` | Resolve supported literals, parenthesized literals and inferred scalar locals |
+| Inferred iteration receivers | `extension_inferred_iteration` | Resolve scalar elements of known arrays and lists in `foreach (var ...)` |
+| Explicit lambda parameter receivers | `extension_typed_lambda` | Use explicitly typed scalar lambda parameters, not speculative delegate inference |
 | Scalar element extension receivers | `extension_scalar_elements` | Resolve params, array/List elements, and typed loop variables |
 | External value-type extension overloads | `extension_external_value_overload` | Reject unrelated verified structs and normalize scalar aliases |
 | Extension arguments | `extension_arguments` | Select overloads using receiver, scalar arguments and optional parameters |

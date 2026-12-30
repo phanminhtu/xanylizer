@@ -676,7 +676,8 @@ def build_index(project, evaluated, replace=False):
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
                     'element_access_expression', 'invocation_expression', 'object_creation_expression',
                     'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
-                    'raw_string_literal', 'interpolated_string_expression'):
+                    'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
+                    'boolean_literal', 'character_literal'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -706,7 +707,8 @@ def build_index(project, evaluated, replace=False):
             if receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
-                    'raw_string_literal', 'interpolated_string_expression'):
+                    'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
+                    'boolean_literal', 'character_literal'):
                 primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                 if primitive:
                     if owner not in extension_scopes:
@@ -722,7 +724,8 @@ def build_index(project, evaluated, replace=False):
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
             if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
-                    'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
+                    'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
+                    'boolean_literal', 'character_literal'):
                 continue
             if arity is not None and receiver and receiver.type != 'this':
                 continue

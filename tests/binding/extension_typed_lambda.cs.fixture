@@ -1,0 +1,16 @@
+using System;
+using E;
+namespace N {
+    class Reader {
+        void Run() {
+            Action<string> text = (string value) => value.ConvertValue(); // call:text
+            Action<object> boxed = (object value) => value.ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}
