@@ -134,7 +134,9 @@ class StaticCaller {
 enum Choice { First }
 class ChoiceOwner {
     public Choice Choice { get; set; }
+    public System.DayOfWeek DayOfWeek { get; set; }
     bool Read() => Choice == Choice.First;
+    bool ReadDay() => DayOfWeek == DayOfWeek.Monday;
 }
 class DisposeChild : System.ComponentModel.Component {
     protected override void Dispose(bool disposing) {}
@@ -291,6 +293,8 @@ record Pair(int Number) {
                                   [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
             choice = index.query('calls', 'N.ChoiceOwner.Read', detail=True, limit=0)[0]['items']
             self.assertEqual([(r['member'], r['kind']) for r in choice], [('N.ChoiceOwner.Choice', 'SyntaxRead')])
+            day = index.query('calls', 'N.ChoiceOwner.ReadDay', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in day], [('N.ChoiceOwner.DayOfWeek', 'SyntaxRead')])
             dispose = index.query('calls', 'N.DisposeChild.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in dispose], ['N.DisposeChild.Dispose'])
             collection = index.query('calls', 'N.CollectionOwner.Read', detail=True, limit=0)[0]['items']

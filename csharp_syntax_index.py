@@ -413,7 +413,6 @@ def build_index(project, evaluated, replace=False):
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
-                        not (parent_node.type == 'member_access_expression' and spelling in bindings.simple_type_names) and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec)
                     if context:
@@ -432,7 +431,8 @@ def build_index(project, evaluated, replace=False):
                                 and owner in bindings.kinds and '`' not in owner):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
-                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec))),
+                            qualifier = parent_node.type == 'member_access_expression'
+                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier)),
                                              spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression':
@@ -756,6 +756,10 @@ def build_index(project, evaluated, replace=False):
                 target_owner = receiver[1][0] if unqualified else bindings.resolve_receiver(receiver)
             target_owner = bindings.member_owner(target_owner, '.' + name, methods, nonmethods)
             key = target_owner, name
+            if unqualified and receiver[1][2]:
+                reference = bindings.members.get(key)
+                if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
+                    continue
             readable = key in bindings.instance_members and (target_owner == owner or key in bindings.public_members)
             writable = key in bindings.writable_members and (target_owner == owner or key in bindings.public_writable_members)
             if unqualified:

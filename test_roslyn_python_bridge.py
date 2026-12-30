@@ -65,7 +65,9 @@ class StaticAccessCaller { void Change() { StaticMembers.Value++; int x = Static
 enum Choice { First }
 class ChoiceOwner {
     public Choice Choice { get; set; }
+    public System.DayOfWeek DayOfWeek { get; set; }
     bool Read() => Choice == Choice.First;
+    bool ReadDay() => DayOfWeek == DayOfWeek.Monday;
 }
 class DisposeChild : System.ComponentModel.Component {
     protected override void Dispose(bool disposing) {}
