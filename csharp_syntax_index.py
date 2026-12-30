@@ -36,6 +36,18 @@ def position(raw, codec, span):
     return span['start_line'], len(prefix.encode('utf-16-le')) // 2 + 1
 
 
+def assembly_accessible(modifiers):
+    return bool(modifiers & {'public', 'internal'}) and 'private' not in modifiers
+
+
+def accessor_assembly_accessible(accessor, inherited, raw, codec):
+    if accessor is None:
+        return False
+    modifiers = {raw[c.start_byte:c.end_byte].decode(codec)
+                 for c in accessor.named_children if c.type == 'modifier'}
+    return assembly_accessible(modifiers) if modifiers else inherited
+
+
 def access_kind(node):
     parent = node.parent
     if parent.type == 'assignment_expression' and parent.child_by_field_name('left') == node:
@@ -413,6 +425,7 @@ def build_index(project, evaluated, replace=False):
                                  for c in node.named_children if c.type == 'modifier'}
                     reference = None
                     public = public_write = 'public' in modifiers
+                    assembly_readable = assembly_writable = assembly_accessible(modifiers)
                     readable, writable = True, not modifiers.intersection(('readonly', 'const', 'fixed'))
                     if not any(c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -429,8 +442,10 @@ def build_index(project, evaluated, replace=False):
                                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
                                 writable = setter is not None
                                 public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
+                                assembly_readable = accessor_assembly_accessible(getter, assembly_readable, projected, codec)
+                                assembly_writable = accessor_assembly_accessible(setter, assembly_writable, projected, codec)
                             else:
-                                writable = public_write = False
+                                writable = public_write = assembly_writable = False
                         if readable and 'fixed' not in modifiers:
                             reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                     if node.type == 'field_declaration':
@@ -451,7 +466,8 @@ def build_index(project, evaluated, replace=False):
                                                 public_writable=public_write and writable and instance,
                                                 static=bool(modifiers.intersection(('static', 'const'))) and not any(
                                                     c.type == 'explicit_interface_specifier' for c in node.named_children),
-                                                readable=readable, writable=writable, public_write=public_write)
+                                                readable=readable, writable=writable, assembly_readable=assembly_readable,
+                                                assembly_writable=assembly_writable)
             if node.type == 'constructor_declaration':
                 modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                              for c in node.named_children if c.type == 'modifier'}
@@ -1044,11 +1060,11 @@ def build_index(project, evaluated, replace=False):
             if unqualified:
                 if static_context:
                     readable = writable = False
-                readable = readable or key in bindings.static_readable and (target_owner == owner or key in bindings.public_static_readable)
-                writable = writable or key in bindings.static_writable and (target_owner == owner or key in bindings.public_static_writable)
+                readable = readable or key in bindings.static_readable and (target_owner == owner or key in bindings.assembly_static_readable)
+                writable = writable or key in bindings.static_writable and (target_owner == owner or key in bindings.assembly_static_writable)
             if static_qualified:
-                readable = key in bindings.static_readable and (target_owner == owner or key in bindings.public_static_readable)
-                writable = key in bindings.static_writable and (target_owner == owner or key in bindings.public_static_writable)
+                readable = key in bindings.static_readable and (target_owner == owner or key in bindings.assembly_static_readable)
+                writable = key in bindings.static_writable and (target_owner == owner or key in bindings.assembly_static_writable)
             if access == 1 and not readable or access == 2 and not writable or access == 3 and not (readable and writable):
                 continue
             targets = member_ids.get((target_owner, '.' + name), [])

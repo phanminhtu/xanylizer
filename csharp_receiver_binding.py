@@ -230,8 +230,8 @@ class ReceiverBindings:
         self.static_readable = set()
         self.static_member_types = {}
         self.static_writable = set()
-        self.public_static_readable = set()
-        self.public_static_writable = set()
+        self.assembly_static_readable = set()
+        self.assembly_static_writable = set()
         self.base_types = set()
         self.classes = set()
         self.require_source_overload = set()
@@ -625,7 +625,7 @@ class ReceiverBindings:
 
     def add_member(self, owner, name, reference, public=False, readable_instance=False,
                    writable_instance=False, public_writable=False, static=False,
-                   readable=False, writable=False, public_write=False):
+                   readable=False, writable=False, assembly_readable=False, assembly_writable=False):
         key = owner, name
         self.members[key] = reference if key not in self.members and not static else None
         if static:
@@ -641,12 +641,12 @@ class ReceiverBindings:
         if static:
             if readable:
                 self.static_readable.add(key)
-                if public:
-                    self.public_static_readable.add(key)
+                if assembly_readable:
+                    self.assembly_static_readable.add(key)
             if writable:
                 self.static_writable.add(key)
-                if public_write:
-                    self.public_static_writable.add(key)
+                if assembly_writable:
+                    self.assembly_static_writable.add(key)
 
     def specialize(self, reference, declaring):
         pending, seen = [reference], set()
@@ -1272,7 +1272,7 @@ class ReceiverBindings:
         if not target or not names:
             return None
         key = target, names[0]
-        if key not in self.static_readable or target != caller and key not in self.public_static_readable:
+        if key not in self.static_readable or target != caller and key not in self.assembly_static_readable:
             return None
         current = self.static_member_types.get(key)
         for name in names[1:]:

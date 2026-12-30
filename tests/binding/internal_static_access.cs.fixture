@@ -1,0 +1,26 @@
+using N.Shared;
+namespace N.Shared {
+    internal static class Config {
+        internal static string Current => ""; // target:current
+        internal static int Raw; // target:raw
+        internal static int Counter { get; set; } // target:counter
+        public static int Limit { internal get; set; } // target:limit
+        public static int Count { get; internal set; } // target:count
+    }
+    internal static class Assets {
+        internal static string Icon { get { return ""; } } // target:icon
+    }
+}
+namespace N {
+    class Reader {
+        void Run() {
+            var size = Config.Current.Length; // read:current
+            var icon = N.Shared.Assets.Icon; // read:icon
+            Config.Raw = 1; // write:raw
+            Config.Counter = 1; // write:counter
+            Config.Counter++; // readwrite:counter
+            var limit = Config.Limit; // read:limit
+            Config.Count = 2; // write:count
+        }
+    }
+}

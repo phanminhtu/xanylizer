@@ -60,6 +60,44 @@ namespace E {
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.ToDecimal'] * 2)
 
+    def test_internal_static_members_respect_accessor_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # Deliberately include inaccessible references to check conservative binding.
+            (root / 'A.cs').write_text('''namespace N;
+class State {
+    internal static int Counter { get; set; }
+    public static int ReadOnly { get; private set; }
+    public static int WriteOnly { private get; set; }
+    private protected static int Hidden { get; set; }
+    protected internal static int Shared { get; set; }
+}
+class Caller {
+    void Run() {
+        State.Counter++;
+        State.ReadOnly = 1;
+        var value = State.ReadOnly;
+        State.WriteOnly = 2;
+        var blocked = State.WriteOnly;
+        State.Hidden = 3;
+        State.Shared++;
+    }
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(row['member'], row['kind']) for row in calls], [
+                ('N.State.Counter', 'SyntaxReadWrite'), ('N.State.ReadOnly', 'SyntaxRead'),
+                ('N.State.WriteOnly', 'SyntaxWrite'), ('N.State.Shared', 'SyntaxReadWrite')])
+
     def test_nested_static_type_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

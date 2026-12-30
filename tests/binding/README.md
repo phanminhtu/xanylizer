@@ -56,6 +56,7 @@ fixtures when their binding rules differ.
 | Generic methods | `generic` | Infer or supply a type argument |
 | External generic classes | `generic_collection` | Infer the direct type argument of an exact class match |
 | Inheritance | `inheritance` | Find an inherited method |
+| Internal static members | `internal_static_access` | Read and write assembly-accessible static fields and properties, including restricted accessors |
 | Member access | `member_access` | Distinguish reads, writes and updates |
 | Source member chains | `member_chain` | Resolve a method through a source property |
 | Resource lookups | `resource_lookup` | Prefer an applicable source method over an external base method |
