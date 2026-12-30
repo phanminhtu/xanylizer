@@ -131,6 +131,15 @@ class StaticMembers {
 class StaticCaller {
     void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; }
 }
+enum Choice { First }
+class ChoiceOwner {
+    public Choice Choice { get; set; }
+    bool Read() => Choice == Choice.First;
+}
+class DisposeChild : System.ComponentModel.Component {
+    protected override void Dispose(bool disposing) {}
+    void Run() { this.Dispose(); this.Dispose(true); }
+}
 class CollectionOwner {
     private record Item(int Value);
     void Read() {
@@ -280,6 +289,10 @@ record Pair(int Number) {
             caller = index.query('calls', 'N.StaticCaller.Change', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in caller],
                                   [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
+            choice = index.query('calls', 'N.ChoiceOwner.Read', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in choice], [('N.ChoiceOwner.Choice', 'SyntaxRead')])
+            dispose = index.query('calls', 'N.DisposeChild.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in dispose], ['N.DisposeChild.Dispose'])
             collection = index.query('calls', 'N.CollectionOwner.Read', detail=True, limit=0)[0]['items']
             self.assertEqual([(r['member'], r['kind']) for r in collection],
                              [('N.CollectionOwner+Item.Value', 'SyntaxRead')] * 3)

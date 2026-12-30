@@ -47,6 +47,19 @@ def access_kind(node):
     return 1
 
 
+def parameter_range(method):
+    parameters = method.child_by_field_name('parameters')
+    if not parameters or any(c.type == 'params' for c in parameters.children):
+        return None
+    items = [c for c in parameters.named_children if c.type == 'parameter']
+    return sum(not any(c.type == '=' for c in item.children) for item in items), len(items)
+
+
+def argument_count(invocation):
+    arguments = invocation.child_by_field_name('arguments')
+    return sum(c.type == 'argument' for c in arguments.named_children) if arguments else None
+
+
 def member_context(node, types, raw, codec):
     parent, property_body = node.parent, False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -336,6 +349,7 @@ def build_index(project, evaluated, replace=False):
                         'supported': not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
                                              for c in node.named_children),
                         'arity': arity,
+                        'parameter_range': parameter_range(node),
                     }
                     all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True)
                     if arity:
@@ -399,6 +413,7 @@ def build_index(project, evaluated, replace=False):
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
+                        not (parent_node.type == 'member_access_expression' and spelling in bindings.simple_type_names) and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec)
                     if context:
@@ -499,13 +514,13 @@ def build_index(project, evaluated, replace=False):
                 at = source_position(raw, name, codec, file)
                 calls.append((target_owner, '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                               owner, file, at['line'], at['column'], entry['line'], entry['column'],
-                              scalar_arguments(node, parent, projected, codec), receiver_kind, arity))
+                              scalar_arguments(node, parent, projected, codec), receiver_kind, arity, argument_count(node)))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 at = source_position(raw, name, codec, file)
                 enclosing = source_position(raw, member, codec, file)
                 calls.append((target_owner, '.' + spelling, owner, file, at['line'], at['column'],
-                              enclosing['line'], enclosing['column'], None, 'local', arity))
+                              enclosing['line'], enclosing['column'], None, 'local', arity, argument_count(node)))
                 continue
             if receiver is None:
                 if parent.id not in shadows:
@@ -586,7 +601,7 @@ def build_index(project, evaluated, replace=False):
             enclosing = source_position(raw, member, codec, file)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
                           enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec),
-                          receiver_kind, arity))
+                          receiver_kind, arity, argument_count(node)))
 
     for owner, name, reference, file, line, column in positional:
         if any(row[0] == '.' + name for row in groups[owner]):
@@ -613,7 +628,7 @@ def build_index(project, evaluated, replace=False):
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
-        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity in calls:
+        for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 local_owner, local_file, local_line, local_column = target_owner[1]
                 target_id = ids.get((local_owner, local_file, local_line, local_column))
@@ -685,6 +700,10 @@ def build_index(project, evaluated, replace=False):
                 if not target_owner:
                     continue
             targets = methods.get((target_owner, target), [])
+            if count is not None:
+                targets = [i for i in targets if not (bounds := method_info.get(
+                    (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('parameter_range'))
+                    or bounds[0] <= count <= bounds[1]]
             if arity is not None:
                 targets = [i for i in targets if method_info.get(
                     (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('arity') == arity]

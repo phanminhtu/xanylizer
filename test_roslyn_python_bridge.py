@@ -62,6 +62,15 @@ public class StaticMembers {
     void Shadow(int Value) { int x = Value + Secret; }
 }
 class StaticAccessCaller { void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; } }
+enum Choice { First }
+class ChoiceOwner {
+    public Choice Choice { get; set; }
+    bool Read() => Choice == Choice.First;
+}
+class DisposeChild : System.ComponentModel.Component {
+    protected override void Dispose(bool disposing) {}
+    void Run() { this.Dispose(); this.Dispose(true); }
+}
 class CollectionOwner {
     private record Item(int Value);
     void Read() {
@@ -242,7 +251,7 @@ namespace Y {
                                    '-getItem:Compile']), encoding='utf-8')
             syntax = build_index(project, export)
             result = compare_syntax(syntax, root / 'analysis-out/index.json')
-            self.assertEqual(result['counts'], {'matched': 65}, result)
+            self.assertEqual(result['counts'], {'matched': 66}, result)
             reads = compare_syntax(syntax, root / 'analysis-out/index.json', member_reads=True)['member_reads']
             self.assertGreater(reads['counts'].get('matched', 0), 0, reads)
             self.assertEqual(set(reads['counts']), {'matched'}, reads)
