@@ -52,11 +52,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-pattern.txt
-      - if: github.event_name == 'workflow_dispatch' && inputs.roslyn
+      - if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.roslyn)
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - if: github.event_name == 'workflow_dispatch' && inputs.roslyn
+      - if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.roslyn)
         run: dotnet build Xanylizer.csproj -c Release --nologo
       - name: Test isolated binding cases
         shell: bash
@@ -70,3 +70,6 @@ jobs:
             args+=(--roslyn-dll "$GITHUB_WORKSPACE/bin/Release/net9.0/Xanylizer.dll")
           fi
           python tools/test-binding-cases.py "${args[@]}"
+      - name: Compare isolated overload with Roslyn
+        if: github.event_name == 'push'
+        run: python tools/test-binding-cases.py overload --roslyn-dll bin/Release/net9.0/Xanylizer.dll

@@ -16,7 +16,8 @@ fixtures out of the Xanylizer build. A matching JSON file
 supplies reference metadata for cases that use external types. The optional
 `--roslyn-dll PATH` compares only the selected temporary project with a built
 Xanylizer DLL and requires the .NET 9 SDK. The GitHub **Binding cases** workflow
-also accepts a case name and an optional Roslyn comparison.
+also checks the isolated overload case against Roslyn on push and accepts a case name
+and an optional Roslyn comparison for manual runs.
 
 Mark a declaration with `// target:name` and its use with `// call:name`,
 `// read:name`, `// write:name` or `// readwrite:name`. Use `// skip` for a

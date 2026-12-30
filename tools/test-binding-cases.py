@@ -90,6 +90,7 @@ def run_case(case, roslyn_dll=None):
             raise ValueError('; '.join(failures))
         if roslyn_dll:
             shutil.rmtree(root / 'analysis-out')
+            evidence.unlink()
             subprocess.run(['dotnet', 'build', str(project), '--nologo'], check=True, capture_output=True)
             subprocess.run([sys.executable, str(ROOT / 'tools' / 'verify-csharp-project.py'),
                             '--dll', str(roslyn_dll), '--project', str(project), '--require-complete'],
