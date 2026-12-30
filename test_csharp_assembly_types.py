@@ -20,17 +20,19 @@ def managed_fixture():
     system, example = string('System'), string('Example')
     obj, value_type = string('Object'), string('ValueType')
     module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
-    reserved, get_item = string('Reserved'), string('get_Item')
+    reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
-    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 2, 1))
+    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 4, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
     for flags, name, namespace, parent, method in (
-            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 3),
-            (0x21, interface, example, 0, 3), (1, point, example, 9, 3), (1, obj, system, 0, 3)):
+            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 5),
+            (0x21, interface, example, 0, 5), (1, point, example, 9, 5), (1, obj, system, 0, 5)):
         tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_child, 10, 1))
     tables.extend(struct.pack('<HH', 3, 16))
     version = b'v4.0.30319\0\0'
     header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
@@ -39,7 +41,7 @@ def managed_fixture():
     start = len(header) + stream_header_size
     header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
     header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
-    blob = b'\0\x04\x20\x01\x1c\x08'
+    blob = b'\0\x04\x20\x01\x1c\x08\x03\x20\x00\x0e\x04\x20\x00\x12\x08'
     header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
     metadata = header + tables + strings + blob
     data = bytearray(0x400 + len(metadata))
@@ -58,6 +60,13 @@ def managed_fixture():
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_public_instance_getter_types(self):
+        types = assembly_types(managed_fixture(), {'Value', 'Child'})
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertEqual(bindings.external_member(('', 'external::Example.Derived'), 'Value'), 'string')
+        self.assertEqual(bindings.external_member(('', 'external::Example.Derived'), 'Child'), '@external::Example.Base')
+        self.assertIsNone(bindings.external_member(('', 'external::Example.Derived'), 'Missing'))
+
     def test_metadata_and_base_types(self):
         types = assembly_types(managed_fixture(), {'Reserved'})
         self.assertEqual(types['Example.Base'], ('class', ('System.Object',), frozenset({'Reserved'}), 'object'))

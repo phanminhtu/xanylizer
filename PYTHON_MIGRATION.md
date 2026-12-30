@@ -795,8 +795,10 @@ When MSBuild supplies resolved reference assemblies, Python reads their public
 type identities and base types directly from CLI metadata. It checks external
 type member names before binding source object extensions, and supports
 source methods returning a known type in receiver chains. Public external
-indexers with a consistent string or object return type can bind extensions,
-including through inferred local variables. Unique source methods returning
+indexers with a consistent return type and public instance property getters
+can bind receiver chains, including through inherited library properties.
+Only types decoded from reference metadata are used. A verified string
+receiver also supports the parameterless `Trim()` call. Unique source methods returning
 a supported primitive can supply extension receivers directly or through
 `var`. Overloaded methods remain unresolved for this inference. Static type
 qualifiers on derived classes are checked against inherited member names.

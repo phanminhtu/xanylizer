@@ -162,6 +162,13 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
 
     def reference(n):
+        if n.type in ('member_access_expression', 'element_access_expression'):
+            expression = n.child_by_field_name('expression')
+            base = reference(expression) if expression else None
+            value = (bindings.external_member(base, name(n.child_by_field_name('name')))
+                     if n.type == 'member_access_expression' else bindings.external_indexer(base))
+            if value and value.startswith('@external::'):
+                return owner, value[1:]
         root = bindings.receiver(n, method, owner, raw, codec, aliases or {})
         if not root and n.type == 'identifier':
             shadows = possible_shadows(method, raw, codec, ignore_receivers=True)
@@ -179,6 +186,14 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     if node.type in ('cast_expression', 'object_creation_expression'):
         return primitive_type(node.child_by_field_name('type'), raw, codec)
     if node.type == 'invocation_expression':
+        function = node.child_by_field_name('function')
+        arguments = node.child_by_field_name('arguments')
+        if (function and function.type == 'member_access_expression' and
+                name(function.child_by_field_name('name')) == 'Trim' and arguments and
+                not any(c.type == 'argument' for c in arguments.named_children)):
+            receiver = function.child_by_field_name('expression')
+            if receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) == 'string':
+                return 'string'
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root else None
         return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None
@@ -186,7 +201,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         return 'string' if not name(node).endswith('u8') else None
     if node.type == 'element_access_expression':
         receiver = node.child_by_field_name('expression')
-        return bindings.external_indexer(reference(receiver)) if receiver else None
+        value = bindings.external_indexer(reference(receiver)) if receiver else None
+        return value if value in PRIMITIVES else None
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')
         field = node.child_by_field_name('name')
@@ -203,6 +219,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             target = bindings.resolve_receiver(root)
             ref = bindings.receiver_reference(root, owner) if root else None
         kind = bindings.scalar_member(target, name(field), owner, False, ref) if target else None
+        if not kind:
+            kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration'):
         return None

@@ -18,6 +18,48 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_external_property_and_indexer_chains_as_extension_receivers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''using Lib;
+using E;
+namespace N {
+    class Caller {
+        void Run(Match match) {
+            match.Groups[2].Value.ToDecimal();
+            match.Groups[1].Value.Trim().ToDecimal();
+            match.Unknown[0].Value.ToDecimal();
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void ToDecimal(this object value) {}
+        public static void ToDecimal(this string value) {}
+    }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {
+                'Lib.Match': ('class', (), frozenset({'Groups'}), '', {'Groups': '@external::Lib.Groups'}),
+                'Lib.Groups': ('class', (), frozenset(), '@external::Lib.Group'),
+                'Lib.Group': ('class', ('Lib.Capture',), frozenset(), ''),
+                'Lib.Capture': ('class', (), frozenset({'Value'}), '', {'Value': 'string'}),
+            }
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.ToDecimal'] * 2)
+
     def test_nested_static_type_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

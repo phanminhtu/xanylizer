@@ -130,7 +130,7 @@ def assembly_types(data, member_names=()):
             value = (value << 8) | number('B', at + i)
         return value, at + width
 
-    def indexer_return(at):
+    def getter_return(at, indexed):
         if not blobs:
             return None
         value = integer(at + 8 + string_size, blob_size)
@@ -145,7 +145,7 @@ def assembly_types(data, member_names=()):
         if convention & 0x10:
             _, cursor = compressed(cursor, end)
         count, cursor = compressed(cursor, end)
-        if not count:
+        if bool(count) != indexed:
             return None
         while cursor < end and number('B', cursor) in (0x1f, 0x20):
             _, cursor = compressed(cursor + 1, end)
@@ -156,7 +156,9 @@ def assembly_types(data, member_names=()):
             return 'string' if kind == 0x0e else 'object'
         if kind == 0x12:
             encoded, _ = compressed(cursor + 1, end)
-            return {'System.String': 'string', 'System.Object': 'object'}.get(type_name(encoded))
+            name = type_name(encoded)
+            return {'System.String': 'string', 'System.Object': 'object'}.get(
+                name, '@external::' + name if name else None)
         return None
 
     interfaces = {}
@@ -174,7 +176,7 @@ def assembly_types(data, member_names=()):
         parent = type_name(base)
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
-        names, indexers = set(), []
+        names, indexers, getters = set(), [], {}
         if member_names:
             end_fields, end_methods = details[i + 1][2:] if i + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
             if rows[3] or rows[5] or not (1 <= fields <= end_fields <= rows[4] + 1 and
@@ -191,14 +193,20 @@ def assembly_types(data, member_names=()):
                 method_flags = number('H', at + 6)
                 if (name == 'get_Item' and method_flags & 7 == 6 and
                         method_flags & 0x800 and not method_flags & 0x10):
-                    indexers.append(indexer_return(at))
+                    indexers.append(getter_return(at, indexed=True))
+                elif (name.startswith('get_') and name[4:] in member_names and method_flags & 7 == 6 and
+                      method_flags & 0x800 and not method_flags & 0x10):
+                    value = getter_return(at, indexed=False)
+                    if value:
+                        getters[name[4:]] = value
                 if name in member_names:
                     names.add(name)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
         indexer = '' if not indexers else indexers[0] if len(set(indexers)) == 1 else None
-        result[definitions[i]] = (kind, bases, frozenset(names), indexer)
+        info = (kind, bases, frozenset(names), indexer)
+        result[definitions[i]] = info + (getters,) if getters else info
     return result
 
 

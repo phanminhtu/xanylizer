@@ -146,11 +146,15 @@ def build_index(project, evaluated, replace=False):
     properties = evidence['properties']
     extension_names = {row['key'].rsplit('.', 1)[-1].rsplit('+', 1)[-1].split(chr(96))[0]
                        for row in catalog['types']}
+    member_names = set(extension_names)
     if evidence['items'].get('ReferencePath'):
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
-            extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', projected.decode(codec)))
-    external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()), project, extension_names)
+            source = projected.decode(codec)
+            extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', source))
+            member_names.update(re.findall(r'\.\s*([A-Za-z_]\w*)', source))
+    external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()),
+                                                      project, member_names | extension_names)
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
