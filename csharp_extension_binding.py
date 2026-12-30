@@ -85,14 +85,16 @@ class ExtensionBindings:
                 known_other = True
                 receiver_type = value
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
-        simple = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
+        base_simple = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
                       if c.type == 'modifier'] == ['this'] and
-                     not any(c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in method.named_children)
+                     not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier') for c in method.named_children)
                      and all(c.type == 'parameter' and not any(x.type == 'modifier' for x in c.children)
                              for c in rows[1:]) and
                      not any(c.type == 'params' for c in parameters.children) and
                      '+' not in owner and '\x60' not in owner)
+        generic = any(c.type == 'type_parameter_list' for c in method.named_children)
+        simple = base_simple and not generic
         optional = [any(c.type == '=' for c in row.children) for row in rows[1:]]
         supported = simple and not any(optional)
         namespace = owner.rpartition('.')[0]
@@ -114,14 +116,20 @@ class ExtensionBindings:
             if all(types):
                 from csharp_scalar_binding import ScalarSignature
                 full_signature = ScalarSignature([receiver, *types], names, [False, *optional])
+        elif base_simple and generic:
+            from csharp_scalar_binding import scalar_signature
+            full_signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                              bindings=bindings, owner=owner, aliases=aliases, extension=True)
+            if full_signature:
+                full_signature[0] = receiver
         self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
                                                   bool(supported), signature, known_other, receiver_type,
-                                                  bool(simple), sum(not item for item in optional), full_signature))
+                                                  bool(simple or full_signature), sum(not item for item in optional), full_signature))
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
-        if (getattr(arguments, 'modes', None) and any(arguments.modes) or
-                getattr(arguments, 'type_arguments', ())):
+        explicit = bool(getattr(arguments, 'type_arguments', ()))
+        if getattr(arguments, 'modes', None) and any(arguments.modes):
             return None
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
         if not namespaces or self.static_import or name in members:
@@ -161,20 +169,22 @@ class ExtensionBindings:
                    and not (row[8] and not row[9] <= count <= row[3])]
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
-        if ((len(matches) > 1 or named) and actual_receiver and arguments is not None and
+        generic = any(row[10] and row[10].generic_arity for row in matches)
+        if ((len(matches) > 1 or named or explicit or generic) and actual_receiver and arguments is not None and
                 len({row[0] for row in matches}) == 1 and all(
                     row[10] and row[2] in (receiver, 'object') for row in matches)):
             from csharp_scalar_binding import ScalarArguments, select_overload
             signatures = {i: row[10] for i, row in enumerate(matches)}
-            values = (ScalarArguments([actual_receiver, *arguments], [None, *arguments.names])
-                      if named else [actual_receiver, *arguments])
+            values = (ScalarArguments([actual_receiver, *arguments], [None, *arguments.names],
+                                      arguments.type_arguments, ['', *arguments.modes])
+                      if isinstance(arguments, ScalarArguments) else [actual_receiver, *arguments])
             winner = select_overload(values, list(signatures), signatures,
                                      require_scalar=True, bindings=bindings)
             if winner is not None:
                 matches = [matches[winner]]
-            elif named:
+            elif named or explicit or generic:
                 return None
-        elif named:
+        elif named or explicit or generic:
             return None
         if (count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(

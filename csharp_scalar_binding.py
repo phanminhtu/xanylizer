@@ -74,7 +74,8 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
     return '@external::' + definition + '<' + ','.join(values) + '>' if has_parameter else None
 
 
-def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None):
+def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None,
+                     extension=False):
     if any(c.type in ('explicit_interface_specifier', 'type_parameter_constraints_clause') or
            c.type == 'type_parameter_list' and not allow_generic or
            not allow_static and c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children):
@@ -88,8 +89,10 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
     result, names, optional, modes = [], [], [], []
     has_params = any(c.type == 'params' for c in parameters.children)
     items = [c for c in parameters.named_children if c.type == 'parameter']
-    for parameter in items:
+    for index, parameter in enumerate(items):
         modifiers = [text(c, raw, codec) for c in parameter.named_children if c.type == 'modifier']
+        if extension and index == 0 and modifiers == ['this']:
+            modifiers = []
         if modifiers == ['params']:
             has_params = True
             modifiers = []

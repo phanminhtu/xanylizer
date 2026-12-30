@@ -583,8 +583,6 @@ def build_index(project, evaluated, replace=False):
             name = function.child_by_field_name('name') if receiver else function
             arity = None
             if name and name.type == 'generic_name':
-                if receiver and receiver.type != 'this':
-                    continue
                 arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
                 arity = 1 + sum(c.type == ',' for c in arguments.children) if arguments else None
                 name = next((c for c in name.named_children if c.type == 'identifier'), None)
@@ -611,7 +609,7 @@ def build_index(project, evaluated, replace=False):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
-            if receiver and arity is None and receiver.type in (
+            if receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression'):
@@ -629,6 +627,8 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
+            if arity is not None and receiver and receiver.type != 'this':
+                continue
             target_owner = owner
             receiver_kind = receiver.type if receiver else 'unqualified'
             local_target, found_local = None, False

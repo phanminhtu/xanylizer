@@ -1,0 +1,19 @@
+using N.Extensions;
+namespace N {
+    class Case {
+        void Run(string text) {
+            text.Wrap(1); // call:generic
+            text.Wrap("x"); // call:specific
+            text.Wrap<long>(1); // call:generic
+            text.Combine(second: 2, first: 1); // call:combine
+            text.Combine<string>("x", "y"); // call:combine
+        }
+    }
+}
+namespace N.Extensions {
+    static class Conversion {
+        public static void Wrap<T>(this string value, T item) {} // target:generic
+        public static void Wrap(this string value, string item) {} // target:specific
+        public static void Combine<T>(this string value, T first, T second) {} // target:combine
+    }
+}
