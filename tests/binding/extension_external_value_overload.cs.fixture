@@ -1,0 +1,22 @@
+using System;
+using E;
+namespace N {
+    class Reader {
+        void Run(string text, object value, int number) {
+            text.ConvertValue(); // call:object
+            value.ConvertValue(); // call:object
+            number.ConvertValue(); // call:object
+            number.RenderValue(); // call:integer
+            text.RenderValue(); // call:general
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this DateTime value) => 1; // target:date
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this object value, object fallback = null) => 0; // target:fallback
+        public static int RenderValue(this Int32 value) => 1; // target:integer
+        public static int RenderValue(this object value) => 0; // target:general
+    }
+}

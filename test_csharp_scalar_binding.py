@@ -88,6 +88,55 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, methods[0], 'A', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, [None, 'string', None, 'object', None])
 
+    def test_extension_string_results_require_applicable_framework_signature(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            void Run(string text, int index) {
+                text.Substring(index).Flag();
+                text.Substring(true).Flag();
+                text.Replace("a", "b").Flag();
+                text.Replace(1, 2).Flag();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, receivers, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if raw[function.start_byte:function.end_byte].endswith(b'.Flag'):
+                    receivers.append(function.child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'])
+        kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
+        self.assertEqual(kinds, ['string', None, 'string', None])
+
+    def test_external_array_receivers_require_element_index_not_range(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            void Run(Lib.Item[] items, int index, System.Range range) {
+                items[index].Value.Flag();
+                items[range].Value.Flag();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, receivers, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                receivers.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Reader'], external_types={
+            'Lib.Item': ('class', (), frozenset({'Value'}), '', {'Value': 'object'}),
+            'System.Range': ('struct', (), frozenset(), ''),
+        })
+        kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
+        self.assertEqual(kinds, ['object', None])
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

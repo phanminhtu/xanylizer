@@ -1,0 +1,4 @@
+{
+  "System.DateTime": ["struct", [], [], ""],
+  "System.Int32": ["struct", [], [], ""]
+}

@@ -12,9 +12,21 @@ Join LastIndexOf LastIndexOfAny MemberwiseClone Normalize PadLeft PadRight Remov
 ReplaceLineEndings Split StartsWith Substring ToCharArray ToLower ToLowerInvariant ToLowerOrdinal
 ToString ToUpper ToUpperInvariant ToUpperOrdinal Trim TrimEnd TrimStart TryCopyTo Finalize
 """.split())
+STRING_RESULT_ARGUMENTS = {
+    'Trim': {()},
+    'Substring': {('int',), ('int', 'int')},
+    'Replace': {('string', 'string'), ('char', 'char')},
+}
 OBJECT_MEMBERS = set('Equals GetHashCode GetType ToString MemberwiseClone Finalize ReferenceEquals'.split())
 SCALAR_MEMBERS = OBJECT_MEMBERS | set('CompareTo GetTypeCode TryFormat'.split())
 PRIMITIVES = SCALAR_TYPES | {'object'}
+EXTERNAL_PRIMITIVES = {
+    '@external::System.Object': 'object', '@external::System.String': 'string',
+    '@external::System.Boolean': 'bool', '@external::System.Char': 'char',
+    '@external::System.Int32': 'int', '@external::System.Int64': 'long',
+    '@external::System.Single': 'float', '@external::System.Double': 'double',
+    '@external::System.Decimal': 'decimal',
+}
 STRING_SEQUENCE = '@external::System.Collections.Generic.IEnumerable`1<#string>'
 
 
@@ -79,8 +91,8 @@ class ExtensionBindings:
         receiver_type = '[]' if known_other else None
         if not receiver and bindings and receiver_node:
             value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
-            if value in ('@external::System.Object', '@external::System.String'):
-                receiver = 'object' if value.endswith('.Object') else 'string'
+            if value in EXTERNAL_PRIMITIVES:
+                receiver = EXTERNAL_PRIMITIVES[value]
             elif value and (value.startswith('@') or value.endswith('[]')):
                 known_other = True
                 receiver_type = value
@@ -142,6 +154,13 @@ class ExtensionBindings:
         def unrelated(row):
             # A scalar's static type cannot be converted to an array for an extension receiver.
             if receiver in PRIMITIVES and row[7] == '[]':
+                return True
+            # Extension receivers require identity, reference or boxing conversion.
+            # A verified non-primitive value type cannot receive a primitive value.
+            formal = row[7]
+            if (receiver in PRIMITIVES and bindings and formal and formal.startswith('@external::') and
+                    formal not in EXTERNAL_PRIMITIVES and
+                    bindings.external_types.get(formal[11:], (None,))[0] == 'struct'):
                 return True
             if incompatible_string_sequence(receiver, row[7]):
                 return True
@@ -232,6 +251,17 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         if n.type in ('member_access_expression', 'element_access_expression'):
             expression = n.child_by_field_name('expression')
             base = reference(expression) if expression else None
+            if n.type == 'element_access_expression' and base and base[1].endswith('[]'):
+                element = base[1][:-2].removeprefix('external::').removeprefix('global::')
+                subscript = n.child_by_field_name('subscript')
+                arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+                if (element in bindings.external_types and len(arguments) == 1 and
+                        arguments[0].type == 'argument' and not arguments[0].child_by_field_name('name')):
+                    values = [c for c in arguments[0].named_children if c.type != 'comment']
+                    if len(values) == 1 and (values[0].type == 'integer_literal' or
+                            primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) in
+                            ('byte', 'sbyte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong', 'char')):
+                        return owner, 'external::' + element
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))
                      if n.type == 'member_access_expression' else bindings.external_indexer(base))
             if value and value.startswith('@external::'):
@@ -255,12 +285,18 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     if node.type == 'invocation_expression':
         function = node.child_by_field_name('function')
         arguments = node.child_by_field_name('arguments')
-        if (function and function.type == 'member_access_expression' and
-                name(function.child_by_field_name('name')) == 'Trim' and arguments and
-                not any(c.type == 'argument' for c in arguments.named_children)):
+        if function and function.type == 'member_access_expression' and arguments:
+            shapes = STRING_RESULT_ARGUMENTS.get(name(function.child_by_field_name('name')))
             receiver = function.child_by_field_name('expression')
-            if receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) == 'string':
-                return 'string'
+            if shapes and receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) == 'string':
+                if () in shapes and not any(c.type == 'argument' for c in arguments.named_children):
+                    return 'string'
+                from csharp_scalar_binding import scalar_arguments
+                values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                if (values is not None and not any(getattr(values, 'names', ())) and
+                        not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
+                        tuple(values) in shapes):
+                    return 'string'
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root else None
         return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None

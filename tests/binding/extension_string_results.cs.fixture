@@ -1,0 +1,17 @@
+using E;
+namespace N {
+    class Reader {
+        void Run(string text, int start, int count) {
+            text.Substring(1).ConvertValue(); // call:text
+            text.Substring(start, count).ConvertValue(); // call:text
+            text.Replace(",", "").ConvertValue(); // call:text
+            text.Replace('a', 'b').ConvertValue(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}

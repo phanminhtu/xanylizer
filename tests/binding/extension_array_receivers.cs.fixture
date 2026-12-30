@@ -1,0 +1,21 @@
+using System.Data;
+using System.Data.Common;
+using E;
+namespace N {
+    class Reader {
+        void Run(DbParameter[] parameters, DataRow[] rows, DataTable table, int index) {
+            parameters[0].Value.ConvertValue(); // call:object
+            parameters[index].Value.ConvertValue(); // call:object
+            rows[0]["amount"].ConvertValue(); // call:object
+            table.Rows[0]["amount"].ConvertValue(); // call:object
+            DataRow row = rows[0];
+            row["amount"].ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}

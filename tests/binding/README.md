@@ -48,6 +48,9 @@ fixtures when their binding rules differ.
 | Extension flags | `extension_flags` | Combine verified external enum constants with bitwise OR |
 | Extension enums | `extension_enum` | Resolve enum constants and distinguish string from string sequences |
 | Extension receivers in switch | `extension_switch` | Bind scalar fields, parameters and block locals without crossing possible switch shadows |
+| Extension array receivers | `extension_array_receivers` | Resolve external element types before reading properties or indexers |
+| Extension string results | `extension_string_results` | Infer string results from verified Substring and Replace signatures |
+| External value-type extension overloads | `extension_external_value_overload` | Reject unrelated verified structs and normalize scalar aliases |
 | Extension arguments | `extension_arguments` | Select overloads using receiver, scalar arguments and optional parameters |
 | Extension overloads | `extension_overload` | Select scalar receivers and omit optional arguments |
 | Extension methods | `extension` | Choose between string and object receivers |

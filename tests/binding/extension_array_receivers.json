@@ -1,0 +1,6 @@
+{
+  "System.Data.Common.DbParameter": ["class", [], ["Value"], "", {"Value": "object"}],
+  "System.Data.DataRow": ["class", [], [], "object"],
+  "System.Data.DataRowCollection": ["class", [], [], "@external::System.Data.DataRow"],
+  "System.Data.DataTable": ["class", [], ["Rows"], "", {"Rows": "@external::System.Data.DataRowCollection"}]
+}
