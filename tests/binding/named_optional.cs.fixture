@@ -1,0 +1,8 @@
+namespace N;
+class Case {
+    void Save(string name, int count = 1) {} // target:save
+    void Run() {
+        Save("x"); // call:save
+        Save(count: 2, name: "x"); // call:save
+    }
+}

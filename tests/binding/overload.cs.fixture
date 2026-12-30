@@ -1,0 +1,11 @@
+namespace N;
+class Case {
+    void Pick(int value) {} // target:int
+    void Pick(long value) {} // target:long
+    void Pick(string value) {} // target:string
+    void Run() {
+        Pick(1); // call:int
+        Pick(1L); // call:long
+        Pick("x"); // call:string
+    }
+}

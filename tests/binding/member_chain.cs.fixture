@@ -1,0 +1,12 @@
+namespace N;
+class Leaf {
+    public void Hit() {} // target:hit
+}
+class Root {
+    public Leaf Child { get; }
+}
+class Case {
+    void Run(Root root) {
+        root.Child.Hit(); // call:hit
+    }
+}

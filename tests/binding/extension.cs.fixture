@@ -1,0 +1,16 @@
+using E;
+namespace N {
+    class Item {}
+    class Caller {
+        void Run(string text, Item item) {
+            text.Trim().Flag(); // call:text
+            item.Flag(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Flag(this string value) {} // target:text
+        public static void Flag(this object value) {} // target:object
+    }
+}

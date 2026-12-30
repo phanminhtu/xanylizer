@@ -1,0 +1,11 @@
+namespace N;
+interface IMarker {}
+class Base : IMarker {
+    public void RunBase() {} // target:base
+}
+class Derived : Base {
+    void Run() {
+        RunBase(); // call:base
+        this.RunBase(); // call:base
+    }
+}

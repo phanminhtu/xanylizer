@@ -1,0 +1,6 @@
+{
+  "System.Text.RegularExpressions.Match": ["class", [], ["Groups"], "", {"Groups": "@external::System.Text.RegularExpressions.GroupCollection"}],
+  "System.Text.RegularExpressions.GroupCollection": ["class", [], [], "@external::System.Text.RegularExpressions.Group"],
+  "System.Text.RegularExpressions.Group": ["class", ["System.Text.RegularExpressions.Capture"], [], ""],
+  "System.Text.RegularExpressions.Capture": ["class", [], ["Value"], "", {"Value": "string"}]
+}

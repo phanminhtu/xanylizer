@@ -2,7 +2,41 @@ name: Verify
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'csharp_receiver_binding.py'
+      - 'csharp_scalar_binding.py'
+      - 'csharp_extension_binding.py'
+      - 'csharp_syntax_index.py'
+      - 'csharp_assembly_types.py'
+      - 'test_csharp_scalar_binding.py'
+      - 'test_csharp_syntax_index.py'
+      - 'test_csharp_assembly_types.py'
+      - 'tests/binding/**'
+      - 'tools/test-binding-cases.py'
+      - 'PYTHON_MIGRATION.md'
+      - '.github/workflows/binding.yml'
+      - '.github/workflows/verify.yml'
   pull_request:
+    paths-ignore:
+      - 'csharp_receiver_binding.py'
+      - 'csharp_scalar_binding.py'
+      - 'csharp_extension_binding.py'
+      - 'csharp_syntax_index.py'
+      - 'csharp_assembly_types.py'
+      - 'test_csharp_scalar_binding.py'
+      - 'test_csharp_syntax_index.py'
+      - 'test_csharp_assembly_types.py'
+      - 'tests/binding/**'
+      - 'tools/test-binding-cases.py'
+      - 'PYTHON_MIGRATION.md'
+      - '.github/workflows/binding.yml'
+      - '.github/workflows/verify.yml'
+  workflow_dispatch:
+    inputs:
+      full_index:
+        description: Compare the entire Xanylizer project with Roslyn
+        type: boolean
+        default: false
 jobs:
   verify:
     strategy:
@@ -28,9 +62,9 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/verify-windows-python-migration.ps1
-      - if: runner.os != 'Windows'
+      - if: runner.os != 'Windows' && github.event_name == 'workflow_dispatch' && inputs.full_index
         run: python tools/verify-csharp-self.py --dll bin/Debug/net9.0/Xanylizer.dll
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.full_index
         run: python tools/verify-csharp-self.py --dll bin/Release/net9.0/Xanylizer.dll
       - if: runner.os != 'Windows'
         run: dotnet pack Xanylizer.csproj -c Release

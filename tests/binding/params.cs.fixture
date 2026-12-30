@@ -1,0 +1,8 @@
+namespace N;
+class Case {
+    void Add(string name, params int[] values) {} // target:add
+    void Run() {
+        Add("x"); // call:add
+        Add("x", 1, 2); // call:add
+    }
+}

@@ -1,0 +1,7 @@
+namespace N;
+class Case {
+    void Change(ref int value, out string text) { text = ""; } // target:change
+    void Run(int value) {
+        Change(ref value, out string text); // call:change
+    }
+}

@@ -1,0 +1,8 @@
+namespace N;
+class Case {
+    T Identity<T>(T value) { return value; } // target:identity
+    void Run() {
+        Identity(1); // call:identity
+        Identity<string>("x"); // call:identity
+    }
+}

@@ -1,0 +1,10 @@
+using Alias = N.Item;
+namespace N;
+class Item {
+    public void Hit() {} // target:hit
+}
+class Case {
+    void Run(Alias item) {
+        item.Hit(); // call:hit
+    }
+}

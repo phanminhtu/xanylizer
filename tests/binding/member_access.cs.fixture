@@ -1,0 +1,11 @@
+namespace N;
+class Item {
+    public int Value { get; set; } // target:value
+}
+class Case {
+    void Run(Item item) {
+        int value = item.Value; // read:value
+        item.Value = value; // write:value
+        item.Value++; // readwrite:value
+    }
+}

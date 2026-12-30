@@ -1,0 +1,13 @@
+namespace N;
+class Item {
+    public void Hit() {} // target:hit
+}
+class Case {
+    void Run(Item item) {
+        item.Hit(); // call:hit
+        {
+            int item2 = 0;
+            item2.ToString(); // skip
+        }
+    }
+}

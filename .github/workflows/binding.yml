@@ -1,0 +1,72 @@
+name: Binding cases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'csharp_receiver_binding.py'
+      - 'csharp_scalar_binding.py'
+      - 'csharp_extension_binding.py'
+      - 'csharp_syntax_index.py'
+      - 'csharp_assembly_types.py'
+      - 'test_csharp_scalar_binding.py'
+      - 'test_csharp_syntax_index.py'
+      - 'test_csharp_assembly_types.py'
+      - 'tests/binding/**'
+      - 'tools/test-binding-cases.py'
+      - 'PYTHON_MIGRATION.md'
+      - '.github/workflows/binding.yml'
+      - '.github/workflows/verify.yml'
+  pull_request:
+    paths:
+      - 'csharp_receiver_binding.py'
+      - 'csharp_scalar_binding.py'
+      - 'csharp_extension_binding.py'
+      - 'csharp_syntax_index.py'
+      - 'csharp_assembly_types.py'
+      - 'test_csharp_scalar_binding.py'
+      - 'test_csharp_syntax_index.py'
+      - 'test_csharp_assembly_types.py'
+      - 'tests/binding/**'
+      - 'tools/test-binding-cases.py'
+      - 'PYTHON_MIGRATION.md'
+      - '.github/workflows/binding.yml'
+      - '.github/workflows/verify.yml'
+  workflow_dispatch:
+    inputs:
+      case:
+        description: Fixture name or all
+        type: string
+        default: overload
+      roslyn:
+        description: Compare the selected fixture with Roslyn
+        type: boolean
+        default: false
+
+jobs:
+  binding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-pattern.txt
+      - if: github.event_name == 'workflow_dispatch' && inputs.roslyn
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - if: github.event_name == 'workflow_dispatch' && inputs.roslyn
+        run: dotnet build Xanylizer.csproj -c Release --nologo
+      - name: Test isolated binding cases
+        shell: bash
+        env:
+          CASE: ${{ inputs.case || 'all' }}
+          ROSLYN: ${{ inputs.roslyn || false }}
+        run: |
+          args=()
+          if [[ "$CASE" == "all" ]]; then args+=(--all); else args+=("$CASE"); fi
+          if [[ "$ROSLYN" == "true" ]]; then
+            args+=(--roslyn-dll "$GITHUB_WORKSPACE/bin/Release/net9.0/Xanylizer.dll")
+          fi
+          python tools/test-binding-cases.py "${args[@]}"
