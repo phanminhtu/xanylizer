@@ -1213,6 +1213,20 @@ class ReceiverBindings:
             pending = next_level
         return None
 
+    def static_chain_reference(self, reference, names, caller):
+        target = self.resolve(reference)
+        if not target or not names:
+            return None
+        key = target, names[0]
+        if key not in self.static_readable or target != caller and key not in self.public_static_readable:
+            return None
+        current = self.members.get(key)
+        for name in names[1:]:
+            current = self.instance_member_reference(self.resolve(current), name, caller, current)
+            if not current:
+                return None
+        return current
+
     def receiver_reference(self, receiver, owner):
         kind, value = receiver
         if kind == 'type':

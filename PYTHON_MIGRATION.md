@@ -800,6 +800,8 @@ including through inferred local variables. Unique source methods returning
 a supported primitive can supply extension receivers directly or through
 `var`. Overloaded methods remain unresolved for this inference. Static type
 qualifiers on derived classes are checked against inherited member names.
+Calls through a public source static field or property can resolve the
+instance member of its declared type, including from derived callers.
 Global static imports are also included. Reference hashes
 are stored in the index and checked for freshness. Use `--compiler-inputs`
 to resolve references through the build. Missing or ambiguous assemblies and

@@ -193,6 +193,25 @@ public class Caller : Base {
             self.assertEqual([c['member'] for c in calls if c['kind'] == 'SyntaxInvocation'],
                              ['Library.Extensions.Flag'] * 3)
 
+    def test_static_member_receiver_in_derived_caller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, evidence = fixture(root)
+            (root / 'Library.cs').write_text("""namespace Library;
+public class Base {}
+public class Language { public string Translate(int a, int b) => ""; }
+public static class Globals { public static Language Current = new Language(); }
+""", encoding='utf-8')
+            (root / 'Caller.cs').write_text("""using Library;
+namespace Consumer;
+public class Caller : Base {
+    public void Run() { Globals.Current.Translate(1, 2); }
+}
+""", encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            calls = index.query('calls', 'Consumer.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertIn('Library.Language.Translate', [c['member'] for c in calls])
+
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
                          'Requires .NET and XANYLIZER_TEST_DLL')
     def test_source_bindings_against_roslyn(self):

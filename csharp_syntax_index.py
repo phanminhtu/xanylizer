@@ -412,7 +412,7 @@ def build_index(project, evaluated, replace=False):
                                 public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
                             else:
                                 writable = public_write = False
-                        if readable and not modifiers.intersection(('static', 'const', 'fixed')):
+                        if readable and 'fixed' not in modifiers:
                             reference = bindings.reference(kind, owner, node, projected, codec, aliases)
                     if node.type == 'field_declaration':
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
@@ -735,7 +735,9 @@ def build_index(project, evaluated, replace=False):
                                 scoped = anonymous_shadows(current, parent, projected, codec)
                                 spelling = projected[current.start_byte:current.end_byte].decode(codec).removeprefix('@')
                                 if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
-                                    target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference))
+                                    root_reference = bindings.reference(current, owner, parent, projected, codec, aliases)
+                                    target_owner = ('qualified_receiver', (owner, spelling, tuple(reversed(names)), reference,
+                                                                           root_reference))
                         elif current and current.type == 'element_access_expression':
                             root_receiver = element_target(current, parent, owner)
                         if root_receiver and names:
@@ -848,17 +850,21 @@ def build_index(project, evaluated, replace=False):
                                                                           require_scalar=True, bindings=bindings) is not None):
                                 target_owner = owner_key
                 elif target_owner[0] == 'qualified_receiver':
-                    owner_key, spelling, names, reference = target_owner[1]
+                    owner_key, spelling, names, reference, root_reference = target_owner[1]
                     if (owner_key, '.' + spelling) in nonmethods:
                         target_owner = bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
+                        lookup_mode = 'typed'
+                    elif (bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
+                          (member := bindings.static_chain_reference(root_reference, names, owner_key))):
+                        target_owner = bindings.method_owner(bindings.resolve(member), target, methods, nonmethods, 'typed')
                         lookup_mode = 'typed'
                     elif owner_key in bindings.base_types or (owner_key, '.' + spelling) in methods:
                         target_owner = None
                     else:
                         target_owner = bindings.resolve(reference)
                         lookup_mode = 'static_type'
-                    if target_owner:
-                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
+                        if target_owner:
+                            target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                 elif target_owner[0] in ('name', 'static_type'):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]
