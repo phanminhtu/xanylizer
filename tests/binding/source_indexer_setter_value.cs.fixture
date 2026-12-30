@@ -6,6 +6,7 @@ class Catalog {
 static class Registry {
     public static Catalog Tables => new Catalog(); // target:tables
 }
+// Both setter and init accessor supply the implicit value parameter.
 class Reader {
     public string Code {
         init {

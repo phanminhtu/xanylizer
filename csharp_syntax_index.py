@@ -636,7 +636,8 @@ def build_index(project, evaluated, replace=False):
                                     if len(expressions) == 1 and expressions[0].type == 'element_access_expression':
                                         result = element_target(expressions[0], node, owner)
                             if values is not None or result:
-                                position_ = source_position(raw, this, codec, file)
+                                # Roslyn anchors the constructor initializer at its colon.
+                                position_ = source_position(raw, initializer, codec, file)
                                 constructor_initializers.append((location, position_['line'], position_['column'], values, result))
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')

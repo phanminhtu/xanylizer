@@ -8,6 +8,7 @@ static class Registry {
 }
 class Reader {
     Reader(int value) {} // target:ctor
+    // The delegated constructor uses the selected indexer result type.
     Reader(string name) : this( // call:ctor
         Registry.Tables[name]) {} // read:tables,text
 }
