@@ -1,0 +1,22 @@
+namespace N;
+class Form {}
+class Child : Form {
+    public Child() {}
+}
+class Case {
+    Child item;
+    T Create<T>(T value) where T : Form, new() => new T(); // target:create
+    void Dispose<T>(ref T value) where T : Form { value = null; } // target:dispose
+    T CreateAny<T>(T value) where T : new() => new T(); // target:any
+    Child Value {
+        get {
+            item = Create(item); // call:create
+            return item;
+        }
+        set {
+            Dispose(ref item); // call:dispose
+        }
+    }
+    Child Other => CreateAny(item); // call:any
+    Child Explicit() => Create<Child>(item); // call:create
+}

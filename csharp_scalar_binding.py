@@ -10,13 +10,14 @@ def text(node, raw, codec):
 
 
 class ScalarSignature(list):
-    def __init__(self, types, names, optional, generic_arity=0, modes=(), params=False):
+    def __init__(self, types, names, optional, generic_arity=0, modes=(), params=False, constraints=()):
         super().__init__(types)
         self.names = names
         self.optional = optional
         self.generic_arity = generic_arity
         self.modes = modes or [''] * len(types)
         self.params = params
+        self.constraints = constraints
 
 
 class ScalarArguments(list):
@@ -75,8 +76,9 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
 
 
 def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None,
-                     extension=False):
-    if any(c.type in ('explicit_interface_specifier', 'type_parameter_constraints_clause') or
+                     extension=False, allow_constraints=False):
+    if any(c.type == 'explicit_interface_specifier' or
+           c.type == 'type_parameter_constraints_clause' and not allow_constraints or
            c.type == 'type_parameter_list' and not allow_generic or
            not allow_static and c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children):
         return None
@@ -86,6 +88,26 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
     type_parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
     generic_names = [text(name, raw, codec).removeprefix('@') for p in type_parameters.named_children
                      if p.type == 'type_parameter' and (name := p.child_by_field_name('name'))] if type_parameters else []
+    constraints = []
+    for clause in (c for c in method.named_children if c.type == 'type_parameter_constraints_clause'):
+        children = [c for c in clause.named_children if c.type != 'comment']
+        if not bindings or not owner or not children or text(children[0], raw, codec) not in generic_names:
+            return None
+        index = generic_names.index(text(children[0], raw, codec))
+        base, constructor = None, False
+        for item in children[1:]:
+            parts = item.named_children
+            if item.type != 'type_parameter_constraint' or len(parts) != 1:
+                return None
+            if parts[0].type == 'constructor_constraint':
+                constructor = True
+            else:
+                if base:
+                    return None
+                base = value_type(parts[0], raw, codec, bindings, owner, method, aliases)
+                if not base or not base.startswith('@'):
+                    return None
+        constraints.append((index, base, constructor))
     result, names, optional, modes = [], [], [], []
     has_params = any(c.type == 'params' for c in parameters.children)
     items = [c for c in parameters.named_children if c.type == 'parameter']
@@ -136,7 +158,7 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
         modes.append('')
     if has_params and (not result or not result[-1].endswith('[]')):
         return None
-    return ScalarSignature(result, names, optional, len(generic_names), modes, has_params)
+    return ScalarSignature(result, names, optional, len(generic_names), modes, has_params, constraints)
 
 
 def scalar_inference_blockers(method, raw, codec, bindings, owner):
@@ -398,6 +420,43 @@ def substitute_external_parameter(kind, inferred):
     return re.sub(r'#~(\d+)', replace, kind)
 
 
+def constraints_satisfied(signature, inferred, bindings):
+    if not signature.constraints:
+        return True
+    if not bindings:
+        return False
+    for index, base, constructor in signature.constraints:
+        actual = inferred.get(index)
+        if not actual:
+            return False
+        if base and not bindings.implicit_conversion(actual, base):
+            if not actual.startswith('@global::'):
+                return False
+            current = bindings.resolve(('', actual[1:]))
+            seen, matched = set(), False
+            while current and current not in seen:
+                seen.add(current)
+                reference = bindings.bases.get(current)
+                if not reference:
+                    break
+                if '@' + reference[1] == base:
+                    matched = True
+                    break
+                current = bindings.resolve(reference, base=True)
+                if current and '@global::' + current.replace('+', '.') == base:
+                    matched = True
+                    break
+            if not matched:
+                return False
+        if constructor:
+            if not actual.startswith('@global::'):
+                return False
+            owner = bindings.resolve(('', actual[1:]))
+            if owner not in bindings.public_default_constructors or owner in bindings.abstract_types:
+                return False
+    return True
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
@@ -496,6 +555,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                     else:
                         if not applicable_inference or len(inferred) != generic_arity:
                             continue
+                        if not constraints_satisfied(signature, inferred, bindings):
+                            return None
                         types = [inferred[int(t[1:])] if t.startswith('~') else
                                  substitute_external_parameter(t, inferred) for t in types]
                         if not external_conversions_known(types):
@@ -504,6 +565,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                             applicable.append((i, types, len(signature) - len(used), True, expanded))
                         continue
                     continue
+                if not constraints_satisfied(signature, inferred, bindings):
+                    return None
                 types = [inferred[int(t[1:])] if t.startswith('~') else
                          substitute_external_parameter(t, inferred) for t in types]
             if not external_conversions_known(types):

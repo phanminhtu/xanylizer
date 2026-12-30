@@ -1,12 +1,22 @@
 import unittest
 
-from csharp_scalar_binding import (ScalarSignature, infer_external_arguments, scalar_arguments,
+from csharp_scalar_binding import (ScalarSignature, constraints_satisfied, infer_external_arguments, scalar_arguments,
                                    scalar_signature, select_overload, substitute_external_parameter)
 from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_constructor_constraint_requires_public_concrete_source_type(self):
+        bindings = ReceiverBindings(['N.Child'])
+        signature = ScalarSignature(['~0'], ['value'], [False], 1, constraints=[(0, None, True)])
+        inferred = {0: '@global::N.Child'}
+        self.assertFalse(constraints_satisfied(signature, inferred, bindings))
+        bindings.public_default_constructors.add('N.Child')
+        self.assertTrue(constraints_satisfied(signature, inferred, bindings))
+        bindings.abstract_types.add('N.Child')
+        self.assertFalse(constraints_satisfied(signature, inferred, bindings))
+
     def test_call_arguments_require_unique_source_return(self):
         raw = b'''class Case {
             int Count() => 1;

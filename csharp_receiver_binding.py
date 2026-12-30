@@ -234,6 +234,8 @@ class ReceiverBindings:
         self.public_static_writable = set()
         self.base_types = set()
         self.classes = set()
+        self.public_default_constructors = set()
+        self.abstract_types = set()
         self.bases = {}
         self.global_aliases = {}
         self.global_namespaces = set()

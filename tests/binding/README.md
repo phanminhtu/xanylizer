@@ -40,6 +40,7 @@ fixtures when their binding rules differ.
 | --- | --- | --- |
 | Call arguments | `call_argument` | Use a unique source method’s scalar return type |
 | Type aliases | `alias` | Resolve a receiver through a using alias |
+| Constrained generic properties | `constrained_property` | Bind direct type arguments with a base type or public default constructor |
 | Generic extension methods | `extension_generic` | Infer or supply type arguments on a concrete receiver |
 | Extension parameter arrays | `extension_params` | Bind empty, expanded, array and named arguments |
 | Extension reference arguments | `extension_ref` | Match ref, out and in arguments by mode and type |

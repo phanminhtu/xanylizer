@@ -194,7 +194,7 @@ class Unknown : Missing { void Run() { Go(); } }
             unknown = index.query('calls', 'N.Unknown.Run', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in unknown if r['kind'] == 'SyntaxInvocation'])
 
-    def test_scalar_arguments_cannot_infer_external_generic_class(self):
+    def test_constrained_generic_class_inference(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / 'A.csproj'
@@ -222,7 +222,7 @@ class Base {
             with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
                 index = Index(build_index(project, export))
             calls = index.query('calls', 'N.Base.Run', detail=True, limit=0)[0]['items']
-            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['N.Base.Get'] * 4)
+            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['N.Base.Get'] * 6)
 
     def test_object_extension_ignores_unrelated_class_receiver(self):
         with tempfile.TemporaryDirectory() as directory:

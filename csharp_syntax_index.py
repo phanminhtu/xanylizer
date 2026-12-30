@@ -383,6 +383,9 @@ def build_index(project, evaluated, replace=False):
                 if owners:
                     owner = min(owners)[1]
                     kind = node.type.removesuffix('_declaration')
+                    if any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'abstract'
+                           for c in node.named_children):
+                        bindings.abstract_types.add(owner)
                     if node.type == 'record_declaration' and not base_list and not any(
                             c.type == 'type_parameter_list' for c in node.named_children):
                         parameters = next((c for c in node.named_children if c.type == 'parameter_list'), None)
@@ -443,6 +446,13 @@ def build_index(project, evaluated, replace=False):
                                                 static=bool(modifiers.intersection(('static', 'const'))) and not any(
                                                     c.type == 'explicit_interface_specifier' for c in node.named_children),
                                                 readable=readable, writable=writable, public_write=public_write)
+            if node.type == 'constructor_declaration':
+                modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                             for c in node.named_children if c.type == 'modifier'}
+                parameters = node.child_by_field_name('parameters')
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                if owners and 'public' in modifiers and 'static' not in modifiers and parameters and not parameters.named_children:
+                    bindings.public_default_constructors.add(min(owners)[1])
             if node.type == 'method_declaration':
                 name = node.child_by_field_name('name')
                 if name:
@@ -455,7 +465,11 @@ def build_index(project, evaluated, replace=False):
                     key = (min(owners)[1], file, at['line'], at['column'])
                     extensions.add_method(min(owners)[1], spelling, key, node, projected, codec, bindings, aliases)
                     owner = min(owners)[1]
-                    signature = scalar_signature(node, projected, codec, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
+                    signature = scalar_signature(node, projected, codec, allow_generic=True, bindings=bindings,
+                                                 owner=owner, aliases=aliases, allow_constraints=True)
+                    all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True,
+                                                           bindings=bindings, owner=owner, aliases=aliases,
+                                                           allow_constraints=True)
                     signatures[key] = signature
                     parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
                     arity = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0
@@ -472,16 +486,16 @@ def build_index(project, evaluated, replace=False):
                                                 'internal' in modifiers and 'private' not in modifiers),
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
                                      'private' not in modifiers,
-                        'supported': not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
-                                             for c in node.named_children),
+                        'supported': all_signatures[key] is not None or not any(
+                            c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
+                            for c in node.named_children),
                         'arity': arity,
                         'parameter_range': parameter_range(node),
                         'inference_blockers': (scalar_inference_blockers(node, projected, codec, bindings, owner)
                                                if arity and signature is None else ()),
                     }
-                    all_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
                     if arity:
-                        generic_signatures[key] = scalar_signature(node, projected, codec, allow_static=True, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
+                        generic_signatures[key] = all_signatures[key]
             if node.type == 'member_access_expression':
                 receiver = node.child_by_field_name('expression')
                 name = node.child_by_field_name('name')
@@ -594,13 +608,19 @@ def build_index(project, evaluated, replace=False):
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
                     'local_function_statement', 'property_declaration', 'accessor_declaration', 'global_statement'):
                 parent = parent.parent
+            if parent and parent.type in ('property_declaration', 'accessor_declaration'):
+                context = member_context(node, types, projected, codec)
+                if not context:
+                    continue
+                parent = context[0]
             if parent and parent.type == 'global_statement' and top_level(parent) and entry:
                 if receiver and receiver.type not in ('identifier', 'alias_qualified_name'):
                     continue
                 member = None
             else:
                 member = parent.child_by_field_name('name') if parent else None
-            if not parent or parent.type not in ('method_declaration', 'constructor_declaration', 'local_function_statement'):
+            if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
+                                                 'local_function_statement', 'property_declaration'):
                 if not (parent and parent.type == 'global_statement' and top_level(parent) and entry):
                     continue
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
