@@ -59,7 +59,7 @@ class PreprocessorTests(unittest.TestCase):
     def test_rejects_ambiguous_or_invalid_input(self):
         for source in ('#else\n', '#if A\n', '#if A\n#else\n#elif B\n#endif\n',
                        '#if A + B\n#endif\n', 'class A {}\n#define X\n',
-                       '#error broken\n', 'var s = $@"x";\n#if X\n#endif\n', '/* unclosed #'):
+                       '#error broken\n', 'var s = $@"{Call(";\n#if X\n#endif\n', '/* unclosed #'):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 preprocess(source.encode(), set())
 
@@ -68,6 +68,18 @@ class PreprocessorTests(unittest.TestCase):
         projected, evidence = preprocess(raw, set())
         self.assertEqual(projected, raw)
         self.assertEqual(evidence['directives'], [])
+
+    def test_interpolated_verbatim_literals_with_directives_and_quotes(self):
+        source = ('class A { string a = $@"hello {{text}} ""quote""\n'
+                  '#if NO\n{grid["Count"].Value}";\n'
+                  'string b = @$"{Call(@"a""b")}"; }\n'
+                  '#if YES\nclass B {}\n#endif\n')
+        projected, evidence = preprocess(source.encode(), {'YES'})
+        self.assertIn(b'#if NO', projected)
+        self.assertIn(b'class B', projected)
+        self.assertEqual([d['name'] for d in evidence['directives']], ['if', 'endif'])
+        with self.assertRaises(ValueError):
+            preprocess(source.replace('{grid["Count"].Value}', '{grid[\n"Count"]}').encode(), {'YES'})
 
     def test_quoted_expression_with_hash(self):
         source = 'class A { string s = $"{Call("##")}"; }'
