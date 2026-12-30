@@ -443,7 +443,7 @@ def build_index(project, evaluated, replace=False):
                 if name and owners:
                     at = source_position(raw, name, codec, file)
                     key = (min(owners)[1], file, at['line'], at['column'])
-                    extensions.add_method(min(owners)[1], spelling, key, node, projected, codec)
+                    extensions.add_method(min(owners)[1], spelling, key, node, projected, codec, bindings, aliases)
                     owner = min(owners)[1]
                     signature = scalar_signature(node, projected, codec, allow_generic=True, bindings=bindings, owner=owner, aliases=aliases)
                     signatures[key] = signature
@@ -943,7 +943,7 @@ def build_index(project, evaluated, replace=False):
             elif not bindings.external_extension_safe(bindings.receiver_reference(receiver, owner) if receiver else None,
                                                       target[1:]):
                 continue
-            location = extensions.resolve(target[1:], 'object', count, namespaces, arguments)
+            location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))

@@ -150,6 +150,28 @@ static class Ext {
         self.assertEqual(bindings.resolve('Number', 'int', 0, {'N'}, []), 3)
         self.assertEqual(bindings.resolve('Number', 'long', 0, {'N'}, []), 2)
 
+    def test_object_receiver_excludes_known_unrelated_extension_types(self):
+        from csharp_extension_binding import ExtensionBindings
+        from csharp_receiver_binding import ReceiverBindings
+        raw = b'''namespace N;
+        public class Other {}
+        public static class Ext {
+            public static void Flag(this object value) {}
+            public static void Flag(this Other value) {}
+        }'''
+        codec, tree = parse_source(raw)
+        types = ReceiverBindings(['N.Other', 'N.Ext'])
+        extensions = ExtensionBindings()
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type == 'method_declaration':
+                extensions.add_method('N.Ext', 'Flag', node.start_byte, node, raw, codec, types)
+        self.assertIsNotNone(extensions.resolve('Flag', 'object', 0, {'N'}, []))
+        self.assertIsNone(extensions.resolve('Flag', 'boxed', 0, {'N'}, []))
+        self.assertIsNone(extensions.resolve('Flag', 'string', 0, {'N'}, []))
+
     def test_inferred_local_from_unique_parameterless_method(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

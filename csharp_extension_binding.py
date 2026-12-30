@@ -61,13 +61,21 @@ class ExtensionBindings:
         if re.match(r'global\s+using\s+static\b', spelling):
             self.static_import = True
 
-    def add_method(self, owner, name, location, method, raw, codec):
+    def add_method(self, owner, name, location, method, raw, codec, bindings=None, aliases=None):
         parameters = method.child_by_field_name('parameters')
         rows = [c for c in parameters.named_children if c.type != 'comment'] if parameters else []
         if not rows or rows[0].type != 'parameter' or not any(c.type == 'modifier' and
                 raw[c.start_byte:c.end_byte].decode(codec) == 'this' for c in rows[0].named_children):
             return
-        receiver = primitive_type(rows[0].child_by_field_name('type'), raw, codec)
+        receiver_node = rows[0].child_by_field_name('type')
+        receiver = primitive_type(receiver_node, raw, codec)
+        known_other = False
+        if not receiver and bindings and receiver_node:
+            value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
+            if value in ('@external::System.Object', '@external::System.String'):
+                receiver = 'object' if value.endswith('.Object') else 'string'
+            elif value and (value.startswith('@') or value.endswith('[]')):
+                known_other = True
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         supported = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
@@ -87,17 +95,18 @@ class ExtensionBindings:
                 break
             signature.append(spelling)
         self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
-                                                  bool(supported), signature))
+                                                  bool(supported), signature, known_other))
 
     def resolve(self, name, receiver, count, namespaces, arguments=None):
         if (getattr(arguments, 'names', None) and any(arguments.names) or
                 getattr(arguments, 'type_arguments', ())):
             return None
-        members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver == 'object' else SCALAR_MEMBERS
+        members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
         if not namespaces or self.static_import or name in members:
             return None
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
                    and row[2] in (receiver, 'object', None)
+                   and not (receiver == 'object' and row[6])
                    and not (row[4] and row[3] != count)]
         if (receiver != 'object' and count == 0 and len(matches) > 1 and
                 len({row[0] for row in matches}) == 1 and all(
@@ -112,7 +121,7 @@ class ExtensionBindings:
                 matches = [matches[winner]]
         if len(matches) != 1:
             return None
-        _, location, kind, arity, supported, _ = matches[0]
+        _, location, kind, arity, supported, _, _ = matches[0]
         return location if supported and arity == count and (kind == receiver or kind == 'object') else None
 
 
