@@ -65,6 +65,9 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
         spelling = text(kind, raw, codec).removeprefix('@') if kind.type == 'identifier' else None
         value = '~' + str(generic_names.index(spelling)) if spelling in generic_names else value_type(
             kind, raw, codec, bindings, owner, method, aliases)
+        if not value and has_params and kind.type == 'array_type' and kind.child_by_field_name('rank') and (
+                text(kind.child_by_field_name('rank'), raw, codec) == '[]'):
+            value = '?[]'
         if not value and bindings and owner:
             reference = bindings.reference(kind, owner, method, raw, codec, aliases or {})
             if reference and reference[1].startswith('!'):
@@ -80,6 +83,9 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
             c.type == 'modifier' and text(c, raw, codec) == 'params' for c in items[-1].named_children)):
         kind, name = parameters.child_by_field_name('type'), parameters.child_by_field_name('name')
         value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if not value and kind and kind.type == 'array_type' and kind.child_by_field_name('rank') and (
+                text(kind.child_by_field_name('rank'), raw, codec) == '[]'):
+            value = '?[]'
         if not value or not value.endswith('[]') or not name:
             return None
         result.append(value)
@@ -257,7 +263,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
-    if len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments):
+    if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
+            not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
         return targets[0]
     candidates = [signatures.get(target) for target in targets]
     if arguments is None or not candidates or any(signature is None for signature in candidates):
@@ -270,7 +277,7 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         return None
     def external_conversions_known(types):
         # An unknown user conversion could make another overload applicable.
-        return all(not (a.startswith('@external::') or t.startswith('@external::')) or convert(a, t)
+        return all(not t.startswith('?') and (not (a.startswith('@external::') or t.startswith('@external::')) or convert(a, t))
                    for a, t in zip(arguments, types))
 
     applicable = []
