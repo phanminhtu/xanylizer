@@ -22,7 +22,9 @@ and an optional Roslyn comparison for manual runs.
 Mark a declaration with `// target:name` and its use with `// call:name`,
 `// read:name`, `// write:name` or `// readwrite:name`. Use `// skip` for a
 line that must not produce a source reference. Put one expected use per line.
-Invocation checks ignore unrelated property accesses on that same line.
+Use comma-separated targets for multiple calls on one line, such as
+`// call:pick,count`. Invocation checks ignore unrelated property accesses on
+that same line.
 
 The full project comparison remains available through the **Verify** workflow
 with `full_index` enabled on a manual run.
@@ -35,6 +37,7 @@ fixtures when their binding rules differ.
 
 | Group | Fixture | Scope |
 | --- | --- | --- |
+| Call arguments | `call_argument` | Use a unique source method’s scalar return type |
 | Type aliases | `alias` | Resolve a receiver through a using alias |
 | Extension methods | `extension` | Choose between string and object receivers |
 | External member chains | `external_chain` | Resolve an external property, indexer and method chain |

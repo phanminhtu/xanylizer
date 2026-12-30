@@ -80,3 +80,6 @@ jobs:
       - name: Compare isolated generic collection with Roslyn
         if: github.event_name == 'push'
         run: python tools/test-binding-cases.py generic_collection --roslyn-dll bin/Release/net9.0/Xanylizer.dll
+      - name: Compare isolated call argument with Roslyn
+        if: github.event_name == 'push'
+        run: python tools/test-binding-cases.py call_argument --roslyn-dll bin/Release/net9.0/Xanylizer.dll

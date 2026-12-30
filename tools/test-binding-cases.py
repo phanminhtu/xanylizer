@@ -27,7 +27,7 @@ def run_case(case, roslyn_dll=None):
     source = case.read_text(encoding='utf-8')
     targets, expected = {}, {}
     for line, content in enumerate(source.splitlines(), 1):
-        marker = re.search(r'//\s*(target|call|read|write|readwrite|skip)(?::(\w+))?\s*$', content)
+        marker = re.search(r'//\s*(target|call|read|write|readwrite|skip)(?::(\w+(?:,\w+)*))?\s*$', content)
         if not marker:
             continue
         kind, name = marker.groups()
@@ -39,9 +39,11 @@ def run_case(case, roslyn_dll=None):
             expected[line] = (kind, name)
     if not targets or not expected:
         raise ValueError('Fixture requires targets and expectations.')
-    for kind, name in expected.values():
-        if kind != 'skip' and name not in targets:
-            raise ValueError('Unknown target: ' + str(name))
+    for kind, names in expected.values():
+        if kind != 'skip':
+            for name in names.split(','):
+                if name not in targets:
+                    raise ValueError('Unknown target: ' + name)
     with tempfile.TemporaryDirectory(prefix='xany-binding-') as directory:
         root = Path(directory)
         project = root / 'Fixture.csproj'
@@ -79,11 +81,11 @@ def run_case(case, roslyn_dll=None):
                                      if shard['Files'][d[0]] == 'Case.cs')
                 actual.setdefault(line, set()).add((kind, declarations))
         failures = []
-        for line, (kind, name) in expected.items():
+        for line, (kind, names) in expected.items():
             found = actual.get(line, set())
             if kind == 'call':
                 found = {row for row in found if row[0] == KINDS['call']}
-            wanted = set() if kind == 'skip' else {(KINDS[kind], (targets[name],))}
+            wanted = set() if kind == 'skip' else {(KINDS[kind], (targets[name],)) for name in names.split(',')}
             if found != wanted:
                 failures.append(f'line {line}: expected {wanted}, got {found}')
         if failures:

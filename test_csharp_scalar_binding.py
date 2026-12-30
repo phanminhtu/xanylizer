@@ -7,6 +7,30 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_call_arguments_require_unique_source_return(self):
+        raw = b'''class Case {
+            int Count() => 1;
+            int Ambiguous(int value) => value;
+            string Ambiguous(string value) => value;
+            void Run() { Pick(Count()); Pick(this.Count()); Pick(Ambiguous(1)); }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, calls, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Case'])
+        bindings.add_method_return('Case', 'Count', ('Case', '#int'), False, True, (0, 0))
+        bindings.add_method_return('Case', 'Ambiguous', ('Case', '#int'), False, True, (1, 1))
+        bindings.add_method_return('Case', 'Ambiguous', ('Case', '#string'), False, True, (1, 1))
+        arguments = [scalar_arguments(call, methods[-1], raw, codec, bindings, 'Case')
+                     for call in calls if raw[call.start_byte:call.end_byte].startswith(b'Pick(')]
+        self.assertEqual(arguments, [['int'], ['int'], None])
+
     def test_external_generic_inference_requires_exact_class(self):
         formal = '@external::System.Collections.Generic.List`1<#~0>'
         actual = '@external::System.Collections.Generic.List`1<#int>'

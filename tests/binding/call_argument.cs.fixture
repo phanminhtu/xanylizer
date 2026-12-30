@@ -1,0 +1,11 @@
+namespace N;
+class Case {
+    int Count() => 1; // target:count
+    string Text() => "x"; // target:text
+    void Pick(int value) {} // target:int
+    void Pick(string value) {} // target:string
+    void Run() {
+        Pick(Count()); // call:int,count
+        Pick(this.Text()); // call:string,text
+    }
+}

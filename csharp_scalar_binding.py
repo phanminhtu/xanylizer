@@ -238,6 +238,13 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         spelling = text(node, raw, codec)
         if node.type in ('object_creation_expression', 'array_creation_expression'):
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+        if node.type == 'invocation_expression' and owner:
+            receiver = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+            reference = bindings.receiver_reference(receiver, owner) if receiver else None
+            if reference and reference[1].startswith('#'):
+                kind = reference[1][1:]
+                return kind if kind in SCALAR_TYPES or kind == 'object' else None
+            return None
         if node.type == 'null_literal':
             return 'null'
         if node.type == 'this' and owner and chr(96) not in owner:
