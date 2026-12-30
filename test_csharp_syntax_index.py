@@ -436,9 +436,28 @@ namespace E {
                     method = method.parent
                 receiver = node.child_by_field_name('function').child_by_field_name('expression')
                 found.append(declared_array_call(node, receiver, method, 'N.Caller', raw, codec, types, aliases))
-        self.assertEqual(found, [1, None, 0])
+        self.assertEqual(found, [(1, 'int', False), None, (0, 'int', False)])
         self.assertIsNotNone(extensions.resolve_array('Visit', 1, {'N'}))
         self.assertIsNone(extensions.resolve_array('Unknown', 0, {'N'}))
+
+    def test_generic_array_action_object_overload_requires_context(self):
+        from csharp_extension_binding import ExtensionBindings
+        raw = b"""static class Ext {
+            public static void Visit<T>(this T[] values, global::System.Action<T> action) {}
+            public static void Visit(this global::System.Collections.IEnumerable values,
+                                     global::System.Action<object> action) {}
+        }"""
+        codec, tree = parse_source(raw)
+        types = ReceiverBindings(['Ext'])
+        extensions = ExtensionBindings()
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type == 'method_declaration':
+                extensions.add_method('Ext', 'Visit', node.start_byte, node, raw, codec, types, {})
+        self.assertIsNone(extensions.resolve_array('Visit', 1, {''}))
+        self.assertIsNotNone(extensions.resolve_array('Visit', 1, {''}, True))
 
     def test_object_receiver_excludes_known_unrelated_extension_types(self):
         from csharp_extension_binding import ExtensionBindings

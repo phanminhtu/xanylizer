@@ -1,0 +1,23 @@
+using System;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataRow[] rows, string[] names) {
+            rows.Visit(row => { // call:array
+                row["Price"].ConvertValue(); // call:object
+                row[0].ConvertValue(); // call:object
+            });
+            names.Visit(name => { // call:array
+                name.ConvertValue(); // call:text
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}

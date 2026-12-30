@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import ExtensionBindings, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import ExtensionBindings, array_lambda_receiver, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -375,6 +375,7 @@ def build_index(project, evaluated, replace=False):
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
         top_shadows = None
         extension_scopes = {}
+        array_lambda_cache = {}
 
         def element_target(receiver, parent, owner):
             key = parent.id, 'receivers'
@@ -711,6 +712,7 @@ def build_index(project, evaluated, replace=False):
                     'boolean_literal', 'character_literal'):
                 array_count = declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
                 if array_count is not None:
+                    count, _, non_generic_safe = array_count
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
                     namespaces = extension_scopes[owner]
@@ -718,9 +720,9 @@ def build_index(project, evaluated, replace=False):
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                        calls.append((('array_extension', (spelling, array_count, namespaces)),
+                        calls.append((('array_extension', (spelling, count, namespaces, non_generic_safe)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
-                                      enclosing['line'], enclosing['column'], None, receiver.type, None, array_count))
+                                      enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
                 primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                 if primitive:
@@ -736,6 +738,23 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
+                if arity is None and argument_count(node) == 0:
+                    contextual = array_lambda_receiver(receiver, parent, owner, projected, codec,
+                                                       bindings, aliases, array_lambda_cache)
+                    if contextual:
+                        if owner not in extension_scopes:
+                            extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                        namespaces = extension_scopes[owner]
+                        if namespaces:
+                            outer_name, count, non_generic_safe, kind = contextual
+                            at = source_position(raw, name, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            calls.append((('array_lambda_extension', (outer_name, count, namespaces, non_generic_safe,
+                                                                      spelling, kind)),
+                                          '.' + spelling, owner, file, at['line'], at['column'],
+                                          enclosing['line'], enclosing['column'], None, receiver.type, None, 0))
+                            continue
             if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
                     'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
@@ -912,9 +931,14 @@ def build_index(project, evaluated, replace=False):
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
         edges = []
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
-            if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension'):
-                location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
-                            else extensions.resolve(*target_owner[1], bindings=bindings))
+            if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension'):
+                if target_owner[0] == 'array_lambda_extension':
+                    outer, count, namespaces, safe, name, kind = target_owner[1]
+                    location = (extensions.resolve(name, kind, 0, namespaces, [], bindings=bindings)
+                                if extensions.resolve_array(outer, count, namespaces, safe) else None)
+                else:
+                    location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
+                                else extensions.resolve(*target_owner[1], bindings=bindings))
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))

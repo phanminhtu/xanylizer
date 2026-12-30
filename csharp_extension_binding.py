@@ -155,7 +155,7 @@ class ExtensionBindings:
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
 
-    def resolve_array(self, name, count, namespaces):
+    def resolve_array(self, name, count, namespaces, non_generic_safe=False):
         """Prefer identity array conversion over known generic collection conversions."""
         if self.static_import or not namespaces or name in ARRAY_MEMBERS | OBJECT_MEMBERS:
             return None
@@ -173,7 +173,9 @@ class ExtensionBindings:
             if arguments != count:
                 continue
             if receiver == 'concrete_collection':
-                continue  # No array conversion to List<T>, Stack<T>, etc.
+                continue  # No array conversion to List<T>, Stack<T>, dictionary keys/values.
+            if receiver == 'object_sequence' and not non_generic_safe:
+                return None  # Distinct Action<object> may affect contextual overload selection.
             possible.append((row, receiver))
         if len({row[0] for row, _ in possible}) != 1:
             return None
@@ -283,16 +285,15 @@ class ExtensionBindings:
 
 
 def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
-    """Recognize a single unconstrained T, with no argument or an Action<T>."""
+    """Classify known array, generic collection and non-generic delegate overloads."""
     def spelling(node):
         return re.sub(r'\s+', '', raw[node.start_byte:node.end_byte].decode(codec)) if node else ''
 
     parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
-    if not parameters or len(parameters.named_children) != 1 or len(rows) not in (1, 2):
-        return None
-    name = spelling(parameters.named_children[0].child_by_field_name('name'))
+    names = [spelling(p.child_by_field_name('name')) for p in parameters.named_children] if parameters else []
     modifiers = {spelling(c) for c in method.named_children if c.type == 'modifier'}
-    if (not name or 'static' not in modifiers or not modifiers.intersection({'public', 'internal'}) or
+    if (len(names) > 2 or not all(names) or len(rows) not in (1, 2) or
+            'static' not in modifiers or not modifiers.intersection({'public', 'internal'}) or
             modifiers.intersection({'private', 'protected'}) or '+' in owner or '\x60' in owner or
             any(c.type == 'type_parameter_constraints_clause' for c in method.named_children) or
             any(c.type == 'params' for c in method.child_by_field_name('parameters').children) or
@@ -300,34 +301,70 @@ def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
             any(c.type in ('modifier', '=') for row in rows[1:] for c in row.children)):
         return None
 
-    def framework_generic(node, full):
-        kind = spelling(node)
-        suffix = '<' + name + '>'
+    def framework_type(kind, full, arguments=()):
+        suffix = '<' + ','.join(arguments) + '>' if arguments else ''
         if not kind.endswith(suffix):
             return False
-        prefix = kind[:-len(suffix)]
+        prefix = kind[:-len(suffix)] if suffix else kind
         simple = full.rpartition('.')[2]
-        if not bindings or (full + '`1') in bindings.types:
+        arity = len(arguments)
+        key = full + ('`' + str(arity) if arity else '')
+        if not bindings or key in bindings.types:
             return False
         if prefix == 'global::' + full:
             return True
         if (prefix not in (simple, full) or prefix.split('.')[0] in bindings.global_aliases or
                 any(prefix.split('.')[0] in scope for scope in (aliases or {}).values())):
             return False
-        return (not bindings.scoped_type(prefix, owner, method, 1) and
-                bindings.scoped_type(prefix, owner, method, 1, external=True) == full + '`1')
+        return (not bindings.scoped_type(prefix, owner, method, arity) and
+                bindings.scoped_type(prefix, owner, method, arity, external=True) == key)
 
-    if len(rows) == 2 and not framework_generic(rows[1].child_by_field_name('type'), 'System.Action'):
-        return None
-    receiver = rows[0].child_by_field_name('type')
-    if receiver.type == 'array_type' and spelling(receiver) == name + '[]':
-        return 'array', len(rows) - 1
+    receiver = spelling(rows[0].child_by_field_name('type'))
+    action = spelling(rows[1].child_by_field_name('type')) if len(rows) == 2 else ''
     prefix = 'System.Collections.Generic.'
-    if any(framework_generic(receiver, prefix + kind) for kind in ('IEnumerable', 'ICollection', 'IList',
-                                                                    'IReadOnlyCollection', 'IReadOnlyList')):
+    if not names:
+        if (framework_type(receiver, 'System.Collections.IEnumerable') and
+                framework_type(action, 'System.Action', ('object',))):
+            return 'object_sequence', 1
+        return None
+    if len(names) == 2:
+        for index, nested in enumerate(('.KeyCollection', '.ValueCollection')):
+            if (receiver.endswith(nested) and
+                    framework_type(receiver[:-len(nested)], prefix + 'Dictionary', tuple(names)) and
+                    framework_type(action, 'System.Action', (names[index],))):
+                return 'concrete_collection', 1
+        return None
+    if action and not framework_type(action, 'System.Action', tuple(names)):
+        return None
+    if receiver == names[0] + '[]':
+        return 'array', len(rows) - 1
+    if any(framework_type(receiver, prefix + kind, tuple(names)) for kind in
+           ('IEnumerable', 'ICollection', 'IList', 'IReadOnlyCollection', 'IReadOnlyList')):
         return 'interface', len(rows) - 1
-    if any(framework_generic(receiver, prefix + kind) for kind in ('List', 'Queue', 'Stack', 'HashSet')):
+    if any(framework_type(receiver, prefix + kind, tuple(names)) for kind in ('List', 'Queue', 'Stack', 'HashSet')):
         return 'concrete_collection', len(rows) - 1
+    return None
+
+
+def array_lambda_indexer(node, parameter, element, owner, raw, codec, bindings):
+    """Accept a direct scalar literal index on an element with known indexer result."""
+    if node.type != 'element_access_expression':
+        return None
+    receiver = node.child_by_field_name('expression')
+    if not receiver or receiver.type != 'identifier' or raw[receiver.start_byte:receiver.end_byte].decode(codec) != parameter:
+        return None
+    subscript = node.child_by_field_name('subscript')
+    args = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+        return None
+    expressions = [c for c in args[0].named_children if c.type != 'comment']
+    if len(expressions) != 1 or expressions[0].type not in ('integer_literal', 'string_literal'):
+        return None
+    if element == 'string' and expressions[0].type == 'integer_literal':
+        return 'char'
+    if element.startswith('@external::'):
+        result = bindings.external_indexer((owner, element[1:]))
+        return result if result in PRIMITIVES else None
     return None
 
 
@@ -364,7 +401,8 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
     if not rank or not element or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]' or element.type == 'array_type':
         return None
-    if not bindings.value_type(element, raw, codec, owner, method, aliases):
+    element_value = bindings.value_type(element, raw, codec, owner, method, aliases)
+    if not element_value:
         return None
     scope = anonymous_shadows(receiver, method, raw, codec)
     reference = bindings.receiver(receiver, method, owner, raw, codec, aliases)
@@ -378,7 +416,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     arguments = invocation.child_by_field_name('arguments')
     rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
     if not rows:
-        return 0
+        return 0, element_value, False
     if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
         return None
     expressions = [c for c in rows[0].named_children if c.type != 'comment']
@@ -388,13 +426,53 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
     if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'block':
         return None
+    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec)
+    non_generic_safe = element_value == 'object'
     pending = [body]
     while pending:
         node = pending.pop()
+        if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            return None  # Nested scopes require their own contextual analysis.
+        if array_lambda_indexer(node, parameter_name, element_value, owner, raw, codec, bindings):
+            # Indexing the parameter rules out Action<object>; object has no indexer.
+            non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':
             return None
         pending.extend(node.named_children)
-    return 1
+    return 1, element_value, non_generic_safe
+
+
+def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases, cache):
+    """Defer receiver inference until the enclosing array extension has bound."""
+    if receiver.type not in ('identifier', 'element_access_expression'):
+        return None
+    expression = receiver.parent
+    while expression and expression != method and expression.type not in (
+            'lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+        expression = expression.parent
+    if not expression or expression.type != 'lambda_expression':
+        return None
+    if expression.id not in cache:
+        argument = expression.parent
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        invocation = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        function = invocation.child_by_field_name('function') if invocation and invocation.type == 'invocation_expression' else None
+        outer = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        shape = declared_array_call(invocation, outer, method, owner, raw, codec, bindings, aliases) if outer else None
+        cache[expression.id] = None
+        if shape and shape[0] == 1:
+            name = function.child_by_field_name('name')
+            parameter = expression.child_by_field_name('parameters')
+            cache[expression.id] = (raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                                    shape, raw[parameter.start_byte:parameter.end_byte].decode(codec))
+    context = cache[expression.id]
+    if not context:
+        return None
+    name, (count, element, non_generic_safe), parameter = context
+    primitive = (element if receiver.type == 'identifier' and
+                 raw[receiver.start_byte:receiver.end_byte].decode(codec) == parameter else
+                 array_lambda_indexer(receiver, parameter, element, owner, raw, codec, bindings))
+    return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
 
 def primitive_type(node, raw, codec):
