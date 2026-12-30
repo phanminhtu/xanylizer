@@ -44,8 +44,10 @@ def access_kind(node):
     if parent.type in ('postfix_unary_expression', 'prefix_unary_expression') and any(
             c.type in ('++', '--') for c in parent.children):
         return 3
-    if parent.type == 'argument' and any(c.type in ('ref', 'out', 'in') for c in parent.children):
-        return None
+    if parent.type == 'argument':
+        mode = next((c.type for c in parent.children if c.type in ('ref', 'out', 'in')), None)
+        if mode:
+            return {'ref': 3, 'out': 2, 'in': 1}[mode]
     return 1
 
 
