@@ -16,6 +16,7 @@ from test_csharp_assembly_types import managed_fixture
 LIBRARY = """namespace Library;
 public class Base { public void Mark() {} }
 public class Item : Base { public void Act() {} }
+public static class Extensions { public static void Flag(this object value) {} }
 public class Box<T> {
     public T Value;
     public void Put(T value) {}
@@ -36,6 +37,8 @@ public class Caller {
     void Many(params int[] values) {}
     void Many(string value) {}
     void Identity<T>(T value) {}
+    void Only(System.Func<int> action) {}
+    Item Make(int count) => new Item();
     public void Run(Box<Item> box, Item item, int n) {
         F(item);
         F(new Item());
@@ -47,6 +50,12 @@ public class Caller {
         box.Choose(item);
         box.Value.Act();
         F(box.Value);
+        var created = Make(1);
+        created.Act();
+        this.Make(2).Act();
+        new Item().Act();
+        Only(() => 1);
+        item.Flag();
     }
 }
 """
@@ -57,6 +66,7 @@ def fixture(root):
     project = root / 'Fixture.csproj'
     project.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
                        '<TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>', encoding='utf-8')
+    shutil.copy(Path(__file__).with_name('global.json'), root / 'global.json')
     (root / 'Library.cs').write_text(LIBRARY, encoding='utf-8')
     (root / 'Caller.cs').write_text(CALLER, encoding='utf-8')
     (root / '.gitignore').write_text('bin/\nobj/\nanalysis-out/\nmsbuild.json\n', encoding='utf-8')
@@ -107,6 +117,9 @@ public class Caller {
             for name in ('Options', 'Change', 'Many', 'Identity', 'Put', 'Choose', 'Act'):
                 self.assertIn(name, names)
             self.assertEqual(names.count('F'), 3)
+            self.assertEqual(names.count('Act'), 4)
+            self.assertIn('Only', names)
+            self.assertIn('Flag', names)
             self.assertEqual(index.query('status')['complete'], False)
 
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
@@ -115,7 +128,6 @@ public class Caller {
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             project, evidence = fixture(root)
-            shutil.copy(Path(__file__).with_name('global.json'), root / 'global.json')
 
             def run(args):
                 result = subprocess.run(args, cwd=root, capture_output=True, text=True, encoding='utf-8')

@@ -467,10 +467,8 @@ def build_index(project, evaluated, replace=False):
                                                      projected, codec, aliases)
                     bindings.add_method_return(owner, spelling, return_type, 'static' in modifiers,
                                                bool(return_type and parameter_list and not arity and
-                                                    not any(c.type not in ('(', ')', 'comment')
-                                                            for c in parameter_list.children) and
                                                     not any(c.type == 'explicit_interface_specifier'
-                                                            for c in node.named_children)))
+                                                            for c in node.named_children)), parameter_range(node))
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {
@@ -596,7 +594,7 @@ def build_index(project, evaluated, replace=False):
                 name = next((c for c in name.named_children if c.type == 'identifier'), None)
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
-                    'element_access_expression'):
+                    'element_access_expression', 'invocation_expression', 'object_creation_expression'):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -817,7 +815,7 @@ def build_index(project, evaluated, replace=False):
                     edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
             receiver_reference = None
-            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration'):
+            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result'):
                 receiver_reference = bindings.receiver_reference(target_owner, owner)
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
@@ -852,7 +850,15 @@ def build_index(project, evaluated, replace=False):
                                 break
                             own_signatures[i] = signature
                         else:
-                            if own and select_overload(arguments, own, own_signatures, require_scalar=True, bindings=bindings) is not None:
+                            single_by_arity = False
+                            if len(own) == 1 and arguments is None:
+                                row = rows_by_owner[owner_key][own[0]]
+                                info = method_info.get((owner_key, *row[2:5]), {})
+                                bounds = info.get('parameter_range')
+                                single_by_arity = (not info.get('arity') and bounds and
+                                                   count is not None and bounds[0] <= count <= bounds[1])
+                            if own and (single_by_arity or select_overload(arguments, own, own_signatures,
+                                                                          require_scalar=True, bindings=bindings) is not None):
                                 target_owner = owner_key
                 elif target_owner[0] == 'qualified_receiver':
                     owner_key, spelling, names, reference = target_owner[1]
@@ -882,7 +888,7 @@ def build_index(project, evaluated, replace=False):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
                 else:
-                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration'):
+                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration', 'call_result'):
                         lookup_mode = 'typed'
                     target_owner = bindings.resolve_receiver(target_owner)
                     if lookup_mode == 'typed' and target_owner:
@@ -937,8 +943,9 @@ def build_index(project, evaluated, replace=False):
                 caller, spelling, _, instance = receiver[1]
                 receiver = ('member', (caller, spelling)) if instance else None
             source_type = bindings.resolve_receiver(receiver)
-            if (not source_type or bindings.kinds.get(source_type) != 'class' or source_type in bindings.base_types or
-                    (source_type, target) in methods or (source_type, target) in nonmethods):
+            hierarchy = bindings.source_hierarchy(source_type) if source_type else None
+            if (not hierarchy or bindings.kinds.get(source_type) != 'class' or
+                    any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
                 continue
             location = extensions.resolve(target[1:], 'object', count, namespaces, arguments)
             if location:

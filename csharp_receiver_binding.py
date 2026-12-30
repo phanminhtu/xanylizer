@@ -788,6 +788,23 @@ class ReceiverBindings:
         kind = self.kinds.get(self.resolve(('', spelling)))
         return kind in ('class', 'interface', 'record')
 
+    def source_hierarchy(self, owner):
+        """Return a complete source hierarchy, or None if a base is unknown."""
+        pending, seen = [owner], set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            if current not in self.kinds:
+                return None
+            seen.add(current)
+            for base in self.type_bases.get(current, ()):
+                parent = self.resolve(base, base=True)
+                if not parent:
+                    return None
+                pending.append(parent)
+        return seen
+
     def conversion_safe(self, values):
         for value in values:
             if not value or not value.startswith('@'):
@@ -816,9 +833,10 @@ class ReceiverBindings:
         elif base_list:
             self.base_types.add(owner)
 
-    def add_method_return(self, owner, name, reference, static, supported):
+    def add_method_return(self, owner, name, reference, static, supported, parameter_range):
         key = owner, name
-        self.method_returns[key] = (reference, static) if supported and key not in self.method_returns else None
+        self.method_returns[key] = ((reference, static, parameter_range)
+                                    if supported and parameter_range and key not in self.method_returns else None)
 
     def method_owner(self, owner, name, methods, nonmethods, mode):
         """Find one declaring type only when the whole source hierarchy is known."""
@@ -889,6 +907,29 @@ class ReceiverBindings:
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
 
+        if node.type == 'object_creation_expression':
+            reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
+            return ('type', reference) if reference and self.resolve(reference) else None
+        if node.type == 'invocation_expression':
+            arguments = node.child_by_field_name('arguments')
+            function = node.child_by_field_name('function')
+            if method.type not in ('method_declaration', 'constructor_declaration') or not arguments or not function:
+                return None
+            explicit_this = function.type == 'member_access_expression'
+            if explicit_this:
+                instance = function.child_by_field_name('expression')
+                function = function.child_by_field_name('name')
+                if not instance or instance.type != 'this':
+                    return None
+            if not function or function.type != 'identifier':
+                return None
+            spelling = text(function)
+            scoped = anonymous_shadows(node, method, raw, codec)
+            if scoped is None or spelling in scoped or (
+                    not explicit_this and spelling in possible_shadows(method, raw, codec)):
+                return None
+            count = sum(c.type == 'argument' for c in arguments.named_children)
+            return 'call_result', (owner, spelling, explicit_this, static_scope(method, raw, codec), count)
         if node.type == 'member_access_expression':
             instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if instance and instance.type == 'this' and name and name.type == 'identifier':
@@ -970,26 +1011,7 @@ class ReceiverBindings:
                         return None
                     return 'type', (references[0][0], references[0][1] + '[]')
                 if initializer and initializer.type == 'invocation_expression':
-                    arguments = initializer.child_by_field_name('arguments')
-                    function = initializer.child_by_field_name('function')
-                    if (method.type not in ('method_declaration', 'constructor_declaration') or
-                            not arguments or any(c.type != 'comment' for c in arguments.named_children) or
-                            not function):
-                        return None
-                    explicit_this = function.type == 'member_access_expression'
-                    if explicit_this:
-                        receiver = function.child_by_field_name('expression')
-                        function = function.child_by_field_name('name')
-                        if not receiver or receiver.type != 'this':
-                            return None
-                    if not function or function.type != 'identifier':
-                        return None
-                    spelling = text(function)
-                    scoped = anonymous_shadows(initializer, method, raw, codec)
-                    if scoped is None or spelling in scoped or (
-                            not explicit_this and spelling in possible_shadows(method, raw, codec)):
-                        return None
-                    return ('call_result', (owner, spelling, explicit_this, static_scope(method, raw, codec)))
+                    return self.receiver(initializer, method, owner, raw, codec, aliases)
                 if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
                     return None
                 type_node = initializer.child_by_field_name('type')
@@ -1124,6 +1146,15 @@ class ReceiverBindings:
         kind, value = receiver
         if kind == 'type':
             return value
+        if kind == 'call_result':
+            owner, name, explicit_this, static_context, count = value
+            entry = self.method_returns.get((owner, name))
+            if not entry or owner in self.base_types:
+                return None
+            reference, static, bounds = entry
+            if explicit_this and static or static_context and not static or not bounds[0] <= count <= bounds[1]:
+                return None
+            return reference
         if kind == 'member':
             target, name = value
             return self.instance_member_reference(target, name, owner)
@@ -1153,14 +1184,7 @@ class ReceiverBindings:
         if kind == 'owner':
             return value
         if kind == 'call_result':
-            owner, name, explicit_this, static_context = value
-            entry = self.method_returns.get((owner, name))
-            if not entry or owner in self.base_types:
-                return None
-            reference, static = entry
-            if explicit_this and static or static_context and not static:
-                return None
-            return self.resolve(reference)
+            return self.resolve(self.receiver_reference(receiver, value[0]))
         if kind == 'element':
             root, owner = value
             reference = self.receiver_reference(root, owner)
