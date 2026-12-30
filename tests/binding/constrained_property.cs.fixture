@@ -9,6 +9,8 @@ class Case {
     T Create<T>(T value) where T : Form, new() => new T(); // target:create
     void Dispose<T>(ref T value) where T : Form { value = null; } // target:dispose
     T CreateAny<T>(T value) where T : new() => new T(); // target:any
+    void Write(out Child value) { value = null; } // target:write
+    void Read(in Child value) {} // target:read
     Child Value {
         get {
             item = Create(item); // call:create
@@ -16,6 +18,8 @@ class Case {
         }
         set {
             Dispose(ref item); // call:dispose
+            Write(out item); // call:write
+            Read(in item); // call:read
         }
     }
     Child Other => CreateAny(item); // call:any
