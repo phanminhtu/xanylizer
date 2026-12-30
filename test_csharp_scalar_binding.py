@@ -110,6 +110,50 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(array_lambda_indexer(indexes[0], 'row', '@external::Example.Row', method, 'C',
                                                 raw, codec, bindings, {}))
 
+    def test_external_indexer_local_requires_exact_metadata(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class C {
+            void Run(Lib.Rows rows, int index, string key, object unknown) {
+                var row = rows[index];
+                row.Use();
+                var item = row[key];
+                item.Use();
+                var bad = rows[unknown];
+                bad.Use();
+                var wrong = rows[1L];
+                wrong.Use();
+                var invalid = row[unknown];
+                invalid.Use();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        external = {
+            'Lib.Rows': ('class', (), frozenset(), '@external::Lib.Row', {}, {}, (('int',),)),
+            'Lib.Row': ('class', (), frozenset(), 'object', {}, {}, (('string',),)),
+        }
+        bindings = ReceiverBindings(['C'], external_types=external)
+        def refs():
+            return [bindings.receiver(node, method, 'C', raw, codec, {}) for node in values]
+        self.assertEqual(refs(), [('type', ('C', 'external::Lib.Row')),
+                                  ('type', ('C', '#object')), None, None, None])
+        self.assertEqual(primitive_receiver(values[1], method, 'C', raw, codec, bindings), 'object')
+        self.assertIsNone(primitive_receiver(values[4], method, 'C', raw, codec, bindings))
+        bindings.global_var_alias = True
+        self.assertEqual(refs(), [None] * 5)
+        bindings.global_var_alias = False
+        for result in (('class', (), frozenset(), '@external::Lib.Row'),
+                       ('class', (), frozenset(), None, {}, {}, (('int',),)),
+                       ('class', (), frozenset(), '@external::Lib.Row', {}, {}, (('int',), ('int',)))):
+            external['Lib.Rows'] = result
+            self.assertEqual(refs(), [None] * 5)
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;

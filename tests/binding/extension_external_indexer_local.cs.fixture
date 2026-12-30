@@ -1,0 +1,23 @@
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataTable table, int index, string key) {
+            var row = table.Rows[index];
+            row[key].ConvertValue(); // call:object
+            row[index].ConvertValue(); // call:object
+            var first = table.Rows[0];
+            first["amount"].ConvertValue(); // call:object
+            var amount = row[key];
+            amount.ConvertValue(); // call:object
+            var other = table.Rows[index][index];
+            other.ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}

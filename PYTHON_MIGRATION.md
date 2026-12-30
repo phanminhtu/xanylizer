@@ -826,6 +826,11 @@ a captured explicitly typed int/string parameter, local or instance member (or a
 getter on it) can serve as the index key only when that one-argument signature
 is known. This proves the competing Action<object> cannot index the parameter.
 Unknown keys and lambda-local shadows remain excluded.
+An implicit local initialized by a verified external indexer chain can retain
+its known nominal or primitive result type (for example DataTable.Rows[int]
+and DataRow[string]). Each external getter and indexer in the chain must be
+known, including an exact int/string key signature; unsupported keys, missing
+or inconsistent results and var aliases remain unresolved.
 Only types decoded from reference metadata are used. A verified string
 receiver also supports the parameterless `Trim()` call. Unique source methods returning
 a supported primitive can supply extension receivers directly or through

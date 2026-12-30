@@ -1152,6 +1152,52 @@ class ReceiverBindings:
             self.block_locals[block] = names
         return self.block_locals[block]
 
+    def external_expression_reference(self, node, method, owner, raw, codec, aliases):
+        """Infer a known external value through public getters and exact indexers."""
+        from csharp_extension_binding import PRIMITIVES, captured_index_type
+        from csharp_scalar_binding import numeric_literal_type
+
+        if not node:
+            return None
+        if node.type == 'identifier':
+            receiver = self.receiver(node, method, owner, raw, codec, aliases)
+            return receiver[1] if receiver and receiver[0] == 'type' else None
+        if node.type not in ('member_access_expression', 'element_access_expression'):
+            return None
+        base = self.external_expression_reference(node.child_by_field_name('expression'),
+                                                  method, owner, raw, codec, aliases)
+        if not base or not base[1].startswith('external::'):
+            return None
+        if node.type == 'member_access_expression':
+            name = node.child_by_field_name('name')
+            if not name or name.type != 'identifier':
+                return None
+            value = self.external_member(base, raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+        else:
+            subscript = node.child_by_field_name('subscript')
+            args = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+            if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+                return None
+            expressions = [c for c in args[0].named_children if c.type != 'comment']
+            if len(expressions) != 1:
+                return None
+            key = expressions[0]
+            spelling = raw[key.start_byte:key.end_byte].decode(codec)
+            if key.type == 'integer_literal':
+                kind = numeric_literal_type(key.type, spelling)
+            elif key.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+                kind = 'string' if not spelling.endswith('u8') else None
+            else:
+                kind = captured_index_type(key, method, owner, raw, codec, self, aliases)
+            if kind not in ('int', 'string'):
+                return None
+            value = self.external_indexer(base, kind)
+        if value in PRIMITIVES:
+            return owner, '#' + value
+        if value and value.startswith('@external::') and value[11:] in self.external_types:
+            return owner, value[1:]
+        return None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
@@ -1261,6 +1307,9 @@ class ReceiverBindings:
                     return 'type', (references[0][0], references[0][1] + '[]')
                 if initializer and initializer.type == 'invocation_expression':
                     return self.receiver(initializer, method, owner, raw, codec, aliases)
+                if initializer and initializer.type == 'element_access_expression':
+                    reference = self.external_expression_reference(initializer, method, owner, raw, codec, aliases)
+                    return ('type', reference) if reference else None
                 if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
                     return None
                 type_node = initializer.child_by_field_name('type')

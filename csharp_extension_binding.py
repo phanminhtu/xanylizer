@@ -586,10 +586,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
 
-    def reference(n):
+    def reference(n, exact_indexers=False):
         if n.type in ('member_access_expression', 'element_access_expression'):
             expression = n.child_by_field_name('expression')
-            base = reference(expression) if expression else None
+            base = reference(expression, exact_indexers) if expression else None
             if n.type == 'element_access_expression' and base and base[1].endswith('[]'):
                 element = base[1][:-2]
                 external = element.removeprefix('external::').removeprefix('global::')
@@ -603,6 +603,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                             primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) in
                             ('int', 'long', 'char')):
                         return owner, element if element.startswith('#') else 'external::' + external
+            if exact_indexers and n.type == 'element_access_expression':
+                return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))
                      if n.type == 'member_access_expression' else bindings.external_indexer(base))
             if value in PRIMITIVES:
@@ -771,6 +773,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                 if bindings.global_var_alias or 'var' in bindings.simple_type_names or any('var' in scope for scope in (aliases or {}).values()):
                     return None
                 initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+                if initializer and initializer.type == 'element_access_expression':
+                    ref = reference(initializer, exact_indexers=True)
+                    return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
                 return primitive_receiver(initializer, method, owner, raw, codec, bindings, aliases) if initializer else None
             return primitive_type(kind, raw, codec)
     if spelling in switch_names:
