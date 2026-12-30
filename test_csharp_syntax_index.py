@@ -130,6 +130,17 @@ class StaticMembers {
 class StaticCaller {
     void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; }
 }
+class CollectionOwner {
+    private record Item(int Value);
+    void Read() {
+        var items = new[] { new Item(1), new Item(2) };
+        foreach (var item in items) { int x = item.Value; }
+    }
+    void Unsupported() {
+        var items = new[] { new Item(1), null };
+        foreach (var item in items) { int x = item.Value; }
+    }
+}
 class Middle : Parent {}
 class Link { public Child Child; }
 class Child : Middle {
@@ -266,6 +277,10 @@ record Pair(int Number) {
             caller = index.query('calls', 'N.StaticCaller.Change', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in caller],
                                   [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
+            collection = index.query('calls', 'N.CollectionOwner.Read', detail=True, limit=0)[0]['items']
+            self.assertEqual([(r['member'], r['kind']) for r in collection],
+                             [('N.CollectionOwner+Item.Value', 'SyntaxRead')])
+            self.assertEqual(index.query('calls', 'N.CollectionOwner.Unsupported', detail=True, limit=0)[0]['items'], [])
             inherited = index.query('calls', 'N.Child.Inherited', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in inherited],
                                   [('N.Parent.Value', 'SyntaxWrite'), ('N.Parent.Count', 'SyntaxReadWrite'),

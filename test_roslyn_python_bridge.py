@@ -61,6 +61,13 @@ public class StaticMembers {
     void Shadow(int Value) { int x = Value + Secret; }
 }
 class StaticAccessCaller { void Change() { StaticMembers.Value++; int x = StaticMembers.Limit; } }
+class CollectionOwner {
+    private record Item(int Value);
+    void Read() {
+        var items = new[] { new Item(1), new Item(2) };
+        foreach (var item in items) { int x = item.Value; }
+    }
+}
 class Lambdas {
     int Value;
     Link[] Items;

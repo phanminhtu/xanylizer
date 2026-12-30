@@ -620,7 +620,9 @@ or imported in the current scope, by a project-wide global using, or by
 evaluated SDK implicit usings.
 Source type and alias conflicts are skipped. A single `var` local can also
 use the explicit type from a `new Type(...)` or `(Type)expression`
-initializer. Inference from calls, other variables and target-typed `new()`
+initializer. An implicit array initializer can also be inferred when every
+element explicitly constructs the same known source type. Inference from
+calls, other variables and target-typed `new()`
 remains unresolved. Jagged arrays, multidimensional arrays and other indexers
 remain unresolved. These references are syntax candidates and require
 comparison with Roslyn.

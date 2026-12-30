@@ -481,6 +481,16 @@ class ReceiverBindings:
                         return None
                     initializer = next((c for c in matches[0].named_children
                                         if c.type not in ('identifier', 'comment')), None)
+                    if initializer and initializer.type == 'implicit_array_creation_expression':
+                        values = next((c for c in initializer.named_children if c.type == 'initializer_expression'), None)
+                        elements = [c for c in values.named_children if c.type != 'comment'] if values else []
+                        if not elements or any(c.type != 'object_creation_expression' for c in elements):
+                            return None
+                        references = [self.reference(c.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                                      for c in elements]
+                        if not references[0] or any(ref != references[0] for ref in references) or not self.resolve(references[0]):
+                            return None
+                        return 'type', (references[0][0], references[0][1] + '[]')
                     if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
                         return None
                     type_node = initializer.child_by_field_name('type')
