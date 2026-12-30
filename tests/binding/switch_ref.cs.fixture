@@ -1,0 +1,19 @@
+namespace N;
+class MainForm {
+    bool Add;
+    bool CheckSecurity(int id, ref bool permission) => true; // target:ref
+    bool CheckSecurity(int id, bool permission) => true; // target:value
+    void Click(string key) {
+        switch (key) {
+            case "add": {
+                if (!CheckSecurity(171, ref Add)) return; // call:ref
+                break;
+            }
+            case "view": {
+                bool allowed = true;
+                if (!CheckSecurity(172, allowed)) return; // call:value
+                break;
+            }
+        }
+    }
+}

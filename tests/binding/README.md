@@ -61,6 +61,7 @@ fixtures when their binding rules differ.
 | Overloads | `overload` | Select between scalar signatures |
 | Parameter arrays | `params` | Bind empty and expanded arguments |
 | Reference arguments | `ref_out` | Bind explicit ref and out arguments |
+| Switch reference arguments | `switch_ref` | Bind arguments in switch blocks while excluding possible shadows |
 | Local scope | `scope` | Exclude an unrelated receiver |
 
 For a new binding issue, classify the observed cases first. Reproduce one

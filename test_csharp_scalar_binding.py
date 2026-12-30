@@ -8,6 +8,35 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_switch_arguments_do_not_bind_shadowed_members(self):
+        raw = b'''class A {
+            bool Add;
+            void Run(object key) {
+                switch (key) {
+                    case "a": { Check(0, ref Add); break; }
+                }
+                switch (key) {
+                    case "a": { Check(1, ref Add); break; }
+                    case bool Add: Check(2, ref Add); break;
+                }
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        methods, calls, pending = [], [], [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['A'])
+        bindings.scalar_members['A', 'Add'] = ('bool', False, True, False)
+        arguments = [scalar_arguments(call, methods[0], raw, codec, bindings, 'A') for call in calls]
+        self.assertEqual(arguments[0], ['int', 'bool'])
+        self.assertIsNone(arguments[1])
+        self.assertIsNone(arguments[2])
+
     def test_leading_argument_exclusion_requires_known_class_hierarchy(self):
         bindings = ReceiverBindings(['N.Connection'])
         bindings.classes.add('N.Connection')

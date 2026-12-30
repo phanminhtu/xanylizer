@@ -224,16 +224,22 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if name and value:
             parameter_types[text(name, raw, codec).removeprefix('@')] = value
 
-    blocks, current = [], invocation
+    from csharp_receiver_binding import ReceiverBindings, local_names, static_scope
+
+    blocks, switch_names, current = [], set(), invocation
     while current != method:
         current = current.parent
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
-                'catch_clause', 'switch_statement'):
+                'catch_clause'):
             return None
+        if current.type == 'switch_statement':
+            names = local_names(current, raw, codec)
+            if names is None:
+                return None
+            switch_names.update(names)
         if current.type == 'block':
             blocks.append(current)
-    from csharp_receiver_binding import ReceiverBindings, local_names, static_scope
     if bindings is None:
         bindings = ReceiverBindings(())
 
@@ -253,6 +259,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             supported = (value and all(c.type in ('variable_declaration', ';') for c in statement.children) and
                          statement.end_byte <= invocation.start_byte)
             return value if supported else None
+        if spelling in switch_names:
+            return None
         if spelling in parameter_names:
             return parameter_types.get(spelling)
         if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
