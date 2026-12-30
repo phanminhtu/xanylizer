@@ -1,5 +1,6 @@
 """Restricted source extension candidates for string and object receivers."""
 import re
+from csharp_method_candidates import SCALAR_TYPES, scalar_best
 
 # System.String public members, .NET 9 API surface. Static members are also excluded.
 # https://learn.microsoft.com/en-us/dotnet/api/system.string?view=net-9.0
@@ -76,9 +77,18 @@ class ExtensionBindings:
                      not any(c.type == 'params' for c in parameters.children) and
                      '+' not in owner and '\x60' not in owner)
         namespace = owner.rpartition('.')[0]
-        self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1, bool(supported)))
+        signature = []
+        for parameter in rows[1:]:
+            kind = parameter.child_by_field_name('type')
+            spelling = raw[kind.start_byte:kind.end_byte].decode(codec) if kind else None
+            if not kind or kind.type != 'predefined_type' or spelling not in SCALAR_TYPES:
+                signature = None
+                break
+            signature.append(spelling)
+        self.methods.setdefault(name, []).append((namespace, location, receiver, len(rows) - 1,
+                                                  bool(supported), signature))
 
-    def resolve(self, name, receiver, count, namespaces):
+    def resolve(self, name, receiver, count, namespaces, arguments=None):
         if not namespaces or self.static_import or name in (STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS):
             return None
         matches = [row for row in self.methods.get(name, ()) if row[0] in namespaces
@@ -90,9 +100,14 @@ class ExtensionBindings:
             exact = [row for row in matches if row[2] == 'string']
             if exact:
                 matches = exact
+        if (len(matches) > 1 and len({row[0] for row in matches}) == 1 and
+                len({row[2] for row in matches}) == 1 and all(row[4] for row in matches)):
+            winner = scalar_best(arguments, [row[5] for row in matches])
+            if winner is not None:
+                matches = [matches[winner]]
         if len(matches) != 1:
             return None
-        _, location, kind, arity, supported = matches[0]
+        _, location, kind, arity, supported, _ = matches[0]
         return location if supported and arity == count and (kind == receiver or kind == 'object') else None
 
 

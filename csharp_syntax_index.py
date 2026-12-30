@@ -528,7 +528,8 @@ def build_index(project, evaluated, replace=False):
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                        calls.append((('extension', (spelling, primitive, argument_count(node), namespaces)),
+                        calls.append((('extension', (spelling, primitive, argument_count(node), namespaces,
+                                                     scalar_arguments(node, parent, projected, codec))),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
@@ -669,7 +670,7 @@ def build_index(project, evaluated, replace=False):
                 if extension_scopes[owner]:
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
-                                              extension_scopes[owner]))
+                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec)))
 
     for owner, name, reference, file, line, column in positional:
         if any(row[0] == '.' + name for row in groups[owner]):
@@ -812,7 +813,8 @@ def build_index(project, evaluated, replace=False):
                 for i in targets}, require_scalar=arity is not None or is_base and not lookup_mode)
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
-        for receiver, target, owner, file, line, column, enclosing_line, enclosing_column, count, namespaces in source_extensions:
+        for (receiver, target, owner, file, line, column, enclosing_line, enclosing_column,
+             count, namespaces, arguments) in source_extensions:
             if receiver[0] == 'name':
                 caller, spelling, _, instance = receiver[1]
                 receiver = ('member', (caller, spelling)) if instance else None
@@ -820,7 +822,7 @@ def build_index(project, evaluated, replace=False):
             if (not source_type or bindings.kinds.get(source_type) != 'class' or source_type in bindings.base_types or
                     (source_type, target) in methods or (source_type, target) in nonmethods):
                 continue
-            location = extensions.resolve(target[1:], 'object', count, namespaces)
+            location = extensions.resolve(target[1:], 'object', count, namespaces, arguments)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))

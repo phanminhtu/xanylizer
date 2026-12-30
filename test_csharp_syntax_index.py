@@ -61,9 +61,29 @@ static class Ext {
             index = Index(build_index(project, export))
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertCountEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'],
-                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'] * 4)
+                                  ['E.Ext.xFind'] * 4 + ['E.Ext.ToText'] * 4 + ['E.Ext.Ambiguous'])
             shadow = index.query('calls', 'N.Caller.Shadow', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in shadow if r['kind'] == 'SyntaxInvocation'])
+
+    def test_extension_scalar_overloads(self):
+        from csharp_extension_binding import ExtensionBindings
+        raw = b'''static class Ext {
+            public static void Pick(this string text, int value) {}
+            public static void Pick(this string text, long value) {}
+        }'''
+        codec, tree = parse_source(raw)
+        bindings = ExtensionBindings()
+        pending = [tree.root_node]
+        index = 0
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type == 'method_declaration':
+                bindings.add_method('N.Ext', 'Pick', index, node, raw, codec)
+                index += 1
+        self.assertEqual(bindings.resolve('Pick', 'string', 1, {'N'}, ['int']), 0)
+        self.assertEqual(bindings.resolve('Pick', 'string', 1, {'N'}, ['long']), 1)
+        self.assertIsNone(bindings.resolve('Pick', 'string', 1, {'N'}))
 
     def test_inferred_local_from_unique_parameterless_method(self):
         with tempfile.TemporaryDirectory() as directory:
