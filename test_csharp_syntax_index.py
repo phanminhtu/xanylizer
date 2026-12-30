@@ -158,6 +158,7 @@ static class Ext {
         public static class Ext {
             public static void Flag(this object value) {}
             public static void Flag(this Other value) {}
+            public static void Flag(this byte[] value) {}
         }'''
         codec, tree = parse_source(raw)
         types = ReceiverBindings(['N.Other', 'N.Ext'])

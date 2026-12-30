@@ -69,7 +69,7 @@ class ExtensionBindings:
             return
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
-        known_other = False
+        known_other = bool(receiver_node and receiver_node.type == 'array_type')
         if not receiver and bindings and receiver_node:
             value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
             if value in ('@external::System.Object', '@external::System.String'):
