@@ -1,0 +1,23 @@
+namespace N;
+class Settings {
+    public int Format { get; set; } // target:format
+    public int Count; // target:count
+}
+class Holder {
+    public Settings Options = new Settings(); // target:options
+}
+static class Config {
+    internal static Settings Current = new Settings(); // target:current
+    public static Holder Root => new Holder(); // target:root
+}
+class Reader {
+    void Run() {
+        var format = Config.Current // read:current
+            .Format; // read:format
+        Config.Current // read:current
+            .Count++; // readwrite:count
+        Config.Root // read:root
+            .Options // read:options
+            .Count = 1; // write:count
+    }
+}

@@ -569,17 +569,29 @@ def build_index(project, evaluated, replace=False):
                                 names = possible_shadows(parent, projected, codec, ignore_receivers=True)
                                 if parent.type == 'property_declaration':
                                     names.add('value')
+                                if parent.type == 'local_function_statement':
+                                    outer = enclosing_shadows(parent, projected, codec)
+                                    if outer is None:
+                                        continue
+                                    names.update(outer)
                                 shadows[key] = names
                             target = bindings.chain_receiver(receiver, parent, owner, projected, codec, aliases, shadows[key])
-                            root_node = receiver
+                            root_node, chain = receiver, []
                             while root_node and root_node.type == 'member_access_expression':
+                                part = root_node.child_by_field_name('name')
+                                if not part or part.type != 'identifier':
+                                    break
+                                chain.append(projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
                                 root_node = root_node.child_by_field_name('expression')
                             if root_node and root_node.type == 'identifier':
                                 spelling = projected[root_node.start_byte:root_node.end_byte].decode(codec).removeprefix('@')
                                 scoped = anonymous_shadows(root_node, parent, projected, codec)
                                 reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
-                                if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
-                                    target = ('static_qualifier', (owner, spelling, reference, target))
+                                root_reference = bindings.reference(root_node, owner, parent, projected, codec, aliases)
+                                if ((reference or root_reference) and scoped is not None and
+                                        spelling not in shadows[key] and spelling not in scoped):
+                                    target = ('static_qualifier', (owner, spelling, reference, target,
+                                                                   root_reference, tuple(reversed(chain))))
                         else:
                             target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                             if not target:
@@ -600,7 +612,7 @@ def build_index(project, evaluated, replace=False):
                                     scoped = anonymous_shadows(receiver, parent, projected, codec)
                                     reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
                                     if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
-                                        target = ('static_qualifier', (owner, spelling, reference, target))
+                                        target = ('static_qualifier', (owner, spelling, reference, target, None, ()))
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -1057,9 +1069,11 @@ def build_index(project, evaluated, replace=False):
             static_context = unqualified and receiver[1][1]
             static_qualified = False
             if receiver[0] == 'static_qualifier':
-                caller, spelling, reference, fallback = receiver[1]
+                caller, spelling, reference, fallback, root_reference, chain = receiver[1]
                 if not bindings.unshadowed_qualifier(caller, spelling, methods, nonmethods):
                     target_owner = bindings.resolve_receiver(fallback)
+                elif chain and (member := bindings.static_chain_reference(root_reference, chain, caller)):
+                    target_owner = bindings.resolve(member)
                 else:
                     target_owner = bindings.resolve(reference)
                     static_qualified = True

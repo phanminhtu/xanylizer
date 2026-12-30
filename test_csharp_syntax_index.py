@@ -138,6 +138,44 @@ class Child : Parent {
             for method in ('N.Reader.Shadow', 'N.Reader.Overloaded', 'N.Reader.Hidden', 'N.Child.Shadow'):
                 self.assertNotIn('N.Result.Ready', reads(method))
 
+    def test_static_member_chains_respect_shadows_and_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('''namespace N;
+class Settings { public int Value; }
+class Other { public int Value; }
+class Holder { public Other Current; }
+static class Config {
+    internal static Settings Current = new Settings();
+    private static Settings Hidden = new Settings();
+}
+class Reader {
+    void Good() { var value = Config.Current.Value; }
+    void Shadow(Holder Config) { var value = Config.Current.Value; }
+    void Hidden() { var value = Config.Hidden.Value; }
+    void Captured(Holder Config) {
+        void Local() { var value = Config.Current.Value; }
+        Local();
+    }
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            def reads(method):
+                return [item['member'] for row in index.query('calls', 'N.Reader.' + method, detail=True, limit=0)
+                        for item in row['items'] if item['kind'] == 'SyntaxRead']
+            self.assertIn('N.Settings.Value', reads('Good'))
+            self.assertIn('N.Other.Value', reads('Shadow'))
+            for method in ('Shadow', 'Hidden', 'Local'):
+                self.assertNotIn('N.Settings.Value', reads(method))
+
     def test_nested_static_type_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
