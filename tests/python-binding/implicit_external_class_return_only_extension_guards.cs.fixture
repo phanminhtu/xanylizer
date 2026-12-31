@@ -4,11 +4,14 @@ namespace N {
         public static string Lookup(this DataTable table, object id) => ""; // target:normal
         public static T Lookup<T>(this DataTable table, T id) => id;
         public static T Lookup<T>(this DataTable table, object id, string column = "Name") => default(T);
+        public static object Escaped(this DataTable table, object id) => id;
+        public static T Escaped<T>(this DataTable table, \u0054 id) => id;
     }
     class Reader {
         void Run(DataTable table) {
             table.Lookup("text"); // skip
             table.Lookup<string>("text"); // skip
+            table.Escaped("text"); // skip
         }
     }
 }

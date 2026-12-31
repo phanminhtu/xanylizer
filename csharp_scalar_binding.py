@@ -201,13 +201,19 @@ def method_has_return_only_type_parameter(method, raw, codec):
         return False
     names = {text(name, raw, codec).removeprefix('@') for row in generic.named_children
              if row.type == 'type_parameter' and (name := row.child_by_field_name('name'))}
-    if not names:
+    if not names or any(not name.isascii() or '\\' in name for name in names):
         return False
     pending = [parameters]
     while pending and names:
         node = pending.pop()
         if node.type == 'identifier':
-            names.discard(text(node, raw, codec).removeprefix('@'))
+            spelling = text(node, raw, codec).removeprefix('@')
+            # Escapes and non-ASCII identifier formatting can change the
+            # compiler's identifier identity. Raw syntax cannot prove that
+            # a type parameter is absent when such a formal is present.
+            if not spelling.isascii() or '\\' in spelling:
+                return False
+            names.discard(spelling)
         pending.extend(node.named_children)
     return bool(names)
 
