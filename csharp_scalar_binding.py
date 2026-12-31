@@ -267,6 +267,19 @@ def numeric_expression_type(node, operand_type, allow_string=False):
     return max((left, right), key=order.index)
 
 
+def homogeneous_implicit_array(node, expression_type):
+    """Infer an exact vector only when every initializer has one scalar type."""
+    if node.type != 'implicit_array_creation_expression' or node.has_error:
+        return None
+    children = [c for c in node.children if c.type != 'comment']
+    if [c.type for c in children] != ['new', '[', ']', 'initializer_expression']:
+        return None
+    values = [expression_type(c) for c in children[-1].named_children if c.type != 'comment']
+    if values and values[0] in SCALAR_TYPES | {'object'} and all(value == values[0] for value in values):
+        return values[0] + '[]'
+    return None
+
+
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
     """Positional literals, optionally with separately proved scoped values."""
     function = invocation.child_by_field_name('function')
@@ -290,6 +303,8 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
                     children[0].type in ('integer_literal', 'real_literal')):
                 return literal(children[0])
             return None
+        if node.type == 'implicit_array_creation_expression':
+            return homogeneous_implicit_array(node, literal)
         if scoped_value and node.type in ('identifier', 'member_access_expression'):
             return scoped_value(node)
         if node.type == 'null_literal':
@@ -423,6 +438,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         spelling = text(node, raw, codec)
         if node.type in ('object_creation_expression', 'array_creation_expression'):
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+        if node.type == 'implicit_array_creation_expression':
+            return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
             if bindings.simple_nameof_operand(node, method, owner, raw, codec) is not None:
                 return 'string'

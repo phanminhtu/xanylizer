@@ -1,0 +1,25 @@
+namespace N
+{
+    static class Clicks
+    {
+        public const string Import = "Import";
+        public const string Export = "Export";
+    }
+    class Base
+    {
+        public void Toggle(string[] items, bool visible = true) {} // target:array
+        public void Toggle(string item, bool visible = true) {} // target:single
+    }
+    class Reader : Base
+    {
+        void Run()
+        {
+            Toggle( // call:array
+                new[] {Clicks.Import, Clicks.Export});
+            Toggle(new[] {"A", "B"}, false); // call:array
+            Toggle("A"); // call:single
+            foreach (int i in new[] {1})
+                Toggle(new[] {"A", "B"}); // call:array
+        }
+    }
+}

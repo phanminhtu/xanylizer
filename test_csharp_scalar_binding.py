@@ -657,6 +657,26 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
                          [['int'], ['int'], None, None, None, None])
 
+    def test_homogeneous_implicit_array_does_not_guess_common_type(self):
+        raw = b"""class C { void Run(dynamic unknown) {
+            F(new[] {"a", "b"}); F(new[] {1, 2});
+            F(new[] {1, 2L}); F(new[] {null, "a"});
+            F(new[,] {{1,2},{3,4}}); F(new[] {unknown, "a"});
+            for (int i=0;i<1;i++) F(new[] {"a", "b"});
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
+                         [['string[]'], ['int[]'], None, None, None, None, ['string[]']])
+
     def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
         raw = b"""class C { void Run(int[] items, dynamic unknown) {
             foreach (int item in items) {
