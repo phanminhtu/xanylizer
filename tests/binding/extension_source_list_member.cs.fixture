@@ -1,0 +1,31 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Detail { public decimal Money { get; set; } }
+    class Model {
+        public List<Detail> Items { get; set; } = new List<Detail>();
+        public Detail[] Array { get; set; }
+    }
+    class Reader {
+        private Model info = new Model();
+        void Run(Model item, int index) {
+            item.Items[index].Money.FormatValue(); // call:decimal
+            (-1 * item.Items[index].Money).FormatValue(); // call:decimal
+            info.Items[index].Money.FormatValue(); // call:decimal
+            (-1 * info.Items[index].Money).FormatValue(); // call:decimal
+            this.info.Items[0].Money.FormatValue(); // call:decimal
+            item.Array[index].Money.FormatValue(); // call:decimal
+            var amount = item.Items[index].Money;
+            amount.FormatValue(); // call:decimal
+            for (int i = 0; i < 1; i++) {
+                (item.Items[i].Money / 10).FormatValue(); // call:decimal
+            }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string FormatValue(this decimal value) => ""; // target:decimal
+        public static string FormatValue(this object value) => ""; // target:object
+    }
+}

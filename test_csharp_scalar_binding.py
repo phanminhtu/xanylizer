@@ -518,6 +518,50 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
 
+    def test_source_collection_member_requires_nominal_collection_and_int_key(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class Reader {
+            void Run(Model model, int i, long wide, dynamic unknown) {
+                model.Items[i].Money.Flag();
+                model.Items[wide].Money.Flag();
+                model.Items[unknown].Money.Flag();
+                model.Map[i].Money.Flag();
+                model.Custom[i].Money.Flag();
+                model.Hidden[i].Money.Flag();
+                model.Items[i].Hidden.Flag();
+                model.Items[i].WriteOnly.Flag();
+                model.Items[i, i].Money.Flag();
+                model.Items[ref i].Money.Flag();
+                model.Vector[i].Money.Flag();
+                model.Items[i].Static.Flag();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['Reader', 'Model', 'Detail', 'Custom'])
+        bindings.classes.update(['Reader', 'Model', 'Detail', 'Custom'])
+        def member(value, static=False, readable=True, public=True):
+            return value, static, readable, public, False, False
+        bindings.scalar_members.update({
+            ('Model', 'Items'): member('@external::System.Collections.Generic.List'+chr(96)+'1<global::Detail>'),
+            ('Model', 'Map'): member('@external::System.Collections.Generic.Dictionary'+chr(96)+'2<#int,global::Detail>'),
+            ('Model', 'Custom'): member('@global::Custom'),
+            ('Model', 'Hidden'): member('@global::Detail[]', public=False),
+            ('Model', 'Vector'): member('@global::Detail[]'),
+            ('Detail', 'Money'): member('decimal'),
+            ('Detail', 'Hidden'): member('decimal', public=False),
+            ('Detail', 'WriteOnly'): member('decimal', readable=False),
+            ('Detail', 'Static'): member('decimal', static=True),
+        })
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        kinds = [primitive_receiver(node, method, 'Reader', raw, codec, bindings) for node in values]
+        self.assertEqual(kinds, ['decimal'] + [None] * 9 + ['decimal', None])
+
     def test_numeric_literal_types_remain_conservative(self):
         from csharp_scalar_binding import numeric_literal_type
         self.assertEqual(numeric_literal_type('integer_literal', '0x7fffffff'), 'int')

@@ -700,6 +700,62 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
 
+    def source_member_value(n):
+        # Use the declaration prepass, not the lossy List/Dictionary reference
+        # encoding or member maps that depend on the order of source files.
+        if n.type == 'identifier':
+            root = bindings.receiver(n, method, owner, raw, codec, aliases or {})
+            if root:
+                ref = bindings.receiver_reference(root, owner) if root[0] == 'type' else None
+                target = bindings.resolve(ref)
+                if not target:
+                    return None
+                if ref[1].startswith('global::'):
+                    return '@' + ref[1]
+                return '@global::' + target.replace('+', '.') if not bindings.type_parameters.get(target) else None
+            shadows = local_names(method, raw, codec)
+            if shadows is not None and bindings.implicit_member(n, method, owner, raw, codec, shadows):
+                return bindings.scalar_member(owner, name(n), owner, False)
+            return None
+        if n.type != 'member_access_expression':
+            return None
+        expression, member = n.child_by_field_name('expression'), n.child_by_field_name('name')
+        if not expression or not member or member.type != 'identifier':
+            return None
+        if expression.type == 'this' and not static_scope(method, raw, codec):
+            return bindings.scalar_member(owner, name(member), owner, False)
+        value = source_member_value(expression)
+        if not value or not value.startswith('@global::'):
+            return None
+        ref = owner, value[1:]
+        target = bindings.resolve(ref)
+        return bindings.scalar_member(target, name(member), owner, False, ref) if target else None
+
+    def source_collection_element(n):
+        if n.type != 'element_access_expression':
+            return None
+        expression, subscript = n.child_by_field_name('expression'), n.child_by_field_name('subscript')
+        arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        if not expression or len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+            return None
+        values = [c for c in arguments[0].named_children if c.type != 'comment']
+        if len(values) != 1 or len([c for c in arguments[0].children if c.type != 'comment']) != 1:
+            return None
+        if primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) != 'int':
+            return None
+        collection = source_member_value(expression)
+        if not collection:
+            return None
+        prefix = '@external::System.Collections.Generic.List`1<'
+        if collection.startswith(prefix) and collection.endswith('>'):
+            element = collection[len(prefix):-1]
+        elif collection.startswith('@global::') and collection.endswith('[]'):
+            element = collection[1:-2]
+        else:
+            return None
+        ref = owner, element
+        return ref if element.startswith('global::') and bindings.resolve(ref) else None
+
     def reference(n, exact_indexers=False):
         if n.type in ('member_access_expression', 'element_access_expression'):
             expression = n.child_by_field_name('expression')
@@ -805,6 +861,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             ref = bindings.receiver_reference(root, owner) if root else None
         kind = bindings.scalar_member(target, name(field), owner, False, ref,
                                       base_access=receiver.type == 'base') if target else None
+        if not kind and receiver.type == 'element_access_expression':
+            ref = source_collection_element(receiver)
+            if ref:
+                kind = bindings.scalar_member(bindings.resolve(ref), name(field), owner, False, ref)
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None

@@ -848,7 +848,11 @@ receivers with verified int, long, float, double, decimal or char operands use
 built-in numeric promotion for +, -, *, / and %, including unary +/- and
 nested expressions. Mixed decimal/floating point, unproved operand types,
 other small/unsigned types, lifted arithmetic and other operators remain
-unresolved. Unique source methods returning
+unresolved. Scalar members of source elements indexed through a verified
+List<T> or array field/property chain can supply a primitive receiver,
+including arithmetic operands. The declaration prepass establishes the nominal
+collection, accessible instance getters and exact int key; dictionary/custom
+indexers or unproved keys do not establish it. Unique source methods returning
 a supported primitive can supply extension receivers directly or through
 `var`. Overloaded methods remain unresolved for this inference. Static type
 qualifiers on derived classes are checked against inherited member names.
