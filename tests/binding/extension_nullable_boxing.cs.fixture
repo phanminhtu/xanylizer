@@ -1,0 +1,36 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item {
+        public double? Amount { get; set; } // target:amount
+    }
+    class Detail {
+        public List<Item> Items { get; } = new();
+    }
+    class Root {
+        public Detail Details { get; } = new();
+    }
+    class C {
+        void Run(Root root, double? amount, double value) {
+            amount.ConvertValue(); // call:object
+            amount.Exact(); // call:nullable
+            value.Exact(); // call:value
+            foreach (var item in root.Details.Items) {
+                item.Amount // read:amount
+                    .ConvertValue(); // call:object
+                item.Amount.Exact(); // call:nullable
+                item.Amount.ConvertValue("x"); // call:object
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ConvertValue(this object value, object format = null) => 0; // target:object
+        public static int ConvertValue(this string value, string format) => 1;
+        public static int ConvertValue(this double value) => 2;
+        public static int Exact(this double? value) => 0; // target:nullable
+        public static int Exact(this double value) => 1; // target:value
+        public static int Exact(this object value) => 2;
+    }
+}

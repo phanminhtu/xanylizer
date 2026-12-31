@@ -31,6 +31,24 @@ EXTERNAL_PRIMITIVES = {
 STRING_SEQUENCE = '@external::System.Collections.Generic.IEnumerable`1<#string>'
 
 
+def nullable_primitive_type(value):
+    return bool(value and value.endswith('?') and value[:-1] in SCALAR_TYPES - {'string'})
+
+
+def nullable_receiver(node, method, owner, raw, codec, bindings, aliases):
+    """Retain an exact nullable primitive receiver rather than its underlying value."""
+    if node.type == 'identifier':
+        root = bindings.receiver(node, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if reference:
+            value = reference[1][1:] if reference[1].startswith('#') else None
+            return value if nullable_primitive_type(value) else None
+    if node.type in ('identifier', 'member_access_expression'):
+        value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases)
+        return value if nullable_primitive_type(value) else None
+    return None
+
+
 def incompatible_string_sequence(source, target, bindings=None):
     # String implements IEnumerable<char>, which cannot vary to IEnumerable<string>.
     # A verified nominal HashSet<string> is also unrelated to sealed string.
@@ -108,7 +126,7 @@ class ExtensionBindings:
             value = bindings.value_type(receiver_node, raw, codec, owner, method, aliases or {})
             if value in EXTERNAL_PRIMITIVES:
                 receiver = EXTERNAL_PRIMITIVES[value]
-            elif value and (value.startswith('@') or value.endswith('[]')):
+            elif value and (value.startswith('@') or value.endswith('[]') or nullable_primitive_type(value)):
                 known_other = True
                 receiver_type = value
         # Record a signature for restricted external class receivers without
@@ -118,7 +136,8 @@ class ExtensionBindings:
         sequence = (receiver_type if bindings and receiver_type == STRING_SEQUENCE and
                     bindings.external_types.get('System.Collections.Generic.IEnumerable' + chr(96) + '1', (None,))[0] == 'interface'
                     else None)
-        signature_receiver = receiver or nominal or sequence
+        nullable = receiver_type if nullable_primitive_type(receiver_type) else None
+        signature_receiver = receiver or nominal or sequence or nullable
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         base_simple = (signature_receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
@@ -475,6 +494,38 @@ class ExtensionBindings:
         value = self.nominal_returns.get(location)
         return (owner, value[1:]) if value else None
 
+    def resolve_nullable(self, name, actual, count, namespaces, arguments, bindings):
+        """A nullable extension receiver permits exact identity or boxing, not unwrapping."""
+        from csharp_scalar_binding import ScalarArguments, select_overload
+
+        if (not nullable_primitive_type(actual) or self.static_import or not namespaces or arguments is None or
+                name in OBJECT_MEMBERS | {'Value', 'HasValue', 'GetValueOrDefault'} or
+                any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+            return None
+        candidates = []
+        for row in self.methods.get(name, ()):
+            if row[0] not in namespaces:
+                continue
+            if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            kind, formal = row[2], row[7]
+            if (kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or
+                    nullable_primitive_type(formal) and formal != actual):
+                continue
+            if kind != 'object' and formal != actual:
+                return None
+            signature = row[10]
+            if not signature or signature.generic_arity or signature.params or any(signature.modes):
+                return None
+            candidates.append(row)
+        if len({row[0] for row in candidates}) != 1:
+            return None
+        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        values = (ScalarArguments([actual, *arguments], [None, *arguments.names], modes=['', *arguments.modes])
+                  if isinstance(arguments, ScalarArguments) else [actual, *arguments])
+        winner = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
+        return candidates[winner][1] if winner is not None else None
+
     def resolve_external_nominal(self, name, actual, count, namespaces, arguments, bindings):
         resolver = (self.resolve_external_interface if bindings.external_types.get(actual[11:], (None,))[0] == 'interface'
                     else self.resolve_external_class)
@@ -508,7 +559,7 @@ class ExtensionBindings:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
-            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]'):
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_primitive_type(formal):
                 continue
             if kind != 'object':
                 if not formal or not formal.startswith('@external::'):
@@ -560,7 +611,7 @@ class ExtensionBindings:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
-            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]'):
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_primitive_type(formal):
                 continue
             if kind != 'object':
                 if not formal or not formal.startswith('@external::'):
@@ -611,6 +662,8 @@ class ExtensionBindings:
             # Extension receivers require identity, reference or boxing conversion.
             # A verified non-primitive value type cannot receive a primitive value.
             formal = row[7]
+            if receiver in PRIMITIVES and nullable_primitive_type(formal):
+                return True
             if (receiver in PRIMITIVES and bindings and formal and formal.startswith('@external::') and
                     formal not in EXTERNAL_PRIMITIVES and
                     bindings.external_types.get(formal[11:], (None,))[0] == 'struct'):

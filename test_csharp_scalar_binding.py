@@ -1147,6 +1147,53 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.types.add(collection)
         self.assertFalse(bindings.implicit_conversion(source, target))
 
+    def test_nullable_primitive_receiver_requires_identity_or_boxing_not_unwrap(self):
+        from csharp_extension_binding import ExtensionBindings, nullable_receiver
+
+        raw = b"""class Item { }
+        class C {
+            void Run(Item item, double? number, double value) {
+                number.ConvertValue();
+                item.Amount.ConvertValue();
+                value.ConvertValue();
+            }
+        }
+        static class Ext {
+            public static int ConvertValue(this object value, string format = "") => 0;
+            public static int ConvertValue(this double value, string format = "") => 1;
+            public static int Exact(this double? value) => 2;
+            public static int Exact(this object value) => 0;
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['Item','C','Ext'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name:'class' for name in bindings.types})
+        bindings.scalar_members[('Item','Amount')] = ('double?', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            name = declaration.child_by_field_name('name')
+            spelling = raw[name.start_byte:name.end_byte].decode(codec)
+            extensions.add_method('Ext', spelling, ('Ext','fixture',i,1), declaration, raw, codec, bindings, aliases)
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+        self.assertEqual([nullable_receiver(n, method, 'C', raw, codec, bindings, aliases) for n in nodes],
+                         ['double?', 'double?', None])
+        self.assertEqual(extensions.resolve_nullable('ConvertValue','double?',0,{''},[],bindings), ('Ext','fixture',0,1))
+        self.assertEqual(extensions.resolve_nullable('Exact','double?',0,{''},[],bindings), ('Ext','fixture',2,1))
+        self.assertIsNone(extensions.resolve_nullable('Exact','double',0,{''},[],bindings))
+        self.assertIsNone(extensions.resolve_nullable('ConvertValue','double?',1,{''},['int'],bindings))
+        self.assertFalse(bindings.implicit_conversion('double?', 'double'))
+        self.assertTrue(bindings.implicit_conversion('double?', 'object'))
+        self.assertTrue(bindings.implicit_conversion('int?', 'double?'))
+        self.assertTrue(bindings.implicit_conversion('int', 'double?'))
+        self.assertTrue(bindings.implicit_conversion('null', 'double?'))
+        self.assertFalse(bindings.implicit_conversion('object', 'double?'))
+        bindings.scalar_members[('Item','Amount')] = ('double?', False, False, False, False, False)
+        self.assertIsNone(nullable_receiver(nodes[1], method, 'C', raw, codec, bindings, aliases))
+
     def test_foreach_nested_nominal_list_requires_readable_members_and_complete_ancestry(self):
         raw = b"""using System.Collections.Generic;
         class C {

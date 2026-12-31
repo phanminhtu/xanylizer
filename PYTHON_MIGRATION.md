@@ -925,6 +925,12 @@ non-implicit var type do not establish this result. The same exact nominal
 enumerable ancestry proof can supply the source-class element of
 foreach(var item in root.Nested.List), when the member chain is readable
 and the loop variable's lexical scope and implicit var are verified.
+An exact nullable primitive receiver retains its nullable type from an
+explicit declaration or readable source member. It can select an exact
+nullable receiver or an object boxing overload, never an implicit unwrapping
+to the underlying scalar. Supported lifted scalar argument conversions are
+separate from extension receiver applicability. Unknown competing receiver
+types and unsupported argument shapes block the nullable binding.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited

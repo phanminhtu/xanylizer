@@ -934,6 +934,8 @@ class ReceiverBindings:
         if not reference or '!' in reference[1]:
             return None
         spelling = reference[1]
+        if spelling.startswith('#') and spelling.endswith('?'):
+            return spelling[1:]
         if spelling.startswith('external::'):
             return '@' + spelling
         if spelling.startswith('global::') and spelling[8:] in self.external_types:
@@ -992,9 +994,12 @@ class ReceiverBindings:
         return parts[1][0] if elements == {0} else None
 
     def implicit_conversion(self, source, target):
-        from csharp_method_candidates import WIDENING
+        from csharp_method_candidates import SCALAR_TYPES, WIDENING
         if source == target or target in WIDENING.get(source, ()):
             return True
+        if target.endswith('?') and target[:-1] in SCALAR_TYPES - {'string'}:
+            underlying = source[:-1] if source.endswith('?') else source
+            return source == 'null' or underlying == target[:-1] or target[:-1] in WIDENING.get(underlying, ())
         if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.string_collection_enumerable(source):
             return True
         if target == 'object':

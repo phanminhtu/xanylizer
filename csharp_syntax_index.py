@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -1096,6 +1096,19 @@ def build_index(project, evaluated, replace=False):
                         continue
                 if arity is None and not field_initializer:
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    nullable = (nullable_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
+                                if spelling in extensions.methods else None)
+                    if nullable:
+                        namespaces = extension_scopes[owner]
+                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                        if values is None:
+                            values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        calls.append((('nullable_extension', (spelling, nullable, argument_count(node), namespaces, values)),
+                                      '.' + spelling, owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                      None, receiver.type, None, argument_count(node)))
+                        continue
                     sequence = (bindings.declared_string_sequence_reference(receiver, parent, owner, projected, codec, aliases)
                                 if spelling in extensions.methods else None)
                     if sequence:
@@ -1393,9 +1406,11 @@ def build_index(project, evaluated, replace=False):
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
-                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension'):
+                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension', 'nullable_extension'):
                 if target_owner[0] == 'verified_selector_extension':
                     location = target_owner[1]
+                elif target_owner[0] == 'nullable_extension':
+                    location = extensions.resolve_nullable(*target_owner[1], bindings)
                 elif target_owner[0] == 'nominal_result_extension':
                     name, actual, count, namespaces, arguments = target_owner[1]
                     location = extensions.resolve_external_nominal(name, actual, count, namespaces, arguments, bindings)
