@@ -1,0 +1,38 @@
+#nullable enable
+using System.Dynamic;
+namespace Demo
+{
+    class Model : DynamicObject
+    {
+        public string? ColumnName { get; } = "id"; // target:column
+        public object? this[string name] // target:model
+        {
+            get => null;
+            set { }
+        }
+        public object? Read() => this[ColumnName]; // read:model,column
+        public void Set(string key, object value)
+        {
+            this[key] = value; // write:model
+        }
+    }
+    class Parent
+    {
+        public int this[string key] => 1; // target:base
+        public int this[int key] => 2;
+    }
+    class Child : Parent
+    {
+        public new int this[string key] => 3; // target:child
+    }
+    class Caller
+    {
+        void Run(Model model, Child child, Parent parent)
+        {
+            model["x"] = 1; // write:model
+            _ = model["x"]; // read:model
+            _ = child["x"]; // read:child
+            _ = parent["x"]; // read:base
+        }
+    }
+}

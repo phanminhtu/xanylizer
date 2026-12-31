@@ -26,6 +26,20 @@ class ScalarBindingTests(unittest.TestCase):
                   primitive_receiver(node, local, 'C', raw, codec, bindings) for node in receivers}
         self.assertEqual(values, {'own': 'int', 'outer': None})
 
+    def test_exact_own_indexer_base_requires_known_direct_class(self):
+        bindings = ReceiverBindings(['C', 'Base'], external_types={'Lib.Base': ('class', (), frozenset(), '')})
+        bindings.kinds.update({'C': 'class', 'Base': 'class'})
+        bindings.classes.update(('C', 'Base'))
+        bindings.base_types.add('C')
+        self.assertFalse(bindings.own_indexer_type('C'))
+        bindings.bases['C'] = ('C', 'Base')
+        self.assertTrue(bindings.own_indexer_type('C'))
+        bindings.bases['C'] = ('C', 'external::Lib.Base')
+        self.assertTrue(bindings.own_indexer_type('C'))
+        bindings.incomplete_type_bases.add('C')
+        self.assertFalse(bindings.own_indexer_type('C'))
+        self.assertFalse(bindings.own_indexer_type('Missing'))
+
     def test_exact_external_identity_winner_ordinary_optional_only(self):
         from csharp_scalar_binding import exact_external_identity_winner
         row, table = '@external::System.Data.DataRow', '@external::System.Data.DataTable'

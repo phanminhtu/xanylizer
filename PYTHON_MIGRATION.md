@@ -1459,3 +1459,10 @@ complications. This recovers source overload families such as
 SetInfo(DataRow, bool=false), SetInfo(DataTable, bool=false),
 SetInfo(UltraGridRow), SetInfo(object) without assuming external conversion
 operators are absent.
+
+An exact declared source indexer on a derived type can now bind even if it
+has a known direct source or external class base (STAR DataEngine derives
+from DynamicObject). The target must declare the unique exact indexer itself;
+visibility/getter/setter checks still apply. This does not resolve inherited
+indexers or choose a conversion-based candidate. A missing/unproved base
+and unsupported generic target remain conservative.

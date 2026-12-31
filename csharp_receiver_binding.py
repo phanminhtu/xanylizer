@@ -1327,6 +1327,27 @@ class ReceiverBindings:
             return None
         return reference
 
+    def own_indexer_type(self, target):
+        """A declared exact indexer may hide inherited overloads.
+
+        Require the direct source/external class base to be known; this is
+        only about choosing an exact declaration on target, not inheriting
+        an indexer from a base or selecting a conversion-based overload.
+        """
+        if (target not in self.classes or not target or chr(96) in target or
+                target in self.incomplete_type_bases):
+            return False
+        if target not in self.base_types:
+            return True
+        reference = self.bases.get(target)
+        if not reference:
+            return False
+        base = self.resolve(reference, base=True)
+        if base in self.classes:
+            return True
+        return (reference[1].startswith('external::') and
+                self.external_types.get(reference[1][10:], (None,))[0] == 'class')
+
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
         from csharp_scalar_binding import scalar_arguments
@@ -1356,8 +1377,8 @@ class ReceiverBindings:
             result = self.scalar_member(declaring, spelling, owner, True, ref)
             if result and result.startswith('@global::'):
                 target = self.resolve((owner, result[1:]))
-        if (target not in self.classes or '+' in target or target.startswith('file:') or target in self.base_types or
-                target in self.incomplete_type_bases or self.type_parameters.get(target)):
+        if (not self.own_indexer_type(target) or '+' in target or target.startswith('file:') or
+                self.type_parameters.get(target)):
             return None
         values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
         match = source_indexer_match(self.source_indexers.get(target), values, 1, target == owner)

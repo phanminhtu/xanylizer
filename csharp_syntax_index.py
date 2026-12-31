@@ -1567,8 +1567,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target = bindings.resolve(bindings.static_chain_reference(reference, (name,), caller))
             else:
                 target = receiver[1]
-            if (not target or target not in bindings.classes or target in bindings.base_types or
-                    '\x60' in target):
+            if not bindings.own_indexer_type(target):
                 return None
             return source_indexer_match(indexer_declarations.get(target), arguments, access, target == caller)
 
