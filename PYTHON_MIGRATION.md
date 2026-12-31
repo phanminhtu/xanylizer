@@ -1489,3 +1489,12 @@ with ordinary source visibility/overload rules, and bare member conditions
 are recorded as reads and structural candidates. No chained or nested
 conditional receiver, conditional write, generic call, or unknown dynamic
 receiver is reconstructed.
+
+A nested or generic source caller uses the lexical namespace of its
+top-level containing type for extension imports. This scope proof is
+independent of the known receiver type and local shadows; extension
+declarations remain restricted to supported top-level non-generic static
+classes. Unproved nested namespace imports/static using and file-local
+owners remain conservative. This removes the explicit nested-owner gate
+that had kept actual MultiBankImport Regex extension calls unbound even
+after its alias was resolved.

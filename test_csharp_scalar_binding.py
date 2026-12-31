@@ -976,6 +976,7 @@ class ScalarBindingTests(unittest.TestCase):
                 b'using E; namespace N; using Alias = Unrelated.Type; class C {}'):
             codec, tree = parse_source(source)
             self.assertEqual(visible_namespaces('N.C', tree.root_node, source, codec, set()), {'', 'N', 'E'})
+            self.assertEqual(visible_namespaces('N.C`1+Inner', tree.root_node, source, codec, set()), {'', 'N', 'E'})
         for source in (
                 b'using E; namespace N { using Other; class C {} }',
                 b'using E; namespace N { using static Other.C; class C {} }'):

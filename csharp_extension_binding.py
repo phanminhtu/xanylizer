@@ -66,9 +66,12 @@ def namespace_import(spelling):
 
 
 def visible_namespaces(owner, root, raw, codec, global_imports):
-    if '+' in owner or '\x60' in owner:
+    if owner.startswith('file:'):
         return None
-    namespace = owner.rpartition('.')[0]
+    # Nested/generic callers share the lexical namespace of their top-level
+    # containing type. Their receiver's type and local shadow proof are
+    # handled independently; neither changes extension import visibility.
+    namespace = owner.split('+', 1)[0].rpartition('.')[0]
     visible = {''} | global_imports
     while namespace:
         visible.add(namespace)
