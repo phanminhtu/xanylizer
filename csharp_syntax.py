@@ -89,6 +89,16 @@ class FileSyntaxCache:
         self.entries[file] = (projected, parsed, syntax, weight)
         self.used += weight
 
+    def attach_parsed(self, file, projected, parsed):
+        entry = self.entries.get(file)
+        if entry is None:
+            return
+        source, previous, syntax, weight = entry
+        if source is not projected:
+            raise ValueError('Syntax projection changed: ' + file)
+        if previous is None:
+            self.entries[file] = (source, parsed, syntax, weight)
+
     def get(self, file, projected, release=False):
         entry = self.entries.get(file)
         if entry is None:

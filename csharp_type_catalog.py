@@ -14,7 +14,7 @@ def identifier(name):
     return '.'.join(part.removeprefix('@') for part in name.split('.'))
 
 
-def type_catalog(project, evaluated, root=None, configured=False, index=None, projections=None, models=None):
+def type_catalog(project, evaluated, root=None, configured=False, index=None, projections=None, models=None, persistent=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root) or not project.is_file():
@@ -53,12 +53,19 @@ def type_catalog(project, evaluated, root=None, configured=False, index=None, pr
                 verify_compiler_source(path, raw, sources)
                 verified_sources += 1
             projected, projection = preprocess(raw, symbols) if configured else (raw, None)
+            digest = hashlib.sha256(raw).hexdigest()
+            syntax = persistent.get(file, digest, projected) if persistent is not None else None
+            parsed = None
+            if syntax is None:
+                if models is not None:
+                    parsed = parse_source(projected)
+                    syntax = analyze(projected, parsed)
+                else:
+                    syntax = analyze(projected)
+                if persistent is not None:
+                    persistent.put(file, digest, projected, syntax)
             if models is not None:
-                parsed = parse_source(projected)
-                syntax = analyze(projected, parsed)
                 models.remember(file, projected, parsed, syntax)
-            else:
-                syntax = analyze(projected)
             if projections is not None:
                 projections[file] = projected
         except (OSError, ValueError) as error:
@@ -72,7 +79,7 @@ def type_catalog(project, evaluated, root=None, configured=False, index=None, pr
         if syntax['opaque_regions']:
             issues.append({'file': file, 'reason': 'opaque_preprocessor_branch',
                            'regions': syntax['opaque_regions']})
-        files.append({'file': file, 'sha256': hashlib.sha256(raw).hexdigest(),
+        files.append({'file': file, 'sha256': digest,
                       'preprocessor_present': conditional})
         parents = []
         for declaration in syntax['declarations']:

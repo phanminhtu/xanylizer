@@ -47,19 +47,19 @@ def evaluate_project(project, configuration=None, framework=None, compiler_input
     return json.dumps(data, ensure_ascii=False)
 
 
-def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False):
+def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False, model_cache=None):
     project = project_path(project)
     if project.suffix.lower() != '.csproj':
         raise ValueError('The Python C# engine requires a .csproj project.')
     if evaluated:
         if configuration or framework or compiler_inputs:
             raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
-        return build_index(project, evaluated, replace)
+        return build_index(project, evaluated, replace, model_cache)
     evidence = evaluate_project(project, configuration, framework, compiler_inputs)
     with tempfile.TemporaryDirectory() as directory:
         export = Path(directory) / 'msbuild.json'
         export.write_text(evidence, encoding='utf-8')
-        return build_index(project, export, replace)
+        return build_index(project, export, replace, model_cache)
 
 
 def main():
@@ -72,12 +72,15 @@ def main():
     parser.add_argument('--compiler-inputs', action='store_true',
                         help='Build the project before indexing to include generated Compile items and constants')
     parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--model-cache', type=Path, help='Persistent per-file syntax declaration model cache')
     args = parser.parse_args()
     try:
         path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace,
-                             args.compiler_inputs)
-        print(json.dumps({'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax',
-                          'complete': False}))
+                             args.compiler_inputs, args.model_cache)
+        result = {'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax', 'complete': False}
+        if args.model_cache:
+            result['model_cache'] = json.loads(path.read_text(encoding='utf-8'))['PythonFileModelCache']
+        print(json.dumps(result))
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Python index failed: ' + str(error) + '\n')
 

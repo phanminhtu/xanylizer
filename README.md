@@ -441,6 +441,23 @@ Generation verifies source hashes and parses only files containing misses;
 queries only read the sidecar. Generation is opt-in and does not affect normal
 index time or existing index files. The output must be a new file.
 
+### Optional persistent syntax file models
+
+```sh
+python xanylizer.py index MyProject.csproj --engine python --replace --model-cache analysis-out/file-models.sqlite
+```
+
+This opt-in cache stores compact per-file declaration models, keyed by exact
+source bytes, configured projection and parser/analyzer fingerprint. Unchanged
+files reuse their declaration model; changed source or relevant preprocessor
+projection invalidates the affected file's entry. The generated index reports
+`PythonFileModelCache` hits, misses and writes. The cache belongs to one project
+and is kept outside the published Python index folder. Current builds still
+parse trees and rebind semantic candidates across all files, so this is not
+incremental semantic indexing and is not enabled by default. Benchmark your
+project before enabling it for speed: the small warm synthetic benchmark
+was not faster despite identical output and a cache hit.
+
 ### Python-only structural candidate database (no Roslyn query/build)
 
 With a fresh Python C# index built by the current version (which records

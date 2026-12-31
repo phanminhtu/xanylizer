@@ -1305,3 +1305,20 @@ scan and SQLite used candidate_name index; 30-query median open+query
 4.744 ms vs flat loaded scan 185.282 ms. This speed is a synthetic lookup
 benchmark, not full real-project candidate database build performance.
 Per-file incremental invalidation is still future work.
+
+
+An opt-in SQLite per-file syntax declaration model cache is now available via
+`index --engine python --model-cache PATH` / `syntax-index --model-cache PATH`.
+Project ownership, exact source/projection hashes, syntax parser/module
+fingerprint and payload digest gate reuse. Changed file or active branch
+projection invalidates only that model; unchanged files skip declaration
+analysis. Corrupt payloads miss and rebuild, unrelated DBs are rejected.
+Cache entries store syntax declaration spans, not ASTs or semantic references;
+the existing bounded in-memory tree cache attaches a fresh AST when needed.
+Every build still binds the whole project and publishes a new index. Tests
+verify cold 2 misses, warm 2 hits, one changed file 1 hit / 1 miss, changed
+defines only invalidate the affected projection, and exact shard parity
+with cache-disabled builds. The small 1,296-source-call / 4,536-external-call
+synthetic warm comparison was 0.959s no-cache vs 1.032s cached (5 alternating
+builds; identical shards, 1 hit), so no speedup or default activation is
+claimed. This is a foundation for later dependency-aware invalidation.

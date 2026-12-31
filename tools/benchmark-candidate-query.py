@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
 from statistics import median
 import sys
 from time import perf_counter
@@ -16,7 +17,7 @@ from csharp_structural_index import query as flat_query
 def benchmark(path, name, repeats=30):
     if repeats < 1:
         raise ValueError('Repeats must be positive.')
-    with sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True) as con:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as con:
         plan = [row[-1] for row in con.execute('EXPLAIN QUERY PLAN SELECT payload FROM candidates WHERE name=?', (name,))]
         data = {'format': 1, 'source_fingerprint': 'benchmark',
                 'records': [json.loads(row[0]) for row in con.execute('SELECT payload FROM candidates ORDER BY id')]}

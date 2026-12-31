@@ -128,6 +128,17 @@ python tools/compare-csharp-syntax-index.py analysis-out/python-syntax/index.jso
 Kết quả matched chỉ đo cạnh đã phát hiện. Kết quả rỗng không chứng minh
 độ chính xác. Cần kiểm tra cả cạnh bị bỏ sót và dự án thực.
 
+Cache model khai báo theo file (tùy chọn, không phải semantic incremental):
+
+~~~powershell
+python xanylizer.py index Xanylizer.csproj --engine python --replace --model-cache analysis-out/file-models.sqlite
+~~~
+
+Kiểm tra hits/misses trong manifest. File không đổi được dùng lại declaration
+model; file thay đổi hoặc projection thay đổi chỉ làm mất hiệu lực model
+tương ứng. Binding vẫn chạy toàn project. Chưa bật mặc định vì benchmark
+nhỏ chưa cho thấy giảm thời gian; đo trên project thật trước khi dùng rộng.
+
 Nếu cần tìm ứng viên chưa bind bằng Python mà không dùng Roslyn, tạo sidecar
 SQLite từ index Python mới, còn fresh và có DefineConstants:
 

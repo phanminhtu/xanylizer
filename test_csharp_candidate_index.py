@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -138,7 +139,7 @@ class Reader {
     def test_readonly_query_rejects_incomplete_model_and_bad_ranges(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bad.sqlite'
-            with sqlite3.connect(path) as con:
+            with closing(sqlite3.connect(path)) as con, con:
                 con.execute('CREATE TABLE meta(key TEXT,value TEXT)')
                 con.execute('INSERT INTO meta VALUES(?,?)', ('format','1'))
             with self.assertRaisesRegex(ValueError, 'Incomplete'):

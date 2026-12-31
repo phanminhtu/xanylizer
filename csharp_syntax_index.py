@@ -301,7 +301,15 @@ def validate_previous(output, project, root):
         raise ValueError('Previous index contains unrecognized files.')
 
 
-def build_index(project, evaluated, replace=False):
+def build_index(project, evaluated, replace=False, model_cache=None):
+    if model_cache is None:
+        return _build_index(project, evaluated, replace)
+    from csharp_file_model_cache import PersistentFileModels
+    with PersistentFileModels(model_cache, project) as persistent:
+        return _build_index(project, evaluated, replace, persistent)
+
+
+def _build_index(project, evaluated, replace=False, persistent=None):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
@@ -322,10 +330,22 @@ def build_index(project, evaluated, replace=False):
                      ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md'))
     projections = {}
     models = FileSyntaxCache()
-    catalog = type_catalog(project, evaluated, configured=True, projections=projections, models=models)
+    catalog = type_catalog(project, evaluated, configured=True, projections=projections, models=models,
+                           persistent=persistent)
+
+    def parsed_model(file, projected):
+        cached = models.get(file, projected)
+        if cached is not None and cached[0] is not None:
+            return cached[0]
+        parsed = parse_source(projected)
+        if cached is not None:
+            models.attach_parsed(file, projected, parsed)
+        return parsed
     if catalog['issues'] or any(t['conflict'] for t in catalog['types']):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
+    if persistent is not None:
+        persistent.flush()
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     source_extensions = []
@@ -370,8 +390,7 @@ def build_index(project, evaluated, replace=False):
         if not re.search(r'\bglobal\s+using\s+', raw.decode(codec)):
             continue
         projected = projections[entry['file']]
-        cached = models.get(entry['file'], projected)
-        codec, tree = cached[0] if cached is not None else parse_source(projected)
+        codec, tree = parsed_model(entry['file'], projected)
         bindings.global_imports(tree, projected, codec)
         for node in tree.root_node.named_children:
             if node.type == 'using_directive':
@@ -390,8 +409,7 @@ def build_index(project, evaluated, replace=False):
     for entry in catalog['files']:
         file = entry['file']
         projected = projections[file]
-        cached = models.get(file, projected)
-        codec, tree = cached[0] if cached is not None else parse_source(projected)
+        codec, tree = parsed_model(file, projected)
         aliases = bindings.aliases(tree, projected, codec)
         indexer_raw = None
         pending = [(tree.root_node, None)]
@@ -592,6 +610,8 @@ def build_index(project, evaluated, replace=False):
         cached = models.get(file, projected, release=True)
         if cached is not None:
             parsed, syntax = cached
+            if parsed is None:
+                parsed = parse_source(projected)
         else:
             parsed = parse_source(projected)
             syntax = analyze(projected, parsed)
@@ -1896,6 +1916,7 @@ def build_index(project, evaluated, replace=False):
             'Scope': 'Evaluated Compile list and DefineConstants. Source type, inheritance, member and overload candidates with restricted external type metadata. Full C# semantic binding is not guaranteed.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'PythonDefineConstants': symbols, 'ReferenceAssemblies': reference_hashes,
+            **({'PythonFileModelCache': persistent.stats()} if persistent is not None else {}),
             'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
             'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
@@ -1947,9 +1968,10 @@ def main():
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--replace', action='store_true', help='Replace a verified previous Python syntax index')
+    parser.add_argument('--model-cache', type=Path, help='Reuse persistent per-file syntax declaration models (not binding results)')
     args = parser.parse_args()
     try:
-        print(build_index(args.project, args.evaluated, args.replace))
+        print(build_index(args.project, args.evaluated, args.replace, args.model_cache))
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Syntax index failed: ' + str(error) + '\n')
 
