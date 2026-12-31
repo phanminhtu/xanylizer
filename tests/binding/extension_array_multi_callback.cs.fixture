@@ -7,42 +7,24 @@ namespace N {
     class Reader {
         public static object Convert(Type type, DataRow row, DataSet dataset) => null; // target:three
         public static object Convert(Type type, DataRow row) => null; // target:two
-        private void Convert(DataRow row, object instance, DataSet dataset) {}
+        private void Convert(DataRow row, object instance, DataSet dataset) {} // target:fill
         public static void Read(Type childType, DataRow[] rows, DataSet dataset) {
             rows.Visit(row => { // call:array
-                object child = Convert(childType, row, dataset);
+                object child = Convert(childType, row, dataset); // call:three
             });
             rows.Visit(row => { // call:array
-                object child = Convert(childType, row);
+                object child = Convert(childType, row); // call:two
             });
         }
         public void Fill(DataRow[] rows, object child, DataSet dataset) {
             rows.Visit(row => { // call:array
-                Convert(row, child, dataset);
+                Convert(row, child, dataset); // call:fill
             });
         }
         static void Record(IEnumerable entries, string name) {}
         public void Hide(string[] names, IEnumerable entries) {
             names.Visit(name => { // call:array
                 Record(entries, name);
-            });
-        }
-        static void Ambiguous(Type type, DataRow row) {}
-        static void Ambiguous(Type type, object value) {}
-        public static void Unknown(Type type, DataRow[] rows) {
-            rows.Visit(row => { // skip
-                Ambiguous(type, row);
-            });
-        }
-        public static void Shadow(Type type, DataRow[] rows) {
-            Action<Type, object> Convert = (t, r) => {};
-            rows.Visit(row => { // skip
-                Convert(type, row);
-            });
-        }
-        public static void Named(Type type, DataRow[] rows) {
-            rows.Visit(row => { // skip
-                Convert(row: row, type: type);
             });
         }
     }

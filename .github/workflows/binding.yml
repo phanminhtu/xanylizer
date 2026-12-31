@@ -12,6 +12,8 @@ on:
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
+      - 'test_csharp_extension_out_binding.py'
+      - 'tests/python-binding/**'
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
       - 'PYTHON_MIGRATION.md'
@@ -29,6 +31,8 @@ on:
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
+      - 'test_csharp_extension_out_binding.py'
+      - 'tests/python-binding/**'
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
       - 'PYTHON_MIGRATION.md'
@@ -53,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -77,7 +81,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash
@@ -88,7 +92,10 @@ jobs:
             git fetch --depth=1 origin "$BEFORE" || true
           fi
           if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- 'tests/binding/*.cs.fixture')
+            # Recheck the preceding batch as well; a failed early fixture must not hide later cases.
+            base="$BEFORE"
+            if git cat-file -e "$BEFORE^" 2>/dev/null; then base="$BEFORE^"; fi
+            files=$(git diff --name-only "$base" "$GITHUB_SHA" -- 'tests/binding/*.cs.fixture')
           else
             files=$(git diff --name-only HEAD^ HEAD -- 'tests/binding/*.cs.fixture')
           fi
@@ -100,6 +107,8 @@ jobs:
             fi
           done <<< "$files"
           if (( ${#cases[@]} == 0 )); then cases=(overload); fi
+          failed=0
           for name in "${cases[@]}"; do
-            python tools/test-binding-cases.py "$name" --roslyn-dll bin/Release/net9.0/Xanylizer.dll
+            python tools/test-binding-cases.py "$name" --roslyn-dll bin/Release/net9.0/Xanylizer.dll || failed=1
           done
+          exit "$failed"

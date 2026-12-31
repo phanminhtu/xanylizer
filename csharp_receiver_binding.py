@@ -1441,7 +1441,7 @@ class ReceiverBindings:
             return owner, value[1:]
         return None
 
-    def explicit_external_cast_reference(self, node, method, owner, raw, codec, aliases):
+    def explicit_external_cast_reference(self, node, method, owner, raw, codec, aliases, object_only=False):
         """Prove the nominal static type of a simple explicit external reference cast."""
         while node and node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
@@ -1455,10 +1455,18 @@ class ReceiverBindings:
             return None
         root = self.receiver(value, method, owner, raw, codec, aliases)
         operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
-        if not operand or not (operand[1] == '#object' or self.reference_type('@' + operand[1])):
+        if not operand:
+            return None
+        if object_only:
+            # The indexer-chain proof only accepts a known System.Object
+            # operand. Arbitrary reference casts require a conversion proof.
+            if (operand[1] != '#object' and (operand[1] not in ('external::System.Object', 'global::System.Object') or
+                    'System.Object' not in self.external_types or 'System.Object' in self.types)):
+                return None
+        elif not (operand[1] == '#object' or self.reference_type('@' + operand[1])):
             return None
         target = self.value_type(kind, raw, codec, owner, method, aliases)
-        if (not target or not target.startswith('@external::') or
+        if (not target or not target.startswith('@external::') or target[11:] in self.types or
                 self.external_types.get(target[11:], (None,))[0] not in ('class', 'interface')):
             return None
         return owner, target[1:]
@@ -2244,6 +2252,8 @@ class ReceiverBindings:
         if node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
             return self.external_expression_reference(children[0], method, owner, raw, codec, aliases, root) if len(children) == 1 else None
+        if root is None and node.type == 'cast_expression':
+            return self.explicit_external_cast_reference(node, method, owner, raw, codec, aliases, object_only=True)
         if root is None and node.type == 'binary_expression':
             operator = node.child_by_field_name('operator')
             if not operator or operator.type != '-' or node.has_error:
@@ -3013,35 +3023,61 @@ class ReceiverBindings:
                for p in (parameters.named_children if parameters else ())):
             return None
 
-        def positive(condition):
-            pending, matches = [condition], []
+        def positive(condition, truth=True):
+            pending, matches = [(condition, truth)], []
             while pending:
-                part = pending.pop()
+                part, satisfied = pending.pop()
                 if not part:
                     continue
-                if part.type == 'parenthesized_expression':
+                if part.type in ('parenthesized_expression', 'prefix_unary_expression'):
                     items = [c for c in part.named_children if c.type != 'comment']
-                    if len(items) == 1:
-                        pending.append(items[0])
+                    if len(items) == 1 and (part.type == 'parenthesized_expression' or
+                                           any(c.type == '!' for c in part.children)):
+                        pending.append((items[0], satisfied if part.type == 'parenthesized_expression' else not satisfied))
                 elif part.type == 'binary_expression':
                     op = part.child_by_field_name('operator')
-                    if op and op.type == '&&':
-                        pending.extend((part.child_by_field_name('left'), part.child_by_field_name('right')))
+                    if op and (op.type == '&&' and satisfied or op.type == '||' and not satisfied):
+                        pending.extend(((part.child_by_field_name('left'), satisfied),
+                                        (part.child_by_field_name('right'), satisfied)))
                 elif part.type == 'is_pattern_expression':
                     pattern = part.child_by_field_name('pattern')
-                    if pattern and pattern.type == 'declaration_pattern':
+                    if pattern and pattern.type == 'negated_pattern':
+                        items = [c for c in pattern.named_children if c.type != 'comment']
+                        pattern = items[0] if len(items) == 1 else None
+                        satisfied = not satisfied
+                    if satisfied and pattern and pattern.type == 'declaration_pattern':
                         name, kind = pattern.child_by_field_name('name'), pattern.child_by_field_name('type')
                         if name and kind and raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling:
                             matches.append(kind)
             return matches[0] if len(matches) == 1 else None
 
+        def direct_exit(branch):
+            while branch and branch.type == 'block':
+                body = [c for c in branch.named_children if c.type != 'comment']
+                branch = body[0] if len(body) == 1 else None
+            return branch and branch.type in ('return_statement', 'continue_statement', 'break_statement',
+                                              'throw_statement') and not branch.has_error
+
         current = node.parent
         while current and current != method:
             if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
-                                'query_expression'):
+                                'query_expression', 'labeled_statement'):
                 return None
-            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
-                return None
+            if current.type == 'block':
+                if spelling in self.local_declarations(current, raw, codec):
+                    return None
+                # An abrupt true branch dominates subsequent statements in
+                # this block only along paths where its condition was false.
+                # A label could be entered without passing the guard.
+                for previous in reversed(current.named_children):
+                    if previous.end_byte > node.start_byte:
+                        continue
+                    if previous.type == 'labeled_statement':
+                        break
+                    if previous.type == 'if_statement' and direct_exit(previous.child_by_field_name('consequence')):
+                        kind = positive(previous.child_by_field_name('condition'), False)
+                        if kind:
+                            return kind
             if current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
                 if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
@@ -3050,15 +3086,16 @@ class ReceiverBindings:
                     current, spelling, raw, codec) is not False:
                 return None
             if current.type == 'if_statement':
-                branch = current.child_by_field_name('consequence')
-                if branch and branch.start_byte <= node.start_byte < branch.end_byte:
-                    kind = positive(current.child_by_field_name('condition'))
-                    if kind:
-                        return kind
+                for role, truth in (('consequence', True), ('alternative', False)):
+                    branch = current.child_by_field_name(role)
+                    if branch and branch.start_byte <= node.start_byte < branch.end_byte:
+                        kind = positive(current.child_by_field_name('condition'), truth)
+                        if kind:
+                            return kind
             if current.type == 'binary_expression':
                 op, right = current.child_by_field_name('operator'), current.child_by_field_name('right')
-                if op and op.type == '&&' and right and right.start_byte <= node.start_byte < right.end_byte:
-                    kind = positive(current.child_by_field_name('left'))
+                if op and op.type in ('&&', '||') and right and right.start_byte <= node.start_byte < right.end_byte:
+                    kind = positive(current.child_by_field_name('left'), op.type == '&&')
                     if kind:
                         return kind
             current = current.parent

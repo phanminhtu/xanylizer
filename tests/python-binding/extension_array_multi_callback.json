@@ -1,0 +1,163 @@
+{
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Action`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Queue`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Stack`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.HashSet`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Data.DataSet": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Type": [
+    "class",
+    [
+      "System.Reflection.MemberInfo"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Reflection.MemberInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ]
+}

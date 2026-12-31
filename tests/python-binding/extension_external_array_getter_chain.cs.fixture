@@ -1,0 +1,39 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class GridControl {
+        public DataTable DataTable { get; } = new DataTable();
+    }
+    class FormBase {
+        protected GridControl Grid { get; } = new GridControl();
+    }
+    class Reader : FormBase {
+        void Run(GridControl holder) {
+            Grid.DataTable.Select("Active = 1").Visit(row => { // call:array
+                row[0].ConvertValue(); // call:object
+            });
+            var rows = Grid.DataTable.Select("Active = 1");
+            rows.Visit(row => { // call:array
+                row["Total"].ConvertValue(); // call:object
+            });
+            holder.DataTable.Select().Visit(row => { // call:array
+                row["Name"].ConvertValue(); // call:object
+            });
+            holder.DataTable.Select(filterExpression: "Active = 1")
+                .Visit(row => { // skip
+                row[0].ConvertValue();
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static int ConvertValue(this object value) => 0; // target:object
+    }
+}

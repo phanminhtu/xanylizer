@@ -1,0 +1,32 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using E;
+namespace N {
+    class Reader {
+        void Consume(string name) {} // target:consume
+        void Run(PropertyDescriptorCollection descriptors, Hashtable objects) {
+            (new[] { "Name", "Text" }).Visit(name => { // call:array
+                Console.WriteLine(descriptors[name]);
+            });
+            new[] { "Name", "Text" }.Visit(name => { // call:array
+                Console.WriteLine(descriptors[name]);
+            });
+            new string[] { "Name" }.Visit(name => { // call:array
+                Consume(name); // call:consume
+            });
+            var names = new[] { "Name", "Text" };
+            names.Visit(name => { // call:array
+                Consume(name); // call:consume
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

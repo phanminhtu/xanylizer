@@ -1,0 +1,67 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.ComponentModel.PropertyDescriptor": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.ComponentModel.PropertyDescriptorCollection": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "@external::System.ComponentModel.PropertyDescriptor",
+    {},
+    {},
+    [
+      [
+        "string"
+      ],
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Collections.Hashtable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "object"
+      ]
+    ]
+  ],
+  "System.Action`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ]
+}

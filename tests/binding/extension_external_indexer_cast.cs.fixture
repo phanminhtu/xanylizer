@@ -1,0 +1,18 @@
+using System.Data;
+using Alias = System.Data.DataRow;
+using E;
+namespace N {
+    class Reader {
+        static void Run(object value, string key, int index) {
+            ((DataRow)value)[key].ConvertValue(); // call:object
+            ((Alias)value)[index].ConvertValue(); // call:object
+            ((global::System.Data.DataRow)value)["amount"].ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}

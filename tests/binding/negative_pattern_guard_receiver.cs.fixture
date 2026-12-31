@@ -1,0 +1,53 @@
+namespace Sample
+{
+    public class Item
+    {
+        public string Name { get; } // target:name
+        public bool Enabled { get; } // target:enabled
+    }
+    public class Alternative
+    {
+        public string Name { get; } // target:other
+    }
+    public class Consumer
+    {
+        public string Run(object input)
+        {
+            if (!(input is Item item)) return null;
+            return item.Name; // read:name
+        }
+        public bool RunOther(object input)
+        {
+            if (input is not Item item || !item.Enabled) return false; // read:enabled
+            return item.Name != null; // read:name
+        }
+        public void Loop(object[] inputs)
+        {
+            foreach (var entry in inputs)
+            {
+                if (entry is not Item item)
+                {
+                    continue;
+                }
+                _ = item.Name; // read:name
+            }
+        }
+        public string AlternativeBranch(object input)
+        {
+            if (input is not Item item)
+                return null;
+            else
+                return item.Name; // read:name
+        }
+        public void Shadow(object input)
+        {
+            if (input is not Item item)
+                return;
+            _ = item.Name; // read:name
+        }
+        public void Other(Alternative item)
+        {
+            _ = item.Name; // read:other
+        }
+    }
+}

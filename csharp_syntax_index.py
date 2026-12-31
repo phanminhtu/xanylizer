@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_shape
-from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -272,13 +272,50 @@ def direct_conditional_condition(binding):
     return None
 
 
+def conditional_member_chain(node):
+    """An ordinary dot chain rooted in a conditional property binding."""
+    current = node
+    while current and current.type == 'member_access_expression':
+        name = current.child_by_field_name('name')
+        if not name or name.type != 'identifier':
+            return False
+        current = current.child_by_field_name('expression')
+    return bool(current and current.type == 'member_binding_expression')
+
+
+def ordinary_conditional_getter_condition(binding):
+    """Find the receiver of a pure ?.Property.Property chain, never a call/indexer."""
+    tail = binding
+    parent = tail.parent
+    while parent and parent.type == 'member_access_expression' and parent.child_by_field_name('expression') == tail:
+        name = parent.child_by_field_name('name')
+        if not name or name.type != 'identifier':
+            return None
+        tail, parent = parent, parent.parent
+    if tail == binding or not parent or parent.type != 'conditional_access_expression' or access_kind(parent) != 1:
+        return None
+    condition = parent.child_by_field_name('condition')
+    if condition != tail:
+        return condition
+    # c?.P.Q?.R: the ordinary chain is the condition of the second
+    # conditional. Recover the first receiver only from its direct parent.
+    outer = parent.parent
+    if (outer and outer.type == 'conditional_access_expression' and access_kind(outer) == 1 and
+            outer.child_by_field_name('condition') != parent):
+        children = [c for c in outer.named_children if c.type != 'comment' and c != outer.child_by_field_name('condition')]
+        if children == [parent]:
+            return outer.child_by_field_name('condition')
+    return None
+
+
 def conditional_source_receiver(condition, method, owner, raw, codec, bindings, aliases, depth=0):
     if not condition or depth > 12:
         return None
-    if condition.type == 'member_binding_expression':
-        # The preceding conditional getter must yield a known source
-        # reference type; every step is independently resolved and readable.
-        previous = direct_conditional_condition(condition)
+    if conditional_member_chain(condition):
+        # Every preceding getter must yield an exact readable source
+        # reference type. Do not follow conditional calls or indexers.
+        previous = (direct_conditional_condition(condition) or ordinary_conditional_getter_condition(condition)
+                    if condition.type == 'member_binding_expression' else condition.child_by_field_name('expression'))
         root = conditional_source_receiver(previous, method, owner, raw, codec, bindings, aliases, depth + 1)
         name = condition.child_by_field_name('name')
         if not root or not name or name.type != 'identifier':
@@ -295,6 +332,10 @@ def conditional_source_receiver(condition, method, owner, raw, codec, bindings, 
     root = bindings.receiver(condition, method, owner, raw, codec, aliases)
     if root:
         return root
+    if condition.type in ('identifier', 'member_access_expression'):
+        nominal = bindings.linq_source_member_value(condition, method, owner, raw, codec, aliases)
+        if nominal and nominal.startswith('@global::') and bindings.reference_type(nominal) and bindings.resolve((owner, nominal[1:])):
+            return 'type', (owner, nominal[1:])
     names = local_names(method, raw, codec)
     if names is None:
         return None
@@ -785,6 +826,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         top_shadows = None
         extension_scopes = {}
         array_lambda_cache = {}
+        array_callback_arguments = {}
         selector_bound = set()
 
         def receiver_shadows(parent, owner):
@@ -1090,7 +1132,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         generic_signatures[key] = all_signatures[key]
             if node.type == 'member_binding_expression':
                 name = node.child_by_field_name('name')
-                condition = direct_conditional_condition(node)
+                condition = direct_conditional_condition(node) or ordinary_conditional_getter_condition(node)
                 if name and name.type == 'identifier' and condition:
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     if context:
@@ -1117,7 +1159,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression',
-                        'invocation_expression', 'parenthesized_expression', 'cast_expression') and name and name.type == 'identifier' and access and not is_call:
+                        'invocation_expression', 'parenthesized_expression', 'cast_expression', 'member_binding_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
@@ -1145,6 +1187,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             target = element_target(receiver, parent, owner)
                         elif receiver.type == 'invocation_expression':
                             target = static_result_candidate(receiver, parent, owner, projected, codec, bindings, aliases)
+                        elif conditional_member_chain(receiver):
+                            target = conditional_source_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                         elif receiver.type == 'member_access_expression':
                             key = parent.id, 'member_chain'
                             if key not in shadows:
@@ -1349,6 +1393,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
                     'element_access_expression', 'invocation_expression', 'object_creation_expression',
+                    'array_creation_expression', 'implicit_array_creation_expression',
                     'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
@@ -1388,7 +1433,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
             if not source_action and receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
-                    'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
+                    'cast_expression', 'object_creation_expression', 'invocation_expression', 'array_creation_expression',
+                    'implicit_array_creation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
                 if arity is None and not field_initializer:
@@ -1434,6 +1480,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             param_name = projected[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
                             if element.startswith('@global::'):
                                 bindings.contextual_parameters[expression.id] = (param_name, (owner, element[1:]))
+                            # Persist arguments only after the containing
+                            # array Action overload has actually been selected.
+                            pending_callbacks = [expression.child_by_field_name('body')]
+                            while pending_callbacks:
+                                callback_call = pending_callbacks.pop()
+                                values = multi_callback_requires_element(callback_call, param_name, element, parent,
+                                                                          owner, projected, codec, bindings, aliases)
+                                if values:
+                                    array_callback_arguments[callback_call.id] = values
+                                pending_callbacks.extend(callback_call.named_children)
                         calls.append((('array_extension', (spelling, count, namespaces, non_generic_safe)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
@@ -1701,8 +1757,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
+            proved_arguments = array_callback_arguments.get(node.id)
+            if proved_arguments is not None and receiver is None:
+                target_owner = ('verified_array_callback', owner)
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column'], scalar_arguments(node, parent, projected, codec, bindings, owner, aliases),
+                          enclosing['line'], enclosing['column'], proved_arguments if proved_arguments is not None else
+                          scalar_arguments(node, parent, projected, codec, bindings, owner, aliases),
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
                     target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result')):
@@ -1866,6 +1926,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                     if target_id is not None and enclosing is not None:
                         edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_array_callback':
+                # The containing array overload selected this exact argument
+                # vector, and the callback proof excluded competing signatures.
+                declaring = target_owner[1]
+                exact = []
+                for candidate in methods.get((declaring, target), ()):
+                    row = rows_by_owner[declaring][candidate]
+                    signature = all_signatures.get((declaring, *row[2:5]))
+                    if (signature and list(signature) == arguments and not signature.generic_arity and
+                            not signature.params and not any(signature.optional) and not any(signature.modes)):
+                        exact.append(candidate)
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if len(exact) == 1 and enclosing is not None:
+                    edges.append((declaring, exact[0], owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 local_owner, local_file, local_line, local_column = target_owner[1]

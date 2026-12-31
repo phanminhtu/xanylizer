@@ -1323,12 +1323,88 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
     return bindings.external_array_result(reference, spelling, values)
 
 
+def inline_array_element(node, method, owner, raw, codec, bindings, aliases):
+    """Only exact vectors: declared element type or homogeneous scalar literals."""
+    from csharp_scalar_binding import homogeneous_implicit_array, numeric_literal_type
+    while node and node.type == 'parenthesized_expression':
+        parts = [c for c in node.named_children if c.type != 'comment']
+        node = parts[0] if len(parts) == 1 else None
+    if not node or node.has_error:
+        return None
+    if node.type == 'array_creation_expression':
+        kind = node.child_by_field_name('type')
+        if not kind or kind.type != 'array_type':
+            return None
+        rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
+        if (not rank or not element or element.type == 'array_type' or
+                any(c.type == ',' for c in rank.children)):
+            return None
+        return bindings.value_type(element, raw, codec, owner, method, aliases)
+    if node.type != 'implicit_array_creation_expression':
+        return None
+
+    def literal_type(item):
+        spelling = raw[item.start_byte:item.end_byte].decode(codec)
+        if item.type in ('integer_literal', 'real_literal'):
+            return numeric_literal_type(item.type, spelling)
+        value = {'string_literal': 'string', 'verbatim_string_literal': 'string', 'raw_string_literal': 'string',
+                 'boolean_literal': 'bool', 'character_literal': 'char'}.get(item.type)
+        return None if value == 'string' and spelling.lower().endswith('u8') else value
+
+    vector = homogeneous_implicit_array(node, literal_type)
+    return vector[:-2] if vector else None
+
+
+def array_lambda_key_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """An exact string-key indexer on a captured external class excludes object."""
+    if node.type != 'element_access_expression' or element != 'string':
+        return False
+    receiver, subscript = node.child_by_field_name('expression'), node.child_by_field_name('subscript')
+    if not receiver or receiver.type != 'identifier' or not subscript:
+        return False
+    if raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter:
+        return False
+    rows = [c for c in subscript.named_children if c.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return False
+    values = [c for c in rows[0].children if c.type != 'comment']
+    if (len(values) != 1 or values[0].type != 'identifier' or
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference or not reference[1].startswith('external::'):
+        return False
+    name, seen = reference[1][10:], set()
+    matched = False
+    while name not in seen:
+        seen.add(name)
+        info = bindings.external_types.get(name)
+        if not info or info[0] != 'class' or name in bindings.types:
+            return False
+        if info[3] != '':
+            signatures = info[6] if len(info) > 6 else ()
+            if (not info[3] or not signatures or any(len(sig) != 1 or
+                    not callback_conversion_excluded('object', sig[0], bindings) for sig in signatures)):
+                return False
+            if not matched:
+                matched = sum(tuple(sig) == ('string',) for sig in signatures) == 1
+                if not matched:
+                    return False
+        if name == 'System.Object':
+            return matched
+        name = info[1][0] if info[1] else ''
+    return False
+
+
 def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
-    """Prove an explicitly declared one-dimensional array; List encoding is not evidence."""
+    """Prove a nominal one-dimensional array; List encoding is not evidence."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows
 
     if method.type not in ('method_declaration', 'constructor_declaration'):
         return None
+    if receiver.type in ('array_creation_expression', 'implicit_array_creation_expression', 'parenthesized_expression'):
+        return inline_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if receiver.type == 'invocation_expression':
         return external_array_invocation(receiver, method, owner, raw, codec, bindings, aliases)
     if receiver.type != 'identifier':
@@ -1385,7 +1461,8 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             return None
         initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
         return (external_array_invocation(initializer, method, owner, raw, codec, bindings, aliases)
-                if initializer and initializer.type == 'invocation_expression' else None)
+                if initializer and initializer.type == 'invocation_expression' else
+                inline_array_element(initializer, method, owner, raw, codec, bindings, aliases))
     if not kind or kind.type != 'array_type':
         return None
     rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
@@ -1508,9 +1585,11 @@ def multi_callback_requires_element(node, parameter, element, method, owner, raw
         signatures.append((formals, static))
     exact = [row for row in signatures if tuple(actuals) == row[0] and
              (row[1] or not static_scope(method, raw, codec))]
-    return (len(exact) == 1 and
+    if (len(exact) == 1 and
             all(any(callback_conversion_excluded(a, f, bindings) for a, f in zip(object_actuals, formals))
-                for formals, _ in signatures))
+                for formals, _ in signatures)):
+        return actuals
+    return False
 
 
 def constructor_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
@@ -1578,6 +1657,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
         if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
             return None  # Nested scopes require their own contextual analysis.
         if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
+                array_lambda_key_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
                 callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
@@ -2002,6 +2082,11 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
         if character:
             return character
         ref = source_collection_element(node, dictionary_only=True) or reference(node)
+        expression = node.child_by_field_name('expression')
+        if (not ref and expression and expression.type in ('cast_expression', 'parenthesized_expression')):
+            # A reference cast supplies a nominal indexer receiver, but the
+            # argument must still match an exact CLI indexer signature.
+            ref = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
         return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')

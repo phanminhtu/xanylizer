@@ -35,6 +35,28 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertEqual(direct.count((b'.P', 'identifier')), 1)
         self.assertEqual(direct.count((b'.Run', 'identifier')), 1)
 
+    def test_ordinary_conditional_getter_condition_rejects_calls_indexers_and_writes(self):
+        from csharp_syntax_index import ordinary_conditional_getter_condition
+        raw = b"""class C { void M(C c) {
+            _ = c?.P.Name;
+            _ = c?.P.Q?.Name;
+            c?.P.Touch();
+            _ = c?.Run().Name;
+            _ = c?.P[0].Name;
+            c?.P.Name = null;
+        } }"""
+        _, tree = parse_source(raw)
+        pending, roots = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'member_binding_expression':
+                condition = ordinary_conditional_getter_condition(node)
+                roots.append((raw[node.start_byte:node.end_byte],
+                              raw[condition.start_byte:condition.end_byte] if condition else None))
+            pending.extend(reversed(node.named_children))
+        self.assertEqual(roots, [(b'.P', b'c'), (b'.P', b'c'), (b'.Name', None),
+                                 (b'.P', None), (b'.Run', None), (b'.P', None), (b'.P', None)])
+
     def test_anonymous_scalar_shapes_group_exact_properties_and_reject_unknown_values(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1180,6 +1202,17 @@ namespace E {
         self.assertIsNone(source_indexer_choice(rows, ['int'], 1, False))
         self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
                                                 ['string'], 1, False))
+
+    def test_array_callbacks_python_only_conservative_cases(self):
+        # These intentionally incomplete cases remain visible separately from
+        # the positive fixture suite, which requires complete compiler parity.
+        import runpy
+        root = Path(__file__).resolve().parent
+        runner = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        for name in ('extension_array_multi_callback', 'extension_external_array_getter_chain',
+                     'extension_inline_array_keys'):
+            with self.subTest(name=name):
+                runner(root / 'tests' / 'python-binding' / (name + '.cs.fixture'))
 
     def test_array_callback_argument_uses_unique_source_method_not_shadows(self):
         from csharp_extension_binding import callback_requires_element

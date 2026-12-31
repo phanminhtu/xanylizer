@@ -396,6 +396,38 @@ class ScalarBindingTests(unittest.TestCase):
             external['Lib.Rows'] = result
             self.assertEqual(refs(), [None] * 5)
 
+    def test_external_indexer_cast_requires_object_operand_and_exact_key(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class C {
+            void Run(object value, int number, string text, dynamic unknown, object key) {
+                ((Lib.Row)value)["amount"].Use();
+                ((Lib.Row)value)[number].Use();
+                ((Lib.Row)value)[key].Use();
+                ((Lib.Row)value)[1L].Use();
+                ((Lib.Row)number)["amount"].Use();
+                ((Lib.Row)text)["amount"].Use();
+                ((Lib.Row)unknown)["amount"].Use();
+                ((Lib.Missing)value)["amount"].Use();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+        row = ('class', (), frozenset(), 'object', {}, {}, (('int',), ('string',)))
+        external = {'Lib.Row': row}
+        bindings = ReceiverBindings(['C'], external_types=external)
+
+        def values():
+            return [primitive_receiver(n, method, 'C', raw, codec, bindings) for n in nodes]
+
+        self.assertEqual(values(), ['object', 'object', None, None, None, None, None, None])
+        external['Lib.Row'] = row[:4]  # Common return without CLI signatures is insufficient.
+        self.assertEqual(values(), [None] * len(nodes))
+        external['Lib.Row'] = row
+        bindings.types.add('Lib.Row')  # A source shadow cannot be treated as external.
+        self.assertEqual(values(), [None] * len(nodes))
+
     def test_source_receiver_only_crosses_switch_without_possible_shadow(self):
         raw = b"""class C {
             void Run(int kind, Item parameter) {
@@ -714,6 +746,30 @@ class ScalarBindingTests(unittest.TestCase):
         bindings = ReceiverBindings(['C'])
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
                          [['int'], ['int'], None, None, None, None])
+
+    def test_negative_pattern_guard_requires_dominating_exit_and_correct_truth(self):
+        raw = b"""class C { void M(object o, bool b) {
+            if (o is not int a) return; F(a);
+            if (!(o is int x)) throw null; F(x);
+            if (o is not int y || y < 0) return; F(y);
+            if (o is not int z && b) return; F(z);
+            if (o is not int w) {} F(w);
+            if (o is int q) return; F(q);
+            if (o is not int r) return; Label: F(r);
+            if (o is not int s || b) F(s);
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
+                         [['int'], ['int'], ['int'], None, None, None, None, None])
 
     def test_coalesced_source_reference_requires_identical_nominal_operands(self):
         raw = b"""class Item {} class Other {} class C {

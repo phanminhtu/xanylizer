@@ -22,10 +22,6 @@ namespace N {
             holder.DataTable.Select().Visit(row => { // call:array
                 row["Name"].ConvertValue(); // call:object
             });
-            holder.DataTable.Select(filterExpression: "Active = 1")
-                .Visit(row => { // skip
-                row[0].ConvertValue();
-            });
         }
     }
 }

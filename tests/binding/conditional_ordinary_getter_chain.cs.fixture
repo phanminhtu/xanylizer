@@ -1,0 +1,35 @@
+namespace Sample
+{
+    public class Detail
+    {
+        public string Name { get; } // target:detailname
+    }
+    public class Child
+    {
+        public string Name { get; } // target:childname
+        public Detail Deep { get; } // target:deep
+    }
+    public class Root
+    {
+        public Child Child { get; } // target:child
+    }
+    public class Alternative
+    {
+        public Detail Child { get; } // target:alternative
+    }
+    public class Consumer
+    {
+        private Root Current { get; } // target:current
+        public string Read(Root root) => root?.Child.Name; // read:child,childname
+        public string Long(Root root) => root?.Child.Deep.Name; // read:child,deep,detailname
+        public string ThenConditional(Root root) => root?.Child.Deep?.Name; // read:child,deep,detailname
+        public string ThenOrdinary(Root root) => root?.Child?.Deep.Name; // read:child,deep,detailname
+        public string Implicit() => Current?.Child.Name; // read:current,child,childname
+        public string Shadow(Alternative Current) => Current?.Child.Name; // read:alternative,detailname
+        public Root Source
+        {
+            get => null;
+            set => _ = value?.Child.Name; // read:child,childname
+        }
+    }
+}
