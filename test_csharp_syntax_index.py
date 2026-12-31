@@ -35,6 +35,39 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertEqual(direct.count((b'.P', 'identifier')), 1)
         self.assertEqual(direct.count((b'.Run', 'identifier')), 1)
 
+    def test_anonymous_scalar_shapes_group_exact_properties_and_reject_unknown_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = (Path(__file__).parent / 'tests/binding/anonymous_scalar_shape.cs.fixture').read_text(encoding='utf-8')
+            source = source.replace('void Run(string text)', 'void Run(string text, dynamic unknown)').replace(
+                'Probe(); // call:probe', 'var unresolved = new { Unknown = unknown };\n            Probe(); // call:probe')
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            owners = {row[0]: row for row in index.data['Types'] if row[0].startswith('<anonymous')}
+            first = '<anonymous type: int Code, string Text, <anonymous type: bool Ready> Nested>'
+            expected = {first, '<anonymous type: bool Ready>', '<anonymous type: string Text, int Code>',
+                        '<anonymous type: <anonymous type: int Id>[] Items>', '<anonymous type: int Id>'}
+            self.assertEqual(set(owners), expected)
+            for owner, name, count in ((first, '.Code', 2), (first, '.Text', 2),
+                                       ('<anonymous type: bool Ready>', '.Ready', 2),
+                                       ('<anonymous type: int Id>', '.Id', 2),
+                                       ('<anonymous type: string Text, int Code>', '.Code', 1)):
+                entry = owners[owner]
+                shard = index.verified_shard((index.path.parent / entry[1]).resolve(), entry[5])
+                i = next(i for i, member in enumerate(shard['Members']) if member[0] == name)
+                self.assertEqual(len(shard['Members'][i][2]), count)
+                result = index.findusage(owner + '#' + str(i))
+                self.assertEqual(result['status'], 'found')
+                self.assertEqual([item['kind'] for item in result['items']], ['SyntaxWrite'] * count)
+
     def test_inferred_out_var_rejects_ambiguous_output_and_unknown_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

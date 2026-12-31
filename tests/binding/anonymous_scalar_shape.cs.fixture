@@ -1,0 +1,12 @@
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(string text) {
+            var first = new { Code = 1, Text = text, Nested = new { Ready = true } };
+            var second = new { Code = 2, Text = "next", Nested = new { Ready = false } };
+            var other = new { Text = "other", Code = 3 };
+            var array = new { Items = new[] { new { Id = 1 }, new { Id = 2 } } };
+            Probe(); // call:probe
+        }
+    }
+}

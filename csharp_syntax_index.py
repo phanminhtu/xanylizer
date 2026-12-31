@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
+from csharp_anonymous_binding import anonymous_shape
 from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
@@ -431,6 +432,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     source_extensions = []
+    anonymous_declarations, anonymous_writes = {}, []
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
     base_constructors, base_initializers = {}, []
@@ -833,9 +835,27 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     groups.setdefault(owner, []).append(('.' + spelling, 'Method', file, at['line'], at['column']))
                     local_declarations.add((owner, file, at['line'], at['column']))
 
+        anonymous_cache = {}
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
+            if node.type == 'anonymous_object_creation_expression':
+                context = member_context(node, types, projected, codec, bindings, aliases)
+                if context:
+                    parent, owner, member = context
+                    if owner not in extension_scopes:
+                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                    shape = anonymous_shape(node, parent, owner, projected, codec, bindings, aliases,
+                                            anonymous_cache, (extensions, extension_scopes[owner]))
+                    if shape:
+                        synthetic, properties = shape
+                        enclosing = source_position(raw, member, codec, file)
+                        for spelling, _, anchor in properties:
+                            at = source_position(raw, anchor, codec, file)
+                            location = file, at['line'], at['column']
+                            anonymous_declarations.setdefault(synthetic, {}).setdefault('.' + spelling, set()).add(location)
+                            anonymous_writes.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
+                                                     enclosing['line'], enclosing['column']))
             if node.type in ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
@@ -1646,6 +1666,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         groups[owner].append(('.' + name, 'Property', file, line, column))
         bindings.add_member(owner, name, reference, public=True, readable_instance=True)
 
+    for synthetic, properties in anonymous_declarations.items():
+        groups[synthetic] = [(name, 'Property', *min(locations)) for name, locations in properties.items()]
+
     if not groups:
         raise ValueError('No source types or top-level functions were found.')
     output.parent.mkdir(exist_ok=True)
@@ -2132,6 +2155,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 enclosing = ids.get(enclosing_location)
                 if target_id is not None and enclosing is not None:
                     edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+        for synthetic, name, owner, file, line, column, enclosing_line, enclosing_column in anonymous_writes:
+            location = min(anonymous_declarations[synthetic][name])
+            target_id = ids.get((synthetic, *location))
+            enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            if target_id is not None and enclosing is not None:
+                edges.append((synthetic, target_id, owner, enclosing, file, line, column, 2))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge
@@ -2141,12 +2170,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         filenames = set()
         for owner, rows in rows_by_owner.items():
             edges_here = edge_groups[owner]
-            files = sorted({r[2] for r in rows} | {edge[4] for edge in edges_here})
+            files = sorted({r[2] for r in rows} | {edge[4] for edge in edges_here} |
+                           {location[0] for declarations in anonymous_declarations.get(owner, {}).values()
+                            for location in declarations})
             file_ids = {file: i for i, file in enumerate(files)}
             members = []
             for name, kind, file, line, column in rows:
                 counts[kind] += 1
-                members.append([name, kind, [[file_ids[file], line, column]], None, 0, None, None, [], None])
+                locations = anonymous_declarations.get(owner, {}).get(name, {(file, line, column)})
+                members.append([name, kind, [[file_ids[f], l, c] for f, l, c in sorted(locations)],
+                                None, 0, None, None, [], None])
             foreign = sorted({(other, i) for target_owner, target, source_owner, source, *_ in edges_here
                               for other, i in ((target_owner, target), (source_owner, source)) if other != owner})
             foreign_ids = {key: -1 - i for i, key in enumerate(foreign)}

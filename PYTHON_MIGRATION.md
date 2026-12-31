@@ -1337,7 +1337,11 @@ Bare member reads and member receivers in these expressions use ordinary
 scope, type, visibility and static checks. The constructed object's
 assignment left-hand side remains separate, including nested member
 initializers; it never falls back to an implicit enclosing member.
-Anonymous and with-expression member labels retain the conservative boundary.
+Explicit anonymous-object member labels are indexed separately when the
+complete ordered shape is proved from exact scalar, nested anonymous or
+homogeneous implicit-array value types. Equal shapes share a synthesized
+property and its declaration/write locations; unknown shapes, projected
+(unlabelled) members and with-expression labels remain outside this pass.
 
 For a direct explicit object initializer, `Member = { ... }` reads the
 existing source member with an accessible getter rather than assigning it.
