@@ -1,0 +1,23 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    public class Payload {}
+    public class Other { public Payload Content; }
+    static class LocalExtensions {
+        public static IEnumerable<R> Select<T,R>(this List<T> items, Func<Other,R> selector) => new R[0];
+    }
+    public class Container : IEnumerable<Payload> {
+        private sealed class Element {
+            public Payload Content; // target:content
+        }
+        private List<Element> elements = new List<Element>();
+        public IEnumerator<Payload> GetEnumerator() {
+            return elements.Select(e =>
+                e.Content) // skip
+                .GetEnumerator();
+        }
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}

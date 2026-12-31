@@ -6579,7 +6579,7 @@ class ReceiverBindings:
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
 
-    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces):
+    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces, allow_exact_list=False):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -6603,8 +6603,12 @@ class ReceiverBindings:
         parallel = 'System.Linq.ParallelQuery' + tick + '1'
         queryable = 'System.Linq.IQueryable' + tick + '1'
         immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
-        if (not parts or parts[0] not in ('external::' + enumerable, 'external::' + row_collection) or
+        list_name = 'System.Collections.Generic.List' + tick + '1'
+        exact_list = bool(allow_exact_list and parts and parts[0] == 'external::' + list_name)
+        if (not parts or not exact_list and parts[0] not in ('external::' + enumerable, 'external::' + row_collection) or
                 len(parts[1]) != 1 or not self.exact_closed_nominal_slot(owner, parts[1][0])):
+            return None
+        if exact_list and self.nominal_sequence_element('@' + reference[1], 'Select') != parts[1][0]:
             return None
         ancestry = self.framework_receiver_definitions(reference, 'Select')
         if (not ancestry or enumerable not in ancestry or
@@ -6638,6 +6642,29 @@ class ReceiverBindings:
                 not (parts[0] == 'external::' + row_collection and
                      'System.Data.EnumerableRowCollectionExtensions' in candidates)):
             return None
+        if exact_list:
+            # A class receiver could admit user-defined conversions to an
+            # unrelated class/struct. The interface-only proof above never
+            # needs this extra exclusion. Check all visible nominal rivals.
+            competing = {'System.Data.EnumerableRowCollectionExtensions': row_collection,
+                         'System.Data.TypedTableBaseExtensions': typed_table,
+                         'System.Linq.ParallelEnumerable': parallel,
+                         'System.Linq.ImmutableArrayExtensions': immutable}
+            if 'System.Linq.Enumerable' not in candidates:
+                return None
+            def operator_free(names):
+                return all(self.external_types[n][0] == 'interface' or
+                           self.external_types[n][0] in ('class', 'struct') and
+                           len(self.external_types[n]) > 14 and self.external_types[n][14] is False
+                           for n in names)
+            if not operator_free(ancestry):
+                return None
+            for candidate, receiver in competing.items():
+                if candidate not in candidates:
+                    continue
+                other = self.grouped_linq_ancestry(receiver)
+                if not other or receiver in ancestry or list_name in other or not operator_free(other):
+                    return None
         # Both applicable one-parameter selector shapes have the same
         # input element type. We do not claim a particular framework target.
         return owner, parts[1][0]
@@ -8012,6 +8039,50 @@ class ReceiverBindings:
                 return 'type', (owner, element + '[]')
         return None
 
+    def nested_list_select_member_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """Prove a direct nested-class List selector used to return an enumerator."""
+        if (not invocation or invocation.has_error or method.type != 'method_declaration' or
+                collection.type != 'identifier' or expression.has_error or
+                not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        terminal = invocation.parent
+        outer = terminal.parent if terminal and terminal.type == 'member_access_expression' else None
+        name = terminal.child_by_field_name('name') if outer else None
+        args = outer.child_by_field_name('arguments') if outer and outer.type == 'invocation_expression' else None
+        if (not outer or not name or name.type != 'identifier' or
+                raw[name.start_byte:name.end_byte].decode(codec) != 'GetEnumerator' or
+                terminal.child_by_field_name('expression') != invocation or
+                outer.child_by_field_name('function') != terminal or not args or
+                any(c.type != 'comment' for c in args.named_children) or
+                not outer.parent or outer.parent.type != 'return_statement'):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        qualifier, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[qualifier.start_byte:qualifier.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
+            return None
+        element = parts[1][0]
+        target = self.resolve((owner, element))
+        if (not element.startswith('global::') or target not in self.classes or
+                target.rpartition('+')[0] != owner or self.type_parameters.get(owner) or
+                self.type_parameters.get(target) or target in self.incomplete_type_bases or
+                owner in self.incomplete_type_bases):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        reference = owner, element
+        if not self.scalar_member(target, spelling, owner, False, reference):
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
+                                                         namespaces, allow_exact_list=True)
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -8028,6 +8099,10 @@ class ReceiverBindings:
         grouped = self.grouped_linq_parameter_reference(invocation, expression, operation, method, owner, raw, codec, aliases)
         if grouped:
             return 'type', grouped
+        if operation == 'Select':
+            nested = self.nested_list_select_member_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if nested:
+                return 'type', nested
         if operation not in LINQ_OPERATIONS or operation in ('ToList', 'ToArray', 'Cast', 'ToDictionary'):
             return None
         # GroupBy(key, StringComparer) has a single framework key-selector

@@ -1874,10 +1874,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
-        if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64') and
+        if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64',
+                'System.Collections.Immutable.ImmutableArray' + chr(96) + '1') and
                 'op_Implicit' in member_names):
-            # The method lists were fully scanned even when no other
-            # metadata slot was needed for these intrinsic value types.
+            # The complete method list proves operator presence/absence
+            # for these exact struct identities, including the competing
+            # ImmutableArray selector receiver.
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (
