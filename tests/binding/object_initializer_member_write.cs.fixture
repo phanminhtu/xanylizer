@@ -1,0 +1,45 @@
+namespace Demo
+{
+    public class Item
+    {
+        public int Name { get; set; } // target:item_name
+        public int Count; // target:item_count
+        public Child Child { get; set; } = new Child(); // target:item_child
+    }
+    public class Child
+    {
+        public int Value { get; set; } // target:child_value
+    }
+    public class Derived : Item
+    {
+        public new int Name { get; set; } // target:derived_name
+        public void M()
+        {
+            var item = new Item { Name = 1 }; // write:item_name
+            var other = new Derived { Name = 2 }; // write:derived_name
+        }
+    }
+    public class Caller
+    {
+        public int Name { get; set; } // target:caller_name
+        public void M()
+        {
+            int Name = 1;
+            var item = new Item
+            {
+                Name = Name, // write:item_name
+                Count = 2, // write:item_count
+                Child = new Child // write:item_child
+                {
+                    Value = 3 // write:child_value
+                }
+            };
+            var qualified = new Demo.Item
+            {
+                Name = 4 // write:item_name
+            };
+            Name = 5; // skip
+            this.Name = 6; // write:caller_name
+        }
+    }
+}

@@ -922,6 +922,29 @@ def build_index(project, evaluated, replace=False):
                         accesses.append((('unqualified', (owner, False, None, ())), spelling, owner,
                                          file, at['line'], at['column'], enclosing['line'], enclosing['column'], 1))
                         continue
+                if (spelling in member_names and parent_node.type == 'assignment_expression' and
+                        parent_node.child_by_field_name('left') == node and
+                        parent_node.parent.type == 'initializer_expression'):
+                    initializer = parent_node.parent
+                    creation = initializer.parent
+                    # An object-initializer member belongs to the explicit new
+                    # object's type, not the enclosing instance or lexical local.
+                    # Nested member/collection initializers and target-typed new
+                    # need different evidence; do not fall through to implicit this.
+                    if (creation.type == 'object_creation_expression' and access_kind(node) == 2 and
+                            parent_node.child_by_field_name('right') is not None and
+                            parent_node.child_by_field_name('right').type != 'initializer_expression'):
+                        context = member_context(creation, types, projected, codec, bindings, aliases)
+                        if context:
+                            parent, owner, member = context
+                            reference = bindings.reference(creation.child_by_field_name('type'), owner,
+                                                           parent, projected, codec, aliases)
+                            if reference:
+                                at = source_position(raw, node, codec, file)
+                                enclosing = source_position(raw, member, codec, file)
+                                accesses.append((('type', reference), spelling, owner, file, at['line'],
+                                                 at['column'], enclosing['line'], enclosing['column'], 2))
+                    continue
                 expression_roles = ('argument', 'assignment_expression', 'binary_expression', 'prefix_unary_expression',
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',

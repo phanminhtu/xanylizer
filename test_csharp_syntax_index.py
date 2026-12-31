@@ -233,8 +233,17 @@ class Case {
             # ensure this bounded syntax pass does not infer their references.
             (root / 'A.cs').write_text('''namespace N;
 class Data { public int Count; }
+class Item {
+    public int Value { get; set; }
+    public int Locked { get; private set; }
+    public Data Child { get; set; }
+}
 static class Settings { public static Data Current = new Data(); }
 class Model {
+    public int Value { get; set; }
+    void Explicit() { var item = new Item { Value = 1, Locked = 2 }; }
+    void Implicit() { Item item = new() { Value = 1 }; }
+    void Nested() { var item = new Item { Child = { Count = 1 } }; }
     private int first = Settings.Current.Count, second = Settings.Current.Count;
     public int Property { get; set; } = Settings.Current.Count;
     private int invalid = first;
@@ -252,7 +261,9 @@ class Model {
                 calls = index.query('calls', 'N.Model.' + member, detail=True, limit=0)[0]['items']
                 self.assertCountEqual([(row['member'], row['kind']) for row in calls],
                                       [('N.Settings.Current', 'SyntaxRead'), ('N.Data.Count', 'SyntaxRead')])
-            for member in ('invalid', 'deferred'):
+            explicit = index.query('calls', 'N.Model.Explicit', detail=True, limit=0)[0]['items']
+            self.assertEqual([(row['member'], row['kind']) for row in explicit], [('N.Item.Value', 'SyntaxWrite')])
+            for member in ('invalid', 'deferred', 'Implicit', 'Nested'):
                 self.assertEqual(index.query('calls', 'N.Model.' + member, detail=True, limit=0)[0]['items'], [])
 
     def test_internal_static_members_respect_accessor_visibility(self):
@@ -1123,7 +1134,7 @@ record Pair(int Number) {
             hidden = index.query('calls', 'N.Hidden.Own', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in hidden],
                                   [('N.Hidden.Value', 'SyntaxReadWrite'), ('N.Parent.Value', 'SyntaxRead'),
-                                   ('N.Hidden.Value', 'SyntaxRead')])
+                                   ('N.Hidden.Value', 'SyntaxRead'), ('N.Parent.Value', 'SyntaxWrite')])
             arrays = index.query('calls', 'N.Arrays.Run', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in arrays), 5, arrays)
             self.assertEqual(sum(r['member'] == 'N.Link.Child' for r in arrays), 2, arrays)

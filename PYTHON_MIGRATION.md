@@ -1183,3 +1183,10 @@ regex, statement scope/count and declared type/mode/category are queryable.
 Grouping uses shape and lexical evidence, so each group has a representative
 location for an isolated binding fixture. This is a comparison diagnostic model,
 not yet a persistent semantic/incremental binder.
+
+Explicit `new SourceType { Member = value }` assignments now use the
+constructed object's type rather than the enclosing instance/local shadow.
+Ordinary source field/property setter and visibility checks still apply,
+including hidden members in derived classes. Nested member/collection
+initializers, target-typed new, and init-only setters remain outside this
+first proof; unsupported forms never fall back to an implicit this write.
