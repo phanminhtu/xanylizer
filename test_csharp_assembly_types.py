@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -98,6 +98,24 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             if scalar_methods in variants:
                 flags, data = variants[scalar_methods]
                 getters.append((flags, 'ToString', data))
+        if generic_enumerator:
+            # TypeRef #4 is Example.IEnumerable<T>; its nominal identity
+            # is intentionally checked separately by the consuming binder.
+            signature = b'\x20\x00\x15\x12\x11\x01\x13\x01'
+            if generic_enumerator == 'mvar':
+                signature = signature[:-2] + b'\x1e\x01'
+            elif generic_enumerator == 'trailing':
+                signature += b'\x08'
+            elif generic_enumerator == 'range':
+                signature = signature[:-1] + b'\x02'
+            elif generic_enumerator == 'parameter':
+                signature = b'\x20\x01' + signature[2:] + b'\x08'
+            getters.append((0x16 if generic_enumerator == 'static' else 1 if generic_enumerator == 'private' else 6,
+                            'GetEnumerator', signature))
+            if generic_enumerator == 'ambiguous':
+                getters.append((6, 'GetEnumerator', signature))
+            if generic_enumerator == 'property':
+                getters.append((0x806, 'get_GetEnumerator', b'\x20\x00\x13\x00'))
         if zero_methods:
             getters.extend([
                 (6, 'Zero', b'\x20\x00\x01'),
@@ -185,6 +203,14 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_generic_enumerator_requires_exact_public_instance_zero_method(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        info = assembly_types(managed_fixture(generic=True, generic_enumerator=True), {'GetEnumerator'})[name]
+        self.assertEqual(info[13], ('Example.IEnumerable' + chr(96) + '1', (1,)))
+        for mode in ('mvar', 'trailing', 'range', 'parameter', 'static', 'private', 'ambiguous', 'property'):
+            invalid = assembly_types(managed_fixture(generic=True, generic_enumerator=mode), {'GetEnumerator'})[name]
+            self.assertLess(len(invalid), 14, mode)
+
     def test_zero_arity_method_collision_requires_complete_exact_overload_set(self):
         name = 'Example.Generic' + chr(96) + '2'
         methods = {'Zero', 'NominalZero', 'MixedZero', 'StaticZero', 'PrivateZero', 'TrailingZero', 'PropertyCollision'}

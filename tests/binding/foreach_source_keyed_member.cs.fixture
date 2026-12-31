@@ -1,0 +1,37 @@
+using System.Collections.ObjectModel;
+namespace Demo
+{
+    public class Column
+    {
+        public int Count { get; set; } // target:count
+        public void Touch() { } // target:touch
+    }
+    public class Columns<T> : KeyedCollection<long, T>
+    {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    public class Table
+    {
+        public Columns<Column> ListColumns { get; set; } = new Columns<Column>(); // target:columns
+    }
+    public class Owner
+    {
+        public Table Table { get; set; } = new Table(); // target:table
+        void Run()
+        {
+            var table = Table; // read:table
+            foreach (var column in table.ListColumns) // read:columns
+            {
+                column.Count++; // readwrite:count
+                column.Touch(); // call:touch
+            }
+        }
+        void Direct(Table table)
+        {
+            foreach (var column in table.ListColumns) // read:columns
+            {
+                column.Count = 1; // write:count
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+namespace Demo
+{
+    public class Table
+    {
+        public int Id { get; set; } // target:id
+    }
+    public class Owner
+    {
+        public Table Table { get; set; } = new Table(); // target:table
+        private Table field = new Table(); // target:field
+        void Run()
+        {
+            var table = Table; // read:table
+            table.Id++; // readwrite:id
+            var explicitMember = this.Table; // read:table
+            explicitMember.Id = 2; // write:id
+            var fieldLocal = field; // read:field
+            fieldLocal.Id++; // readwrite:id
+        }
+        void Shadow(Table Table)
+        {
+            var table = Table; // skip
+        }
+    }
+}

@@ -679,6 +679,78 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_keyed_foreach_proves_pattern_and_rejects_hiding(self):
+        tick = chr(96)
+        keyed = 'System.Collections.ObjectModel.KeyedCollection' + tick + '2'
+        collection = 'System.Collections.ObjectModel.Collection' + tick + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + tick + '1'
+        collection_info = ('class', ('System.Object', None), frozenset({'GetEnumerator'}), '', {}, {}, (),
+                           (None, ((enumerable, (0,)),)), {}, None, None, {}, frozenset(),
+                           (enumerator, (0,)))
+        enumerator_info = ('interface', (), frozenset({'Current'}), '', {}, {}, [], (None, ()), {'Current': 0})
+        external = {keyed: ('class', (None,), frozenset(), '', {}, {}, (), ((collection, (1,)), ())),
+                    collection: collection_info, enumerable: ('interface', (), frozenset(), ''),
+                    enumerator: enumerator_info, 'System.Object': ('class', (), frozenset(), '')}
+        items = 'N.Items' + tick + '1'
+        bindings = ReceiverBindings([items, 'N.Item'], external_types=external)
+        bindings.classes.update((items, 'N.Item'))
+        bindings.type_parameters[items] = ('T',)
+        base = (items, 'external::' + keyed + '<#long,!T>')
+        bindings.bases[items] = base
+        bindings.type_bases[items] = [base]
+        reference = ('N.Reader', 'global::' + items + '<global::N.Item>')
+
+        def actual():
+            return bindings.keyed_collection_element(reference, None, foreach=True)
+
+        self.assertEqual(actual(), 'global::N.Item')
+        bindings.method_returns[(items, 'GetEnumerator')] = None
+        self.assertIsNone(actual())
+        del bindings.method_returns[(items, 'GetEnumerator')]
+        bindings.scalar_members[(items, 'GetEnumerator')] = None
+        self.assertIsNone(actual())
+        del bindings.scalar_members[(items, 'GetEnumerator')]
+        external[collection] = collection_info[:13]
+        self.assertIsNone(actual())
+        external[collection] = collection_info[:13] + ((enumerator, (1,)),)
+        self.assertIsNone(actual())
+        external[collection] = collection_info
+        external[enumerator] = enumerator_info[:8] + ({'Current': 1},)
+        self.assertIsNone(actual())
+        external[enumerator] = enumerator_info
+        external[keyed] = external[keyed][:2] + (frozenset({'GetEnumerator'}),) + external[keyed][3:]
+        self.assertIsNone(actual())
+
+    def test_var_source_member_receiver_requires_exact_readable_instance(self):
+        raw = b"""class C {
+            void Run() { var a = Table; a.Touch(); var b = this.Table; b.Touch(); }
+            void Shadow(Item Table) { var a = Table; a.Touch(); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['C', 'Item'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        aliases = bindings.aliases(tree, raw, codec)
+        value = ('@global::Item', False, True, True, True, False)
+        bindings.scalar_members[('C', 'Table')] = value
+
+        def receiver(method, n):
+            invocation = method.child_by_field_name('body').named_children[n].named_children[0]
+            node = invocation.child_by_field_name('function').child_by_field_name('expression')
+            return bindings.receiver(node, method, 'C', raw, codec, aliases)
+
+        self.assertEqual(receiver(methods[0], 1), ('type', ('C', 'global::Item')))
+        self.assertEqual(receiver(methods[0], 3), ('type', ('C', 'global::Item')))
+        self.assertIsNone(receiver(methods[1], 1))
+        bindings.scalar_members[('C', 'Table')] = ('@global::Item', False, False, False, False, False)
+        self.assertIsNone(receiver(methods[0], 1))
+        self.assertIsNone(receiver(methods[0], 3))
+        bindings.scalar_members[('C', 'Table')] = value
+        bindings.global_var_alias = True
+        self.assertIsNone(receiver(methods[0], 1))
+
     def test_list_string_sequence_requires_nominal_declaration_and_no_member_collision(self):
         raw = b"""using System.Collections.Generic;
         class C {

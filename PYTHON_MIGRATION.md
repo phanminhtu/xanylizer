@@ -1197,3 +1197,13 @@ now enter the existing unqualified member resolver. Match only the actual
 operand, never loop variables, declarations, patterns or statement bodies.
 The ordinary lexical shadow, static context, visibility and inherited member
 checks still apply.
+
+For `var local = SourceMember` (or explicit `this.SourceMember`), infer
+only a readable, lexically unshadowed instance field/property with an exact
+source type from the declaration prepass. Local alias and unsupported
+external/inferred types remain unresolved. For direct implicit foreach over
+a source member whose nominal type has a closed KeyedCollection<TKey,TItem>
+base, require the verified generic ancestry, absence of source GetEnumerator
+hiding, exact inherited public Collection<T>.GetEnumerator returning
+IEnumerator<T>, and the exact Current VAR getter. Missing/ambiguous metadata
+or a custom enumerator prevents emitting the inferred iteration receiver.

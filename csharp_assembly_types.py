@@ -244,6 +244,35 @@ def assembly_types(data, member_names=()):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
+    def generic_zero_return(at, arity):
+        """Exact default instance method returning a closed generic VAR projection."""
+        if not blobs or not arity:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor + 2 > end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count or cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+            return None
+        encoded, cursor = compressed(cursor + 2, end)
+        name = type_name(encoded)
+        count, cursor = compressed(cursor, end)
+        if not name or not 0 < count <= 16 or not name.endswith(chr(96) + str(count)):
+            return None
+        slots = []
+        for _ in range(count):
+            if cursor >= end or number('B', cursor) != 0x13:
+                return None
+            slot, cursor = compressed(cursor + 1, end)
+            if slot >= arity:
+                return None
+            slots.append(slot)
+        return (name, tuple(slots)) if cursor == end else None
+
     def method_signature(at, vector=False, zero_only=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
@@ -321,6 +350,7 @@ def assembly_types(data, member_names=()):
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         zero_arity, non_method_names = {}, set()
+        generic_enumerators = []
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -379,6 +409,9 @@ def assembly_types(data, member_names=()):
                     signature = (method_signature(at, vector=True) if method_flags & 7 == 6 and
                                  not method_flags & (0x10 | 0x800) else None)
                     overloads.setdefault(name, []).append(signature)
+                    if name == 'GetEnumerator':
+                        generic_enumerators.append(generic_zero_return(at, arity) if method_flags & 7 == 6 and
+                                                   not method_flags & (0x10 | 0x800) else None)
                     # A nonzero argument count can exclude a same-name
                     # instance member only if every declaration is an exact
                     # public instance zero-parameter method.
@@ -446,6 +479,10 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (zero_methods,)
+        if len(generic_enumerators) == 1 and generic_enumerators[0] and 'GetEnumerator' not in non_method_names:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
     return result
 
 

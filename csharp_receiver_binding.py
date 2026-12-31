@@ -2048,9 +2048,11 @@ class ReceiverBindings:
                     collection = current.child_by_field_name('right')
                     if not collection:
                         return None
-                    if collection.type == 'member_access_expression':
+                    if collection.type in ('member_access_expression', 'identifier'):
                         nominal = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
-                        element = self.nominal_sequence_element(nominal)
+                        element = self.nominal_sequence_element(nominal) if collection.type == 'member_access_expression' else None
+                        if nominal and nominal.startswith('@global::'):
+                            element = self.keyed_collection_element((owner, nominal[1:]), None, foreach=True)
                         if element and element.startswith('global::') and self.resolve((owner, element)):
                             return 'type', (owner, element)
                     root = self.receiver(collection, method, owner, raw, codec, aliases)
@@ -2084,8 +2086,19 @@ class ReceiverBindings:
                 if (len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
                         any('var' in scope for scope in aliases.values())):
                     return None
+                variable_name = variable.child_by_field_name('name')
                 initializer = next((c for c in variable.named_children
-                                    if c.type not in ('identifier', 'comment')), None)
+                                    if c != variable_name and c.type != 'comment'), None)
+                if (initializer and (initializer.type == 'identifier' or
+                        initializer.type == 'member_access_expression' and
+                        (instance := initializer.child_by_field_name('expression')) and instance.type == 'this')):
+                    # Infer only an exact readable source instance field/property
+                    # from the declaration prepass, not an unproved local alias.
+                    value = self.linq_source_member_value(initializer, method, owner, raw, codec, aliases)
+                    if value and value.startswith('@global::'):
+                        reference = owner, value[1:]
+                        if self.resolve(reference):
+                            return 'type', reference
                 if initializer and initializer.type == 'implicit_array_creation_expression':
                     values = next((c for c in initializer.named_children if c.type == 'initializer_expression'), None)
                     elements = [c for c in values.named_children if c.type != 'comment'] if values else []
@@ -2177,13 +2190,15 @@ class ReceiverBindings:
             return None
         return self.declared_linq_collection(source, method, owner, raw, codec, aliases, spelling, depth + 1)
 
-    def keyed_collection_element(self, reference, operation):
+    def keyed_collection_element(self, reference, operation, foreach=False):
         """Prove a source class's closed KeyedCollection<TKey,TItem> base and element."""
         seen = set()
+        blocking_name = 'GetEnumerator' if foreach else operation
         while reference and reference[1].startswith('global::'):
             owner = self.resolve(reference)
             if (not owner or owner in seen or owner not in self.classes or owner in self.incomplete_type_bases or
-                    (owner, operation) in self.scalar_members or (owner, operation) in self.nested_names):
+                    (owner, blocking_name) in self.scalar_members or (owner, blocking_name) in self.nested_names or
+                    foreach and (owner, blocking_name) in self.method_returns):
                 return None
             seen.add(owner)
             base = self.bases.get(owner)
@@ -2204,6 +2219,19 @@ class ReceiverBindings:
                 not key_info[7][0] or key_info[7][0][0] != collection or tuple(key_info[7][0][1]) != (1,) or
                 coll_info[1][:1] != ('System.Object',) or coll_info[7][0]):
             return None
+        if foreach:
+            enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+            evidence = coll_info[13] if len(coll_info) > 13 else None
+            info = self.external_types.get(enumerator)
+            # IEnumerable<T> alone does not prove the pattern-based foreach
+            # element: a source class can hide GetEnumerator. Require the
+            # exact public Collection<T> inherited method and its Current slot.
+            if ('GetEnumerator' in key_info[2] or 'GetEnumerator' in obj_info[2] or
+                    'GetEnumerator' not in coll_info[2] or not evidence or
+                    evidence[0] != enumerator or tuple(evidence[1]) != (0,) or
+                    not info or info[0] != 'interface' or enumerator in self.types or
+                    len(info) < 9 or info[8].get('Current') != 0):
+                return None
         # Confirm the framework's generic enumerable maps to TItem, not TKey.
         pending = [(collection, (1,)), (keyed, (0, 1))]
         seen = set()
