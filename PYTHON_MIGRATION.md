@@ -958,8 +958,10 @@ The receiver can also be a verified nominal source extension result,
 including a source indexer/getter chain or a local var holding that result.
 The resolver requires a unique compatible receiver overload, a complete
 external class ancestry, and an applicable scalar-return source extension
-on each selector's exact contextual indexer/getter. Both generic result
-types must be proven before recording any of the involved source calls.
+on each selector's exact contextual indexer/getter. A verified zero-argument
+Object/String.ToString instance signature on such a contextual value can
+instead supply the string result without emitting a source extension edge.
+Both generic result types must be proven before recording any of the involved source calls.
 Unknown competitors, missing signatures, ambiguous results and unsupported
 lambda bodies do not establish the contextual binding.
 Public external

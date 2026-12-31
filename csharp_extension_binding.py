@@ -317,8 +317,17 @@ class ExtensionBindings:
             values = contextual_scalar_arguments(body, method, owner, raw, codec, bindings, aliases)
             if values is None:
                 return None
-            target = self.resolve(raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@'),
-                                  primitive, len(values), namespaces, values, bindings=bindings, require_applicable=True)
+            inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
+            if inner == 'ToString' and not values and primitive in ('object', 'string'):
+                nominal = 'external::System.Object' if primitive == 'object' else 'external::System.String'
+                if bindings.external_scalar_method_result((owner, nominal), inner, values) != 'string':
+                    return None
+                # The instance call supplies the inferred generic result but
+                # is not itself a source extension reference.
+                inner_calls.append((body, inner_name, None))
+                continue
+            target = self.resolve(inner, primitive, len(values), namespaces, values, bindings=bindings,
+                                  require_applicable=True)
             if self.scalar_returns.get(target) not in PRIMITIVES:
                 return None
             inner_calls.append((body, inner_name, target))

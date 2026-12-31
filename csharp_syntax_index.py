@@ -1033,6 +1033,8 @@ def build_index(project, evaluated, replace=False):
                         for call, identifier, location in selected:
                             at = source_position(raw, identifier, codec, file)
                             selector_bound.add(call.id)
+                            if location is None:
+                                continue
                             calls.append((('verified_selector_extension', location), '.' + projected[
                                           identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@'),
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],

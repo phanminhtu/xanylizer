@@ -686,6 +686,8 @@ class ScalarBindingTests(unittest.TestCase):
                 table.Map(row => row["x"].Text(), row => row[1].Number());
                 table.Map(row => row["x"].Text(), row => row["y"].Unknown());
                 table.Filter("x").Map(row => row["x"].Text(), row => row["y"].Number());
+                table.Map(row => row["x"].ToString(), row => row["y"].Number());
+                table.Map(row => row["x"].ToString(1), row => row["y"].Number());
             }
         }
         static class Ext {
@@ -720,20 +722,25 @@ class ScalarBindingTests(unittest.TestCase):
                       for call in calls]
             return [[item[2] for item in group] if group else None for group in result]
 
-        self.assertEqual(actual(), [expected, None, None, expected])
+        self.assertEqual(actual(), [expected, None, None, expected, None, None])
         external[row] = row_info[:6] + ((('string',), ('int',)),)
-        self.assertEqual(actual(), [expected, expected, None, expected])
+        self.assertEqual(actual(), [expected, expected, None, expected, None, None])
         external[row] = row_info
         external[table] = ('class', (obj,), frozenset({'Map'}), '')
-        self.assertEqual(actual(), [None] * 4)
+        self.assertEqual(actual(), [None] * 6)
         external[table] = ('class', (obj,), frozenset({'Filter'}), '')
-        self.assertEqual(actual(), [expected, None, None, None])
+        self.assertEqual(actual(), [expected, None, None, None, None, None])
         external[table] = info
+        external[obj] = ('class', (), frozenset({'ToString'}), '', {}, {}, (), (None, ()), {}, None, None,
+                         {'ToString': ('string', ((),))})
+        expected_instance = [('Ext', 'fixture', 0, 1), None, ('Ext', 'fixture', 3, 1)]
+        self.assertEqual(actual(), [expected, None, None, expected, expected_instance, None])
+        external[obj] = ('class', (), frozenset(), '')
         extensions.methods['Map'].append(extensions.methods['Map'][0])
-        self.assertEqual(actual(), [None] * 4)
+        self.assertEqual(actual(), [None] * 6)
         extensions.methods['Map'].pop()
         del external[obj]
-        self.assertEqual(actual(), [None] * 4)
+        self.assertEqual(actual(), [None] * 6)
 
     def test_nominal_source_extension_result_requires_verified_overload_and_var_scope(self):
         from csharp_extension_binding import ExtensionBindings
