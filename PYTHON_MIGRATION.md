@@ -906,10 +906,14 @@ unknown or inferred-name literal elements, deconstruction, and tuple-returning
 collection operations remain unresolved; arbitrary ItemN members are not
 assumed to be tuples.
 
-For a nominal HashSet<string> argument, exact external generic ancestry
+For a nominal HashSet<string> or List<string> argument, exact external generic ancestry
 can establish its IEnumerable<string> reference conversion. This allows a
 source string extension's sequence overload to win over object while
-excluding the incompatible string argument overload. Missing TypeSpec
+excluding the incompatible string argument overload. A nominal explicitly
+declared collection receiver can also select the reverse sequence extension
+overload after checking framework instance members and all competing
+signatures. Value-only [] encodings and unknown receiver declarations do
+not establish this receiver identity. Missing TypeSpec
 mappings, unknown/competing ancestry and other generic types do not
 establish this conversion.
 

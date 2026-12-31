@@ -1,0 +1,76 @@
+{
+  "System.Collections.Generic.ICollection`1": [
+    "interface",
+    [
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            0
+          ]
+        ]
+      ]
+    ]
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.StringComparison": [
+    "struct",
+    [
+      "System.Enum"
+    ],
+    [
+      "Ordinal"
+    ],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [
+      "System.Object",
+      null,
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.ICollection`1",
+          [
+            0
+          ]
+        ],
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            0
+          ]
+        ]
+      ]
+    ]
+  ]
+}

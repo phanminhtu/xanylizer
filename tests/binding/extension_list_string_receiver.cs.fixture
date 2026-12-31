@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Model {
+        void Run(List<string> values, string key) {
+            values.Check("x"); // call:sequence
+            values.Check(key); // call:sequence
+            key.Check(values); // call:sequenceArg
+            List<string> local = new List<string>();
+            local.Check(key); // call:sequence
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this string value, string key, StringComparison mode = StringComparison.Ordinal) => true;
+        public static bool Check(this string value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => true; // target:sequenceArg
+        public static bool Check(this object value, object key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, string key, StringComparison mode = StringComparison.Ordinal) => true; // target:sequence
+        public static bool Check(this IEnumerable<string> value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => false;
+    }
+}

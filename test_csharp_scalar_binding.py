@@ -632,6 +632,49 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_list_string_sequence_requires_nominal_declaration_and_no_member_collision(self):
+        raw = b"""using System.Collections.Generic;
+        class C {
+            void Run(List<string> list, List<int> ints, string[] array, object unknown) {
+                list.Check("x");
+                ints.Check("x");
+                array.Check("x");
+                unknown.Check("x");
+                var implicitList = new List<string>();
+                implicitList.Check("x");
+                List<string> local = new List<string>();
+                local.Check("x");
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        method = declaration.child_by_field_name('body').named_children[0]
+        collection = 'System.Collections.Generic.List' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        info = ('class', ('System.Object', None), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),)))
+        external = {collection: info, enumerable: ('interface', (), frozenset(), ''),
+                    'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        source = '@external::' + collection + '<#string>'
+        self.assertEqual([bindings.declared_string_sequence_reference(value, method, 'C', raw, codec, aliases)
+                          for value in values], [source, None, None, None, None, source])
+        self.assertTrue(bindings.string_collection_enumerable(source, 'Check'))
+        external[collection] = info[:2] + (frozenset({'Check'}),) + info[3:]
+        self.assertFalse(bindings.string_collection_enumerable(source, 'Check'))
+        external[collection] = info
+        external[enumerable] = ('interface', (), frozenset({'Check'}), '')
+        self.assertFalse(bindings.string_collection_enumerable(source, 'Check'))
+        external[enumerable] = ('interface', (), frozenset(), '')
+        del external[collection]
+        self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
+
     def test_hashset_string_enumerable_requires_complete_nominal_generic_ancestry(self):
         prefix = 'System.Collections.Generic.'
         tick = chr(96)

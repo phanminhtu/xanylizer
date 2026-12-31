@@ -8,6 +8,10 @@ LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last',
                              'Where', 'Any', 'All', 'Count', 'LongCount'})
 LINQ_ORDERING = frozenset({'OrderBy', 'OrderByDescending'})
 LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList'}
+STRING_COLLECTION_TYPES = frozenset({
+    'System.Collections.Generic.List' + chr(96) + '1',
+    'System.Collections.Generic.HashSet' + chr(96) + '1',
+})
 DICTIONARY_INDEXER_TYPES = frozenset({
     'System.Collections.Generic.Dictionary' + chr(96) + '2',
     'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2',
@@ -920,16 +924,20 @@ class ReceiverBindings:
         spelling = reference[1] if reference[1].startswith('global::') else 'global::' + target.replace('+', '.')
         return '@' + spelling
 
-    def hashset_string_enumerable(self, source):
-        """Prove the exact HashSet<string> -> IEnumerable<string> framework conversion."""
+    def string_collection_enumerable(self, source, operation=None):
+        """Prove a supported closed string collection -> IEnumerable<string> conversion."""
         prefix = 'System.Collections.Generic.'
-        collection, enumerable = (prefix + name + chr(96) + '1' for name in ('HashSet', 'IEnumerable'))
-        if source != '@external::' + collection + '<#string>':
+        enumerable = prefix + 'IEnumerable' + chr(96) + '1'
+        parts = generic_parts(source) if source else None
+        if not parts or not parts[0].startswith('@external::') or parts[1] != ['#string']:
+            return False
+        collection = parts[0][11:]
+        if collection not in STRING_COLLECTION_TYPES:
             return False
         info = self.external_types.get(collection)
         obj = self.external_types.get('System.Object')
         if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
-                not obj or obj[0] != 'class' or len(info) < 8 or info[7][0]):
+                not obj or obj[0] != 'class' or operation in obj[2] or len(info) < 8 or info[7][0]):
             return False
         pending, seen, elements = [(collection, (0,))], set(), set()
         while pending:
@@ -940,7 +948,8 @@ class ReceiverBindings:
                 return False
             seen.add((name, arguments))
             info = self.external_types.get(name)
-            if not info or info[0] != ('class' if name == collection else 'interface') or name in self.types:
+            if (not info or info[0] != ('class' if name == collection else 'interface') or
+                    name in self.types or operation in info[2]):
                 return False
             if name == enumerable:
                 if len(arguments) != 1:
@@ -962,7 +971,7 @@ class ReceiverBindings:
         from csharp_method_candidates import WIDENING
         if source == target or target in WIDENING.get(source, ()):
             return True
-        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.hashset_string_enumerable(source):
+        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.string_collection_enumerable(source):
             return True
         if target == 'object':
             return source != 'void'
@@ -1120,12 +1129,23 @@ class ReceiverBindings:
 
     def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
+        return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
+                                                          DICTIONARY_INDEXER_TYPES)
+
+    def declared_string_sequence_reference(self, node, method, owner, raw, codec, aliases):
+        reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
+                                                               STRING_COLLECTION_TYPES)
+        value = '@' + reference[1] if reference else None
+        return value if self.string_collection_enumerable(value) else None
+
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions):
+        """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
         def nominal(value):
             parts = generic_parts(value) if value else None
             return (parts and parts[0].startswith('@external::') and
-                    parts[0][11:] in DICTIONARY_INDEXER_TYPES and len(parts[1]) == 2)
+                    parts[0][11:] in definitions)
         if node.type == 'member_access_expression':
             qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not member or member.type != 'identifier':

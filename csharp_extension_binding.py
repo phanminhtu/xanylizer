@@ -35,7 +35,7 @@ def incompatible_string_sequence(source, target, bindings=None):
     # String implements IEnumerable<char>, which cannot vary to IEnumerable<string>.
     # A verified nominal HashSet<string> is also unrelated to sealed string.
     return ((source, target) in (('string', STRING_SEQUENCE), (STRING_SEQUENCE, 'string')) or
-            target == 'string' and bindings and bindings.hashset_string_enumerable(source))
+            target == 'string' and bindings and bindings.string_collection_enumerable(source))
 
 
 def namespace_import(spelling):
@@ -112,7 +112,10 @@ class ExtensionBindings:
         # changing their classification in the legacy boxed/scalar resolver.
         nominal = (receiver_type if bindings and receiver_type and receiver_type.startswith('@external::') and
                    bindings.external_types.get(receiver_type[11:], (None,))[0] == 'class' else None)
-        signature_receiver = receiver or nominal
+        sequence = (receiver_type if bindings and receiver_type == STRING_SEQUENCE and
+                    bindings.external_types.get('System.Collections.Generic.IEnumerable' + chr(96) + '1', (None,))[0] == 'interface'
+                    else None)
+        signature_receiver = receiver or nominal or sequence
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         base_simple = (signature_receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
@@ -165,6 +168,38 @@ class ExtensionBindings:
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
+
+    def resolve_string_sequence(self, name, actual, count, namespaces, arguments, bindings):
+        """Resolve a proven string collection sequence vs object extension overloads."""
+        from csharp_scalar_binding import select_overload, external_enum
+
+        if (self.static_import or not namespaces or not bindings.string_collection_enumerable(actual, name) or
+                arguments is None or any(getattr(arguments, 'names', ())) or
+                any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+            return None
+        rows = []
+        for row in self.methods.get(name, ()):
+            if row[0] not in namespaces or row[8] and (
+                    count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            formal = row[2] if row[2] in PRIMITIVES else row[7]
+            if formal in PRIMITIVES - {'object'} or formal == '[]':
+                continue
+            if formal not in (STRING_SEQUENCE, 'object'):
+                return None
+            signature = row[10]
+            if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
+                    not all(t in PRIMITIVES or t == STRING_SEQUENCE or external_enum(t, bindings) for t in signature)):
+                return None
+            if any(incompatible_string_sequence(a, t, bindings) for a, t in zip(arguments, signature[1:])):
+                continue
+            rows.append(row)
+        if len({row[0] for row in rows}) != 1:
+            return None
+        signatures = {i: row[10] for i, row in enumerate(rows)}
+        winner = select_overload([actual, *arguments], list(signatures), signatures,
+                                 require_scalar=True, bindings=bindings)
+        return rows[winner][1] if winner is not None else None
 
     def resolve_array(self, name, count, namespaces, non_generic_safe=False):
         """Prefer identity array conversion over known generic collection conversions."""
