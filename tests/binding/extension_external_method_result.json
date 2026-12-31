@@ -1,0 +1,112 @@
+{
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "Year",
+      "Month",
+      "Day",
+      "Hour",
+      "Minute",
+      "Ticks",
+      "ToString"
+    ],
+    "",
+    {
+      "Year": "int",
+      "Month": "int",
+      "Day": "int",
+      "Hour": "int",
+      "Minute": "int",
+      "Ticks": "long"
+    },
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          [],
+          [
+            "string"
+          ],
+          [
+            "@external::System.IFormatProvider"
+          ],
+          [
+            "string",
+            "@external::System.IFormatProvider"
+          ]
+        ]
+      ]
+    }
+  ],
+  "System.TimeSpan": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "TotalHours"
+    ],
+    "",
+    {
+      "TotalHours": "double"
+    }
+  ],
+  "System.IO.FileInfo": [
+    "class",
+    [
+      "System.IO.FileSystemInfo"
+    ],
+    [
+      "Exists"
+    ],
+    "",
+    {
+      "Exists": "bool"
+    }
+  ],
+  "System.IO.FileSystemInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Exists"
+    ],
+    "",
+    {
+      "Exists": "bool"
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.IFormatProvider": [
+    "interface",
+    [],
+    [],
+    ""
+  ]
+}

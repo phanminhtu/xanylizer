@@ -317,7 +317,7 @@ def assembly_types(data, member_names=()):
                 else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
-        getter_counts, scalar_getters = {}, {}
+        getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -372,6 +372,12 @@ def assembly_types(data, member_names=()):
                     signature = (method_signature(at, vector=True) if method_flags & 7 == 6 and
                                  not method_flags & (0x10 | 0x800) else None)
                     overloads.setdefault(name, []).append(signature)
+                    # Restrict additional decoding to observed scalar-result
+                    # method families; keep other metadata payloads unchanged.
+                    if name == 'ToString':
+                        scalar = (method_signature(at) if method_flags & 7 == 6 and
+                                  not method_flags & (0x10 | 0x800) else None)
+                        scalar_overloads.setdefault(name, []).append(scalar)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
         # New scalar getters require one exact public instance signature;
@@ -413,6 +419,14 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_setters[0],)
+        scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
+                          for name, signatures in scalar_overloads.items()
+                          if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
+                          signatures[0][0] in ('string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char')}
+        if scalar_methods:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (scalar_methods,)
     return result
 
 

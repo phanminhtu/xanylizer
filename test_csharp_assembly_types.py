@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -81,6 +81,22 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
                 (0x806, 'get_ConflictValue', b'\x20\x00\x08'),
                 (6, 'ConflictValue', b'\x20\x00\x08'),
             ])
+        if scalar_methods:
+            getters.extend([
+                (6, 'ToString', b'\x20\x00\x0e'),
+                (6, 'ToString', b'\x20\x01\x0e\x0e'),
+                (6, 'ToString', b'\x20\x01\x0e\x12\x05'),
+            ])
+            variants = {
+                'static': (0x16, b'\x00\x01\x0e\x08'),
+                'private': (1, b'\x20\x01\x0e\x08'),
+                'mixed': (6, b'\x20\x01\x08\x08'),
+                'trailing': (6, b'\x20\x01\x0e\x08\x08'),
+                'unknown': (6, b'\x20\x01\x0e\x10\x08'),
+            }
+            if scalar_methods in variants:
+                flags, data = variants[scalar_methods]
+                getters.append((flags, 'ToString', data))
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
                                        4 + bool(nested_ancestry) + bool(numeric_getters), 8, 9 + len(getters), 2, 3))
     else:
@@ -156,6 +172,26 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_external_scalar_method_requires_complete_exact_public_instance_overloads(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        types = assembly_types(managed_fixture(generic=True, scalar_methods=True), {'ToString'})
+        info = types[name]
+        self.assertEqual(info[11]['ToString'], ('string', ((), ('string',), ('object',))))
+        bindings = ReceiverBindings([], external_types=types)
+        reference = '', 'external::' + name
+        self.assertEqual(bindings.external_scalar_method_result(reference, 'ToString', ['string']), 'string')
+        self.assertEqual(bindings.external_scalar_method_result(reference, 'ToString', []), 'string')
+        self.assertIsNone(bindings.external_scalar_method_result(reference, 'ToString', ['int']))
+        self.assertIsNone(bindings.external_scalar_method_result(reference, 'Missing', []))
+        for variant in ('static', 'private', 'mixed', 'trailing', 'unknown'):
+            with self.subTest(variant=variant):
+                incomplete = assembly_types(managed_fixture(generic=True, scalar_methods=variant), {'ToString'})
+                bindings.external_types = incomplete
+                self.assertIsNone(bindings.external_scalar_method_result(reference, 'ToString', ['string']))
+        bindings.external_types = types
+        bindings.types.add(name)
+        self.assertIsNone(bindings.external_scalar_method_result(reference, 'ToString', ['string']))
+
     def test_public_instance_getter_types(self):
         types = assembly_types(managed_fixture(), {'Value', 'Child'})
         bindings = ReceiverBindings([], external_types=types)

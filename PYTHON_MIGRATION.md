@@ -947,7 +947,13 @@ indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char
 getters also require a unique exact public instance zero-argument signature
 (including the verified Decimal value type); no type is guessed from a
-property's name. A complete source class chain
+property's name. For the observed ToString method family, a separate
+metadata entry records a complete set of exact public instance overloads
+with a common scalar result. A typed nominal external receiver (including a
+verified source member) and a unique exact positional argument signature
+can supply that result to another extension or a var initializer. Missing,
+private/static or unsupported overloads and guessed receiver types cannot
+prove a return. A complete source class chain
 can also expose an inherited public external getter via implicit or explicit
 this access. Source members with the same name, lexical shadows, static
 context, incomplete bases and missing/hidden public getters block the

@@ -1,0 +1,23 @@
+using System;
+using E;
+namespace N {
+    class Item {
+        public DateTime Date { get; set; } // target:date
+    }
+    class C {
+        void Run(DateTime date, Item item, Item[] items, string format) {
+            date.ToString("yyyy").ConvertValue(); // call:string
+            item.Date.ToString(format).ConvertValue(); // call:string
+            var value = item.Date.ToString("yyyy"); // read:date
+            value.ConvertValue(); // call:string
+            foreach (Item entry in items)
+                entry.Date.ToString("yyyy").ConvertValue(); // call:string
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ConvertValue(this string value) => 0; // target:string
+        public static int ConvertValue(this object value) => 1; // target:object
+    }
+}

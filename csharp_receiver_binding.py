@@ -1349,6 +1349,29 @@ class ReceiverBindings:
                 pending.extend(info[1][:1] if info[0] == 'class' else info[1])
         return next(iter(values)) if len(values) == 1 and None not in values else None
 
+    def external_scalar_method_result(self, reference, name, arguments):
+        """Prove an exact public instance scalar return from reference metadata."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if not reference or arguments is None:
+            return None
+        spelling = reference[1]
+        if spelling.startswith('external::'):
+            spelling = spelling[10:]
+        elif spelling.startswith('global::'):
+            spelling = spelling[8:]
+        else:
+            return None
+        info = self.external_types.get(spelling)
+        if (not info or spelling in self.types or info[0] not in ('class', 'struct') or
+                name not in info[2] or len(info) < 12):
+            return None
+        entry = info[11].get(name)
+        if (not entry or entry[0] not in SCALAR_TYPES | {'object'} or
+                sum(tuple(arguments) == tuple(signature) for signature in entry[1]) != 1):
+            return None
+        return entry[0]
+
     def external_array_overloads(self, reference, name):
         """Find a visible external overload set with a common vector result."""
         if not reference or not reference[1].startswith('external::'):

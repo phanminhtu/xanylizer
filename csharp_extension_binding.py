@@ -1026,6 +1026,19 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+            if receiver and name(function.child_by_field_name('name')) == 'ToString':
+                from csharp_scalar_binding import scalar_arguments
+                value = source_member_value(receiver)
+                ref = ((owner, value[1:]) if value and value.startswith('@external::')
+                       else reference(receiver) if receiver.type == 'identifier' else None)
+                values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                if values is None and ref:
+                    values = contextual_scalar_arguments(node, method, owner, raw, codec, bindings, aliases or {})
+                if (values is not None and not any(getattr(values, 'names', ())) and
+                        not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ())):
+                    result = bindings.external_scalar_method_result(ref, 'ToString', values)
+                    if result:
+                        return result
         source_result = bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {})
         if source_result:
             return source_result
