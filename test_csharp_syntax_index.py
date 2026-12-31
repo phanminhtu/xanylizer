@@ -405,10 +405,11 @@ static class Ext {
             project = root / 'A.csproj'
             project.write_text('<Project />', encoding='utf-8')
             (root / 'Caller.cs').write_text('''using E;
+using System.Text.RegularExpressions;
 namespace N;
 class Caller {
     void Run(string text, dynamic unknown) {
-        text.Extract("a").Clean();
+        text.Extract("a", RegexOptions.IgnoreCase).Clean();
         var result = text.Extract("b");
         result.Clean();
         text.Extract(1).Clean();
@@ -420,9 +421,10 @@ class Caller {
     }
 }
 ''', encoding='utf-8')
-            (root / 'Extensions.cs').write_text('''namespace E {
+            (root / 'Extensions.cs').write_text('''using System.Text.RegularExpressions;
+namespace E {
     static class Ext {
-        public static string Extract(this string value, string pattern) => value;
+        public static string Extract(this string value, string pattern, RegexOptions options = RegexOptions.None) => value;
         public static string Clean(this string value) => value;
         public static T Generic<T>(this string value, T item) => item;
         public static string Contains(this string value, string pattern) => value;
@@ -443,7 +445,10 @@ namespace Hidden {
             for i, order in enumerate([('Caller.cs', 'Extensions.cs'), ('Extensions.cs', 'Caller.cs')]):
                 export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
                                               'Items': {'Compile': [{'Identity': f} for f in order]}}), encoding='utf-8')
-                index = Index(build_index(project, export, replace=bool(i)))
+                external = {'System.Text.RegularExpressions.RegexOptions':
+                            ('struct', ('System.Enum',), frozenset({'None', 'IgnoreCase'}), '')}
+                with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                    index = Index(build_index(project, export, replace=bool(i)))
                 calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
                 self.assertEqual(sum(r['member'] == 'E.Ext.Clean' and r['kind'] == 'SyntaxInvocation' for r in calls), 2)
 

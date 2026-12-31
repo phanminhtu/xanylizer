@@ -5,6 +5,7 @@ namespace N {
         void Run(string text, object value) {
             text.Extract("x").Clean(); // call:extract,clean
             text.Extract("x", RegexOptions.IgnoreCase).Clean(); // call:extract,clean
+            text.Extract("x", RegexOptions.IgnoreCase | RegexOptions.Multiline).Clean(); // call:extract,clean
             text.Extract(1).Clean(); // call:extractInt,object
             value.Extract("x").Clean(); // call:extractObject,object
             text.Extract("x").Clean().Clean(); // call:extract,clean,clean

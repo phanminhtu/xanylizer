@@ -395,7 +395,7 @@ def build_index(project, evaluated, replace=False):
                                          for c in first.named_children):
                             at = source_position(projected, name, codec, file)
                             location = owner, file, at['line'], at['column']
-                            extension_declarations.append((owner, spelling, location, node, projected, codec, aliases))
+                            extension_declarations.append((owner, spelling, location, node, projected, codec, tree))
                         modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                      for c in node.named_children if c.type == 'modifier'}
                         returns = node.child_by_field_name('returns')
@@ -450,8 +450,12 @@ def build_index(project, evaluated, replace=False):
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
 
     bindings.finalize_class_bases()
-    for declaration in extension_declarations:
-        extensions.add_method(*declaration[:6], bindings, declaration[6])
+    extension_tree = None
+    for owner, spelling, location, node, projected, codec, tree in extension_declarations:
+        if tree is not extension_tree:
+            aliases = bindings.aliases(tree, projected, codec)
+            extension_tree = tree
+        extensions.add_method(owner, spelling, location, node, projected, codec, bindings, aliases)
     extension_declarations.clear()
     declared_value_names = {name for _, name in bindings.scalar_members}
 
