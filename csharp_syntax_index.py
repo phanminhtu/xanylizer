@@ -331,6 +331,7 @@ def build_index(project, evaluated, replace=False):
 
     # Collect source type and scalar member declarations before binding any calls.
     # Compile item order must not change the result.
+    extension_declarations = []
     type_nodes = ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration')
     containers = ('compilation_unit', 'namespace_declaration', 'file_scoped_namespace_declaration', 'declaration_list')
     for entry in catalog['files']:
@@ -388,6 +389,13 @@ def build_index(project, evaluated, replace=False):
                     bindings.scalar_members.setdefault((owner, spelling), None)
                     bindings.scalar_element_members.pop((owner, spelling), None)
                     if node.type == 'method_declaration':
+                        parameters = node.child_by_field_name('parameters')
+                        first = next((c for c in parameters.named_children if c.type == 'parameter'), None) if parameters else None
+                        if first and any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'this'
+                                         for c in first.named_children):
+                            at = source_position(projected, name, codec, file)
+                            location = owner, file, at['line'], at['column']
+                            extension_declarations.append((owner, spelling, location, node, projected, codec, aliases))
                         modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                                      for c in node.named_children if c.type == 'modifier'}
                         returns = node.child_by_field_name('returns')
@@ -442,6 +450,9 @@ def build_index(project, evaluated, replace=False):
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
 
     bindings.finalize_class_bases()
+    for declaration in extension_declarations:
+        extensions.add_method(*declaration[:6], bindings, declaration[6])
+    extension_declarations.clear()
     declared_value_names = {name for _, name in bindings.scalar_members}
 
     for entry in catalog['files']:
@@ -703,7 +714,6 @@ def build_index(project, evaluated, replace=False):
                 if name and owners:
                     at = source_position(raw, name, codec, file)
                     key = (min(owners)[1], file, at['line'], at['column'])
-                    extensions.add_method(min(owners)[1], spelling, key, node, projected, codec, bindings, aliases)
                     owner = min(owners)[1]
                     signature = scalar_signature(node, projected, codec, allow_generic=True, bindings=bindings,
                                                  owner=owner, aliases=aliases, allow_constraints=True)
@@ -931,7 +941,10 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
-                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
+                if owner not in extension_scopes:
+                    extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
+                                               (extensions, extension_scopes[owner]))
                 if primitive:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)

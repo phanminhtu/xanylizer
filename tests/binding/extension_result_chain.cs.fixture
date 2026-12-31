@@ -1,0 +1,26 @@
+using System.Text.RegularExpressions;
+using E;
+namespace N {
+    class Reader {
+        void Run(string text, object value) {
+            text.Extract("x").Clean(); // call:extract,clean
+            text.Extract("x", RegexOptions.IgnoreCase).Clean(); // call:extract,clean
+            text.Extract(1).Clean(); // call:extractInt,object
+            value.Extract("x").Clean(); // call:extractObject,object
+            text.Extract("x").Clean().Clean(); // call:extract,clean,clean
+            var parsed = text.Extract("x");
+            parsed.Clean(); // call:clean
+            var fallback = text.Extract(1);
+            fallback.Clean(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string Extract(this string value, string pattern, RegexOptions options = RegexOptions.None) => value; // target:extract
+        public static object Extract(this string value, int pattern) => value; // target:extractInt
+        public static object Extract(this object value, string pattern) => value; // target:extractObject
+        public static string Clean(this string value) => value; // target:clean
+        public static string Clean(this object value) => ""; // target:object
+    }
+}

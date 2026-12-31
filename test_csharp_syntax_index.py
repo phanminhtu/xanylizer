@@ -399,6 +399,54 @@ static class Ext {
             shadow = index.query('calls', 'N.Caller.Shadow', detail=True, limit=0)[0]['items']
             self.assertFalse([r for r in shadow if r['kind'] == 'SyntaxInvocation'])
 
+    def test_extension_result_prepass_and_unproved_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'Caller.cs').write_text('''using E;
+namespace N;
+class Caller {
+    void Run(string text, dynamic unknown) {
+        text.Extract("a").Clean();
+        var result = text.Extract("b");
+        result.Clean();
+        text.Extract(1).Clean();
+        text.Extract(unknown).Clean();
+        text.Generic("a").Clean();
+        text.Contains("a").Clean();
+        text.Ambig("a").Clean();
+        text.Hidden("a").Clean();
+    }
+}
+''', encoding='utf-8')
+            (root / 'Extensions.cs').write_text('''namespace E {
+    static class Ext {
+        public static string Extract(this string value, string pattern) => value;
+        public static string Clean(this string value) => value;
+        public static T Generic<T>(this string value, T item) => item;
+        public static string Contains(this string value, string pattern) => value;
+        public static string Ambig(this string value, string pattern) => value;
+    }
+    static class Other { public static string Ambig(this string value, string pattern) => value; }
+}
+namespace Hidden {
+    static class Ext { public static string Hidden(this string value, string pattern) => value; }
+}
+''', encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            export = root / 'msbuild.json'
+            for i, order in enumerate([('Caller.cs', 'Extensions.cs'), ('Extensions.cs', 'Caller.cs')]):
+                export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                              'Items': {'Compile': [{'Identity': f} for f in order]}}), encoding='utf-8')
+                index = Index(build_index(project, export, replace=bool(i)))
+                calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+                self.assertEqual(sum(r['member'] == 'E.Ext.Clean' and r['kind'] == 'SyntaxInvocation' for r in calls), 2)
+
     def test_class_with_external_interface_inherits_source_methods(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

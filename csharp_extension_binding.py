@@ -73,6 +73,7 @@ class ExtensionBindings:
         self.static_import = False
         self.methods = {}
         self.array_shapes = {}
+        self.scalar_returns = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -156,6 +157,9 @@ class ExtensionBindings:
         shape = generic_array_shape(method, rows, raw, codec, bindings, owner, aliases)
         if shape:
             self.array_shapes[location] = shape
+        result = primitive_type(method.child_by_field_name('returns'), raw, codec)
+        if simple and full_signature and result:
+            self.scalar_returns[location] = result
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
@@ -300,11 +304,12 @@ class ExtensionBindings:
         if require_applicable:
             # Contextual argument binding must prove applicability even for
             # a single candidate; do not use the legacy arity-only fallback.
-            from csharp_scalar_binding import select_overload
+            from csharp_scalar_binding import external_enum, select_overload
             if (not actual_receiver or arguments is None or named or explicit or by_reference or special or
                     len({row[0] for row in matches}) != 1 or not all(
                         row[10] and row[2] in (receiver, 'object') and
-                        all(t in PRIMITIVES for t in row[10]) for row in matches)):
+                        all(t in PRIMITIVES or bindings and external_enum(t, bindings)
+                            for t in row[10]) for row in matches)):
                 return None
             signatures = {i: row[10] for i, row in enumerate(matches)}
             winner = select_overload([actual_receiver, *arguments], list(signatures), signatures,
@@ -750,7 +755,7 @@ def primitive_type(node, raw, codec):
     return spelling if node.type == 'predefined_type' and spelling in PRIMITIVES else None
 
 
-def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
+def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
     from csharp_receiver_binding import local_names, possible_shadows, scope_shadows, static_scope
 
     def name(n):
@@ -797,7 +802,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         values = [c for c in arguments[0].named_children if c.type != 'comment']
         if len(values) != 1 or len([c for c in arguments[0].children if c.type != 'comment']) != 1:
             return None
-        if primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) != 'int':
+        if primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context) != 'int':
             return None
         collection = source_member_value(expression)
         if not collection:
@@ -826,7 +831,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                         not arguments[0].child_by_field_name('name')):
                     values = [c for c in arguments[0].named_children if c.type != 'comment']
                     if len(values) == 1 and (values[0].type == 'integer_literal' or
-                            primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases) in
+                            primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context) in
                             ('int', 'long', 'char')):
                         return owner, element if element.startswith('#') else 'external::' + external
             if exact_indexers and n.type == 'element_access_expression':
@@ -854,13 +859,13 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
 
     if node.type == 'parenthesized_expression':
         children = [c for c in node.named_children if c.type != 'comment']
-        return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases) if len(children) == 1 else None
+        return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases, extension_context) if len(children) == 1 else None
     if node.type in ('cast_expression', 'object_creation_expression'):
         return primitive_type(node.child_by_field_name('type'), raw, codec)
     if node.type in ('binary_expression', 'prefix_unary_expression'):
         from csharp_scalar_binding import numeric_expression_type
         return numeric_expression_type(node, lambda operand: primitive_receiver(
-            operand, method, owner, raw, codec, bindings, aliases))
+            operand, method, owner, raw, codec, bindings, aliases, extension_context))
     if node.type == 'invocation_expression':
         function = node.child_by_field_name('function')
         arguments = node.child_by_field_name('arguments')
@@ -871,7 +876,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
             if (nullable and nullable[1].startswith('#') and nullable[1].endswith('?') and
                     not any(c.type == 'argument' for c in arguments.named_children)):
                 return nullable[1][1:-1]
-            if shapes and receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) == 'string':
+            if shapes and receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases, extension_context) == 'string':
                 if () in shapes and not any(c.type == 'argument' for c in arguments.named_children):
                     return 'string'
                 from csharp_scalar_binding import scalar_arguments
@@ -880,6 +885,21 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+        if extension_context and function and function.type == 'member_access_expression' and arguments:
+            extensions, namespaces = extension_context
+            member = function.child_by_field_name('name')
+            receiver = function.child_by_field_name('expression')
+            if member and member.type == 'identifier' and receiver and name(member) in extensions.methods:
+                actual = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases, extension_context)
+                if actual:
+                    from csharp_scalar_binding import scalar_arguments
+                    values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                    if values is not None:
+                        location = extensions.resolve(name(member), actual, len(values), namespaces, values,
+                                                      bindings=bindings, require_applicable=True)
+                        result = extensions.scalar_returns.get(location)
+                        if result:
+                            return result
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root else None
         return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None
@@ -1010,7 +1030,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
                 if initializer and initializer.type == 'element_access_expression':
                     ref = reference(initializer, exact_indexers=True)
                     return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
-                return primitive_receiver(initializer, method, owner, raw, codec, bindings, aliases) if initializer else None
+                return primitive_receiver(initializer, method, owner, raw, codec, bindings, aliases, extension_context) if initializer else None
             return primitive_type(kind, raw, codec)
     if spelling in switch_names:
         return None

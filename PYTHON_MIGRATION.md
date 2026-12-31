@@ -860,7 +860,15 @@ including arithmetic operands. The declaration prepass establishes the nominal
 collection, accessible instance getters and exact int key; dictionary/custom
 indexers or unproved keys do not establish it. Unique source methods returning
 a supported primitive can supply extension receivers directly or through
-`var`. Overloaded methods remain unresolved for this inference. Static type
+`var`. Overloaded methods remain unresolved for this inference.
+For source extension results, a declaration prepass collects signatures and
+primitive return types across all Compile items. An extension call with a
+proven primitive receiver and applicable non-generic scalar signature can
+supply the receiver for a following extension directly or through var.
+Overload selection must succeed even for a single candidate; known external
+enum parameters (including omitted optional parameters) are supported.
+Unknown, ambiguous, inaccessible, generic, or non-primitive returns do not
+establish a result, and instance-member name collisions remain excluded. Static type
 qualifiers on derived classes are checked against inherited member names.
 Calls through a public source static field or property can resolve the
 instance member of its declared type, including from derived callers.
