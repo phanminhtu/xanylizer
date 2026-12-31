@@ -578,6 +578,28 @@ class ScalarBindingTests(unittest.TestCase):
         extensions.methods['Pick'].append(row(iface, 2))
         self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings))
 
+    def test_positive_pattern_receiver_rejects_or_negation_and_outside_path(self):
+        raw = b"""class C { void M(object o, bool b) {
+            if (o is int a) F(a);
+            if (o is int x && x > 0) F(x);
+            if (o is int y || b) F(y);
+            if (o is not int z) F(z);
+            if (o is int w) {} else F(w);
+            if (o is int q) {} F(q);
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
+                         [['int'], ['int'], None, None, None, None])
+
     def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
         raw = b"""class C { void Run(int[] items) {
             foreach (int item in items) {

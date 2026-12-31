@@ -1,0 +1,6 @@
+{
+  "System.Data.DataRow": ["class", ["System.Object"], [], ""],
+  "System.Data.DataTable": ["class", ["System.ComponentModel.MarshalByValueComponent"], [], ""],
+  "System.Text.StringBuilder": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""]
+}

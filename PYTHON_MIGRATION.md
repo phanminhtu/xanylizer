@@ -1519,3 +1519,12 @@ value-type receivers. Receiver conversions for extension invocation are
 identity/reference/boxing, not user-defined conversions. An external
 interface candidate remains conservative without an exact interface proof;
 duplicate source/metadata type identity also blocks exclusion.
+
+A direct typed declaration pattern `if (value is DataRow row)` supplies
+its exact receiver/argument type only on a proven positive path: the true
+branch and the right operand of a short-circuit && whose left condition
+proves the declaration. This enables source member/extension calls and
+overload selection without guessing var/dynamic types. Negated, OR,
+recursive, false/outside paths and unproved captured scopes remain
+conservative. The existing cached lexical declaration inventory gates the
+pattern lookup to avoid rescanning ordinary identifiers.

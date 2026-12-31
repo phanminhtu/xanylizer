@@ -1,0 +1,35 @@
+using System.Data;
+using E;
+namespace N
+{
+    public class Entry
+    {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Record
+    {
+        public void SetInfo(DataRow row, bool child = false) {} // target:row
+        public void SetInfo(DataTable table, bool child = false) {} // target:table
+        public void SetInfo(object value) {}
+        public void Run(object value)
+        {
+            if (value is DataRow row) SetInfo(row); // call:row
+            if (value is DataTable table)
+                SetInfo(table, true); // call:table
+            if (value is Entry item &&
+                item.Name != null) // read:name
+            {
+                item.Touch(); // call:touch
+                item.Name.Flag(); // call:flag
+            }
+        }
+    }
+}
+namespace E
+{
+    static class Ext
+    {
+        public static void Flag(this string value) {} // target:flag
+    }
+}

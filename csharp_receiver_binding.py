@@ -2174,6 +2174,73 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def positive_pattern_kind(self, node, method, raw, codec):
+        """Exact type of a declaration pattern on a definitely-positive path."""
+        if node.type != 'identifier':
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        # Pattern names are opaque blockers in the existing cached lexical
+        # inventory. Do not walk the if/&& ancestors for ordinary identifiers.
+        ranges = local_scope_ranges(method, raw, codec)
+        if not ranges or spelling not in ranges or ranges[spelling] is not None:
+            return None
+        parameters = method.child_by_field_name('parameters')
+        if any(p.type == 'parameter' and p.child_by_field_name('name') and
+               raw[p.child_by_field_name('name').start_byte:p.child_by_field_name('name').end_byte].decode(codec).removeprefix('@') == spelling
+               for p in (parameters.named_children if parameters else ())):
+            return None
+
+        def positive(condition):
+            pending, matches = [condition], []
+            while pending:
+                part = pending.pop()
+                if not part:
+                    continue
+                if part.type == 'parenthesized_expression':
+                    items = [c for c in part.named_children if c.type != 'comment']
+                    if len(items) == 1:
+                        pending.append(items[0])
+                elif part.type == 'binary_expression':
+                    op = part.child_by_field_name('operator')
+                    if op and op.type == '&&':
+                        pending.extend((part.child_by_field_name('left'), part.child_by_field_name('right')))
+                elif part.type == 'is_pattern_expression':
+                    pattern = part.child_by_field_name('pattern')
+                    if pattern and pattern.type == 'declaration_pattern':
+                        name, kind = pattern.child_by_field_name('name'), pattern.child_by_field_name('type')
+                        if name and kind and raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling:
+                            matches.append(kind)
+            return matches[0] if len(matches) == 1 else None
+
+        current = node.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                                'query_expression'):
+                return None
+            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
+                return None
+            if current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
+                    return None
+            if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                    current, spelling, raw, codec) is not False:
+                return None
+            if current.type == 'if_statement':
+                branch = current.child_by_field_name('consequence')
+                if branch and branch.start_byte <= node.start_byte < branch.end_byte:
+                    kind = positive(current.child_by_field_name('condition'))
+                    if kind:
+                        return kind
+            if current.type == 'binary_expression':
+                op, right = current.child_by_field_name('operator'), current.child_by_field_name('right')
+                if op and op.type == '&&' and right and right.start_byte <= node.start_byte < right.end_byte:
+                    kind = positive(current.child_by_field_name('left'))
+                    if kind:
+                        return kind
+            current = current.parent
+        return None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
@@ -2226,6 +2293,10 @@ class ReceiverBindings:
             return None
 
         name = text(node)
+        pattern_kind = self.positive_pattern_kind(node, method, raw, codec)
+        if pattern_kind:
+            reference = self.reference(pattern_kind, owner, method, raw, codec, aliases)
+            return ('type', reference) if reference else None
         if method.type == 'variable_declarator':
             parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
             reference = parameters.get(name) if parameters is not None else None
