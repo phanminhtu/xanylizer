@@ -1,0 +1,26 @@
+using System.Linq;
+using System.Collections.ObjectModel;
+using E;
+namespace N {
+    class Item { public string Name { get; set; } } // target:name
+    class Items<T> : KeyedCollection<long, T> {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    class Further<T> : Items<T> {}
+    class Reader {
+        void Run(Items<Item> items, Further<Item> further) {
+            items.FirstOrDefault(x => x.Name.Flag()); // call:text
+            var typed = items.OrderBy(x => x.Name).ToList(); // read:name
+            typed.FirstOrDefault(x => x.Name.Flag()); // call:text
+            further.Any(x => x.Name.Flag()); // call:text
+            var second = further.OrderByDescending(x => x.Name).ToList(); // read:name
+            second.FirstOrDefault(x => x.Name.Flag()); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

@@ -686,6 +686,15 @@ IOrderedEnumerable<T>/List<T> must be present; source/member collisions,
 unknown collection roots, unsupported selector shapes and arbitrary var
 aliases do not establish a result. The inferred element is local to LINQ
 contextual analysis, not an assertion that the ordered list is an array.
+Explicitly typed source classes deriving from KeyedCollection<TKey,TItem>
+can use these same LINQ rules. Source generic base parameters are substituted
+through the closed source hierarchy. The CLI reader separately records
+generic TypeSpec ancestry with positional VAR arguments; the proof checks
+KeyedCollection<TKey,TItem> -> Collection<TItem> -> IEnumerable<TItem> and
+member names on the class chain. Incomplete/competing ancestry, member
+collisions and arbitrary dictionary/value-collection assumptions remain
+unresolved. Existing nominal metadata contracts are preserved; constructed
+ancestry is used only by the specific element proof.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

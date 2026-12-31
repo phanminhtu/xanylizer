@@ -590,6 +590,46 @@ class ScalarBindingTests(unittest.TestCase):
         del bindings.external_types['System.Linq.IOrderedEnumerable'+chr(96)+'1']
         self.assertEqual(inferred(), [False] * 9)
 
+    def test_keyed_collection_element_substitutes_item_and_rejects_unknown_ancestry(self):
+        tick = chr(96)
+        keyed = 'System.Collections.ObjectModel.KeyedCollection'+tick+'2'
+        collection = 'System.Collections.ObjectModel.Collection'+tick+'1'
+        enumerable = 'System.Collections.Generic.IEnumerable'+tick+'1'
+        external = {
+            keyed: ('class', (None,), frozenset(), '', {}, {}, (), ((collection, (1,)), ())),
+            collection: ('class', ('System.Object', None), frozenset(), '', {}, {}, (),
+                         (None, ((enumerable, (0,)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        }
+        items, derived = 'N.Items'+tick+'2', 'N.Derived'+tick+'2'
+        bindings = ReceiverBindings([items, derived, 'N.Item', 'N.Key'], external_types=external)
+        bindings.classes.update((items, derived, 'N.Item', 'N.Key'))
+        bindings.type_parameters.update({items: ('K', 'T'), derived: ('T', 'K')})
+        bindings.bases[items] = (items, 'external::'+keyed+'<!K,!T>')
+        bindings.bases[derived] = (derived, 'global::'+items+'<!K,!T>')
+        bindings.type_bases.update({key: [value] for key, value in bindings.bases.items()})
+        reference = ('N.Reader', 'global::'+derived+'<global::N.Item,global::N.Key>')
+        self.assertEqual(bindings.keyed_collection_element(reference, 'FirstOrDefault'), 'global::N.Item')
+        bindings.scalar_members[(items, 'FirstOrDefault')] = None
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        del bindings.scalar_members[(items, 'FirstOrDefault')]
+        bindings.type_bases[items].append((items, 'external::Unknown'))
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        bindings.type_bases[items].pop()
+        original = external[keyed]
+        external[keyed] = ('class', (None,), frozenset({'FirstOrDefault'}), '', {}, {}, (), original[7])
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        external[keyed] = ('class', (None,), frozenset(), '', {}, {}, (), ((collection, (0,)), ()))
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        external[keyed] = original
+        original_coll = external[collection]
+        external[collection] = ('class', ('System.Object', None), frozenset(), '')
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        external[collection] = original_coll
+        del external[enumerable]
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+
     def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {

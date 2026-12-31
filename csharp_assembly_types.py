@@ -73,7 +73,17 @@ def assembly_types(data, member_names=()):
              4 + 2 * string_size + type_size + index(4) + index(6),
              index(4), 2 + string_size + blob_size, index(6),
              8 + string_size + blob_size + index(8), index(8),
-             4 + string_size, index(2) + type_size)
+             4 + string_size, index(2) + type_size,
+             coded(3, (2, 1, 26, 6, 27)) + string_size + blob_size,  # MemberRef
+             2 + coded(2, (4, 8, 23)) + blob_size,
+             coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43)) +
+             coded(3, (6, 10)) + blob_size,
+             coded(1, (4, 8)) + blob_size, 2 + coded(2, (2, 6, 32)) + blob_size,
+             6 + index(2), 4 + index(4), blob_size,
+             index(2) + index(20), index(20), 2 + string_size + type_size,
+             index(2) + index(23), index(23), 2 + string_size + blob_size,
+             2 + index(6) + coded(1, (20, 23)), index(2) + 2 * coded(1, (6, 10)),
+             string_size, blob_size)  # TypeSpec
     offsets = []
     for i, width in enumerate(sizes):
         offsets.append(cursor)
@@ -129,6 +139,33 @@ def assembly_types(data, member_names=()):
         for i in range(1, width):
             value = (value << 8) | number('B', at + i)
         return value, at + width
+
+    def generic_ancestry(encoded):
+        """Decode a generic TypeSpec with positional type variables, not guessed type arguments."""
+        tag, row = encoded & 3, encoded >> 2
+        if tag != 2 or not 1 <= row <= rows[27] or not blobs:
+            return None
+        value = integer(offsets[27] + (row - 1) * sizes[27], blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+            return None
+        definition, cursor = compressed(cursor + 2, end)
+        name = type_name(definition)
+        count, cursor = compressed(cursor, end)
+        if not name or not 0 < count <= 16 or not name.endswith(chr(96) + str(count)):
+            return None
+        arguments = []
+        for _ in range(count):
+            if cursor >= end or number('B', cursor) != 0x13:  # VAR, not MVAR
+                return None
+            position, cursor = compressed(cursor + 1, end)
+            if position >= 16:
+                return None
+            arguments.append(position)
+        return (name, tuple(arguments)) if cursor == end else None
 
     def getter_return(at, indexed):
         if not blobs:
@@ -213,13 +250,17 @@ def assembly_types(data, member_names=()):
             arguments.append(value)
         return (element, tuple(arguments)) if cursor == end else None
 
-    interfaces = {}
+    interfaces, generic_interfaces = {}, {}
     for i in range(rows[9]):
         at = offsets[9] + i * sizes[9]
         owner = integer(at, index(2))
-        interface = type_name(integer(at + index(2), type_size))
+        encoded = integer(at + index(2), type_size)
+        interface = type_name(encoded)
         if owner:
             interfaces.setdefault(owner, []).append(interface)
+            generic = generic_ancestry(encoded)
+            if generic:
+                generic_interfaces.setdefault(owner, []).append(generic)
     result = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -272,6 +313,14 @@ def assembly_types(data, member_names=()):
         else:
             result[definitions[i]] = (info + (getters, array_methods) if array_methods else
                                       info + (getters,) if getters else info)
+        generic_base = generic_ancestry(base)
+        generic = generic_interfaces.get(i, ())
+        if generic_base or generic:
+            # Keep the legacy nominal ancestry unchanged. These separate
+            # signatures are used only by proofs that substitute VAR positions.
+            entry = result[definitions[i]]
+            defaults = ({}, {}, ())
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ((generic_base, tuple(generic)),)
     return result
 
 

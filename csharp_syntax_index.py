@@ -354,6 +354,8 @@ def build_index(project, evaluated, replace=False):
                 first = base_list.named_children[0] if base_list and base_list.named_children else None
                 base = bindings.reference(first, owner, node, projected, codec, aliases)
                 value = bindings.value_type(first, projected, codec, owner, node, aliases)
+                if not value and first and first.type in ('generic_name', 'qualified_name'):
+                    value = bindings.external_value_type(first, projected, codec, owner, node, aliases, allow_open=True)
                 if value and value.startswith('@external::'):
                     base = owner, value[1:]
                 modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
@@ -371,6 +373,8 @@ def build_index(project, evaluated, replace=False):
                     for child in base_list.named_children:
                         ref = bindings.reference(child, owner, node, projected, codec, aliases)
                         value = bindings.value_type(child, projected, codec, owner, node, aliases)
+                        if not value and child.type in ('generic_name', 'qualified_name'):
+                            value = bindings.external_value_type(child, projected, codec, owner, node, aliases, allow_open=True)
                         if value and value.startswith('@external::'):
                             ref = owner, value[1:]
                         if ref:

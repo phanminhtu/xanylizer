@@ -778,7 +778,7 @@ class ReceiverBindings:
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
 
-    def external_value_type(self, node, raw, codec, owner, context, aliases):
+    def external_value_type(self, node, raw, codec, owner, context, aliases, allow_open=False):
         name = node if node.type == 'generic_name' else node.child_by_field_name('name')
         if not name or name.type != 'generic_name':
             return None
@@ -794,9 +794,15 @@ class ReceiverBindings:
         if not definition:
             return None
         values = [self.value_type(part, raw, codec, owner, context, aliases) for part in parts]
+        if allow_open:
+            for i, part in enumerate(parts):
+                if not values[i]:
+                    ref = self.reference(part, owner, context, raw, codec, aliases)
+                    if ref and ref[1].startswith('!'):
+                        values[i] = ref[1]
         if not all(values):
             return None
-        args = [v[1:] if v.startswith('@') else '#' + v for v in values]
+        args = [v[1:] if v.startswith('@') else v if v.startswith('!') else '#' + v for v in values]
         return '@external::' + definition + '<' + ','.join(args) + '>'
 
     def value_type(self, node, raw, codec, owner, context, aliases):
@@ -1389,6 +1395,63 @@ class ReceiverBindings:
             return None
         return self.declared_linq_collection(source, method, owner, raw, codec, aliases, spelling, depth + 1)
 
+    def keyed_collection_element(self, reference, operation):
+        """Prove a source class's closed KeyedCollection<TKey,TItem> base and element."""
+        seen = set()
+        while reference and reference[1].startswith('global::'):
+            owner = self.resolve(reference)
+            if (not owner or owner in seen or owner not in self.classes or
+                    (owner, operation) in self.scalar_members or (owner, operation) in self.nested_names):
+                return None
+            seen.add(owner)
+            base = self.bases.get(owner)
+            if not base or self.type_bases.get(owner) != [base]:
+                return None
+            reference = self.substitute(reference, base)
+        if not reference:
+            return None
+        parts = generic_parts(reference[1])
+        keyed = 'System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2'
+        collection = 'System.Collections.ObjectModel.Collection' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        if not parts or parts[0] != 'external::' + keyed or len(parts[1]) != 2 or '!' in reference[1]:
+            return None
+        key_info, coll_info, obj_info = (self.external_types.get(name) for name in (keyed, collection, 'System.Object'))
+        if (not all(info and info[0] == 'class' and operation not in info[2] for info in (key_info, coll_info, obj_info)) or
+                len(key_info) < 8 or len(coll_info) < 8 or
+                not key_info[7][0] or key_info[7][0][0] != collection or tuple(key_info[7][0][1]) != (1,) or
+                coll_info[1][:1] != ('System.Object',) or coll_info[7][0]):
+            return None
+        # Confirm the framework's generic enumerable maps to TItem, not TKey.
+        pending = [(collection, (1,)), (keyed, (0, 1))]
+        seen = set()
+        elements = set()
+        while pending:
+            name, arguments = pending.pop()
+            if (name, arguments) in seen:
+                continue
+            seen.add((name, arguments))
+            if name == enumerable:
+                if self.external_types.get(name, (None,))[0] != 'interface' or len(arguments) != 1:
+                    return None
+                elements.add(arguments[0])
+                continue
+            info = self.external_types.get(name)
+            if not info:
+                return None
+            generic = info[7][1] if len(info) >= 8 else ()
+            # TypeSpec positions not decoded must not silently hide an
+            # alternative implemented generic enumerable.
+            unseen = info[1][1:] if info[0] == 'class' else info[1]
+            if sum(base is None for base in unseen) != len(generic):
+                return None
+            for parent, positions in generic:
+                if any(not 0 <= index < len(arguments) for index in positions):
+                    return None
+                pending.append((parent, tuple(arguments[index] for index in positions)))
+        element = parts[1][1]
+        return element if elements == {1} and (element.startswith('#') or self.resolve(('', element))) else None
+
     def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth=0):
         """Prove the nominal array/List declaration, not just the [] reference suffix."""
         if depth > 12 or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
@@ -1440,6 +1503,12 @@ class ReceiverBindings:
             parts = generic_parts(value)
             typename = 'System.Collections.Generic.List' + chr(96) + '1'
             info = self.external_types.get(typename)
+            if value.startswith('@global::'):
+                root = self.receiver(node, method, owner, raw, codec, aliases)
+                if not root or root[0] != 'type' or root[1] != self.reference(kind, owner, method, raw, codec, aliases):
+                    return None
+                element = self.keyed_collection_element(root[1], operation)
+                return ('type', (owner, element + '[]')) if element else None
             if not parts or parts[0] != '@external::' + typename or not info or operation in info[2]:
                 return None
         root = self.receiver(node, method, owner, raw, codec, aliases)

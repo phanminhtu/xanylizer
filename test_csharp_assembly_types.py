@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture():
+def managed_fixture(generic=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -23,13 +23,25 @@ def managed_fixture():
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
     find, mixed, static = map(string, ('Find', 'Mixed', 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
-    tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
+    if generic:
+        valid |= 1 << 27
+        collection, enumerable, generic_type, closed_type = map(
+            string, ('Collection'+chr(96)+'1', 'IEnumerable'+chr(96)+'1', 'Generic'+chr(96)+'2', 'Closed'))
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 4, 8, 9, 2, 3))
+    else:
+        tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
+    if generic:
+        tables.extend(struct.pack('<HHH', 0, collection, example))
+        tables.extend(struct.pack('<HHH', 0, enumerable, example))
     for flags, name, namespace, parent, method in (
             (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
             (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
         tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
+    if generic:
+        tables.extend(struct.pack('<IHHHHH', 1, generic_type, example, 6, 1, 10))
+        tables.extend(struct.pack('<IHHHHH', 1, closed_type, example, 14, 1, 10))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
@@ -46,6 +58,12 @@ def managed_fixture():
                               (6, mixed, object_result), (0x16, static, no_args)):
         tables.extend(struct.pack('<IHHHHH', 0, 0, flags, name, sig, 1))
     tables.extend(struct.pack('<HH', 3, 16))
+    if generic:
+        tables.extend(struct.pack('<HH', 7, 10))
+        base_sig = signature(b'\x15\x12\x0d\x01\x13\x01')
+        iface_sig = signature(b'\x15\x12\x11\x01\x13\x00')
+        closed_sig = signature(b'\x15\x12\x0d\x01\x08')
+        tables.extend(struct.pack('<HHH', base_sig, iface_sig, closed_sig))
     version = b'v4.0.30319\0\0'
     header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
     header.extend(struct.pack('<HH', 0, 3))
@@ -97,6 +115,14 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Point'), 'Flag'))
         types['Example.Base'] = ('class', ('System.Object',), frozenset({'Flag'}), 'object')
         self.assertFalse(bindings.external_extension_safe(('', 'external::Example.Derived'), 'Flag'))
+
+    def test_generic_ancestry_reads_type_spec_variable_positions(self):
+        types = assembly_types(managed_fixture(generic=True))
+        generic = types['Example.Generic'+chr(96)+'2']
+        self.assertEqual(generic[1], (None, None))
+        self.assertEqual(generic[7], (('Example.Collection'+chr(96)+'1', (1,)),
+                                      (('Example.IEnumerable'+chr(96)+'1', (0,)),)))
+        self.assertEqual(types['Example.Closed'], ('class', (None,), frozenset(), ''))
 
     def test_external_indexer_key_requires_exact_metadata(self):
         types = assembly_types(managed_fixture(), {'Reserved'})
