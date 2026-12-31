@@ -782,6 +782,28 @@ class ScalarBindingTests(unittest.TestCase):
             result.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', raw, codec, {}))
         self.assertEqual(result, [None, ('type', ('C', 'Item')), None, None])
 
+    def test_for_header_explicit_local_receiver_has_only_loop_lifetime(self):
+        raw = b"""class C { void Run() {
+            F(i);
+            for (int i = 0; i < 2; i++) { F(i); }
+            F(i);
+            for (var j = 0; j < 2; j++) { F(j); }
+        }}"""
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C'])
+        pending, result = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type != 'invocation_expression':
+                continue
+            argument = node.child_by_field_name('arguments').named_children[0].named_children[0]
+            method = node.parent
+            while method.type != 'method_declaration':
+                method = method.parent
+            result.append(bindings.receiver(argument, method, 'C', raw, codec, {}))
+        self.assertEqual(result, [None, ('type', ('C', '#int')), None, None])
+
     def test_switch_section_local_receiver_never_leaks_to_other_cases(self):
         raw = b"""class Item {} class C { void Run(int flag) {
             switch (flag) { case 0:

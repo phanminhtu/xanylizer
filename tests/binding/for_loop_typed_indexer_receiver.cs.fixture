@@ -1,0 +1,19 @@
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Collection {
+        public Item this[int index] => new Item();
+        public string this[string key] => "";
+    }
+    class Reader {
+        void Run(Collection entries) {
+            for (int i = 0; i < 3; i++) {
+                var item = entries[i];
+                item.Name = "x"; // write:name
+                item.Touch(); // call:touch
+            }
+        }
+    }
+}

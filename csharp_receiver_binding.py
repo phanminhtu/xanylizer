@@ -2975,6 +2975,19 @@ class ReceiverBindings:
                             root = self.implicit_member(collection, method, owner, raw, codec, names)
                     return ('iteration', (root, owner)) if root else None
             elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
+                if current.type == 'for_statement':
+                    initializer = current.child_by_field_name('initializer')
+                    if (initializer and initializer.type == 'variable_declaration' and
+                            initializer.end_byte <= node.start_byte and
+                            not any(name in self.local_declarations(block, raw, codec) for block in blocks)):
+                        matches = [v for v in initializer.named_children if v.type == 'variable_declarator' and
+                                   text(v.child_by_field_name('name')) == name]
+                        if len(matches) == 1:
+                            kind = initializer.child_by_field_name('type')
+                            if not kind or kind.type == 'implicit_type':
+                                return None
+                            reference = self.reference(kind, owner, method, raw, codec, aliases)
+                            return ('type', reference) if reference else None
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
             elif current.type == 'switch_section':

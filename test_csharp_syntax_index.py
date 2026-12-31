@@ -1604,7 +1604,7 @@ record Pair(int Number) {
             self.assertEqual(index.query('calls', 'N.Lambdas.Map', detail=True, limit=0)[0]['items'], [])
             scopes = index.query('calls', 'N.Lambdas.Scopes', detail=True, limit=0)[0]['items']
             self.assertEqual(sum(r['member'] == 'N.Parent.Count' for r in scopes), 3, scopes)
-            self.assertEqual(index.query('calls', 'N.Lambdas.ScopeShadow', detail=True, limit=0)[0]['items'], [])
+            self.assertEqual([(r['member'], r['kind']) for r in index.query('calls', 'N.Lambdas.ScopeShadow', detail=True, limit=0)[0]['items']], [('N.Parent.Count', 'SyntaxRead')])
             for method, member, kind in (('CounterValue.Read', 'CounterValue.Count', 'SyntaxRead'),
                                          ('CounterValue.Increment', 'CounterValue.Count', 'SyntaxReadWrite'),
                                          ('Pair.Read', 'Pair.Number', 'SyntaxRead')):
