@@ -751,6 +751,63 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'Reader', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal'] + [None] * 9 + ['decimal', None])
 
+    def test_scalar_tuple_items_require_exact_unnamed_tuple_and_scope(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""class C {
+            void Run((string,int) pair, (string First,int Second) named,
+                     (string,int?) nullable, (string,(int,int)) nested,
+                     (int,int,int,int,int,int,int,int) wide, C custom, string key) {
+                pair.Item1.Use();
+                pair.Item2.Use();
+                pair.Item0.Use();
+                pair.Item3.Use();
+                named.Item1.Use();
+                named.First.Use();
+                nullable.Item1.Use();
+                nested.Item1.Use();
+                wide.Item1.Use();
+                custom.Item1.Use();
+                var pair2 = ("x", 1L, true, 2.5m);
+                pair2.Item2.Use();
+                pair2.Item4.Use();
+                var namedLiteral = (First: "x", Second: 2);
+                namedLiteral.Item1.Use();
+                var inferredName = (key, 1);
+                inferredName.Item1.Use();
+                var nullLiteral = ("x", null);
+                nullLiteral.Item1.Use();
+                var utf8 = ("x"u8, 1);
+                utf8.Item2.Use();
+                var unsupported = (1u, "x");
+                unsupported.Item2.Use();
+                before.Item2.Use();
+                var before = ("x", 1);
+                {
+                    (object,bool) scoped = (null, true);
+                    scoped.Item1.Use();
+                    scoped.Item2.Use();
+                }
+                scoped.Item2.Use();
+                Call(pair => pair.Item1.Use());
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function.type == 'member_access_expression':
+                    values.append(function.child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
+        self.assertEqual(kinds, ['string', 'int'] + [None] * 8 + ['long', 'decimal'] +
+                         [None] * 6 + ['object', 'bool', None, None])
+        bindings.global_var_alias = True
+        self.assertIsNone(primitive_receiver(values[10], method, 'C', raw, codec, bindings))
+
     def test_contextual_scalar_arguments_and_strict_applicability(self):
         from csharp_extension_binding import contextual_scalar_arguments, ExtensionBindings
         raw = b'''class C {

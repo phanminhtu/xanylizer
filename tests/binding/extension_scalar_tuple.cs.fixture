@@ -1,0 +1,36 @@
+using E;
+namespace N {
+    class Model {
+        void Run((string, string) pair, (int, string) mixed, (int, string, bool) triple) {
+            pair.Item2.Check(); // call:boxed
+            mixed.Item2.Check(); // call:boxed
+            var inferred = ("a", "b");
+            inferred.Item2.Check(); // call:boxed
+            (string, string) typed = ("a", "b");
+            typed.Item2.Check(); // call:boxed
+            mixed.Item1.Kind(); // call:number
+            mixed.Item2.Kind(); // call:text
+            triple.Item3.Kind(); // call:flag
+            var literals = (1, "two", true);
+            literals.Item1.Kind(); // call:number
+            literals.Item2.Kind(); // call:text
+            literals.Item3.Kind(); // call:flag
+            (int, int, int, int, int, int, string) seven = (1, 2, 3, 4, 5, 6, "last");
+            seven.Item7.Kind(); // call:text
+            Pick(mixed.Item1); // call:picknumber
+            Pick(mixed.Item2); // call:picktext
+        }
+        void Pick(int value) {} // target:picknumber
+        void Pick(string value) {} // target:picktext
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this object value, object fallback = null) => true; // target:boxed
+        public static bool Check(this string value, string format) => false;
+        public static bool Kind(this string value) => true; // target:text
+        public static bool Kind(this int value) => true; // target:number
+        public static bool Kind(this bool value) => true; // target:flag
+        public static bool Kind(this object value) => false;
+    }
+}

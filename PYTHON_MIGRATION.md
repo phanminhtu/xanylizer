@@ -844,6 +844,14 @@ project verification.
 
 ### Source type and overload binding
 
+The unnamed scalar tuple syntax supports Item1 through Item7 on a proven
+local or parameter, including var initialized by a tuple of exact supported
+scalar literals. Positions retain their own type for source extension receiver
+and scalar argument binding. Named, nested, nullable-element and larger tuples,
+unknown or inferred-name literal elements, deconstruction, and tuple-returning
+collection operations remain unresolved; arbitrary ItemN members are not
+assumed to be tuples.
+
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited
 member chains, and restricted overload selection for known types. Supported

@@ -270,7 +270,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if name and value:
             parameter_types[text(name, raw, codec).removeprefix('@')] = value
 
-    from csharp_receiver_binding import ReceiverBindings, local_names, static_scope
+    from csharp_receiver_binding import ReceiverBindings, local_names, scalar_tuple_item, static_scope
 
     blocks, switch_names, current = [], set(), invocation
     setter_value = False
@@ -378,6 +378,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             reference = (bindings.bases.get(owner) if receiver.type == 'base' else
                          bindings.receiver_reference(root, owner) if receiver.type != 'this' and root else None)
             if not target and reference:
+                if receiver.type == 'identifier' and root and root[0] == 'type':
+                    kind = scalar_tuple_item(reference, spelling)
+                    if kind:
+                        return kind
                 external = bindings.external_member(reference, spelling)
                 if external in SCALAR_TYPES | {'object'}:
                     return external

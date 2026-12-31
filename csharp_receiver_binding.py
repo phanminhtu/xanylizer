@@ -37,6 +37,57 @@ def generic_parts(spelling):
 
 
 
+def scalar_tuple_reference(node, owner, raw, codec):
+    """Encode only unnamed tuples with exact primitive element types."""
+    from csharp_method_candidates import SCALAR_TYPES
+    from csharp_scalar_binding import numeric_literal_type
+
+    if node.type not in ('tuple_type', 'tuple_expression') or node.has_error:
+        return None
+    parts = [c for c in node.named_children if c.type != 'comment']
+    if not 2 <= len(parts) <= 7:
+        return None
+    values = []
+    for part in parts:
+        if node.type == 'tuple_type':
+            kind = part.child_by_field_name('type')
+            if part.type != 'tuple_element' or part.child_by_field_name('name') or not kind or kind.type != 'predefined_type':
+                return None
+            value = raw[kind.start_byte:kind.end_byte].decode(codec)
+        else:
+            if part.type != 'argument' or part.child_by_field_name('name'):
+                return None
+            children = [c for c in part.children if c.type != 'comment']
+            if len(children) != 1 or not children[0].is_named:
+                return None
+            literal = children[0]
+            spelling = raw[literal.start_byte:literal.end_byte].decode(codec)
+            if literal.type in ('integer_literal', 'real_literal'):
+                value = numeric_literal_type(literal.type, spelling)
+            elif literal.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+                value = 'string' if not spelling.lower().endswith('u8') else None
+            else:
+                value = {'boolean_literal': 'bool', 'character_literal': 'char'}.get(literal.type)
+        if value not in SCALAR_TYPES | {'object'}:
+            return None
+        values.append('#' + value)
+    return owner, 'tuple::<' + ','.join(values) + '>'
+
+
+def scalar_tuple_item(reference, name):
+    """Read ItemN only from a proven scalar tuple position."""
+    from csharp_method_candidates import SCALAR_TYPES
+
+    if not reference or not reference[1].startswith('tuple::<') or not re.fullmatch(r'Item[1-7]', name):
+        return None
+    parts = generic_parts(reference[1])
+    if not parts or not 2 <= len(parts[1]) <= 7 or not all(
+            part.startswith('#') and part[1:] in SCALAR_TYPES | {'object'} for part in parts[1]):
+        return None
+    index = int(name[-1]) - 1
+    return parts[1][index][1:] if index < len(parts[1]) else None
+
+
 def scope_cache(function):
     """Cache scope walks while keeping returned sets independent."""
     @lru_cache(maxsize=4096)
@@ -490,6 +541,8 @@ class ReceiverBindings:
         return None if missing else (receiver[0], spelling)
 
     def reference(self, node, owner, context, raw, codec, aliases):
+        if node and node.type == 'tuple_type':
+            return scalar_tuple_reference(node, owner, raw, codec)
         if node and node.type == 'predefined_type':
             from csharp_method_candidates import SCALAR_TYPES
             spelling = raw[node.start_byte:node.end_byte].decode(codec)
@@ -1320,6 +1373,9 @@ class ReceiverBindings:
                     if not references[0] or any(ref != references[0] for ref in references) or not self.resolve(references[0]):
                         return None
                     return 'type', (references[0][0], references[0][1] + '[]')
+                if initializer and initializer.type == 'tuple_expression':
+                    reference = scalar_tuple_reference(initializer, owner, raw, codec)
+                    return ('type', reference) if reference else None
                 if initializer and initializer.type == 'invocation_expression':
                     return self.receiver(initializer, method, owner, raw, codec, aliases)
                 if initializer and initializer.type == 'element_access_expression':

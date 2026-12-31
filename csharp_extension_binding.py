@@ -763,7 +763,7 @@ def primitive_type(node, raw, codec):
 
 
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
-    from csharp_receiver_binding import local_names, possible_shadows, scope_shadows, static_scope
+    from csharp_receiver_binding import local_names, possible_shadows, scalar_tuple_item, scope_shadows, static_scope
 
     def name(n):
         return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else None
@@ -944,6 +944,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
             ref = bindings.receiver_reference(root, owner) if root else None
         kind = bindings.scalar_member(target, name(field), owner, False, ref,
                                       base_access=receiver.type == 'base') if target else None
+        if not kind and receiver.type == 'identifier' and root and root[0] == 'type':
+            kind = scalar_tuple_item(ref, name(field))
         if not kind and receiver.type == 'element_access_expression':
             ref = source_collection_element(receiver)
             if ref:
