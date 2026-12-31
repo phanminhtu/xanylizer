@@ -1340,8 +1340,9 @@ initializers; it never falls back to an implicit enclosing member.
 Explicit anonymous-object member labels are indexed separately when the
 complete ordered shape is proved from exact scalar, nested anonymous,
 homogeneous implicit-array or explicitly constructed/cast named value types. Equal shapes share a synthesized
-property and its declaration/write locations; unknown shapes, projected
-(unlabelled) members and with-expression labels remain outside this pass.
+property and its declaration/write locations. Projected simple names and
+direct member-access names use the same exact type proof; unknown shapes
+and with-expression labels remain outside this pass.
 
 For a direct explicit object initializer, `Member = { ... }` reads the
 existing source member with an accessible getter rather than assigning it.

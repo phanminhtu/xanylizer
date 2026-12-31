@@ -1,0 +1,11 @@
+namespace N {
+    class Entry { public int Id { get; set; } } // target:id
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(Entry entry, string label) {
+            var first = new { entry.Id, label };
+            var second = new { Id = 2, label = "next" };
+            Probe(); // call:probe
+        }
+    }
+}

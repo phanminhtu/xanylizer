@@ -1805,12 +1805,16 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             receiver = function.child_by_field_name('expression')
             if member and member.type == 'identifier' and receiver and name(member) in extensions.methods:
                 actual = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases, extension_context)
-                if actual:
+                nominal = (bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases or {})
+                           if not actual else None)
+                if actual or nominal and nominal[1].startswith('external::'):
                     from csharp_scalar_binding import scalar_arguments
                     values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
                     if values is not None:
-                        location = extensions.resolve(name(member), actual, len(values), namespaces, values,
-                                                      bindings=bindings, require_applicable=True)
+                        location = (extensions.resolve(name(member), actual, len(values), namespaces, values,
+                                                       bindings=bindings, require_applicable=True) if actual else
+                                    extensions.resolve_external_nominal(name(member), '@' + nominal[1],
+                                                                        len(values), namespaces, values, bindings))
                         result = extensions.scalar_returns.get(location)
                         if result:
                             return result

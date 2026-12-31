@@ -1,4 +1,4 @@
-"""Exact anonymous type shapes for explicitly named, proved scalar/nested/constructed values."""
+"""Exact anonymous type shapes for proved scalar/nested/constructed values."""
 from csharp_extension_binding import primitive_receiver, PRIMITIVES
 from csharp_receiver_binding import generic_parts
 
@@ -89,14 +89,23 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
             continue
         if not part and child is None:
             break
-        if len(part) != 3 or part[0].type != 'identifier' or part[1].type != '=' or not part[2].is_named:
+        if len(part) == 3 and part[0].type == 'identifier' and part[1].type == '=' and part[2].is_named:
+            anchor, expression = part[0], part[2]
+        elif len(part) == 1 and part[0].type == 'identifier':
+            anchor = expression = part[0]
+        elif len(part) == 1 and part[0].type == 'member_access_expression':
+            expression = part[0]
+            anchor = expression.child_by_field_name('name')
+            if not anchor or anchor.type != 'identifier':
+                return None
+        else:
             return None
-        name = raw[part[0].start_byte:part[0].end_byte].decode(codec).removeprefix('@')
-        value = expression_type(part[2])
+        name = raw[anchor.start_byte:anchor.end_byte].decode(codec).removeprefix('@')
+        value = expression_type(expression)
         if not name or name in names or not value:
             return None
         names.add(name)
-        properties.append((name, value, part[0]))
+        properties.append((name, value, anchor))
         part = []
     key = ('<anonymous type: ' + ', '.join(kind + ' ' + name for name, kind, _ in properties) + '>'
            if properties else '<empty anonymous type>')

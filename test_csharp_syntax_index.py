@@ -98,6 +98,49 @@ class SyntaxIndexTests(unittest.TestCase):
                 self.assertEqual(len(shard['Members'][i][2]), count)
                 self.assertEqual(len(index.findusage(owner + '#' + str(i))['items']), count)
 
+    def test_projected_anonymous_names_share_exact_shape_and_preserve_source_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/anonymous_projected_shape.cs.fixture'
+            (root / 'A.cs').write_text(fixture.read_text(encoding='utf-8'), encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            owner = '<anonymous type: int Id, string label>'
+            for target in (owner + '.Id', owner + '.label'):
+                result = index.findusage(target)
+                self.assertEqual(result['status'], 'found')
+                self.assertEqual([x['kind'] for x in result['items']], ['SyntaxWrite', 'SyntaxWrite'])
+            source = index.findusage('N.Entry.Id')
+            self.assertEqual([x['kind'] for x in source['items']], ['SyntaxRead'])
+
+    def test_anonymous_external_nominal_extension_result_uses_selected_return_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/anonymous_nominal_extension_result.cs.fixture'
+            (root / 'A.cs').write_text(fixture.read_text(encoding='utf-8'), encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *getters)
+                        for name, (kind, bases, members, indexer, *getters) in
+                        json.loads(fixture.with_name('anonymous_nominal_extension_result.json').read_text()).items()}
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, evidence))
+            self.assertEqual(index.findusage('<anonymous type: string Text, bool Flag>.Text')['status'], 'found')
+            self.assertNotIn('<anonymous type: int Text, bool Flag>', {entry[0] for entry in index.data['Types']})
+
     def test_inferred_out_var_rejects_ambiguous_output_and_unknown_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

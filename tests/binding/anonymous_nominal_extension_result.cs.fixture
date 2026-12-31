@@ -1,0 +1,17 @@
+using System;
+using E;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(DateTime date) {
+            var value = new { Text = date.DateText(), Flag = true }; // call:text
+            Probe(); // call:probe
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string DateText(this DateTime value) => ""; // target:text
+        public static int DateText(this object value) => 1;
+    }
+}
