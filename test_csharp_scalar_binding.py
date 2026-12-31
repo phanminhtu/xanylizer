@@ -675,6 +675,55 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_nominal_source_extension_result_requires_verified_overload_and_var_scope(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System.Data;
+        class C {
+            void Run(DataTable table) {
+                var result = table.Filter("x");
+                result.Visit();
+                table.Filter("x").Visit();
+                table.Filter(1).Visit();
+                table.Filter("x").Filter("y").Visit();
+            }
+        }
+        static class Ext {
+            public static DataTable Filter(this DataTable table, string key) => table;
+            public static DataRow Filter(this DataRow row, string key) => row;
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        table, row, obj = 'System.Data.DataTable', 'System.Data.DataRow', 'System.Object'
+        info = ('class', (obj,), frozenset(), '')
+        external = {table: info, row: info, obj: ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['C', 'Ext'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            extensions.add_method('Ext', 'Filter', ('Ext', 'fixture', i, 1), declaration, raw, codec, bindings, aliases)
+        calls = [statement.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for statement in method.child_by_field_name('body').named_children[1:]]
+        result = ('C', 'external::' + table)
+
+        def actual():
+            return [extensions.nominal_result_reference(node, method, 'C', raw, codec, bindings, aliases, {''})
+                    for node in calls]
+
+        self.assertEqual(actual(), [result, result, None, result])
+        bindings.global_var_alias = True
+        self.assertEqual(actual(), [None, result, None, result])
+        bindings.global_var_alias = False
+        external[table] = ('class', (obj,), frozenset({'Filter'}), '')
+        self.assertEqual(actual(), [None] * 4)
+        external[table] = info
+        extensions.methods['Filter'].append(extensions.methods['Filter'][0])
+        self.assertEqual(actual(), [None] * 4)
+        extensions.methods['Filter'].pop()
+        del external[obj]
+        self.assertEqual(actual(), [None] * 4)
+
     def test_source_indexer_result_requires_exact_readable_source_declaration(self):
         raw = b"""class T { } class Catalog { } class Registry { }
         class C {

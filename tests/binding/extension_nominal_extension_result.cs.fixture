@@ -1,0 +1,22 @@
+using System.Data;
+using E;
+namespace N {
+    class C {
+        void Run(DataTable table) {
+            table.Filter("x").Visit("y"); // call:filter,table
+            var result = table.Filter("x"); // call:filter
+            result.Visit("y"); // call:table
+            table.Filter("x") // call:filter
+                .Filter("y").Visit("z"); // call:filter,table
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DataTable Filter(this DataTable value, string condition) => value; // target:filter
+        public static DataRow Filter(this DataRow value, string condition) => value;
+        public static int Visit(this DataTable value, string key) => 0; // target:table
+        public static int Visit(this DataRow value, string key) => 1;
+        public static int Visit(this object value, string key) => 2;
+    }
+}

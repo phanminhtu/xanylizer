@@ -76,6 +76,7 @@ class ExtensionBindings:
         self.methods = {}
         self.array_shapes = {}
         self.scalar_returns = {}
+        self.nominal_returns = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -165,6 +166,10 @@ class ExtensionBindings:
         result = primitive_type(method.child_by_field_name('returns'), raw, codec)
         if simple and full_signature and result:
             self.scalar_returns[location] = result
+        elif simple and full_signature and bindings:
+            value = bindings.value_type(method.child_by_field_name('returns'), raw, codec, owner, method, aliases or {})
+            if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] == 'class':
+                self.nominal_returns[location] = value
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
@@ -228,6 +233,57 @@ class ExtensionBindings:
         exact = [row[1] for row, receiver in possible if receiver == 'array']
         return exact[0] if len(exact) == 1 else None
 
+
+    def nominal_result_reference(self, node, method, owner, raw, codec, bindings, aliases, namespaces, depth=0):
+        """Preserve a verified nominal source extension result, directly or through var."""
+        from csharp_receiver_binding import SCOPED_EXPRESSIONS
+        from csharp_scalar_binding import scalar_arguments
+
+        if (not node or depth > 12 or not self.nominal_returns or not namespaces or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        if node.type == 'identifier':
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            current = node.parent
+            while current != method:
+                if not current or current.type in SCOPED_EXPRESSIONS:
+                    return None
+                if current.type == 'block':
+                    entry = bindings.local_declarations(current, raw, codec).get(spelling)
+                    if entry:
+                        statement, declaration, variables, variable = entry
+                        kind = declaration.child_by_field_name('type')
+                        if (statement.end_byte > node.start_byte or not kind or kind.type != 'implicit_type' or
+                                len(variables) != 1 or bindings.global_var_alias or 'var' in bindings.simple_type_names or
+                                any('var' in scope for scope in aliases.values()) or
+                                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                            return None
+                        initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+                        return self.nominal_result_reference(initializer, method, owner, raw, codec, bindings, aliases,
+                                                             namespaces, depth + 1)
+                current = current.parent
+            return None
+        if node.type != 'invocation_expression' or node.has_error:
+            return None
+        function = node.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression':
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if not any(row[1] in self.nominal_returns for row in self.methods.get(spelling, ())):
+            return None
+        ref = (self.nominal_result_reference(receiver, method, owner, raw, codec, bindings, aliases, namespaces, depth + 1) or
+               bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
+        if not ref or not ref[1].startswith('external::'):
+            return None
+        arguments = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+        if arguments is None:
+            return None
+        location = self.resolve_external_class(spelling, '@' + ref[1], len(arguments), namespaces, arguments, bindings)
+        value = self.nominal_returns.get(location)
+        return (owner, value[1:]) if value else None
 
     def resolve_external_class(self, name, actual, count, namespaces, arguments, bindings):
         """Resolve known nominal class and object extensions using a complete class chain."""

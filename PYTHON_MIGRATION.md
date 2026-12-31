@@ -937,7 +937,12 @@ from a selected instance method overload. The declaration prepass records
 the competing scalar-return signatures, and the resolver requires a complete
 accessible, non-generic positional scalar overload set, no unresolved class
 base and a unique applicable winner; both direct and var extension receivers
-use the selected return type. An exact readable source indexer on a typed
+use the selected return type. For source extension methods with a verified
+full scalar signature and nominal external class return, nested calls can
+also retain the type of a uniquely selected extension result, directly or
+through a single local var. The strict nominal class overload resolver
+checks the complete external class ancestry and instance-member collisions
+before each selection. An exact readable source indexer on a typed
 local/parameter or an unshadowed accessible source static property can also
 return the source receiver for this method selection. Indexer declarations
 are collected in the same prepass for order-independent extension inference

@@ -1087,6 +1087,18 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
+                    nominal_result = (extensions.nominal_result_reference(
+                        receiver, parent, owner, projected, codec, bindings, aliases, extension_scopes[owner])
+                        if spelling in extensions.methods and receiver.type in ('identifier', 'invocation_expression') else None)
+                    if nominal_result:
+                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        calls.append((('nominal_result_extension', (spelling, '@' + nominal_result[1],
+                                      argument_count(node), extension_scopes[owner], values)), '.' + spelling,
+                                      owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                      None, receiver.type, None, argument_count(node)))
+                        continue
                     contextual = array_lambda_receiver(receiver, parent, owner, projected, codec,
                                                        bindings, aliases, array_lambda_cache)
                     if contextual:
@@ -1358,8 +1370,11 @@ def build_index(project, evaluated, replace=False):
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
-                                                                     'strict_scalar_extension', 'sequence_extension'):
-                if target_owner[0] == 'sequence_extension':
+                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension'):
+                if target_owner[0] == 'nominal_result_extension':
+                    name, actual, count, namespaces, arguments = target_owner[1]
+                    location = extensions.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
+                elif target_owner[0] == 'sequence_extension':
                     location = extensions.resolve_string_sequence(*target_owner[1], bindings)
                 elif target_owner[0] == 'array_lambda_extension':
                     outer, count, namespaces, safe, name, kind, values = target_owner[1]
