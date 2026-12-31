@@ -479,6 +479,34 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, ['string', None, 'string', None])
 
+    def test_array_member_lambda_requires_object_absence_and_declared_array(self):
+        from csharp_extension_binding import array_lambda_member, declared_array_element
+        raw = b'class C { void Run() { fields.Visit(x => x.Name); } }'
+        codec, tree = parse_source(raw)
+        pending, method, access, receiver = [tree.root_node], None, None, None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'member_access_expression':
+                if raw[node.start_byte:node.end_byte] == b'x.Name':
+                    access = node
+                else:
+                    receiver = node.child_by_field_name('expression')
+            pending.extend(node.named_children)
+        external = {'System.Object': ('class', (), frozenset(), ''),
+                    'Lib.Item': ('class', ('System.Object',), frozenset({'Name'}), '', {'Name': 'string'})}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        bindings.classes.add('C')
+        bindings.scalar_members['C', 'fields'] = ('@external::Lib.Item[]', False, True, False, False, False)
+        self.assertEqual(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}), '@external::Lib.Item')
+        self.assertEqual(array_lambda_member(access, 'x', '@external::Lib.Item', 'C', raw, codec, bindings), 'string')
+        self.assertIsNone(array_lambda_member(access, 'other', '@external::Lib.Item', 'C', raw, codec, bindings))
+        external['System.Object'] = ('class', (), frozenset({'Name'}), '')
+        self.assertIsNone(array_lambda_member(access, 'x', '@external::Lib.Item', 'C', raw, codec, bindings))
+        bindings.scalar_members['C', 'fields'] = ('@external::System.Collections.Generic.List`1<external::Lib.Item>', False, True, False, False, False)
+        self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
+
     def test_contextual_string_results_retain_exact_positional_signature(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""class Reader {

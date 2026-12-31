@@ -1437,3 +1437,14 @@ scalar walker declines that lexical scope. Positional literals, primitive
 casts and proved captures still require a precisely supported string method
 parameter shape. Unknown/named/mismatched contextual arguments remain
 unbound.
+
+Generic array Action overload selection now recognizes an exact direct
+external getter on the implicit array lambda element that is absent from
+System.Object, such as PropertyInfo.Name. The same proof disqualifies the
+competing non-generic Action<object> candidate and supplies a primitive
+getter receiver for nested source extension calls. A source field/property's
+declared one-dimensional array type is accepted from the declaration prepass
+only after lexical shadow checks; an inferred List encoding is not evidence.
+Action expression lambdas are limited to valid statement-expression forms
+and no nested/async scope. Exact supported outer overload proof still gates
+contextual extensions.

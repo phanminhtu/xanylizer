@@ -1070,6 +1070,23 @@ def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bi
     return None
 
 
+def array_lambda_member(node, parameter, element, owner, raw, codec, bindings):
+    """Prove a direct getter absent on object for a known external array element."""
+    if node.type != 'member_access_expression':
+        return None
+    receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
+        return None
+    name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    if name in OBJECT_MEMBERS or not element.startswith('@external::'):
+        return None
+    obj = bindings.external_types.get('System.Object')
+    if not obj or obj[0] != 'class' or name in obj[2]:
+        return None
+    return bindings.external_member((owner, element[1:]), name)
+
+
 def external_array_invocation(invocation, method, owner, raw, codec, bindings, aliases):
     """Prove an external array result from reference metadata, not method spelling."""
     from csharp_scalar_binding import scalar_arguments
@@ -1126,6 +1143,19 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
                    (n := p.child_by_field_name('name')) and
                    raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == name] if parameters else []
         if len(matches) != 1:
+            if matches or local:
+                return None
+            # A declared source member's nominal array type is stronger
+            # evidence than a lossy collection receiver encoding. Exclude
+            # lexical shadows before reading the declaration prepass.
+            from csharp_receiver_binding import local_names, static_scope
+            names = local_names(method, raw, codec)
+            scoped = anonymous_shadows(receiver, method, raw, codec)
+            if names is None or scoped is None or name in names or name in scoped:
+                return None
+            value = bindings.scalar_member(owner, name, owner, True if static_scope(method, raw, codec) else None)
+            if value and value.endswith('[]') and not value[:-2].endswith('[]'):
+                return value[:-2]
             return None
         kind = matches[0].child_by_field_name('type')
     if local and kind and kind.type == 'implicit_type':
@@ -1173,17 +1203,26 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         return None
     expression = expressions[0]
     parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
-    if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'block':
+    if not parameter or parameter.type != 'implicit_parameter' or not body:
         return None
-    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec)
+    if body.type not in ('block', 'invocation_expression', 'assignment_expression', 'object_creation_expression',
+                         'prefix_unary_expression', 'postfix_unary_expression'):
+        return None
+    if body.type in ('prefix_unary_expression', 'postfix_unary_expression') and not any(
+            c.type in ('++', '--') for c in body.children):
+        return None
+    if any(c.type == 'async' for c in expression.children):
+        return None
+    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
     non_generic_safe = element_value == 'object'
     pending = [body]
     while pending:
         node = pending.pop()
         if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
             return None  # Nested scopes require their own contextual analysis.
-        if array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases):
-            # An exact indexer chain rooted in the parameter rules out Action<object>.
+        if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
+                array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings)):
+            # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':
             return None
@@ -1193,7 +1232,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
 
 def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases, cache):
     """Defer receiver inference until the enclosing array extension has bound."""
-    if receiver.type not in ('identifier', 'element_access_expression'):
+    if receiver.type not in ('identifier', 'element_access_expression', 'member_access_expression'):
         return None
     expression = receiver.parent
     while expression and expression != method and expression.type not in (
@@ -1213,13 +1252,15 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
             name = function.child_by_field_name('name')
             parameter = expression.child_by_field_name('parameters')
             cache[expression.id] = (raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
-                                    shape, raw[parameter.start_byte:parameter.end_byte].decode(codec))
+                                    shape, raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@'))
     context = cache[expression.id]
     if not context:
         return None
     name, (count, element, non_generic_safe), parameter = context
     primitive = (element if receiver.type == 'identifier' and
-                 raw[receiver.start_byte:receiver.end_byte].decode(codec) == parameter else
+                 raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter else
+                 array_lambda_member(receiver, parameter, element, owner, raw, codec, bindings)
+                 if receiver.type == 'member_access_expression' else
                  array_lambda_indexer(receiver, parameter, element, method, owner, raw, codec, bindings, aliases))
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
