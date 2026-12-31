@@ -1,0 +1,20 @@
+using System.Collections;
+using E;
+namespace N {
+    class C {
+        void Run(IList list, ICollection collection) {
+            list.Render(title: "x", size: 10); // call:render
+            collection.Render(title: "y"); // call:render
+            list.Append(size: 10, title: "x"); // call:list
+            collection.Append(title: "x"); // call:collection
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Render(this object value, string title = "", float size = 0) => 0; // target:render
+        public static int Append(this IList value, string title = "", float size = 0) => 1; // target:list
+        public static int Append(this ICollection value, string title = "", float size = 0) => 2; // target:collection
+        public static int Append(this object value, string title = "", float size = 0) => 0;
+    }
+}

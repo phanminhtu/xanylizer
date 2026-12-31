@@ -675,6 +675,49 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_external_interface_named_extensions_require_complete_ancestry_and_applicability(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System.Collections;
+        static class Ext {
+            public static int Render(this object value, string title = "", float size = 0) => 0;
+            public static int Render(this ICollection value, string title = "", float size = 0) => 1;
+            public static int Render(this IList value, string title = "", float size = 0) => 2;
+        }"""
+        codec, tree = parse_source(raw)
+        declarations = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        lst, collection, enumeration = ('System.Collections.' + t for t in ('IList', 'ICollection', 'IEnumerable'))
+        lst_info = ('interface', (collection, enumeration), frozenset(), '')
+        external = {lst: lst_info, collection: ('interface', (enumeration,), frozenset(), ''),
+                    enumeration: ('interface', (), frozenset(), ''), 'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['Ext'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(declarations):
+            extensions.add_method('Ext', 'Render', ('Ext', 'fixture', i, 1),
+                                  declaration, raw, codec, bindings, aliases)
+        values = ScalarArguments(['int', 'string'], ['size', 'title'])
+
+        def actual(receiver, arguments=values):
+            return extensions.resolve_external_interface('Render', '@external::' + receiver, len(arguments), {''},
+                                                         arguments, bindings)
+
+        self.assertEqual(actual(lst), ('Ext', 'fixture', 2, 1))
+        self.assertEqual(actual(collection), ('Ext', 'fixture', 1, 1))
+        self.assertEqual(actual(enumeration), ('Ext', 'fixture', 0, 1))
+        self.assertIsNone(actual(lst, ScalarArguments(['string'], ['missing'])))
+        self.assertIsNone(actual(lst, ScalarArguments(['string'], ['size'])))
+        external[lst] = ('interface', (collection, None), frozenset(), '')
+        self.assertIsNone(actual(lst))
+        external[lst] = ('interface', (collection, enumeration), frozenset({'Render'}), '')
+        self.assertIsNone(actual(lst))
+        external[lst] = lst_info
+        extensions.methods['Render'].append(extensions.methods['Render'][-1])
+        self.assertIsNone(actual(lst))
+        extensions.methods['Render'].pop()
+        del external[enumeration]
+        self.assertIsNone(actual(lst))
+
     def test_nominal_func_selectors_require_complete_overload_and_both_results(self):
         from csharp_extension_binding import ExtensionBindings
 
