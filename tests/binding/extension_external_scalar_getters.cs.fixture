@@ -1,0 +1,35 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class Model {
+        void Run(DateTime date, TimeSpan duration, FileInfo file) {
+            date.Year.ConvertValue(); // call:boxed
+            date.Month.ConvertValue(); // call:boxed
+            date.Day.ConvertValue(); // call:boxed
+            date.Hour.ConvertValue(); // call:boxed
+            date.Minute.ConvertValue(); // call:boxed
+            date.Year.Kind(); // call:number
+            date.Ticks.Kind(); // call:wide
+            duration.TotalHours.Kind(); // call:real
+            file.Exists.Kind(); // call:flag
+            Pick(date.Year); // call:picknumber
+        }
+        void Pick(int value) {} // target:picknumber
+        void Pick(object value) {}
+    }
+}
+namespace E {
+    static class Ext {
+        public static string ConvertValue(this object value) => ""; // target:boxed
+        public static string ConvertValue(this string value) => "";
+        public static string ConvertValue(this bool value) => "";
+        public static string ConvertValue(this byte[] value) => "";
+        public static string ConvertValue(this object value, object fallback) => "";
+        public static bool Kind(this int value) => true; // target:number
+        public static bool Kind(this long value) => true; // target:wide
+        public static bool Kind(this double value) => true; // target:real
+        public static bool Kind(this bool value) => true; // target:flag
+        public static bool Kind(this object value) => false;
+    }
+}

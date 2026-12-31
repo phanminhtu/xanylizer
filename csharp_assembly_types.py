@@ -317,6 +317,7 @@ def assembly_types(data, member_names=()):
                 else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
+        getter_counts, scalar_getters = {}, {}
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -336,6 +337,8 @@ def assembly_types(data, member_names=()):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                if name.startswith('get_') and name[4:] in member_names:
+                    getter_counts[name[4:]] = getter_counts.get(name[4:], 0) + 1
                 if arity and name == 'Item':
                     direct_names.add(name)
                 if arity and (name.startswith('get_') or name == 'set_Item'):
@@ -358,6 +361,11 @@ def assembly_types(data, member_names=()):
                     value = getter_return(at, indexed=False)
                     if value:
                         getters[name[4:]] = value
+                    else:
+                        signature = method_signature(at)
+                        if signature and not signature[1] and signature[0] in (
+                                'int', 'long', 'float', 'double', 'decimal', 'bool', 'char'):
+                            scalar_getters[name[4:]] = signature[0]
                 if name in member_names:
                     names.add(name)
                     direct_names.add(name)
@@ -366,6 +374,10 @@ def assembly_types(data, member_names=()):
                     overloads.setdefault(name, []).append(signature)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
+        # New scalar getters require one exact public instance signature;
+        # keep the older nominal/string/object and indexer contracts intact.
+        getters.update({name: value for name, value in scalar_getters.items()
+                        if getter_counts.get(name) == 1 and name not in direct_names})
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
         indexer = '' if not indexers else indexers[0] if len(set(indexers)) == 1 else None
         info = (kind, bases, frozenset(names), indexer)

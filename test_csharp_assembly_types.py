@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -61,7 +61,28 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             getters.append((0x816 if generic_setter == 'static' else 0x806, 'set_Item', signature))
             if generic_setter == 'ambiguous':
                 getters.append((0x806, 'set_Item', b'\x20\x02\x01\x13\x01\x13\x00'))
-        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 5 if nested_ancestry else 4, 8, 9 + len(getters), 2, 3))
+        if numeric_getters:
+            decimal_ref = ((5 + bool(nested_ancestry)) << 2) | 1
+            getters.extend([
+                (0x806, 'get_IntValue', b'\x20\x00\x08'),
+                (0x806, 'get_LongValue', b'\x20\x00\x0a'),
+                (0x806, 'get_FloatValue', b'\x20\x00\x0c'),
+                (0x806, 'get_DoubleValue', b'\x20\x00\x0d'),
+                (0x806, 'get_DecimalValue', bytes((0x20, 0x00, 0x11, decimal_ref))),
+                (0x806, 'get_BoolValue', b'\x20\x00\x02'),
+                (0x806, 'get_CharValue', b'\x20\x00\x03'),
+                (0x806, 'get_ByteValue', b'\x20\x00\x05'),
+                (0x816, 'get_StaticValue', b'\x20\x00\x08'),
+                (0x801, 'get_PrivateValue', b'\x20\x00\x08'),
+                (0x806, 'get_IndexedValue', b'\x20\x01\x08\x08'),
+                (0x806, 'get_TrailingValue', b'\x20\x00\x08\x08'),
+                (0x806, 'get_AmbiguousValue', b'\x20\x00\x08'),
+                (0x806, 'get_AmbiguousValue', b'\x20\x00\x0a'),
+                (0x806, 'get_ConflictValue', b'\x20\x00\x08'),
+                (6, 'ConflictValue', b'\x20\x00\x08'),
+            ])
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
+                                       4 + bool(nested_ancestry) + bool(numeric_getters), 8, 9 + len(getters), 2, 3))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
@@ -71,6 +92,8 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         tables.extend(struct.pack('<HHH', 0, enumerable, example))
         if nested_ancestry:
             tables.extend(struct.pack('<HHH', 0, string('Pair' + chr(96) + '2'), example))
+        if numeric_getters:
+            tables.extend(struct.pack('<HHH', 0, string('Decimal'), system))
     for flags, name, namespace, parent, method in (
             (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
             (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
@@ -232,6 +255,21 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertEqual(bindings.dictionary_indexer_reference(swapped, '#int'), ('N.Caller', '#string'))
         bindings.external_types[dictionary] = info[:9]
         self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#int'))
+
+    def test_external_scalar_getter_requires_exact_unique_public_signature(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        expected = {'IntValue': 'int', 'LongValue': 'long', 'FloatValue': 'float',
+                    'DoubleValue': 'double', 'DecimalValue': 'decimal', 'BoolValue': 'bool', 'CharValue': 'char'}
+        rejected = {'ByteValue', 'StaticValue', 'PrivateValue', 'IndexedValue', 'TrailingValue',
+                    'AmbiguousValue', 'ConflictValue'}
+        types = assembly_types(managed_fixture(generic=True, numeric_getters=True), set(expected) | rejected)
+        self.assertEqual(types[name][4], expected)
+        bindings = ReceiverBindings([], external_types=types)
+        reference = ('', 'external::' + name)
+        for member, kind in expected.items():
+            self.assertEqual(bindings.external_member(reference, member), kind)
+        for member in rejected:
+            self.assertIsNone(bindings.external_member(reference, member))
 
     def test_concurrent_dictionary_indexer_requires_nominal_exact_metadata(self):
         tick = chr(96)
