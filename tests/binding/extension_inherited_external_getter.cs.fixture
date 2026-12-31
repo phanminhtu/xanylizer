@@ -1,0 +1,21 @@
+using System;
+using E;
+namespace N {
+    class Model : Exception {
+        void Run() {
+            InnerException.Message.Flag(); // call:text
+            this.InnerException.Message.Flag(); // call:text
+            Message.Flag(); // call:text
+            this.Message.Flag(); // call:text
+        }
+    }
+    class Child : Model {
+        void Run() { InnerException.Message.Flag(); } // call:text
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

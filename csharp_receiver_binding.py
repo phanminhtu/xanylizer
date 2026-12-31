@@ -1358,6 +1358,47 @@ class ReceiverBindings:
             self.block_locals[block] = names
         return self.block_locals[block]
 
+    def inherited_external_getter_reference(self, node, method, owner, raw, codec):
+        """Read an implicit/this public external getter through a complete source class chain."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if (not node or owner not in self.base_types or method.type not in (
+                'method_declaration', 'constructor_declaration', 'property_declaration') or static_scope(method, raw, codec)):
+            return None
+        if node.type == 'identifier':
+            shadows = local_names(method, raw, codec)
+            if shadows is None or not self.implicit_member(node, method, owner, raw, codec, shadows):
+                return None
+            member = node
+        elif node.type == 'member_access_expression':
+            expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not expression or expression.type != 'this' or not member or member.type != 'identifier':
+                return None
+        else:
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        current, seen = owner, set()
+        while current and current not in seen and current in self.classes:
+            if (current in self.incomplete_type_bases or (current, name) in self.scalar_members or
+                    (current, name) in self.members or (current, name) in self.nested_names or current not in self.base_types):
+                return None
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                metadata = self.external_types.get(base[1][10:])
+                if not metadata or metadata[0] != 'class':
+                    return None
+                value = self.external_member(base, name)
+                if value in SCALAR_TYPES | {'object'}:
+                    return owner, '#' + value
+                if value and value.startswith('@external::') and value[11:] in self.external_types:
+                    return owner, value[1:]
+                return None
+            current = self.resolve(base, base=True)
+        return None
+
     def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
         """Infer a known external value, optionally rooted in a contextual parameter."""
         from csharp_extension_binding import PRIMITIVES, captured_index_type
@@ -1365,6 +1406,10 @@ class ReceiverBindings:
 
         if not node:
             return None
+        if root is None:
+            inherited = self.inherited_external_getter_reference(node, method, owner, raw, codec)
+            if inherited:
+                return inherited
         if node.type == 'identifier':
             if root:
                 return root[1] if raw[node.start_byte:node.end_byte].decode(codec) == root[0] else None

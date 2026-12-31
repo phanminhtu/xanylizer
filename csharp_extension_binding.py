@@ -892,6 +892,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         return ref if element.startswith('global::') and bindings.resolve(ref) else None
 
     def reference(n, exact_indexers=False):
+        inherited = bindings.inherited_external_getter_reference(n, method, owner, raw, codec)
+        if inherited:
+            return inherited
         if n.type in ('member_access_expression', 'element_access_expression'):
             expression = n.child_by_field_name('expression')
             base = reference(expression, exact_indexers) if expression else None
@@ -998,6 +1001,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         field = node.child_by_field_name('name')
         if not receiver or not field:
             return None
+        inherited = bindings.inherited_external_getter_reference(node, method, owner, raw, codec)
+        if inherited and inherited[1].startswith('#') and inherited[1][1:] in PRIMITIVES:
+            return inherited[1][1:]
         if name(field) in ('Value', 'HasValue'):
             nullable = reference(receiver)
             if nullable and nullable[1].startswith('#') and nullable[1].endswith('?'):
@@ -1128,4 +1134,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if shadows is None or spelling in shadows:
         return None
     kind = bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
-    return kind if kind in PRIMITIVES else None
+    if kind in PRIMITIVES:
+        return kind
+    inherited = bindings.inherited_external_getter_reference(node, method, owner, raw, codec)
+    return inherited[1][1:] if inherited and inherited[1].startswith('#') and inherited[1][1:] in PRIMITIVES else None

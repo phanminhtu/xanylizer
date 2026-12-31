@@ -962,6 +962,50 @@ class ScalarBindingTests(unittest.TestCase):
         external['System.Func' + tick + '2'] = ('class', ('System.Object',), frozenset(), '')
         self.assertIsNone(parameters(fields[0]))
 
+    def test_inherited_external_getter_requires_complete_unshadowed_source_chain(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""class Child {
+            void Run() {
+                InnerException.Message.Flag();
+                this.InnerException.Message.Flag();
+                Message.Flag();
+                this.Message.Flag();
+            }
+            static void StaticRun() { Message.Flag(); }
+            void Shadow(object InnerException) { InnerException.Message.Flag(); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        info = ('class', ('System.Object',), frozenset({'InnerException', 'Message'}), '',
+                {'InnerException': '@external::System.Exception', 'Message': 'string'})
+        external = {'System.Exception': info, 'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['Child', 'Parent'], external_types=external)
+        bindings.classes.update(('Child', 'Parent'))
+        bindings.base_types.update(('Child', 'Parent'))
+        bindings.bases.update({'Child': ('Child', 'global::Parent'),
+                               'Parent': ('Parent', 'external::System.Exception')})
+        def kinds(method):
+            values, pending = [], [method]
+            while pending:
+                node = pending.pop()
+                if node.type == 'invocation_expression':
+                    values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+                pending.extend(reversed(node.named_children))
+            return [primitive_receiver(value, method, 'Child', raw, codec, bindings) for value in values]
+        self.assertEqual(kinds(methods[0]), ['string'] * 4)
+        self.assertEqual(kinds(methods[1]), [None])
+        self.assertEqual(kinds(methods[2]), [None])
+        bindings.scalar_members[('Parent', 'InnerException')] = None
+        self.assertEqual(kinds(methods[0]), [None, None, 'string', 'string'])
+        del bindings.scalar_members[('Parent', 'InnerException')]
+        bindings.incomplete_type_bases.add('Parent')
+        self.assertEqual(kinds(methods[0]), [None] * 4)
+        bindings.incomplete_type_bases.clear()
+        external['System.Exception'] = info[:4] + ({'Message': 'string'},)
+        self.assertEqual(kinds(methods[0]), [None, None, 'string', 'string'])
+        del external['System.Exception']
+        self.assertEqual(kinds(methods[0]), [None] * 4)
+
     def test_conditional_to_string_requires_exact_object_or_string_and_indexer(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""using System.Collections;

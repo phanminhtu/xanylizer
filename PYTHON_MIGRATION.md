@@ -909,7 +909,11 @@ type identities and base types directly from CLI metadata. It checks external
 type member names before binding source object extensions, and supports
 source methods returning a known type in receiver chains. Public external
 indexers with a consistent return type and public instance property getters
-can bind receiver chains, including through inherited library properties.
+can bind receiver chains, including through inherited library properties. A complete source class chain
+can also expose an inherited public external getter via implicit or explicit
+this access. Source members with the same name, lexical shadows, static
+context, incomplete bases and missing/hidden public getters block the
+proof; the known external value can continue through verified member chains.
 The CLI decoder separately records exact public instance zero-argument
 generic getters whose complete return signature is a type VAR position.
 For a nominal closed external KeyValuePair<TKey,TValue> with supported
