@@ -1,0 +1,35 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N
+{
+    class Filter
+    {
+        public string GetText() => ""; // target:filter
+    }
+    class Reader
+    {
+        void Run(DataTable table, Filter filter)
+        {
+            Pick(filter.GetText()); // call:picktext,filter
+            table.Select(filter.GetText()).Visit(row => { // call:array,filter
+                row["Name"].Flag(); // call:boxed
+            });
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(object value) {}
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static bool Flag(this object value) => true; // target:boxed
+        public static bool Flag(this string value) => false;
+    }
+}
