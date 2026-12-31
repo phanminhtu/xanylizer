@@ -3264,7 +3264,41 @@ def qualified_callback_requires_element(node, parameter, element, method, owner,
     return False
 
 
-def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings):
+def scoped_string_replace_callback(name, values, bindings, namespaces):
+    """Exclude Action<object> using exact String.Replace and lexical extension scope."""
+    from csharp_assembly_types import valid_extension_namespace
+    extensions = bindings.extension_bindings
+    string = bindings.external_types.get('System.String')
+    obj = bindings.external_types.get('System.Object')
+    if (name != 'Replace' or tuple(values) != ('string', 'string') or
+            not namespaces or '' not in namespaces or not extensions or extensions.static_import or
+            not extensions.global_scope_complete or not bindings.source_extension_inventory_complete or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports) or
+            not cli_extension_absent(name, bindings, namespaces) or
+            not string or string[0] != 'class' or string[1][:1] != ('System.Object',) or
+            'System.String' in bindings.types or not obj or obj[0] != 'class' or
+            'System.Object' in bindings.types or len(string) <= 15 or len(obj) <= 15 or
+            name in obj[2] or name in obj[15] or name in string[15]):
+        return False
+    signature = string[11].get(name)
+    if not signature or signature[0] != 'string':
+        return False
+    rows = [tuple(row) for row in signature[1]]
+    if (len(rows) != len(set(rows)) or
+            {row for row in rows if len(row) == 2} != {('char', 'char'), ('string', 'string')}):
+        return False
+    # Exact metadata excludes optional/params and unsupported overloads.
+    # Visible source extension overloads are safe only when their receiver
+    # is itself statically string (object has no implicit conversion).
+    sources = extensions.methods.get(name, ())
+    if name in bindings.source_extension_names and not sources:
+        return False
+    return all(valid_extension_namespace(row[0]) and
+               (row[0] not in namespaces or row[2] == 'string') for row in sources)
+
+
+def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=None):
     """A proved instance method on the element excludes the object alternative."""
     if node.type != 'invocation_expression' or node.has_error or element == 'object':
         return False
@@ -3276,11 +3310,12 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
             raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
         return False
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-    if not no_extension_alternative(spelling, bindings):
-        return False
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
     if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return False
+    if not no_extension_alternative(spelling, bindings) and not (
+            element == 'string' and scoped_string_replace_callback(spelling, values, bindings, namespaces)):
         return False
     if not bindings.external_extension_safe((owner, 'external::System.Object'), spelling, len(values)):
         return False
@@ -3479,14 +3514,14 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
         return None
-    shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
+    shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases, namespaces)
     if shape and shape[0] == 1 and not shape[2] and array_action_object_key_or_unused(
             invocation, method, owner, raw, codec, bindings, aliases, namespaces, element_value):
         return 1, element_value, True  # Both callbacks valid; array receiver has identity conversion.
     return shape
 
 
-def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases):
+def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases, namespaces=None):
     """Check a positional implicit Action body and its object-delegate proof."""
     function = invocation.child_by_field_name('function')
     if function.child_by_field_name('name').type != 'identifier':
@@ -3527,7 +3562,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 qualified_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 static_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
-                element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
+                element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, namespaces) or
                 constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True

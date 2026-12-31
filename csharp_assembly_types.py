@@ -1786,11 +1786,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     # method families; keep other metadata payloads unchanged.
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
                             name == 'PointToClient' and definitions[i] == 'System.Windows.Forms.Control' or
-                            name in ('StartsWith', 'EndsWith', 'Contains', 'Substring') and definitions[i] == 'System.String' or
+                            name in ('StartsWith', 'EndsWith', 'Contains', 'Substring', 'Replace') and definitions[i] == 'System.String' or
                             name == 'GetType' and definitions[i] == 'System.Object'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
-                        if name == 'Substring' and definitions[i] == 'System.String':
+                        if name in ('Substring', 'Replace') and definitions[i] == 'System.String':
                             # Complete instance group, including parameter metadata:
                             # a hidden optional/params form must not be excluded by arity.
                             if not scalar or required_instance_formals(row) != len(scalar[1]):
@@ -1916,8 +1916,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'PointToClient') or name not in non_method_names) and
-                          (name != 'Substring' or name not in nested_names.get(i, ())) and
+                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'Replace', 'PointToClient') or name not in non_method_names) and
+                          (name not in ('Substring', 'Replace') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
         # The ordinary zero-parameter member wins over a one-parameter

@@ -1,0 +1,22 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+namespace Unrelated {
+    public static class Hidden {
+        public static string Replace(this object value, string from, string to) => "";
+    }
+}
+namespace Demo {
+    static class Ext {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static string Replace(this string value, string from, string to) => "";
+    }
+    class Reader {
+        void Run(string[] files) {
+            files.Visit(s => File.Move(s, s.Replace("aa", "bb"))); // call:array
+        }
+    }
+}

@@ -119,6 +119,33 @@ class SyntaxIndexTests(unittest.TestCase):
                 self.assertEqual(raw[result.start_byte:result.end_byte] if result else None,
                                  b'Table' if expected else None)
 
+    def test_array_string_replace_scoped_framework_proof(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/python-binding/extension_array_string_replace_scope.cs.fixture'
+        self.assertEqual(run_case(original), 1)
+        source = original.read_text()
+        metadata = json.loads(original.with_name('extension_array_string_replace_scope.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:array', '// skip'))
+            for origin in (['Demo'], None):
+                metadata['System.Object'][26] = {'Replace': origin}
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][26] = {'Replace': ['Hidden.Library']}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(('using Unrelated;\n' + source).replace('// call:array', '// skip'))
+            self.assertEqual(run_case(case), 1)
+            # An unproved metadata overload cannot be mistaken for the exact
+            # String.Replace(string,string) instance overload.
+            metadata['System.String'][11]['Replace'][1] = [['char','char']]
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:array', '// skip'))
+            self.assertEqual(run_case(case), 1)
+
     def test_typed_nearest_group_abstains_on_invalid_or_unproved_calls(self):
         import runpy
         root = Path(__file__).resolve().parent
