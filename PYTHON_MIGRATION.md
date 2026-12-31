@@ -1404,3 +1404,10 @@ Unsubstituted inherited type parameters remain unsupported. This enables
 ordinary property reads, calls and extensions on the resulting local; it
 does not claim that an independently unsupported overload invocation has
 been semantically bound.
+
+Primitive extension receivers now include a source indexer's declared key
+parameters and implicit setter value, plus a local function's own typed
+parameters or ordinary local declarations. The exact local-function
+boundary is accepted; captured outer names are not reinterpreted as
+implicit instance members. Existing overload and extension scope checks
+remain in force.

@@ -1597,12 +1597,15 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
         ref = bindings.receiver_reference(root, owner) if root else None
         return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
-    if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+    if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration',
+            'property_declaration', 'indexer_declaration', 'local_function_statement'):
         return None
     spelling = name(node)
     current, blocks, switch_names = node, [], set()
     while current != method:
         current = current.parent
+        if current == method and current.type == 'local_function_statement':
+            break
         if not current or current.type in ('local_function_statement', 'using_statement',
                 'catch_clause', 'declaration_pattern', 'query_expression'):
             return None
@@ -1691,6 +1694,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     for parameter in parameters.named_children if parameters else ():
         if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
             return primitive_type(parameter.child_by_field_name('type'), raw, codec)
+    # Only a local function's own parameters/declared locals are proved here.
+    # Do not reinterpret a captured outer local as an implicit source member.
+    if method.type == 'local_function_statement':
+        return None
     shadows = local_names(method, raw, codec)
     if shadows is None or spelling in shadows:
         return None

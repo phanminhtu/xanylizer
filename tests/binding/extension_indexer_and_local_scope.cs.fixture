@@ -1,0 +1,32 @@
+namespace Demo
+{
+    public static class Extensions
+    {
+        public static bool NotNull(this object value) => value != null; // target:notnull
+        public static string Clean(this string value) => value.Trim(); // target:clean
+    }
+    public class Header
+    {
+        private string stored;
+        public string this[string key]
+        {
+            get
+            {
+                return key.Clean(); // call:clean
+            }
+            set
+            {
+                if (value.NotNull()) // call:notnull
+                    stored = value.Clean(); // call:clean
+            }
+        }
+        public void Run()
+        {
+            string Local(string text)
+            {
+                return text.Clean(); // call:clean
+            }
+            _ = Local("x");
+        }
+    }
+}

@@ -8,6 +8,24 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_primitive_local_function_does_not_reinterpret_outer_capture(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'class C { int outer; void M(string outer) { void Local(int own) { own.F(); outer.F(); } } }'
+        codec, tree = parse_source(raw)
+        pending, local, receivers = [tree.root_node], None, []
+        while pending:
+            node = pending.pop()
+            if node.type == 'local_function_statement':
+                local = node
+            if node.type == 'member_access_expression':
+                receivers.append(node.child_by_field_name('expression'))
+            pending.extend(node.named_children)
+        bindings = ReceiverBindings(['C'])
+        bindings.scalar_members['C', 'outer'] = ('int', False, True, False, False, False)
+        values = {raw[node.start_byte:node.end_byte].decode():
+                  primitive_receiver(node, local, 'C', raw, codec, bindings) for node in receivers}
+        self.assertEqual(values, {'own': 'int', 'outer': None})
+
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
         codec, tree = parse_source(raw)
