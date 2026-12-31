@@ -1,3 +1,4 @@
+from collections import Counter
 import importlib.util
 import json
 import os
@@ -259,6 +260,15 @@ class Reader {
                     meta = {'format':version,'model':'PythonStructuralCandidates','complete':True}
                     con.executemany('INSERT INTO meta VALUES(?,?)', ((k,json.dumps(v)) for k,v in meta.items()))
             self.assertEqual(query(paths[0], name='Name')['items'], query(paths[1], name='Name')['items'])
+
+    def test_conditional_condition_is_candidate_value(self):
+        from csharp_candidate_index import discover
+        raw = b'class C { void Run() { _ = Child?.Name; Child?.Touch(); } }'
+        rows = list(discover(raw, 'C.cs', [], {'Touch'}, {'Child', 'Name'}, {}))
+        names = Counter((r['identifier']['name'], r['operation']) for r in rows)
+        self.assertEqual(names[('Child', 'Read')], 2)
+        self.assertEqual(names[('Name', 'Read')], 1)
+        self.assertEqual(names[('Touch', 'Invocation')], 1)
 
     def test_readonly_query_rejects_incomplete_model_and_bad_ranges(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1482,3 +1482,10 @@ its body is visited. Ordinary source member reads and calls, and nested
 primitive extensions, use this precise parameter reference; no parameter
 model is registered for an unproved outer overload. Context is cleared
 between files.
+
+Direct conditional access `receiver?.Member` and `receiver?.Method(...)`
+now uses the exact known nullable-reference/local/instance-member receiver
+with ordinary source visibility/overload rules, and bare member conditions
+are recorded as reads and structural candidates. No chained or nested
+conditional receiver, conditional write, generic call, or unknown dynamic
+receiver is reconstructed.

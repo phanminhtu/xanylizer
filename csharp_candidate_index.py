@@ -123,6 +123,7 @@ def bare_value_role(node):
             parent.type in ('if_statement', 'while_statement', 'do_statement', 'for_statement') and field(parent, 'condition') == node or
             parent.type == 'foreach_statement' and field(parent, 'right') == node or
             parent.type == 'switch_statement' and field(parent, 'value') == node or
+            parent.type == 'conditional_access_expression' and field(parent, 'condition') == node or
             parent.type in ('lock_statement', 'switch_expression') and
             next((c for c in parent.named_children if c.type != 'comment'), None) == node or
             parent.type == 'member_access_expression' and field(parent, 'expression') == node or

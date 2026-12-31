@@ -248,6 +248,34 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def direct_conditional_condition(binding):
+    """Only direct ?.Member or ?.Method(...), not a conditional write/chain."""
+    tail = binding
+    parent = binding.parent
+    if parent and parent.type == 'invocation_expression' and parent.child_by_field_name('function') == binding:
+        tail, parent = parent, parent.parent
+    if not parent or parent.type != 'conditional_access_expression' or access_kind(parent) != 1:
+        return None
+    condition = parent.child_by_field_name('condition')
+    return condition if condition != tail else None
+
+
+def conditional_source_receiver(condition, method, owner, raw, codec, bindings, aliases):
+    if condition.type == 'this' and not static_scope(method, raw, codec):
+        return 'owner', owner
+    root = bindings.receiver(condition, method, owner, raw, codec, aliases)
+    if root:
+        return root
+    names = local_names(method, raw, codec)
+    if names is None:
+        return None
+    if condition.type == 'identifier':
+        return bindings.implicit_member(condition, method, owner, raw, codec, names)
+    if condition.type == 'member_access_expression':
+        return bindings.chain_receiver(condition, method, owner, raw, codec, aliases, names)
+    return None
+
+
 def enum_attribute_context(node, types):
     """Find the direct declared member owning a constant attribute argument."""
     parent = node.parent
@@ -954,6 +982,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     }
                     if arity:
                         generic_signatures[key] = all_signatures[key]
+            if node.type == 'member_binding_expression':
+                name = node.child_by_field_name('name')
+                condition = direct_conditional_condition(node)
+                if name and name.type == 'identifier' and condition:
+                    context = member_context(node, types, projected, codec, bindings, aliases)
+                    if context:
+                        parent, owner, member = context
+                        target = conditional_source_receiver(condition, parent, owner, projected, codec, bindings, aliases)
+                        if target:
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            at = source_position(raw, name, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            call = node.parent if node.parent.type == 'invocation_expression' else None
+                            if call and spelling in source_call_names:
+                                values = scalar_arguments(call, parent, projected, codec, bindings, owner, aliases)
+                                calls.append((target, '.' + spelling, owner, file, at['line'], at['column'],
+                                              enclosing['line'], enclosing['column'], values,
+                                              'this' if condition.type == 'this' else 'conditional', None,
+                                              argument_count(call)))
+                            elif not call and spelling in member_names:
+                                accesses.append((target, spelling, owner, file, at['line'], at['column'],
+                                                 enclosing['line'], enclosing['column'], 1))
             if node.type == 'member_access_expression':
                 receiver = node.child_by_field_name('expression')
                 name = node.child_by_field_name('name')
@@ -1098,7 +1148,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     parent_node.type == 'switch_statement' and parent_node.child_by_field_name('value') == node or
                     parent_node.type == 'foreach_statement' and parent_node.child_by_field_name('right') == node or
                     parent_node.type in ('lock_statement', 'switch_expression') and
-                    next((c for c in parent_node.named_children if c.type != 'comment'), None) == node)
+                    next((c for c in parent_node.named_children if c.type != 'comment'), None) == node or
+                    parent_node.type == 'conditional_access_expression' and parent_node.child_by_field_name('condition') == node)
                 role = (parent_node.type in expression_roles or control_operand or
                         parent_node.type == 'property_declaration' and parent_node.child_by_field_name('value') == node or
                         parent_node.type == 'member_access_expression' and

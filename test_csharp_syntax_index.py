@@ -18,6 +18,23 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_direct_conditional_receiver_does_not_guess_chained_access(self):
+        from csharp_syntax_index import direct_conditional_condition
+        raw = b'class C { void M(C c) { _=c?.P; c?.Run(); _=c?.P.Name; _=c?.Run()?.Name; } }'
+        _, tree = parse_source(raw)
+        pending, direct = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'member_binding_expression':
+                condition = direct_conditional_condition(node)
+                if condition:
+                    direct.append((raw[node.start_byte:node.end_byte], condition.type))
+            pending.extend(node.named_children)
+        self.assertIn((b'.P', 'identifier'), direct)
+        self.assertIn((b'.Run', 'identifier'), direct)
+        self.assertEqual(direct.count((b'.P', 'identifier')), 1)
+        self.assertEqual(direct.count((b'.Run', 'identifier')), 1)
+
     def test_base_constructor_never_selects_alternative_to_inaccessible_exact_match(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

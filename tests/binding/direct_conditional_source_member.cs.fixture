@@ -1,0 +1,18 @@
+#nullable enable
+namespace Demo
+{
+    public class Node
+    {
+        public string Name { get; set; } = ""; // target:name
+        public Node? Child { get; set; } // target:child
+        public void Touch() {} // target:touch
+        public void Run(Node? item)
+        {
+            _ = item?.Name; // read:name
+            item?.Touch(); // call:touch
+            Child?.Touch(); // call:touch
+            _ = Child?.Name; // read:child,name
+            _ = this.Child?.Name; // read:child,name
+        }
+    }
+}
