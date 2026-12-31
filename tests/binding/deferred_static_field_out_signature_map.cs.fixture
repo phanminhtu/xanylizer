@@ -1,0 +1,37 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+namespace N
+{
+    class Target
+    {
+        public void Pick(string value = "") {} // target:text
+        public void Pick(int value) {} // target:number
+    }
+    class Formatter
+    {
+        private Target target = new Target();
+        void Before() {
+            target.Pick("before"); // call:text
+            target.Pick(1); // call:number
+        }
+        private static readonly Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>> rules =
+            new Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>>() {
+                ["one"] = static (form, band, name, e) => {
+                    if (Read(e.TypedValue.Value, out int number)) // call:read
+                        Console.WriteLine(number);
+                },
+                ["two"] = static (form, band, name, e) => {
+                    if (Read(e.TypedValue.Value, out int value) && value > 0) // call:read
+                        Console.WriteLine(value);
+                },
+            };
+        void After() {
+            target.Pick("after"); // call:text
+            target.Pick(2); // call:number
+        }
+        private static bool Read(object value, out int result) { result = 1; return true; } // target:read
+        private static bool Read(string value, out int result) { result = 2; return true; } // target:other
+        private static bool Read(object value, out long result) { result = 3; return true; } // target:long
+    }
+}

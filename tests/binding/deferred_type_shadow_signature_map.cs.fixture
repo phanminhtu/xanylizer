@@ -1,0 +1,23 @@
+using System;
+namespace N {
+    class Target {
+        public void Pick(string value = "") {} // target:text
+        public void Pick(int value) {} // target:number
+    }
+    class Reader {
+        Target target = new Target();
+        protected void Exception(string message, string query, Uri[] args = null) {} // target:log
+        void Before() {
+            target.Pick("before"); // call:text
+            target.Pick(1); // call:number
+        }
+        void Trigger(Exception ex, string query, Uri[] args) {
+            string message = ex.Message;
+            Exception(message, query, args); // call:log
+        }
+        void After() {
+            target.Pick("after"); // call:text
+            target.Pick(2); // call:number
+        }
+    }
+}

@@ -2597,12 +2597,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if len(candidates) == 1 and enclosing is not None:
                     edges.append((declaring, candidates[0], owner, enclosing, file, line, column, 0))
                 continue
+            # Keep the shared declaration-signature index intact for later deferred calls.
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_static_out':
                 declaring = target_owner[1]
                 if (declaring, target) in nonmethods:
                     continue
                 candidates = methods.get((declaring, target), ())
-                signatures = {}
+                candidate_group_signatures = {}
                 for candidate in candidates:
                     row = rows_by_owner[declaring][candidate]
                     key = declaring, *row[2:5]
@@ -2610,9 +2611,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (not signature or signature.generic_arity or signature.params or any(signature.optional) or
                             not method_info.get(key, {}).get('static')):
                         break
-                    signatures[candidate] = signature
+                    candidate_group_signatures[candidate] = signature
                 else:
-                    selected = select_overload(arguments, list(signatures), signatures,
+                    selected = select_overload(arguments, list(candidate_group_signatures), candidate_group_signatures,
                                                require_scalar=True, bindings=bindings)
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                     if selected is not None and enclosing is not None:
@@ -2622,7 +2623,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 declaring = target_owner[1]
                 if (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names:
                     continue
-                signatures = {}
+                candidate_group_signatures = {}
                 for candidate in methods.get((declaring, target), ()):
                     row = rows_by_owner[declaring][candidate]
                     key = declaring, *row[2:5]
@@ -2631,11 +2632,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             method_info.get(key, {}).get('static') or
                             not method_info.get(key, {}).get('supported')):
                         break
-                    signatures[candidate] = signature
+                    candidate_group_signatures[candidate] = signature
                 else:
-                    selected = select_overload(arguments, list(signatures), signatures, require_scalar=True, bindings=bindings)
+                    selected = select_overload(arguments, list(candidate_group_signatures), candidate_group_signatures, require_scalar=True, bindings=bindings)
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-                    if selected is not None and list(signatures[selected]) == arguments and enclosing is not None:
+                    if selected is not None and list(candidate_group_signatures[selected]) == arguments and enclosing is not None:
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_array_callback':
