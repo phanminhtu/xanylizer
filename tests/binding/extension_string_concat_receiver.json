@@ -1,0 +1,8 @@
+{
+  "System.DateTime":["struct",["System.ValueType"],["Year","Month","Day","Hour","Minute","Ticks"],"",{"Year":"int","Month":"int","Day":"int","Hour":"int","Minute":"int","Ticks":"long"}],
+  "System.TimeSpan":["struct",["System.ValueType"],["TotalHours"],"",{"TotalHours":"double"}],
+  "System.IO.FileInfo":["class",["System.IO.FileSystemInfo"],["Exists"],"",{"Exists":"bool"}],
+  "System.IO.FileSystemInfo":["class",["System.Object"],["Exists"],"",{"Exists":"bool"}],
+  "System.ValueType":["class",["System.Object"],[],""],
+  "System.Object":["class",[],[],""]
+}

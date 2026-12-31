@@ -226,27 +226,33 @@ def numeric_literal_type(kind, spelling):
     return None
 
 
-def numeric_expression_type(node, operand_type):
-    """Built-in arithmetic promotion for verified signed primitive operands."""
+def numeric_expression_type(node, operand_type, allow_string=False):
+    """Built-in primitive arithmetic, optionally including string concatenation."""
     # char is promoted to int. Other small/unsigned and lifted types are
     # deliberately outside this restricted primitive set.
     order = ('int', 'long', 'float', 'double', 'decimal')
 
-    def promoted(operand):
-        kind = operand_type(operand) if operand else None
+    def promoted(kind):
         return 'int' if kind == 'char' else kind if kind in order else None
 
     if node.type == 'prefix_unary_expression':
         values = [c for c in node.named_children if c.type != 'comment']
         if len(values) == 1 and node.children[0].type in ('+', '-'):
-            return promoted(values[0])
+            return promoted(operand_type(values[0]))
         return None
     if node.type != 'binary_expression':
         return None
     operator = node.child_by_field_name('operator')
     if not operator or operator.type not in ('+', '-', '*', '/', '%'):
         return None
-    left, right = (promoted(node.child_by_field_name(name)) for name in ('left', 'right'))
+    operands = [node.child_by_field_name(name) for name in ('left', 'right')]
+    if not all(operands):
+        return None
+    left, right = (operand_type(operand) for operand in operands)
+    if (allow_string and operator.type == '+' and 'string' in (left, right) and
+            all(kind in SCALAR_TYPES | {'object'} for kind in (left, right))):
+        return 'string'
+    left, right = promoted(left), promoted(right)
     if not left or not right:
         return None
     if 'decimal' in (left, right) and set((left, right)) & {'float', 'double'}:
@@ -361,7 +367,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
             left = expression(node.child_by_field_name('left'))
             right = expression(node.child_by_field_name('right'))
-            return 'string' if left in SCALAR_TYPES and right in SCALAR_TYPES and 'string' in (left, right) else None
+            return 'string' if left in SCALAR_TYPES | {'object'} and right in SCALAR_TYPES | {'object'} and 'string' in (left, right) else None
         if node.type == 'member_access_expression' and owner:
             receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not receiver or not name or name.type != 'identifier':

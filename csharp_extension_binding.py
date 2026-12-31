@@ -967,7 +967,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if node.type in ('binary_expression', 'prefix_unary_expression'):
         from csharp_scalar_binding import numeric_expression_type
         return numeric_expression_type(node, lambda operand: primitive_receiver(
-            operand, method, owner, raw, codec, bindings, aliases, extension_context))
+            operand, method, owner, raw, codec, bindings, aliases, extension_context), allow_string=True)
     if node.type == 'conditional_access_expression':
         return conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases, extension_context)
     if node.type == 'invocation_expression':

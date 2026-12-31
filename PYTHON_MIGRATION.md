@@ -885,6 +885,13 @@ result may be used directly, via var, or as a scalar overload argument.
 Dynamic, source types with unproved ToString returns, unsupported arguments,
 unknown keys and incomplete indexer metadata remain unresolved.
 
+A built-in '+' expression with an exactly proven string operand and
+another supported primitive operand (including object) preserves string
+type for extension receiver and scalar overload binding. This includes
+nested concatenations of verified source extension return values.
+Unknown/dynamic, source conversion, nullable and unsupported operator
+shapes remain unresolved; existing numeric promotion remains unchanged.
+
 The built-in string indexer with an exactly proven string receiver and
 one positional int key has char type for extension receivers and scalar
 overload arguments. Literal, scoped int local/parameter and readable

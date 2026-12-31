@@ -823,6 +823,50 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(arguments(methods[0], 'Caller')[3], None)
         self.assertEqual(arguments(methods[1], 'Model'), [None, None])
 
+    def test_string_concatenation_receiver_requires_proven_builtin_operands(self):
+        from csharp_extension_binding import primitive_receiver
+        from csharp_scalar_binding import numeric_expression_type
+        raw = b"""class C {
+            void Run(string text, int number, object value, bool flag, char character,
+                     dynamic unknown, C custom, int? nullable) {
+                (text + "x").Use();
+                (text + number).Use();
+                (value + text).Use();
+                (text + flag).Use();
+                (character + text).Use();
+                (text + unknown).Use();
+                (text + custom).Use();
+                (text + nullable).Use();
+                (text - "x").Use();
+                (character + number).Use();
+                (number + 1).Use();
+                var joined = text + ":" + number + value;
+                joined.Use();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values],
+                         ['string'] * 5 + [None] * 4 + ['int', 'int', 'string'])
+        # The default arithmetic helper remains numeric-only and infers
+        # each operand at most once when string concatenation is enabled.
+        binary = values[0].named_children[0]
+        calls = []
+        def infer(node):
+            calls.append(node)
+            return 'string'
+        self.assertIsNone(numeric_expression_type(binary, infer))
+        calls.clear()
+        self.assertEqual(numeric_expression_type(binary, infer, allow_string=True), 'string')
+        self.assertEqual(len(calls), 2)
+
     def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {
@@ -1625,9 +1669,10 @@ class ScalarBindingTests(unittest.TestCase):
     def test_string_expressions_are_conservative(self):
         raw = b'''class A {
             void F(string x) {}
-            void Run(int n, object value) {
+            void Run(int n, object value, dynamic unknown, A custom) {
                 F($"value {n}"); F(@"text" + n); F(n + "text");
                 F(n + 1); F("text" + value); F($"value {n}" + "!");
+                F("text" + unknown); F("text" + custom);
             }
         }'''
         codec, tree = parse_source(raw)
@@ -1640,7 +1685,7 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append(node)
             pending.extend(reversed(node.named_children))
         self.assertEqual([scalar_arguments(call, methods[-1], raw, codec) for call in calls],
-                         [['string'], ['string'], ['string'], None, None, ['string']])
+                         [['string'], ['string'], ['string'], None, ['string'], ['string'], None, None])
 
     def test_ambiguous_or_unsupported_groups_are_skipped(self):
         self.assertIsNone(select_overload(['int'], [0, 1], {0: ['float'], 1: ['decimal']}))

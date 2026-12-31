@@ -1,0 +1,30 @@
+using System;
+using E;
+namespace N {
+    class C {
+        void Run(DateTime date, string key, int number, object value) {
+            (key + "x").Kind(); // call:text
+            (key + number).Kind(); // call:text
+            (value + key).Kind(); // call:text
+            var combined = key + "y";
+            combined.Kind(); // call:text
+            (date.Year.ConvertValue() + "-" + date.Month.ConvertValue() + "-" + date.Day.ConvertValue() + " " + date.Hour.ConvertValue() + ":" + date.Minute.ConvertValue()).Finish(); // call:boxed,finish
+            Pick(key + value); // call:picktext
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(object value) {}
+    }
+}
+namespace E {
+    static class Ext {
+        public static string ConvertValue(this object value) => ""; // target:boxed
+        public static string ConvertValue(this string value) => "";
+        public static string ConvertValue(this bool value) => "";
+        public static string ConvertValue(this byte[] value) => "";
+        public static string ConvertValue(this object value, object fallback) => "";
+        public static bool Kind(this string value) => true; // target:text
+        public static bool Kind(this object value) => false;
+        public static DateTime Finish(this object value, object fallback = null) => default; // target:finish
+        public static DateTime Finish(this string value, string format) => default;
+    }
+}
