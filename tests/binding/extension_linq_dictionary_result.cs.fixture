@@ -1,0 +1,27 @@
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    class Model {
+        void Run(IDictionary<string,int> map, IDictionary<int,string> swapped) {
+            var entry = map.FirstOrDefault(x => x.Value == 1);
+            entry.Key.Flag(); // call:text
+            entry.Value.Flag(); // call:number
+            map.First(x => x.Value == 1).Key.Flag(); // call:text
+            map.LastOrDefault(x => x.Value == 1).Value.Flag(); // call:number
+            swapped.Last(x => x.Key == 1).Value.Flag(); // call:text
+            swapped.Single(x => x.Key == 1).Key.Flag(); // call:number
+            swapped.SingleOrDefault(x => x.Key == 1).Value.Flag(); // call:text
+            Pick(map.FirstOrDefault(x => x.Value == 1).Key); // call:picktext
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(int value) {}
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}

@@ -671,8 +671,11 @@ ordering lambda can use the exact KeyValuePair<TKey,TValue> element instead.
 The CLI ancestry decoder preserves nested GENERICINST arguments with positional
 VARs, including ICollection<KeyValuePair<TKey,TValue>> and
 IEnumerable<KeyValuePair<TKey,TValue>>; missing or competing ancestry and
-member-name collisions block inference. Ordinary dictionary foreach and
-LINQ result inference are not inferred from this element proof alone.
+member-name collisions block inference. For a verified KeyValuePair element, First/Last/Single (and OrDefault)
+with exactly one implicit positional predicate lambda also preserve that
+struct result, so direct Key/Value access or a var holding the result can
+bind the metadata getter. Other LINQ result shapes and ordinary dictionary
+foreach remain unresolved.
 Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
 can infer the element type when LINQ is imported. Source methods with either
 name disable that inference for the corresponding operation.

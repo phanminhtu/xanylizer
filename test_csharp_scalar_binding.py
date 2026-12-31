@@ -660,6 +660,49 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
 
+    def test_key_value_pair_linq_result_requires_verified_element_predicate(self):
+        raw = b"""using System.Collections.Generic;
+        using System.Linq;
+        class C {
+            void Run(IDictionary<string,int> map) {
+                map.FirstOrDefault(x => x.Value == 1);
+                map.Last(x => x.Value == 1);
+                map.Any(x => x.Value == 1);
+                map.Where(x => x.Value == 1);
+                map.FirstOrDefault();
+                map.FirstOrDefault(default);
+                map.FirstOrDefault(predicate: x => x.Value == 1);
+                map.FirstOrDefault((x) => x.Value == 1);
+                map.FirstOrDefault(x => x.Value == 1, default);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        method = declaration.child_by_field_name('body').named_children[0]
+        tick = chr(96)
+        prefix = 'System.Collections.Generic.'
+        dictionary, enumerable, pair = (prefix + name + tick + arity for name, arity in
+            (('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        external = {
+            dictionary: ('interface', (None,), frozenset(), '', {}, {}, (),
+                         (None, ((enumerable, ((pair, (0, 1)),)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            pair: ('struct', ('System.ValueType',), frozenset({'Key', 'Value'}), '', {}, {}, (), (None, ()),
+                   {'Key': 0, 'Value': 1}),
+            'System.Linq.Enumerable': ('class', (), frozenset({'FirstOrDefault', 'Last', 'Any', 'Where'}), ''),
+        }
+        bindings = ReceiverBindings(['C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
+        def results():
+            return [bindings.key_value_pair_linq_result(call, method, 'C', raw, codec, aliases) for call in calls]
+        expected = ('C', 'external::' + pair + '<#string,#int>')
+        self.assertEqual(results(), [expected, expected] + [None] * 7)
+        bindings.linq_methods.add('FirstOrDefault')
+        self.assertEqual(results(), [None, expected] + [None] * 7)
+        del external[enumerable]
+        self.assertEqual(results(), [None] * 9)
+
     def test_linq_collection_member_requires_readable_instance_and_unshadowed_root(self):
         raw = b'''class Model {
             void Run(Model other, object Values) {

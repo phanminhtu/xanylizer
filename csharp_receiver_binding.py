@@ -1300,6 +1300,28 @@ class ReceiverBindings:
             return owner, value[1:]
         return None
 
+    def key_value_pair_linq_result(self, invocation, method, owner, raw, codec, aliases):
+        """A verified one-predicate LINQ element result, not a collection or bool."""
+        function = invocation.child_by_field_name('function')
+        args = invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        name = function.child_by_field_name('name')
+        if not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) not in (
+                'First', 'FirstOrDefault', 'Last', 'LastOrDefault', 'Single', 'SingleOrDefault'):
+            return None
+        arguments = [c for c in args.named_children if c.type != 'comment']
+        if len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+            return None
+        children = [c for c in arguments[0].children if c.type != 'comment']
+        if len(children) != 1 or children[0].type != 'lambda_expression':
+            return None
+        parameter = children[0].child_by_field_name('parameters')
+        if not parameter or parameter.type != 'implicit_parameter':
+            return None
+        iteration = self.linq_parameter(children[0], method, owner, raw, codec, aliases)
+        return self.receiver_reference(iteration, owner) if iteration else None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
@@ -1308,6 +1330,9 @@ class ReceiverBindings:
             reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
             return ('type', reference) if reference and self.resolve(reference) else None
         if node.type == 'invocation_expression':
+            reference = self.key_value_pair_linq_result(node, method, owner, raw, codec, aliases)
+            if reference:
+                return 'type', reference
             arguments = node.child_by_field_name('arguments')
             function = node.child_by_field_name('function')
             if method.type not in ('method_declaration', 'constructor_declaration') or not arguments or not function:
@@ -1331,7 +1356,7 @@ class ReceiverBindings:
             instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if instance and instance.type == 'this' and name and name.type == 'identifier':
                 return 'member', (owner, text(name))
-            if instance and instance.type == 'identifier' and name and name.type == 'identifier':
+            if instance and instance.type in ('identifier', 'invocation_expression') and name and name.type == 'identifier':
                 root = self.receiver(instance, method, owner, raw, codec, aliases)
                 if root and root[0] in ('type', 'linq_iteration'):
                     reference = self.key_value_pair_getter_reference(self.receiver_reference(root, owner), text(name))
