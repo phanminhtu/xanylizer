@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -41,7 +41,7 @@ def managed_fixture(generic=False, generic_getters=False):
             (0x806, 'get_Conflict', b'\x20\x00\x13\x00'),
             (6, 'Conflict', b'\x20\x00\x13\x01'),
         ] if generic_getters else [])
-        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 4, 8, 9 + len(getters), 2, 3))
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 5 if nested_ancestry else 4, 8, 9 + len(getters), 2, 3))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
@@ -49,6 +49,8 @@ def managed_fixture(generic=False, generic_getters=False):
     if generic:
         tables.extend(struct.pack('<HHH', 0, collection, example))
         tables.extend(struct.pack('<HHH', 0, enumerable, example))
+        if nested_ancestry:
+            tables.extend(struct.pack('<HHH', 0, string('Pair' + chr(96) + '2'), example))
     for flags, name, namespace, parent, method in (
             (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
             (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
@@ -78,7 +80,12 @@ def managed_fixture(generic=False, generic_getters=False):
     if generic:
         tables.extend(struct.pack('<HH', 7, 10))
         base_sig = signature(b'\x15\x12\x0d\x01\x13\x01')
-        iface_sig = signature(b'\x15\x12\x11\x01\x13\x00')
+        iface_data = b'\x15\x12\x11\x01\x13\x00'
+        if nested_ancestry:
+            iface_data = b'\x15\x12\x11\x01\x15\x11\x15\x02\x13\x00\x13\x01'
+            if nested_ancestry == 'mvar':
+                iface_data = iface_data[:-2] + b'\x1e\x01'
+        iface_sig = signature(iface_data)
         closed_sig = signature(b'\x15\x12\x0d\x01\x08')
         tables.extend(struct.pack('<HHH', base_sig, iface_sig, closed_sig))
     version = b'v4.0.30319\0\0'
@@ -140,6 +147,15 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertEqual(generic[7], (('Example.Collection'+chr(96)+'1', (1,)),
                                       (('Example.IEnumerable'+chr(96)+'1', (0,)),)))
         self.assertEqual(types['Example.Closed'], ('class', (None,), frozenset(), ''))
+
+    def test_nested_generic_ancestry_preserves_var_positions(self):
+        tick = chr(96)
+        generic = assembly_types(managed_fixture(generic=True, nested_ancestry=True))['Example.Generic'+tick+'2']
+        self.assertEqual(generic[1], (None, None))
+        self.assertEqual(generic[7], (('Example.Collection'+tick+'1', (1,)),
+                                     (('Example.IEnumerable'+tick+'1', (('Example.Pair'+tick+'2', (0, 1)),)),)))
+        invalid = assembly_types(managed_fixture(generic=True, nested_ancestry='mvar'))['Example.Generic'+tick+'2']
+        self.assertEqual(invalid[7], (('Example.Collection'+tick+'1', (1,)), ()))
 
     def test_generic_getter_metadata_requires_exact_public_instance_var(self):
         names = {'Key', 'Value', 'OutOfRange', 'MethodVar', 'StaticVar', 'Private',

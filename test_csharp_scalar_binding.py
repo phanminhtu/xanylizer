@@ -626,9 +626,39 @@ class ScalarBindingTests(unittest.TestCase):
         original_coll = external[collection]
         external[collection] = ('class', ('System.Object', None), frozenset(), '')
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+        external[collection] = original_coll[:7] + ((None, ((enumerable, (('Unknown', (0,)),)),)),)
+        self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
         external[collection] = original_coll
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
+
+    def test_dictionary_linq_element_requires_unambiguous_key_value_pair_ancestry(self):
+        tick = chr(96)
+        prefix = 'System.Collections.Generic.'
+        dictionary, collection, enumerable, pair = (prefix + name + tick + arity for name, arity in
+            (('IDictionary', '2'), ('ICollection', '1'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        dictionary_info = ('interface', (None, None), frozenset(), '', {}, {}, (),
+                           (None, ((collection, ((pair, (0, 1)),)), (enumerable, ((pair, (0, 1)),)))))
+        external = {
+            dictionary: dictionary_info,
+            collection: ('interface', (None,), frozenset({'Count'}), '', {}, {}, (), (None, ((enumerable, (0,)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            pair: ('struct', ('System.ValueType',), frozenset(), '')
+        }
+        bindings = ReceiverBindings([], external_types=external)
+        ref = ('', 'external::' + dictionary + '<#int,#string>')
+        self.assertEqual(bindings.dictionary_linq_element(ref, 'Any'), 'external::' + pair + '<#int,#string>')
+        self.assertIsNone(bindings.dictionary_linq_element(ref, 'Count'))
+        self.assertIsNone(bindings.dictionary_linq_element(('', 'external::' + dictionary + '<#int,unknown>'), 'Any'))
+        external[dictionary] = dictionary_info[:7] + ((None, ((collection, ((pair, (0, 1)),)), (enumerable, (1,)))),)
+        self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
+        external[dictionary] = dictionary_info[:7] + ((None, ((collection, ((pair, (1, 0)),)), (enumerable, ((pair, (1, 0)),)))),)
+        self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
+        external[dictionary] = dictionary_info[:7] + ((None, ((collection, ((pair, (0, 2)),)),)),)
+        self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
+        external[dictionary] = dictionary_info
+        del external[enumerable]
+        self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
 
     def test_linq_collection_member_requires_readable_instance_and_unshadowed_root(self):
         raw = b'''class Model {

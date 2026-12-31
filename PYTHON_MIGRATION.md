@@ -665,8 +665,14 @@ to captured receivers when its iteration variable does not shadow the name.
 Simple `for`, `using` and `catch` scopes also allow captured receivers after
 checking their headers for shadowing.
 Explicitly typed iteration variables and `var` over known arrays and lists
-can also be receivers. Dictionary enumeration is skipped because its element
-type is a key-value pair. Dictionary indexing still uses the value type.
+can also be receivers. Dictionary indexing still uses the value type. For a verified nominal
+IDictionary<TKey,TValue> with supported closed arguments, a LINQ predicate or
+ordering lambda can use the exact KeyValuePair<TKey,TValue> element instead.
+The CLI ancestry decoder preserves nested GENERICINST arguments with positional
+VARs, including ICollection<KeyValuePair<TKey,TValue>> and
+IEnumerable<KeyValuePair<TKey,TValue>>; missing or competing ancestry and
+member-name collisions block inference. Ordinary dictionary foreach and
+LINQ result inference are not inferred from this element proof alone.
 Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
 can infer the element type when LINQ is imported. Source methods with either
 name disable that inference for the corresponding operation.

@@ -1,0 +1,23 @@
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    class Model {
+        void Run(IDictionary<string,int> map, IDictionary<int,string> swapped) {
+            map.Any(x => x.Key.Flag()); // call:text
+            map.Any(x => x.Value.Flag()); // call:number
+            swapped.FirstOrDefault(x => x.Key.Flag()); // call:number
+            swapped.FirstOrDefault(x => x.Value.Flag()); // call:text
+            IDictionary<string,int> local = new Dictionary<string,int>();
+            local.Where(x => x.Key.Flag()); // call:text
+            local.All(x => x.Value.Flag()); // call:number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}

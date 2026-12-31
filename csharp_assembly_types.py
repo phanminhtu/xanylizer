@@ -141,7 +141,7 @@ def assembly_types(data, member_names=()):
         return value, at + width
 
     def generic_ancestry(encoded):
-        """Decode a generic TypeSpec with positional type variables, not guessed type arguments."""
+        """Decode generic TypeSpec ancestry with positional VAR or nested generic VARs."""
         tag, row = encoded & 3, encoded >> 2
         if tag != 2 or not 1 <= row <= rows[27] or not blobs:
             return None
@@ -150,22 +150,40 @@ def assembly_types(data, member_names=()):
             return None
         length, cursor = compressed(blobs + value, blobs + blobs_size)
         end = cursor + length
-        if end > blobs + blobs_size or cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+        if end > blobs + blobs_size:
             return None
-        definition, cursor = compressed(cursor + 2, end)
-        name = type_name(definition)
-        count, cursor = compressed(cursor, end)
-        if not name or not 0 < count <= 16 or not name.endswith(chr(96) + str(count)):
-            return None
-        arguments = []
-        for _ in range(count):
-            if cursor >= end or number('B', cursor) != 0x13:  # VAR, not MVAR
+
+        def read_generic(depth):
+            nonlocal cursor
+            if (depth > 8 or cursor + 2 > end or number('B', cursor) != 0x15 or
+                    number('B', cursor + 1) not in ((0x12,) if depth == 0 else (0x11, 0x12))):
                 return None
-            position, cursor = compressed(cursor + 1, end)
-            if position >= 16:
+            definition, cursor = compressed(cursor + 2, end)
+            name = type_name(definition)
+            count, cursor = compressed(cursor, end)
+            if not name or not 0 < count <= 16 or not name.endswith(chr(96) + str(count)):
                 return None
-            arguments.append(position)
-        return (name, tuple(arguments)) if cursor == end else None
+            arguments = []
+            for _ in range(count):
+                if cursor >= end:
+                    return None
+                kind = number('B', cursor)
+                if kind == 0x13:  # VAR, not MVAR
+                    position, cursor = compressed(cursor + 1, end)
+                    if position >= 16:
+                        return None
+                    arguments.append(position)
+                elif kind == 0x15:
+                    argument = read_generic(depth + 1)
+                    if argument is None:
+                        return None
+                    arguments.append(argument)
+                else:
+                    return None
+            return name, tuple(arguments)
+
+        result = read_generic(0)
+        return result if cursor == end else None
 
     def getter_return(at, indexed):
         if not blobs:

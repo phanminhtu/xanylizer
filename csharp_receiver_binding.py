@@ -1333,8 +1333,8 @@ class ReceiverBindings:
                 return 'member', (owner, text(name))
             if instance and instance.type == 'identifier' and name and name.type == 'identifier':
                 root = self.receiver(instance, method, owner, raw, codec, aliases)
-                if root and root[0] == 'type':
-                    reference = self.key_value_pair_getter_reference(root[1], text(name))
+                if root and root[0] in ('type', 'linq_iteration'):
+                    reference = self.key_value_pair_getter_reference(self.receiver_reference(root, owner), text(name))
                     if reference:
                         return 'type', reference
             return None
@@ -1545,11 +1545,60 @@ class ReceiverBindings:
             if sum(base is None for base in unseen) != len(generic):
                 return None
             for parent, positions in generic:
-                if any(not 0 <= index < len(arguments) for index in positions):
+                if any(not isinstance(index, int) or not 0 <= index < len(arguments) for index in positions):
                     return None
                 pending.append((parent, tuple(arguments[index] for index in positions)))
         element = parts[1][1]
         return element if elements == {1} and (element.startswith('#') or self.resolve(('', element))) else None
+
+    def dictionary_linq_element(self, reference, operation):
+        """Prove the element of a closed nominal IDictionary from CLI ancestry."""
+        prefix = 'System.Collections.Generic.'
+        dictionary, enumerable, pair = (prefix + name + chr(96) + arity for name, arity in
+                                       (('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2 or
+                not all(scalar_or_tuple_slot(value) for value in parts[1])):
+            return None
+        pair_info = self.external_types.get(pair)
+        if not pair_info or pair_info[0] != 'struct' or pair in self.types:
+            return None
+
+        def substitute(expression, arguments, depth=0):
+            if isinstance(expression, int):
+                return arguments[expression] if 0 <= expression < len(arguments) else None
+            if depth > 8 or not isinstance(expression, (list, tuple)) or len(expression) != 2:
+                return None
+            parent, positions = expression
+            values = tuple(substitute(position, arguments, depth + 1) for position in positions)
+            return (parent, values) if all(value is not None for value in values) else None
+
+        pending, seen, elements = [(dictionary, (0, 1))], set(), set()
+        while pending:
+            name, arguments = pending.pop()
+            if (name, arguments) in seen:
+                continue
+            if len(seen) >= 64:
+                return None
+            seen.add((name, arguments))
+            info = self.external_types.get(name)
+            if not info or info[0] != 'interface' or operation in info[2] or name in self.types:
+                return None
+            if name == enumerable:
+                if len(arguments) != 1:
+                    return None
+                elements.add(arguments[0])
+                continue
+            generic = info[7][1] if len(info) >= 8 else ()
+            if sum(base is None for base in info[1]) != len(generic):
+                return None
+            for parent, positions in generic:
+                values = tuple(substitute(position, arguments) for position in positions)
+                if any(value is None for value in values):
+                    return None
+                pending.append((parent, values))
+            pending.extend((base, ()) for base in info[1] if base is not None)
+        return 'external::' + pair + '<' + ','.join(parts[1]) + '>' if elements == {(pair, (0, 1))} else None
 
     def linq_source_member_value(self, node, method, owner, raw, codec, aliases, depth=0):
         """Read instance members through the declaration prepass with lexical shadow checks."""
@@ -1645,6 +1694,13 @@ class ReceiverBindings:
                 if not root or root[0] != 'type' or root[1] != self.reference(kind, owner, method, raw, codec, aliases):
                     return None
                 element = self.keyed_collection_element(root[1], operation)
+                return ('type', (owner, element + '[]')) if element else None
+            dictionary = '@external::System.Collections.Generic.IDictionary' + chr(96) + '2'
+            if parts and parts[0] == dictionary:
+                root = self.receiver(node, method, owner, raw, codec, aliases)
+                if not root or root[0] != 'type' or root[1] != self.reference(kind, owner, method, raw, codec, aliases):
+                    return None
+                element = self.dictionary_linq_element((owner, value[1:]), operation)
                 return ('type', (owner, element + '[]')) if element else None
             if not parts or parts[0] != '@external::' + typename or not info or operation in info[2]:
                 return None
@@ -1795,6 +1851,14 @@ class ReceiverBindings:
         kind, value = receiver
         if kind == 'type':
             return value
+        if kind == 'linq_iteration':
+            root, caller, operation = value
+            reference = self.receiver_reference(root, caller)
+            pair = 'external::System.Collections.Generic.KeyValuePair' + chr(96) + '2<'
+            if (operation in LINQ_PREDICATES | LINQ_ORDERING and operation not in self.linq_methods and
+                    reference and reference[1].startswith(pair) and reference[1].endswith('>[]')):
+                return reference[0], reference[1][:-2]
+            return None
         if kind == 'call_result':
             owner, name, explicit_this, static_context, count = value
             entry = self.method_returns.get((owner, name))
