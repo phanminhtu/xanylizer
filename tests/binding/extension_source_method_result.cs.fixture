@@ -1,0 +1,23 @@
+using E;
+namespace N {
+    class Filter { }
+    class Table {
+        public object Read(object value, string field = "", string key = "") => value; // target:read
+        public object Read(string field, Filter filter) => filter;
+        public string Read(string field, int count) => field; // target:text
+    }
+    class C {
+        void Run(Table table) {
+            table.Read("x", "y").Display(); // call:read,format
+            var value = table.Read("x", "y"); // call:read
+            value.Display(); // call:format
+            table.Read("x", 1).Display(); // call:text,textFormat
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Display(this object value, string pattern = "") => ""; // target:format
+        public static string Display(this string value, string pattern = "") => value; // target:textFormat
+    }
+}

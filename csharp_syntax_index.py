@@ -472,6 +472,14 @@ def build_index(project, evaluated, replace=False):
                         bounds = parameter_range(node)
                         bindings.add_method_return(owner, spelling, reference, 'static' in modifiers,
                                                    bool(supported), bounds)
+                        result_signature = (scalar_signature(node, projected, codec, bindings=bindings,
+                                                             owner=owner, aliases=aliases)
+                                            if primitive and supported and 'static' not in modifiers else None)
+                        result_row = None
+                        if (result_signature is not None and not result_signature.params and
+                                not any(result_signature.modes)):
+                            result_row = result_signature, primitive, assembly_accessible(modifiers)
+                        bindings.scalar_result_methods.setdefault((owner, spelling), []).append(result_row)
                         if (supported and bounds == (0, 0) and 'static' in modifiers and
                                 returns.type in ('generic_name', 'qualified_name') and
                                 bindings.method_returns.get((owner, spelling))):

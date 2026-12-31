@@ -675,6 +675,44 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_source_instance_scalar_result_requires_complete_applicable_overload_set(self):
+        raw = b"""class T { } class C {
+            void Run(T table, object unknown) {
+                table.Read("x", "y");
+                table.Read("x");
+                table.Read("x", 1);
+                table.Read("x", unknown);
+                table.Read(value: "x");
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['T', 'C'])
+        bindings.classes.update({'T', 'C'})
+        bindings.kinds.update({'T': 'class', 'C': 'class'})
+        aliases = bindings.aliases(tree, raw, codec)
+        calls = [s.named_children[0] for s in method.child_by_field_name('body').named_children]
+        first = ScalarSignature(['object', 'string', 'string'], ['value', 'field', 'key'], [False, True, True])
+        second = ScalarSignature(['string', 'int'], ['field', 'count'], [False, False])
+        key = 'T', 'Read'
+        rows = [(first, 'object', True), (second, 'string', True)]
+        bindings.scalar_result_methods[key] = rows
+
+        def actual():
+            return [bindings.source_instance_scalar_result(call, method, 'C', raw, codec, aliases) for call in calls]
+
+        self.assertEqual(actual(), ['object', 'object', 'string', None, None])
+        bindings.scalar_result_methods[key] = rows + [None]
+        self.assertEqual(actual(), [None] * 5)
+        bindings.scalar_result_methods[key] = [rows[0], (second, 'string', False)]
+        self.assertEqual(actual(), [None] * 5)
+        bindings.scalar_result_methods[key] = rows
+        bindings.base_types.add('T')
+        self.assertEqual(actual(), [None] * 5)
+        bindings.base_types.clear()
+        bindings.scalar_result_methods[key] = [rows[0], rows[0]]
+        self.assertEqual(actual(), [None] * 5)
+
     def test_static_sequence_result_requires_unique_accessible_source_method(self):
         raw = b"""using System.Collections.Generic;
         class Network { }

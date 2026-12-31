@@ -1026,6 +1026,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+        source_result = bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {})
+        if source_result:
+            return source_result
         if extension_context and function and function.type == 'member_access_expression' and arguments:
             extensions, namespaces = extension_context
             member = function.child_by_field_name('name')

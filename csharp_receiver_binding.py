@@ -310,6 +310,7 @@ class ReceiverBindings:
         self.scalar_element_members = {}
         self.method_returns = {}
         self.static_sequence_returns = {}
+        self.scalar_result_methods = {}
         self.public_members = set()
         self.instance_members = set()
         self.writable_members = set()
@@ -1132,6 +1133,42 @@ class ReceiverBindings:
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                           DICTIONARY_INDEXER_TYPES)
+
+    def source_instance_scalar_result(self, node, method, owner, raw, codec, aliases):
+        """Resolve a scalar return from applicable overloads on an exact source receiver."""
+        from csharp_scalar_binding import scalar_arguments, select_overload
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        function = node.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression' or node.has_error:
+            return None
+        receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        target = self.resolve(reference)
+        if (target not in self.classes or '+' in target or target.startswith('file:') or
+                target in self.base_types or target in self.incomplete_type_bases or self.type_parameters.get(target)):
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = target, name
+        rows = self.scalar_result_methods.get(key)
+        if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
+            return None
+        # Do not discard an inaccessible or unsupported competing signature:
+        # an unproved overload set is not a proof of its return type.
+        if any(not accessible and target != owner for _, _, accessible in rows):
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ()) or
+                any(value not in SCALAR_TYPES | {'object', 'null'} for value in values)):
+            return None
+        signatures = {i: row[0] for i, row in enumerate(rows)}
+        selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=self)
+        return rows[selected][1] if selected is not None else None
 
     def static_string_sequence_result(self, node, method, owner, raw, codec, aliases):
         """Prove the nominal return of a unique accessible source static parameterless method."""

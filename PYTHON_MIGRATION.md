@@ -931,7 +931,13 @@ simple generic inference, and expanded scalar or source-type `params` arrays.
 When MSBuild supplies resolved reference assemblies, Python reads their public
 type identities and base types directly from CLI metadata. It checks external
 type member names before binding source object extensions, and supports
-source methods returning a known type in receiver chains. Public external
+source methods returning a known type in receiver chains. A typed local or
+parameter with an exact source class can also supply a primitive result
+from a selected instance method overload. The declaration prepass records
+the competing scalar-return signatures, and the resolver requires a complete
+accessible, non-generic positional scalar overload set, no unresolved class
+base and a unique applicable winner; both direct and var extension receivers
+use the selected return type. Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char
 getters also require a unique exact public instance zero-argument signature
