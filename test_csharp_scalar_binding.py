@@ -483,6 +483,41 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.linq_methods.add('Select')
         self.assertIsNone(primitive_receiver(receiver, method, 'Reader', raw, codec, bindings, aliases))
 
+    def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class C {
+            void Run(int i, decimal d, double f, int? nullable, uint unsigned,
+                     byte small, object unknown, bool flag, C custom, dynamic dynamicValue) {
+                (d + i).Use();
+                (-i).Use();
+                (d + f).Use();
+                (nullable + i).Use();
+                (unsigned + i).Use();
+                (small + i).Use();
+                (unknown + i).Use();
+                (flag + i).Use();
+                (custom + i).Use();
+                (dynamicValue + i).Use();
+                (i << 1).Use();
+                (i == 2).Use();
+                (++i).Use();
+                (!flag).Use();
+                (-2147483648).Use();
+                (checked(i + 1)).Use();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
+        self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
+
     def test_numeric_literal_types_remain_conservative(self):
         from csharp_scalar_binding import numeric_literal_type
         self.assertEqual(numeric_literal_type('integer_literal', '0x7fffffff'), 'int')

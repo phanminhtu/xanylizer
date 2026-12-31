@@ -226,6 +226,34 @@ def numeric_literal_type(kind, spelling):
     return None
 
 
+def numeric_expression_type(node, operand_type):
+    """Built-in arithmetic promotion for verified signed primitive operands."""
+    # char is promoted to int. Other small/unsigned and lifted types are
+    # deliberately outside this restricted primitive set.
+    order = ('int', 'long', 'float', 'double', 'decimal')
+
+    def promoted(operand):
+        kind = operand_type(operand) if operand else None
+        return 'int' if kind == 'char' else kind if kind in order else None
+
+    if node.type == 'prefix_unary_expression':
+        values = [c for c in node.named_children if c.type != 'comment']
+        if len(values) == 1 and node.children[0].type in ('+', '-'):
+            return promoted(values[0])
+        return None
+    if node.type != 'binary_expression':
+        return None
+    operator = node.child_by_field_name('operator')
+    if not operator or operator.type not in ('+', '-', '*', '/', '%'):
+        return None
+    left, right = (promoted(node.child_by_field_name(name)) for name in ('left', 'right'))
+    if not left or not right:
+        return None
+    if 'decimal' in (left, right) and set((left, right)) & {'float', 'double'}:
+        return None
+    return max((left, right), key=order.index)
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()

@@ -843,7 +843,12 @@ and DataRow[string]). Each external getter and indexer in the chain must be
 known, including an exact int/string key signature; unsupported keys, missing
 or inconsistent results and var aliases remain unresolved.
 Only types decoded from reference metadata are used. A verified string
-receiver also supports the parameterless `Trim()` call. Unique source methods returning
+receiver also supports the parameterless `Trim()` call. Arithmetic expression
+receivers with verified int, long, float, double, decimal or char operands use
+built-in numeric promotion for +, -, *, / and %, including unary +/- and
+nested expressions. Mixed decimal/floating point, unproved operand types,
+other small/unsigned types, lifted arithmetic and other operators remain
+unresolved. Unique source methods returning
 a supported primitive can supply extension receivers directly or through
 `var`. Overloaded methods remain unresolved for this inference. Static type
 qualifiers on derived classes are checked against inherited member names.

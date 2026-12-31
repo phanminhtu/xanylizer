@@ -1,0 +1,35 @@
+using E;
+namespace N {
+    class Model {
+        public decimal Price { get; set; }
+        public double Rate { get; set; }
+    }
+    class Reader {
+        void Run(Model item, int count, long total, float ratio, char letter) {
+            (item.Price / 1000).FormatValue(); // call:decimal
+            (-1 * item.Price).FormatValue(); // call:decimal
+            (count / 2).FormatValue(); // call:integer
+            (item.Rate / 2).FormatValue(); // call:double
+            (total + count).FormatValue(); // call:long
+            (ratio * total).FormatValue(); // call:float
+            (item.Rate + ratio).FormatValue(); // call:double
+            (item.Price - total).FormatValue(); // call:decimal
+            (letter % count).FormatValue(); // call:integer
+            (-count).FormatValue(); // call:integer
+            (+letter).FormatValue(); // call:integer
+            ((item.Price + total) / 2).FormatValue(); // call:decimal
+            var derived = item.Price / 1000;
+            derived.FormatValue(); // call:decimal
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string FormatValue(this object value) => ""; // target:object
+        public static string FormatValue(this decimal value) => ""; // target:decimal
+        public static string FormatValue(this int value) => ""; // target:integer
+        public static string FormatValue(this long value) => ""; // target:long
+        public static string FormatValue(this float value) => ""; // target:float
+        public static string FormatValue(this double value) => ""; // target:double
+    }
+}

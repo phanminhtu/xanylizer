@@ -745,6 +745,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None):
         return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases) if len(children) == 1 else None
     if node.type in ('cast_expression', 'object_creation_expression'):
         return primitive_type(node.child_by_field_name('type'), raw, codec)
+    if node.type in ('binary_expression', 'prefix_unary_expression'):
+        from csharp_scalar_binding import numeric_expression_type
+        return numeric_expression_type(node, lambda operand: primitive_receiver(
+            operand, method, owner, raw, codec, bindings, aliases))
     if node.type == 'invocation_expression':
         function = node.child_by_field_name('function')
         arguments = node.child_by_field_name('arguments')
