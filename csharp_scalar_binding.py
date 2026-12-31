@@ -260,8 +260,8 @@ def numeric_expression_type(node, operand_type, allow_string=False):
     return max((left, right), key=order.index)
 
 
-def positional_literal_arguments(invocation, raw, codec):
-    """Argument types independent of the surrounding lexical scope."""
+def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
+    """Positional literals, optionally with separately proved scoped values."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
         function = function.child_by_field_name('name')
@@ -283,6 +283,8 @@ def positional_literal_arguments(invocation, raw, codec):
                     children[0].type in ('integer_literal', 'real_literal')):
                 return literal(children[0])
             return None
+        if scoped_value and node.type in ('identifier', 'member_access_expression'):
+            return scoped_value(node)
         if node.type == 'null_literal':
             return 'null'
         spelling = text(node, raw, codec)
@@ -355,7 +357,11 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if contextual_pair and not proved_context:
         return None
     if literal_only:
-        return positional_literal_arguments(invocation, raw, codec)
+        from csharp_extension_binding import captured_index_type
+        def scoped_value(node):
+            return captured_index_type(node, method, owner, raw, codec, bindings, aliases or {})
+        return positional_literal_arguments(invocation, raw, codec,
+                                           scoped_value if bindings and owner and not contextual_pair else None)
     if bindings is None:
         bindings = ReceiverBindings(())
 

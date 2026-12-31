@@ -1,0 +1,31 @@
+namespace N
+{
+    class Entry
+    {
+        public string Name => ""; // target:name
+        public bool Ready => true; // target:ready
+    }
+    class Catalog
+    {
+        public bool TryGet(string key, out Entry item) { item = new Entry(); return true; } // target:get
+    }
+    class Record
+    {
+        public int this[string key] => 1; // target:indexer
+        public void Match(string key) {} // target:match
+        public void Match(int key) {} // target:number
+        void Run(Catalog cat, string[] keys, dynamic unknown)
+        {
+            foreach (string key in keys)
+            {
+                if (!cat.TryGet(key, out Entry col) || // call:get
+                    !col.Ready) continue; // read:ready
+                _ = this[col.Name]; // read:indexer,name
+                Match(key); // call:match
+                Match(unknown); // skip
+            }
+            foreach (int value in new[] { 1 })
+                Match(value); // call:number
+        }
+    }
+}

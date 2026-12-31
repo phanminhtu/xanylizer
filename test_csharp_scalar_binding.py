@@ -658,9 +658,9 @@ class ScalarBindingTests(unittest.TestCase):
                          [['int'], ['int'], None, None, None, None])
 
     def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
-        raw = b"""class C { void Run(int[] items) {
+        raw = b"""class C { void Run(int[] items, dynamic unknown) {
             foreach (int item in items) {
-                F("x"); F(item); F(value: "x"); F<int>(1);
+                F("x"); F(item); F(unknown); F(value: "x"); F<int>(1);
                 System.Action a = () => { for(int i=0;i<1;i++) F("nested"); };
             }
         } }"""
@@ -675,7 +675,7 @@ class ScalarBindingTests(unittest.TestCase):
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['C'])
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
-                         [['string'], None, None, None, None])
+                         [['string'], ['int'], None, None, None, None])
 
     def test_contextual_string_results_retain_exact_positional_signature(self):
         from csharp_extension_binding import primitive_receiver
