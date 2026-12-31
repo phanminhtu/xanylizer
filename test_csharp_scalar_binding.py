@@ -8,6 +8,25 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_typeof_scalar_requires_external_type_metadata(self):
+        raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
+        codec, tree = parse_source(raw)
+        pending, methods, calls = [tree.root_node], [], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                methods.append(node)
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(node.named_children)
+        binding = ReceiverBindings(['A'])
+        for call in calls:
+            self.assertIsNone(scalar_arguments(call, methods[0], raw, codec, binding, 'A', {}))
+        binding.external_types['System.Type'] = ('class', (), frozenset(), '')
+        for call in calls:
+            self.assertEqual(scalar_arguments(call, methods[0], raw, codec, binding, 'A', {}),
+                             ['@external::System.Type'])
+
     def test_simple_nameof_requires_unshadowed_context(self):
         def operand(source, shadow=False, incomplete=False):
             raw = source.encode()

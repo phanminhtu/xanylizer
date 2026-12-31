@@ -1,0 +1,31 @@
+using System;
+namespace Demo
+{
+    class Entry
+    {
+        public string Name => ""; // target:name
+        public void Touch() {} // target:touch
+    }
+    class Catalog
+    {
+        public Entry this[Type type] => new Entry(); // target:type
+        public int this[string name] => 1; // target:text
+        public int this[long id] => 2;
+        public int this[object value] => 3;
+    }
+    static class Registry
+    {
+        public static Catalog Tables => new Catalog(); // target:tables
+    }
+    class Reader
+    {
+        void Run<T>()
+        {
+            var entry = Registry.Tables[typeof(T)]; // read:tables,type
+            _ = entry.Name; // read:name
+            entry.Touch(); // call:touch
+            _ = Registry.Tables[typeof(int)] // read:tables,type
+                .Name; // read:name
+        }
+    }
+}

@@ -2206,7 +2206,8 @@ class ReceiverBindings:
                 if initializer and initializer.type == 'invocation_expression':
                     return self.receiver(initializer, method, owner, raw, codec, aliases)
                 if initializer and initializer.type == 'element_access_expression':
-                    reference = self.external_expression_reference(initializer, method, owner, raw, codec, aliases)
+                    reference = (self.source_indexer_result_reference(initializer, method, owner, raw, codec, aliases) or
+                                 self.external_expression_reference(initializer, method, owner, raw, codec, aliases))
                     return ('type', reference) if reference else None
                 if initializer and initializer.type == 'member_access_expression':
                     root = self.receiver(initializer, method, owner, raw, codec, aliases)

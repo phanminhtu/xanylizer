@@ -343,6 +343,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             node = children[0]
         if node.type == 'cast_expression':
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+        if node.type == 'typeof_expression':
+            # The operand may be an open/generic type, but the expression's
+            # type is always the compiler's System.Type. Require the exact
+            # external nominal metadata before participating in overloads.
+            return ('@external::System.Type' if not node.has_error and node.child_by_field_name('type') and
+                    bindings.external_types.get('System.Type', (None,))[0] == 'class' else None)
         spelling = text(node, raw, codec)
         if node.type in ('object_creation_expression', 'array_creation_expression'):
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)

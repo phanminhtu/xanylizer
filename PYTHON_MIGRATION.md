@@ -1376,3 +1376,11 @@ can root an ordinary source instance member chain or method invocation.
 The existing receiver inheritance/visibility and overload resolution checks
 apply. Unsupported operands and unresolved cast types remain unbound;
 parenthesized expressions are not generally treated as casts.
+
+A syntactically valid `typeof(T)` or `typeof(SomeType)` has the exact
+nominal System.Type argument when external CLI metadata proves that type.
+The existing overload/indexer selection differentiates Type from object,
+string and numeric candidates. A var local initialized by a proved readable
+source indexer now reuses that selected result type, rather than requiring
+an external indexer expression. Unsupported or ambiguous indexers remain
+unbound.
