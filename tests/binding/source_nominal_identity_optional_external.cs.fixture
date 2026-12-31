@@ -1,0 +1,18 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+    sealed class Filters {}
+    class Repo {
+        public void GetInfo<T>(Expression<Func<T,bool>> expression, bool child = false) where T : class {}
+        public void GetInfo(List<object> where = null, List<object> select = null, List<object> range = null) {}
+        public void GetInfo(Filters parameters, bool child = false) {} // target:exact
+        public void GetInfo(object value = null, string column = null, bool child = false) {}
+        void Run(Filters parameters, bool child) {
+            GetInfo(parameters, child); // call:exact
+            var p = new Filters();
+            GetInfo(p, child); // call:exact
+            GetInfo(new Filters()); // call:exact
+        }
+    }
+}

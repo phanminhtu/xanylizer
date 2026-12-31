@@ -458,6 +458,18 @@ incremental semantic indexing and is not enabled by default. Benchmark your
 project before enabling it for speed: the small warm synthetic benchmark
 was not faster despite identical output and a cache hit.
 
+The same opt-in database also stores decoded CLR reference metadata when
+MSBuild evidence supplies `ReferencePath`. Each assembly entry is keyed by
+its verified SHA-256, exact selected member-name set and decoder fingerprint.
+DLLs are still opened, PE-checked and hashed; aliases, duplicate types and
+incomplete extension inventories retain their normal semantics. A missing,
+invalid or corrupt entry is decoded anew. `PythonAssemblyMetadataCache`
+reports hits, misses and writes. No source binding results are cached.
+Keep this derived cache local and trusted, like the existing syntax-model
+database. Its payload digest detects accidental corruption, not adversarial
+forgery of a valid payload; do not reuse someone else's cache database.
+
+
 ### Python-only structural candidate database (no Roslyn query/build)
 
 With a fresh Python C# index built by the current version (which records

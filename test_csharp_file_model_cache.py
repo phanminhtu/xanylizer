@@ -18,6 +18,38 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class PersistentFileModelTests(unittest.TestCase):
+    def test_metadata_cache_cold_warm_exact_published_shards(self):
+        from test_csharp_assembly_types import managed_fixture
+        from csharp_assembly_types import assembly_types
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('class A { void M(B item) { item.Touch(); } } class B { public void Touch() {} }',encoding='utf-8')
+            (root / 'Example.dll').write_bytes(managed_fixture())
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n',encoding='utf-8')
+            def git(*args):
+                subprocess.run(['git','-C',str(root),*args],check=True,capture_output=True)
+            git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture')
+            evidence = root/'msbuild.json'
+            evidence.write_text(json.dumps({'Properties':{'MSBuildProjectFullPath':str(project),'DefineConstants':''},
+                                            'Items':{'Compile':[{'Identity':'A.cs'}],'ReferencePath':[{'Identity':'Example.dll'}]}}),encoding='utf-8')
+            cache = root/'analysis-out/models.sqlite'
+            fresh = Index(build_index(project,evidence))
+            fresh_usage = fresh.findusage("B.Touch")
+            cold = Index(build_index(project,evidence,replace=True,model_cache=cache))
+            self.assertEqual(cold.data['PythonAssemblyMetadataCache']['misses'],1)
+            with patch('csharp_assembly_types.assembly_types', wraps=assembly_types) as decode:
+                warm = Index(build_index(project,evidence,replace=True,model_cache=cache))
+                self.assertEqual(decode.call_count,0)
+            self.assertEqual(warm.data['PythonAssemblyMetadataCache']['hits'],1)
+            self.assertEqual(warm.data['Types'],fresh.data['Types'])
+            self.assertEqual(warm.data['Types'],cold.data['Types'])
+            warm_usage = warm.findusage('B.Touch')
+            for key in ('status', 'total', 'items'):
+                self.assertEqual(warm_usage[key], fresh_usage[key])
+            self.assertNotIn('PythonAssemblyMetadataCache',fresh.data)
+
     def test_changed_only_file_models_and_exact_rebinding(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

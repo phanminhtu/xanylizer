@@ -405,6 +405,7 @@ class ReceiverBindings:
         self.source_action_methods = {}
         self.source_out_methods = {}
         self.generic_source_methods = {}
+        self.unconstrained_nested_types = set()
         self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
@@ -3395,6 +3396,76 @@ class ReceiverBindings:
         reference = self.source_type_qualifier_reference(receiver, method, owner, raw, codec, aliases)
         return reference if self.resolve(reference) in self.classes else None
 
+    def nested_open_generic_definition(self, node, method, owner, raw, codec, aliases):
+        """A direct nested generic declaration with lexical method type slots."""
+        if (not node or node.type != 'generic_name' or node.has_error or '+' in owner or
+                method.type != 'method_declaration'):
+            return None
+        name = next((c for c in node.named_children if c.type == 'identifier'), None)
+        args = next((c for c in node.named_children if c.type == 'type_argument_list'), None)
+        parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+        if not name or not args or not parameters:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        slots = {raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                 for p in parameters.named_children if p.type == 'type_parameter'
+                 and (n := p.child_by_field_name('name'))}
+        values = [c for c in args.named_children if c.type != 'comment']
+        if (not values or spelling in slots or any(c.type != 'identifier' or
+                raw[c.start_byte:c.end_byte].decode(codec).removeprefix('@') not in slots for c in values) or
+                spelling in self.global_aliases or any(spelling in scope for scope in aliases.values())):
+            return None
+        target = owner + '+' + spelling + chr(96) + str(len(values))
+        return target if target in self.types else None
+
+    def nested_open_generic_call_definition(self, node, method, owner, raw, codec, aliases):
+        """Prove a unique own explicit generic call's nested return declaration only."""
+        from csharp_extension_binding import primitive_receiver
+        if (method.type != 'method_declaration' or owner in self.base_types or owner in self.incomplete_type_bases or
+                node.has_error or self.static_imports(method)):
+            return None
+        function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'generic_name' or not arguments:
+            return None
+        name = next((c for c in function.named_children if c.type == 'identifier'), None)
+        types = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+        parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+        if not name or not types or not parameters:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        shadows, scoped = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+        if (shadows is None or scoped is None or spelling in shadows or spelling in scoped or
+                spelling in possible_shadows(method, raw, codec) or (owner, spelling) in self.nested_names):
+            return None
+        slots = {raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                 for p in parameters.named_children if p.type == 'type_parameter'
+                 and (n := p.child_by_field_name('name'))}
+        actual_types = [c for c in types.named_children if c.type != 'comment']
+        if not actual_types or any(c.type != 'identifier' or
+                raw[c.start_byte:c.end_byte].decode(codec).removeprefix('@') not in slots for c in actual_types):
+            return None
+        actual = []
+        for argument in arguments.named_children:
+            if argument.type == 'comment':
+                continue
+            values = [c for c in argument.children if c.type != 'comment']
+            if (argument.type != 'argument' or argument.child_by_field_name('name') or
+                    len(values) != 1 or not values[0].is_named):
+                return None
+            actual.append(primitive_receiver(values[0], method, owner, raw, codec, self, aliases))
+        group = self.generic_source_methods.get((owner, spelling), ())
+        candidates = [row for row in group if row[0] == len(actual_types) and
+                      (not row[1] or row[1][0] <= len(actual) <= row[1][1])]
+        if len(candidates) != 1:
+            return None
+        _, _, signature, template, _, static = candidates[0]
+        if (not static or not signature or signature.params or any(signature.optional) or any(signature.modes) or
+                signature.constraints or not all(actual) or list(signature) != actual or
+                not template or not template.startswith('declaration::')):
+            return None
+        target = template[13:]
+        return target if target in self.unconstrained_nested_types else None
+
     def add_generic_source_method(self, owner, name, node, raw, codec, aliases, public, bounds):
         """Keep every generic overload as a return-proof candidate or blocker."""
         from csharp_scalar_binding import scalar_signature, open_external_parameter
@@ -3418,6 +3489,10 @@ class ReceiverBindings:
                 template = '~' + str(names.index(spelling))
         elif returns and returns.type in ('generic_name', 'qualified_name'):
             template = open_external_parameter(returns, raw, codec, self, owner, node, aliases, names)
+            if not template:
+                declaration = self.nested_open_generic_definition(returns, node, owner, raw, codec, aliases)
+                if declaration:
+                    template = 'declaration::' + declaration
         self.generic_source_methods.setdefault((owner, name), []).append(
             (len(names), bounds, signature, template, public, static))
 
@@ -4228,6 +4303,9 @@ class ReceiverBindings:
                     reference = owner, element[1:] + '[]'
             if reference:
                 return 'type', reference
+            declaration = self.nested_open_generic_call_definition(node, method, owner, raw, codec, aliases)
+            if declaration:
+                return 'nested_open_member', declaration
             arguments = node.child_by_field_name('arguments')
             function = node.child_by_field_name('function')
             if method.type not in ('method_declaration', 'constructor_declaration') or not arguments or not function:
@@ -4520,6 +4598,10 @@ class ReceiverBindings:
                     return None
                 type_node = initializer.child_by_field_name('type')
             ref = self.reference(type_node, owner, method, raw, codec, aliases)
+            if not ref:
+                declaration = self.nested_open_generic_definition(type_node, method, owner, raw, codec, aliases)
+                if declaration in self.unconstrained_nested_types:
+                    return 'nested_open_member', declaration
             return ('type', ref) if ref else None
 
         # The implicit setter/init argument has the declared property's
@@ -5638,6 +5720,8 @@ class ReceiverBindings:
         if not receiver:
             return None
         kind, value = receiver
+        if kind == 'nested_open_member':
+            return None  # Declaration-only identity is handled by the access pass.
         if kind == 'base':
             target = self.resolve(self.bases.get(value), base=True)
             return target if target in self.classes else None

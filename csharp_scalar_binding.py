@@ -316,9 +316,19 @@ def homogeneous_implicit_array(node, expression_type):
     return None
 
 
+def coalesce_throw_left(node, raw, codec):
+    """The right throw expression has no value or competing conversion."""
+    if not node or node.type != 'binary_expression' or node.has_error:
+        return None
+    operator, right = node.child_by_field_name('operator'), node.child_by_field_name('right')
+    if operator and text(operator, raw, codec) == '??' and right and right.type == 'throw_expression':
+        return node.child_by_field_name('left')
+    return None
+
+
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
                                  type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
-                                 allow_tuple=False, ref_identifier=None, allow_element=False, invocation_value=None):
+                                 allow_tuple=False, ref_identifier=None, allow_element=False, invocation_value=None, allow_coalesce_throw=False):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -345,6 +355,11 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
                     children[0].type in ('integer_literal', 'real_literal')):
                 return literal(children[0])
             return None
+        if allow_coalesce_throw:
+            left = coalesce_throw_left(node, raw, codec)
+            if left:
+                value = literal(left)
+                return value if value in ('string', 'object') else None
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, literal)
         if invocation_value and node.type == 'invocation_expression':
@@ -705,14 +720,32 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         def scoped_source_creation(node):
             return exact_source(explicit_value(node))
 
+        coalesce_call = bool(bindings and owner and not contextual_pair and not generic_types and not named and
+                             not has_out and not has_ref and any(
+            len(row.named_children) == 1 and coalesce_throw_left(row.named_children[0], raw, codec)
+            for row in ordinary if row.type == 'argument'))
+        def scoped_coalesce_value(node):
+            value = scoped_value(node)
+            if value:
+                return value
+            if node.type == 'identifier':
+                root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                reference = root[1] if root and root[0] == 'type' else None
+                if reference and reference[1].startswith('#') and reference[1][1:] in SCALAR_TYPES | {'object'}:
+                    return reference[1][1:]
+            value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
+            return value if value in SCALAR_TYPES | {'object'} else None
+
         values = positional_literal_arguments(invocation, raw, codec,
-                                           scoped_named_value if named else scoped_source_value if source_single else scoped_value
+                                           scoped_named_value if named else scoped_coalesce_value if coalesce_call else
+                                           scoped_source_value if source_single else scoped_value
                                            if bindings and owner and not contextual_pair else None,
                                            out_value=out_declaration_value if has_out else None,
                                            type_arguments=generic_types,
                                            typed_value=explicit_value if generic_types or named else
                                            scoped_source_creation if source_single else None,
                                            allow_named=named,
+                                           allow_coalesce_throw=coalesce_call,
                                            invocation_value=scalar_extension_result if extension_context else None,
                                            out_identifier=scoped_out_identifier if has_out else None,
                                            ref_identifier=scoped_ref_identifier if has_ref else None,
@@ -879,7 +912,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
             operation = text(operator, raw, codec)
             if operation == '??':
-                left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
+                left = expression(node.child_by_field_name('left'))
+                if coalesce_throw_left(node, raw, codec):
+                    return left if left in ('string', 'object') else None
+                right = expression(node.child_by_field_name('right'))
                 return left if left == right and left in ('string', 'object') else None
             if operation == '|':
                 left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
@@ -1306,6 +1342,52 @@ def exact_external_identity_winner(arguments, targets, signatures, bindings=None
     return winners[0] if len(winners) == 1 else None
 
 
+def exact_source_identity_winner(arguments, targets, signatures, bindings):
+    """Exact source class identity against closed nominal conversion competitors."""
+    if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
+            any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+        return None
+    def source_class(value):
+        if not value.startswith('@global::') or any(c in value for c in ('!', '~', '?', '<')):
+            return False
+        target = bindings.resolve(('', value[1:]))
+        hierarchy = bindings.source_hierarchy(target) if target in bindings.classes else None
+        return bool(hierarchy and not hierarchy & bindings.incomplete_type_bases)
+    if not any(source_class(a) for a in arguments) or any(
+            not source_class(a) and a not in SCALAR_TYPES | {'object'} for a in arguments):
+        return None
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if signature is None:
+            return None
+        if isinstance(signature, ScalarSignature):
+            if signature.params or any(signature.modes):
+                return None
+            if len(arguments) > len(signature) or not all(signature.optional[len(arguments):]):
+                continue
+            if signature.generic_arity:
+                # An unrelated external generic class formal cannot infer
+                # a slot from a complete source-only class path.
+                if any('#~' in formal and source_class(actual) and
+                       infer_external_arguments(formal, actual, {}, bindings) is False
+                       for actual, formal in zip(arguments, signature)):
+                    continue
+                return None
+            if signature.constraints:
+                return None
+        elif len(signature) != len(arguments):
+            continue
+        if any('!' in t or '~' in t or t.startswith('?') for t in signature):
+            return None
+        if list(signature[:len(arguments)]) == list(arguments):
+            exact.append((target, len(signature) - len(arguments)))
+    if len(exact) == 1:
+        return exact[0][0]
+    winners = [target for target, omitted in exact if omitted == 0]
+    return winners[0] if len(winners) == 1 else None
+
+
 def exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings):
     """A unique exact closed signature wins over nonidentity competitors.
 
@@ -1385,6 +1467,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_external_identity_winner(arguments, targets, signatures, bindings)
+    if identity is None:
+        identity = exact_source_identity_winner(arguments, targets, signatures, bindings)
     if identity is not None:
         return identity
     def external_conversions_known(types):

@@ -864,7 +864,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     return result
 
 
-def reference_types(items, project, member_names=()):
+def reference_types(items, project, member_names=(), metadata_cache=None):
     """Return only unambiguous globally visible reference types and their hashes."""
     types, hashes, seen = {}, {}, set()
     extension_methods = set() if member_names else None
@@ -886,8 +886,27 @@ def reference_types(items, project, member_names=()):
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                     if pe_info(data)['format'] != 'managed_pe':
                         return {}, {}
-                    found = assembly_types(data, member_names, extension_methods)
-                    hashes[str(path)] = hashlib.sha256(data).hexdigest()
+                    if metadata_cache is None:
+                        found = assembly_types(data, member_names, extension_methods)
+                        hashes[str(path)] = hashlib.sha256(data).hexdigest()
+                    else:
+                        digest = hashlib.sha256(data).hexdigest()
+                        cached = metadata_cache.get(digest, member_names)
+                        if cached is not None:
+                            found, inventory = cached
+                            if hashlib.sha256(data).hexdigest() != digest:
+                                return {}, {}
+                        else:
+                            inventory = set() if extension_methods is not None else None
+                            found = assembly_types(data, member_names, inventory)
+                            # Do not publish decoded metadata under a hash
+                            # if an input changed while it was being read.
+                            if hashlib.sha256(data).hexdigest() != digest:
+                                return {}, {}
+                            metadata_cache.put(digest, member_names, found, inventory)
+                        if extension_methods is not None:
+                            extension_methods.update(inventory)
+                        hashes[str(path)] = digest
         except (OSError, ValueError, UnicodeError, struct.error, OverflowError):
             return {}, {}
         for name, info in found.items():

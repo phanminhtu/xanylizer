@@ -72,14 +72,17 @@ def main():
     parser.add_argument('--compiler-inputs', action='store_true',
                         help='Build the project before indexing to include generated Compile items and constants')
     parser.add_argument('--replace', action='store_true')
-    parser.add_argument('--model-cache', type=Path, help='Persistent per-file syntax declaration model cache')
+    parser.add_argument('--model-cache', type=Path, help='Persistent syntax declaration and CLR metadata cache')
     args = parser.parse_args()
     try:
         path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace,
                              args.compiler_inputs, args.model_cache)
         result = {'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax', 'complete': False}
         if args.model_cache:
-            result['model_cache'] = json.loads(path.read_text(encoding='utf-8'))['PythonFileModelCache']
+            manifest = json.loads(path.read_text(encoding='utf-8'))
+            result['model_cache'] = manifest['PythonFileModelCache']
+            if 'PythonAssemblyMetadataCache' in manifest:
+                result['metadata_cache'] = manifest['PythonAssemblyMetadataCache']
         print(json.dumps(result))
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Python index failed: ' + str(error) + '\n')

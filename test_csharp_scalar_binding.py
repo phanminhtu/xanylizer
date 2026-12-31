@@ -462,6 +462,28 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual([method_has_return_only_type_parameter(node, raw, codec) for node in methods],
                          [True, False, True, False])
 
+    def test_source_identity_rejects_unknown_or_potential_exact_generic_competitor(self):
+        from csharp_scalar_binding import exact_source_identity_winner
+        binding = ReceiverBindings(['N.Filters'], external_types={
+            'Lib.Expression`1': ('class', (), frozenset(), ''),
+            'Lib.List`1': ('class', (), frozenset(), '')})
+        binding.classes.add('N.Filters')
+        binding.kinds['N.Filters'] = 'class'
+        args = ['@global::N.Filters', 'bool']
+        exact = ScalarSignature(args, ['value', 'flag'], [False, True])
+        external = ScalarSignature(['@external::Lib.List`1<#object>', '@external::Lib.List`1<#object>'],
+                                   ['one', 'two'], [True, True])
+        generic = ScalarSignature(['@external::Lib.Expression`1<#~0>', 'bool'], ['value', 'flag'],
+                                  [False, True], generic_arity=1)
+        rows = {0: exact, 1: external, 2: generic}
+        self.assertEqual(exact_source_identity_winner(args, [0, 1, 2], rows, binding), 0)
+        rows[2] = ScalarSignature(['~0', 'bool'], ['value', 'flag'], [False, True], generic_arity=1)
+        self.assertIsNone(exact_source_identity_winner(args, [0, 1, 2], rows, binding))
+        rows[2] = None
+        self.assertIsNone(exact_source_identity_winner(args, [0, 1, 2], rows, binding))
+        binding.incomplete_type_bases.add('N.Filters')
+        self.assertIsNone(exact_source_identity_winner(args, [0, 1], rows, binding))
+
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
         codec, tree = parse_source(raw)
@@ -1026,6 +1048,46 @@ class ScalarBindingTests(unittest.TestCase):
         tuple_ref = ('N.C', 'global::' + name + '<tuple::<#string,#string>,#int>')
         self.assertEqual(match('@tuple::<#string,#string>', ref=tuple_ref)[0], location)
         self.assertIsNone(match('@tuple::<#string,#int>', ref=tuple_ref))
+
+    def test_nested_open_generic_receiver_preserves_declaration_only_identity(self):
+        from csharp_scalar_binding import ScalarSignature
+        raw = b'''namespace N {
+            static class Json {
+                class Result<T> {}
+                static void Run<T>(string json) {
+                    var first = new Result<T>();
+                    var second = Make<T>(json);
+                    first.Success = true;
+                    second.Success = true;
+                }
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        outer = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        method = outer.child_by_field_name('body').named_children[-1]
+        target = 'N.Json+Result' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Json', target])
+        bindings.classes.update(('N.Json', target))
+        bindings.unconstrained_nested_types.add(target)
+        signature = ScalarSignature(['string'], ['json'], [False], generic_arity=1)
+        row = (1, (1, 1), signature, 'declaration::' + target, True, True)
+        bindings.generic_source_methods['N.Json', 'Make'] = [row]
+        aliases = bindings.aliases(tree, raw, codec)
+        statements = method.child_by_field_name('body').named_children
+        nodes = [s.named_children[0].child_by_field_name('left').child_by_field_name('expression')
+                 for s in statements[-2:]]
+
+        def refs():
+            return [bindings.receiver(node, method, 'N.Json', raw, codec, aliases) for node in nodes]
+
+        self.assertEqual(refs(), [('nested_open_member', target)] * 2)
+        self.assertIsNone(bindings.receiver_reference(refs()[0], 'N.Json'))
+        self.assertIsNone(bindings.resolve_receiver(refs()[0]))
+        bindings.generic_source_methods['N.Json', 'Make'].append(row)
+        self.assertNotEqual(refs()[1], ('nested_open_member', target))
+        bindings.generic_source_methods['N.Json', 'Make'] = [row]
+        bindings.unconstrained_nested_types.clear()
+        self.assertTrue(all(ref != ('nested_open_member', target) for ref in refs()))
 
     def test_primitive_tostring_zero_result_requires_exact_cli_metadata(self):
         from csharp_extension_binding import primitive_receiver

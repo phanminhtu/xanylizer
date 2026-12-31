@@ -9,6 +9,9 @@ on:
       - 'csharp_extension_binding.py'
       - 'csharp_syntax_index.py'
       - 'csharp_assembly_types.py'
+      - 'csharp_assembly_cache.py'
+      - 'csharp_file_model_cache.py'
+      - 'test_csharp_file_model_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
@@ -40,6 +43,9 @@ on:
       - 'csharp_extension_binding.py'
       - 'csharp_syntax_index.py'
       - 'csharp_assembly_types.py'
+      - 'csharp_assembly_cache.py'
+      - 'csharp_file_model_cache.py'
+      - 'test_csharp_file_model_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
@@ -105,7 +111,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_compare_csharp_catalog
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_file_model_cache test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_compare_csharp_catalog
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash

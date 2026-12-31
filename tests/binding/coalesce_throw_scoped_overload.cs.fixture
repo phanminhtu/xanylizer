@@ -1,0 +1,17 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Filters {}
+    class Repo {
+        public object Key { get; set; }
+        public bool Delete(Filters f, bool check = false, bool child = false, bool row = true) => false;
+        public bool Delete(object value = null, string column = null, bool child = false, bool row = true) => true; // target:del
+        void Run(Repo target, object value, string column, bool child) {
+            target.Delete(value, column ?? throw new InvalidOperationException(), child, false); // call:del
+            foreach (int x in new[] {1}) {
+                string name = column;
+                target.Delete(Key, name ?? throw new InvalidOperationException(), child, false); // call:del
+            }
+        }
+    }
+}

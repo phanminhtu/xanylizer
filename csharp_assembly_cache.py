@@ -1,0 +1,192 @@
+"""Content-addressed CLR declaration metadata within the opted-in model DB."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+
+
+MAX_PAYLOAD = 64 * 1024 * 1024
+SET_SLOTS = (2, 12, 15)
+SCHEMA = (
+    (str,), (list,), (list,), (str, type(None)), (dict,), (dict,), (list,),
+    (list,), (dict,), (list, type(None)), (list, type(None)), (dict,), (list,),
+    (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
+    (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
+    (type(None),), (dict,), (dict,), (dict,),
+)
+
+
+def _digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _engine():
+    digest = hashlib.sha256(b'XanylizerAssemblyMetadata/1')
+    for filename in ('csharp_assembly_types.py', 'csharp_assembly_cache.py', 'project_evidence.py'):
+        digest.update(filename.encode())
+        digest.update(Path(__file__).with_name(filename).read_bytes())
+    return digest.hexdigest()
+
+
+def _json_default(value):
+    if isinstance(value, frozenset):
+        return sorted(value)
+    raise TypeError('Unsupported assembly metadata value')
+
+
+def _immutable(value, depth=0):
+    if depth > 32:
+        raise ValueError('Excessive metadata nesting')
+    if isinstance(value, list):
+        return tuple(_immutable(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        return {key: _immutable(item, depth + 1) for key, item in value.items()}
+    if type(value) in (str, int, bool, type(None)):
+        return value
+    raise ValueError('Invalid metadata value')
+
+
+def _slot(value):
+    return type(value) is int and 0 <= value < 16
+
+
+def _array(values, predicate):
+    return isinstance(values, list) and all(predicate(item) for item in values)
+
+
+def _strings(values):
+    return _array(values, lambda item: type(item) is str)
+
+
+def _generic(value, depth=0):
+    return (depth < 16 and isinstance(value, list) and len(value) == 2 and
+            isinstance(value[0], str) and 0 < len(value[1]) <= 16 and
+            _array(value[1], lambda item: _slot(item) or _generic(item, depth + 1))) if (
+                isinstance(value, list) and len(value) == 2 and isinstance(value[1], list)) else False
+
+
+def _signature(value):
+    return (isinstance(value, list) and len(value) == 2 and
+            isinstance(value[0], str) and _array(value[1], _strings))
+
+
+def _valid_slots(row):
+    for i, value in enumerate(row):
+        if i in (4, 18, 21, 23, 24) and any(type(item) is not str for item in value.values()):
+            return False
+        if i in (5, 11) and not all(_signature(item) for item in value.values()):
+            return False
+        if i == 6 and not _array(value, _strings):
+            return False
+        if i == 7 and not (len(value) == 2 and (value[0] is None or _generic(value[0])) and
+                           _array(value[1], _generic)):
+            return False
+        if i == 8 and not all(_slot(item) for item in value.values()):
+            return False
+        if i in (9, 10) and value is not None and not (len(value) == 2 and _array(value, _slot)):
+            return False
+        if i == 13 and value is not None and not _generic(value):
+            return False
+        if i == 17 and value is not None and not _slot(value):
+            return False
+        if i == 19 and value is not None and not _strings(value):
+            return False
+        if i == 20 and any(not _array(item, lambda sig: isinstance(sig, list) and len(sig) == 2 and
+                                         isinstance(sig[0], str) and _strings(sig[1])) for item in value.values()):
+            return False
+        if i == 25 and any(not (_slot(item) or _array(item, _slot)) for item in value.values()):
+            return False
+    return True
+
+
+def _decode(payload, inventory_enabled):
+    data = json.loads(payload)
+    if not isinstance(data, list) or len(data) != 2 or not isinstance(data[0], dict):
+        raise ValueError('Invalid metadata payload')
+    rows, extension_names = data
+    if inventory_enabled:
+        if not isinstance(extension_names, list) or any(
+                type(name) not in (str, type(None)) for name in extension_names):
+            raise ValueError('Invalid extension inventory')
+        inventory = set(extension_names)
+    elif extension_names is None:
+        inventory = None
+    else:
+        raise ValueError('Unexpected extension inventory')
+    found = {}
+    for name, row in rows.items():
+        if (not name or not isinstance(row, list) or not 4 <= len(row) <= len(SCHEMA) or
+                any(type(value) not in SCHEMA[i] for i, value in enumerate(row)) or
+                row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
+                any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row)):
+            raise ValueError('Invalid metadata type row')
+        values = []
+        for i, value in enumerate(row):
+            if i in SET_SLOTS:
+                if not isinstance(value, list) or any(type(item) is not str for item in value):
+                    raise ValueError('Invalid metadata member set')
+                values.append(frozenset(value))
+            else:
+                values.append(_immutable(value))
+        found[name] = tuple(values)
+    return found, inventory
+
+
+class AssemblyMetadataCache:
+    """Derived metadata only; inputs are still opened, validated and hashed."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.engine = _engine()
+        self.hits = self.misses = self.writes = 0
+        self.available = True
+        try:
+            connection.execute("""CREATE TABLE IF NOT EXISTS assembly_metadata (
+                dll_hash TEXT NOT NULL, selection TEXT NOT NULL, engine TEXT NOT NULL,
+                payload_hash TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(dll_hash, selection, engine))""")
+        except sqlite3.Error:
+            self.available = False
+
+    def _key(self, dll_hash, member_names):
+        return dll_hash, _digest(json.dumps(sorted(set(member_names)), separators=(',', ':')).encode()), self.engine
+
+    @staticmethod
+    def _integrity(key, payload):
+        return _digest((':'.join(key) + '\n' + payload).encode('utf-8'))
+
+    def get(self, dll_hash, member_names):
+        key = self._key(dll_hash, member_names)
+        if self.available:
+            try:
+                row = self.connection.execute(
+                    'SELECT payload,payload_hash FROM assembly_metadata WHERE dll_hash=? AND selection=? AND engine=?',
+                    key).fetchone()
+                if (row and isinstance(row[0], str) and len(row[0]) <= MAX_PAYLOAD and
+                        self._integrity(key, row[0]) == row[1]):
+                    result = _decode(row[0], bool(member_names))
+                    self.hits += 1
+                    return result
+            except (sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError, AttributeError, IndexError):
+                pass
+        self.misses += 1
+        return None
+
+    def put(self, dll_hash, member_names, found, inventory):
+        if not self.available:
+            return
+        key = self._key(dll_hash, member_names)
+        try:
+            names = sorted(inventory, key=lambda name: (name is not None, name or '')) if inventory is not None else None
+            payload = json.dumps([found, names], default=_json_default, ensure_ascii=False, separators=(',', ':'))
+            if len(payload) > MAX_PAYLOAD:
+                return
+            self.connection.execute('INSERT OR REPLACE INTO assembly_metadata VALUES(?,?,?,?,?)',
+                                    (*key, self._integrity(key, payload), payload))
+            self.writes += 1
+        except (sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError, AttributeError, IndexError):
+            # A cache failure never changes the fresh decoded metadata.
+            pass
+
+    def stats(self):
+        return {'engine': self.engine, 'hits': self.hits, 'misses': self.misses, 'writes': self.writes}

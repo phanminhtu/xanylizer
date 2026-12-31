@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+namespace N {
+    static class Json {
+        public class Result<T> {
+            public bool Success { get; set; } // target:success
+            public T Value { get; set; } // target:value
+            public List<string> Errors { get; set; } = new(); // target:errors
+        }
+        public static Result<T> Make<T>(string json) { // target:make
+            var result = new Result<T>();
+            result.Success = true; // write:success
+            _ = result.Errors.Count; // read:errors
+            result.Value = default; // write:value
+            return result;
+        }
+        public static bool Run<T>(string json) {
+            var diag = Make<T>(json); // call:make
+            return diag.Success; // read:success
+        }
+    }
+}

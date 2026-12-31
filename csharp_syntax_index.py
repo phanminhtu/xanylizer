@@ -602,8 +602,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             # Check inherited external value names for simple static qualifiers.
             member_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\.\s*NewGuid\s*\(', source))
             member_names.update(re.findall(r'(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^<>\r\n]+>)?\s*\(', source))
+    metadata_cache = None
+    if persistent is not None and evidence['items'].get('ReferencePath'):
+        from csharp_assembly_cache import AssemblyMetadataCache
+        metadata_cache = AssemblyMetadataCache(persistent.connection)
+    reference_options = {'metadata_cache': metadata_cache} if metadata_cache is not None else {}
     external_types, reference_hashes = reference_types(evidence['items'].get('ReferencePath', ()),
-                                                      project, member_names | extension_names)
+                                                      project, member_names | extension_names, **reference_options)
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
@@ -707,6 +712,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
                 if names:
                     bindings.add_class_interface_constraints(owner, node, projected, codec, aliases)
+                    if ('+' in owner and kind == 'class' and 'partial' not in modifiers and not base_list and
+                            not any(c.type == 'type_parameter_constraints_clause' for c in node.named_children)):
+                        bindings.unconstrained_nested_types.add(owner)
                 if base_list:
                     bases = bindings.type_bases.setdefault(owner, [])
                     for child in base_list.named_children:
@@ -1657,6 +1665,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
+            if receiver is None and arity is not None and not field_initializer and bindings.nested_open_generic_call_definition(
+                    node, parent, owner, projected, codec, aliases):
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                at = source_position(raw, name, codec, file)
+                enclosing = source_position(raw, member, codec, file)
+                calls.append((('verified_nested_open_call', owner), '.' + spelling, owner, file,
+                              at['line'], at['column'], enclosing['line'], enclosing['column'],
+                              None, 'unqualified', arity, argument_count(node)))
+                continue
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
@@ -2271,6 +2288,20 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if target_id is not None and enclosing is not None:
                         edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_nested_open_call':
+                declaring = target_owner[1]
+                candidates = []
+                for candidate in methods.get((declaring, target), ()):
+                    row = rows_by_owner[declaring][candidate]
+                    key = declaring, *row[2:5]
+                    info = method_info.get(key, {})
+                    bounds = info.get('parameter_range')
+                    if info.get('arity') == arity and (not bounds or bounds[0] <= count <= bounds[1]):
+                        candidates.append(candidate)
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if len(candidates) == 1 and enclosing is not None:
+                    edges.append((declaring, candidates[0], owner, enclosing, file, line, column, 0))
+                continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_static_out':
                 declaring = target_owner[1]
                 if (declaring, target) in nonmethods:
@@ -2588,6 +2619,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 else:
                     target_owner = bindings.resolve(reference)
                     static_qualified = True
+            elif receiver[0] == 'nested_open_member':
+                target_owner = receiver[1]
             elif receiver[0] in ('nested_enum_constant', 'static_field_constant'):
                 target_owner = receiver[1]
                 static_qualified = True
@@ -2775,6 +2808,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'PythonDefineConstants': symbols, 'ReferenceAssemblies': reference_hashes,
             **({'PythonFileModelCache': persistent.stats()} if persistent is not None else {}),
+            **({'PythonAssemblyMetadataCache': metadata_cache.stats()} if metadata_cache is not None else {}),
             'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
             'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
@@ -2826,7 +2860,7 @@ def main():
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--replace', action='store_true', help='Replace a verified previous Python syntax index')
-    parser.add_argument('--model-cache', type=Path, help='Reuse persistent per-file syntax declaration models (not binding results)')
+    parser.add_argument('--model-cache', type=Path, help='Reuse syntax models and exact CLR metadata (not binding results)')
     args = parser.parse_args()
     try:
         print(build_index(args.project, args.evaluated, args.replace, args.model_cache))

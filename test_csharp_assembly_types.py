@@ -634,6 +634,111 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertIsNone(bindings.external_array_result(reference, 'Static', []))
         self.assertIsNone(bindings.external_array_result(reference, 'Missing', []))
 
+    def test_opt_in_metadata_cache_exact_hash_selection_and_corruption(self):
+        import json
+        import sqlite3
+        from unittest.mock import patch
+        from csharp_assembly_cache import AssemblyMetadataCache
+
+        with tempfile.TemporaryDirectory() as directory, sqlite3.connect(':memory:') as db:
+            root = Path(directory)
+            assembly = root / 'Example.dll'
+            assembly.write_bytes(managed_fixture(generic=True, generic_getters=True))
+            project = root / 'Example.csproj'
+            items = [{'Identity': assembly.name}, {'Identity': str(assembly)}]
+            names = {'Value', 'Find'}
+            expected = reference_types(items, project, names)
+            cache = AssemblyMetadataCache(db)
+            with patch('csharp_assembly_types.assembly_types', wraps=assembly_types) as decode:
+                self.assertEqual(reference_types(items, project, names, cache), expected)
+                self.assertEqual(decode.call_count, 1)
+                self.assertEqual(reference_types(items, project, set(reversed(sorted(names))), cache), expected)
+                self.assertEqual(decode.call_count, 1)
+                with_names = names | {'Key'}
+                self.assertEqual(reference_types(items, project, with_names, cache),
+                                 reference_types(items, project, with_names))
+                self.assertEqual(decode.call_count, 3)
+                # Corrupt integrity digest: recompute from the DLL.
+                db.execute("UPDATE assembly_metadata SET payload='{}'")
+                self.assertEqual(reference_types(items, project, names, cache), expected)
+                self.assertEqual(decode.call_count, 4)
+                # A structurally malformed payload with a matching digest
+                # must also miss, not enter semantic binding.
+                digest = expected[1][str(assembly)]
+                key = cache._key(digest, names)
+                bad = json.dumps([{'Example.Derived':['class', [], [], '', {'Value':[]} ]}, []])
+                db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
+                           (bad, cache._integrity(key,bad), *key))
+                self.assertEqual(reference_types(items, project, names, cache), expected)
+                self.assertEqual(decode.call_count, 5)
+                # Changed bytes at the same path produce a distinct key.
+                assembly.write_bytes(managed_fixture(generic=True, generic_getters=True, generic_indexer=True))
+                changed = reference_types(items, project, names)
+                self.assertNotEqual(changed[1], expected[1])
+                self.assertEqual(reference_types(items, project, names, cache), changed)
+                self.assertEqual(decode.call_count, 7)
+                # Alias-only entries are excluded before the cache lookup.
+                self.assertEqual(reference_types([{'Identity':assembly.name,'Aliases':'local'}], project, names, cache), ({}, {}))
+                self.assertEqual(decode.call_count, 7)
+                second = root / 'Duplicate.dll'
+                second.write_bytes(assembly.read_bytes())
+                duplicate = reference_types(items + [{'Identity':second.name}], project, names, cache)
+                self.assertEqual(duplicate[0], {})
+                self.assertEqual(len(duplicate[1]), 2)
+                self.assertEqual(decode.call_count, 7)
+
+    def test_metadata_cache_rejects_dll_mutation_during_cache_lookup(self):
+        import sqlite3
+        from unittest.mock import patch
+        from csharp_assembly_cache import AssemblyMetadataCache
+        with tempfile.TemporaryDirectory() as directory, sqlite3.connect(':memory:') as db:
+            root = Path(directory)
+            dll = root / 'Example.dll'
+            dll.write_bytes(managed_fixture())
+            items, names = [{'Identity':dll.name}], {'Find'}
+            cache = AssemblyMetadataCache(db)
+            expected = reference_types(items, root/'A.csproj', names, cache)
+            self.assertTrue(expected[0])
+            original_get = cache.get
+            def mutate_after_lookup(*args):
+                hit = original_get(*args)
+                self.assertIsNotNone(hit)
+                with dll.open('r+b') as stream:
+                    stream.seek(-1, 2)
+                    original = stream.read(1)
+                    stream.seek(-1, 2)
+                    stream.write(bytes([original[0] ^ 1]))
+                return hit
+            with patch.object(cache, 'get', side_effect=mutate_after_lookup):
+                self.assertEqual(reference_types(items, root/'A.csproj', names, cache), ({}, {}))
+
+    def test_cached_assembly_extension_inventory_keeps_incomplete_marker(self):
+        import sqlite3
+        from unittest.mock import patch
+        from csharp_assembly_cache import AssemblyMetadataCache
+        with tempfile.TemporaryDirectory() as directory, sqlite3.connect(':memory:') as db:
+            root = Path(directory)
+            paths = [root / 'A.dll', root / 'B.dll']
+            paths[0].write_bytes(managed_fixture())
+            paths[1].write_bytes(managed_fixture(generic=True))
+            items = [{'Identity':str(path)} for path in paths]
+            def decode(data, names, inventory):
+                if bytes(data) == paths[0].read_bytes():
+                    inventory.add('Visible')
+                    return {'System.Object': ('class', (), frozenset(), '')}
+                inventory.add(None)
+                return {}
+            cache = AssemblyMetadataCache(db)
+            with patch('csharp_assembly_types.assembly_types', side_effect=decode) as mock:
+                cold = reference_types(items, root/'A.csproj', {'Call'}, cache)
+                warm = reference_types(items, root/'A.csproj', {'Call'}, cache)
+                self.assertEqual(cold, warm)
+                self.assertIsNone(warm[0]['System.Object'][22])
+                self.assertEqual(mock.call_count, 2)
+                clean = reference_types(items[:1], root/'A.csproj', {'Call'}, cache)
+                self.assertEqual(clean[0]['System.Object'][22], frozenset({'Visible'}))
+                self.assertEqual(mock.call_count, 2)
+
     def test_reference_hashes_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
