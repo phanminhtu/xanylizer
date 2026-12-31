@@ -954,6 +954,8 @@ For a known external nominal receiver, a source generic extension can
 also receive one expression-bodied implicit Func<TInput,TResult> selector
 per independent unconstrained method type parameter. The declaration
 must verify the framework delegate identity and exact external input type.
+The receiver can also be a verified nominal source extension result,
+including a source indexer/getter chain or a local var holding that result.
 The resolver requires a unique compatible receiver overload, a complete
 external class ancestry, and an applicable scalar-return source extension
 on each selector's exact contextual indexer/getter. Both generic result

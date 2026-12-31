@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Concurrent;
+using System.Data;
+using E;
+namespace N {
+    class Item {
+        public DataTable Data { get; } = new(); // target:data
+    }
+    class Catalog {
+        public Item this[string key] => new(); // target:item
+    }
+    static class Registry {
+        public static Catalog Tables => new(); // target:tables
+    }
+    class C {
+        void Run(DataTable table) {
+            Registry.Tables["key"] // read:tables,item
+                .Data // read:data
+                .Filter("x") // call:filter
+                .Map(row => row["key"].ReadText(), row => row["value"].ReadNumber()); // call:mapTable,text,number
+            var filtered = table.Filter("y"); // call:filter
+            filtered.Map(row => row["key"].ReadText(), row => row["value"].ReadNumber()); // call:mapTable,text,number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DataTable Filter(this DataTable value, string condition) => value; // target:filter
+        public static ConcurrentDictionary<K,V> Map<K,V>(this DataTable table, Func<DataRowView,K> key, Func<DataRowView,V> value) => new(); // target:mapTable
+        public static ConcurrentDictionary<K,V> Map<K,V>(this DataView view, Func<DataRowView,K> key, Func<DataRowView,V> value) => new();
+        public static string ReadText(this object value) => ""; // target:text
+        public static int ReadNumber(this object value) => 0; // target:number
+    }
+}

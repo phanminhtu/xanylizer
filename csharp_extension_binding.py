@@ -254,7 +254,8 @@ class ExtensionBindings:
         rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
         if not any(row[1] in self.func_selector_shapes for row in rows):
             return None
-        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        reference = (self.nominal_result_reference(receiver, method, owner, raw, codec, bindings, aliases, namespaces) or
+                     bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
         if not reference or not reference[1].startswith('external::'):
             return None
         actual = '@' + reference[1]

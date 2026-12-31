@@ -1,0 +1,124 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "AcceptChanges",
+      "Table"
+    ],
+    "",
+    {
+      "Table": "@external::System.Data.DataTable"
+    }
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.ComponentModel.MarshalByValueComponent"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.ComponentModel.MarshalByValueComponent": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Data.InternalDataCollectionBase"
+    ],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.InternalDataCollectionBase": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataView": [
+    "class",
+    [
+      "System.ComponentModel.MarshalByValueComponent"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataRowView": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "string"
+      ],
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Func`2": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Concurrent.ConcurrentDictionary`2": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}
