@@ -1,0 +1,27 @@
+using E;
+namespace N {
+    enum Choice { Title }
+    static class Lookup {
+        public static string Translate(Choice value) => ""; // target:translate
+        public static string Translate(string value) => "";
+    }
+    class Other { public int Translate(string value) => 1; } // target:other
+    class Reader {
+        void Emit(string text) {} // target:emitText
+        void Emit(int number) {} // target:emitNumber
+        void Shadow() {
+            var Lookup = new Other();
+            Emit(Lookup.Translate("x")); // call:emitNumber,other
+        }
+        void Run() {
+            Emit(Lookup.Translate(Choice.Title)); // call:emitText,translate
+            Lookup.Translate(Choice.Title).ValueText(); // call:translate,text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool ValueText(this string value) => true; // target:text
+        public static bool ValueText(this object value) => false;
+    }
+}

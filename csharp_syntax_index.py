@@ -614,6 +614,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 not any(result_signature.modes)):
                             result_row = result_signature, primitive, assembly_accessible(modifiers)
                         bindings.scalar_result_methods.setdefault((owner, spelling), []).append(result_row)
+                        static_signature = (scalar_signature(node, projected, codec, allow_static=True, bindings=bindings,
+                                                             owner=owner, aliases=aliases)
+                                            if primitive and supported and 'static' in modifiers else None)
+                        static_row = None
+                        if (static_signature is not None and not static_signature.params and
+                                not any(static_signature.modes)):
+                            static_row = static_signature, primitive, assembly_accessible(modifiers)
+                        bindings.static_scalar_result_methods.setdefault((owner, spelling), []).append(static_row)
                         # Preserve a unique simple one-argument method declaration
                         # for contextual Action<T> applicability proof. Every
                         # duplicate/unsupported method remains a blocker.

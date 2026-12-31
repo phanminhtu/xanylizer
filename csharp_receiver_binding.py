@@ -368,6 +368,7 @@ class ReceiverBindings:
         self.inherited_method_returns = set()
         self.static_sequence_returns = {}
         self.scalar_result_methods = {}
+        self.static_scalar_result_methods = {}
         self.callback_parameters = {}
         self.source_action_methods = {}
         self.source_out_methods = {}
@@ -1572,6 +1573,39 @@ class ReceiverBindings:
         values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
         if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ()) or
                 any(value not in SCALAR_TYPES | {'object', 'null'} for value in values)):
+            return None
+        signatures = {i: row[0] for i, row in enumerate(rows)}
+        selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=self)
+        return rows[selected][1] if selected is not None else None
+
+    def static_source_scalar_result(self, node, method, owner, raw, codec, aliases):
+        """Resolve a source static scalar return on an unshadowed exact type."""
+        from csharp_scalar_binding import scalar_arguments, select_overload, known_enum
+        from csharp_method_candidates import SCALAR_TYPES
+        if not node or node.type != 'invocation_expression' or node.has_error:
+            return None
+        function = node.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression':
+            return None
+        qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not member or member.type != 'identifier':
+            return None
+        reference = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
+        target = self.resolve(reference)
+        if (target not in self.classes or '+' in target or target.startswith('file:') or
+                target in self.base_types or target in self.incomplete_type_bases or self.type_parameters.get(target)):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = target, spelling
+        rows = self.static_scalar_result_methods.get(key)
+        if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
+            return None
+        if any(not accessible and target != owner for _, _, accessible in rows):
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or any(value not in SCALAR_TYPES | {'object', 'null'} and
+                    not known_enum(value, self) for value in values)):
             return None
         signatures = {i: row[0] for i, row in enumerate(rows)}
         selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=self)

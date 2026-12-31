@@ -508,7 +508,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             # typed source instance call's scalar result, even when nested
             # as another call's argument. Its argument walk is strictly
             # into child expressions.
-            return bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {})
+            return (bindings.static_source_scalar_result(node, method, owner, raw, codec, aliases or {}) or
+                    bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}))
         if node.type == 'element_access_expression':
             from csharp_extension_binding import string_indexer_type
             return string_indexer_type(node, expression)

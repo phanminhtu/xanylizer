@@ -1800,7 +1800,8 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     result = bindings.external_scalar_method_result(ref, 'ToString', values)
                     if result:
                         return result
-        source_result = bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {})
+        source_result = (bindings.static_source_scalar_result(node, method, owner, raw, codec, aliases or {}) or
+                         bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}))
         if source_result:
             return source_result
         if extension_context and function and function.type == 'member_access_expression' and arguments:
