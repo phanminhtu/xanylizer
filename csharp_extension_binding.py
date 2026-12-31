@@ -1679,9 +1679,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration',
             'property_declaration', 'indexer_declaration', 'local_function_statement'):
         return None
-    pattern_kind = bindings.positive_pattern_kind(node, method, raw, codec)
-    if pattern_kind:
-        return primitive_type(pattern_kind, raw, codec)
+    declared_kind = bindings.positive_pattern_kind(node, method, raw, codec) or bindings.explicit_out_kind(node, method, raw, codec)
+    if declared_kind:
+        return primitive_type(declared_kind, raw, codec)
     spelling = name(node)
     current, blocks, switch_names = node, [], set()
     while current != method:

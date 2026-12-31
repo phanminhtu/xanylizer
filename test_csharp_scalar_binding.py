@@ -609,6 +609,32 @@ class ScalarBindingTests(unittest.TestCase):
         external[enumerator] = current[:8] + ({'Current': 1},)
         self.assertIsNone(bindings.concurrent_bag_foreach_element(value))
 
+    def test_explicit_out_scope_excludes_before_declaration_var_and_capture(self):
+        raw = b"""class C { void M() {
+            F(before); Get(out int before); F(before);
+            Get(out var unknown); F(unknown);
+            { Get(out int local); F(local); }
+            F(local);
+            Get(out int captured); System.Action a = () => F(captured);
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if raw[function.start_byte:function.end_byte] == b'F':
+                    argument = node.child_by_field_name('arguments').named_children[0].named_children[0]
+                    calls.append(argument)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        def kind(node):
+            typ = bindings.explicit_out_kind(node, method, raw, codec)
+            return raw[typ.start_byte:typ.end_byte].decode() if typ else None
+        self.assertEqual([kind(node) for node in calls], [None, 'int', None, 'int', None, None])
+
     def test_positive_pattern_receiver_rejects_or_negation_and_outside_path(self):
         raw = b"""class C { void M(object o, bool b) {
             if (o is int a) F(a);

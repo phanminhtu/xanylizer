@@ -1546,3 +1546,12 @@ non-method, unknown nearer base, unsupported or ambiguous candidate,
 nonidentity-only nearer group or static context is not bypassed. This
 addresses inherited generic-class setter notification calls with nameof
 without assuming all overloads across the entire hierarchy form one group.
+
+An explicit typed out local such as `TryGet(..., out xColumn col)` retains
+its exact type in the direct block scope after declaration, in the if
+statement's branches and on a proved right-hand &&/|| path after the out
+call. Per-block declaration evidence is cached and gated by the lexical
+inventory. An inferred out var, prior or outside-block use, duplicate
+declaration, local shadow and captured anonymous scope remain conservative.
+This supports ordinary receiver/member typing and scalar argument typing
+without assuming a particular return value of TryGet.

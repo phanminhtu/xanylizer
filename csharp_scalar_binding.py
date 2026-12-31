@@ -491,9 +491,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                               base_access=receiver.type == 'base')
             return bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
         if node.type == 'identifier':
-            pattern_kind = bindings.positive_pattern_kind(node, method, raw, codec)
-            if pattern_kind:
-                return value_type(pattern_kind, raw, codec, bindings, owner, method, aliases)
+            declared_kind = bindings.positive_pattern_kind(node, method, raw, codec) or bindings.explicit_out_kind(node, method, raw, codec)
+            if declared_kind:
+                return value_type(declared_kind, raw, codec, bindings, owner, method, aliases)
             return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':
             children = [c for c in node.named_children if c.type != 'comment']

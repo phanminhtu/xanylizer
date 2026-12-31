@@ -1,0 +1,25 @@
+namespace N
+{
+    public class Item
+    {
+        public bool Ready { get; set; } // target:ready
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    public class Collection
+    {
+        public bool TryGet(string key, out Item item) { item = new Item(); return true; } // target:get
+    }
+    class Reader
+    {
+        void Run(Collection collection)
+        {
+            if (!collection.TryGet("x", out Item item) || // call:get
+                !item.Ready) return; // read:ready
+            item.Touch(); // call:touch
+            _ = item.Name; // read:name
+            collection.TryGet("y", out Item second); // call:get
+            second.Touch(); // call:touch
+        }
+    }
+}

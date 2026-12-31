@@ -346,6 +346,7 @@ class ReceiverBindings:
         self.types = set(types)
         self.external_types = external_types or {}
         self.block_locals = {}
+        self.block_out_locals = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.qualified_types = {}
@@ -496,6 +497,7 @@ class ReceiverBindings:
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
         self.block_locals = {}
+        self.block_out_locals = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.collection_scopes = set()
@@ -2213,6 +2215,88 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def explicit_out_declarations(self, block, raw, codec):
+        """Index explicit out declarations in direct block statement scopes."""
+        if block in self.block_out_locals:
+            return self.block_out_locals[block]
+        result = {}
+        for statement in block.named_children:
+            if statement.type == 'if_statement':
+                pending = [statement.child_by_field_name('condition')]
+            elif statement.type in ('expression_statement', 'local_declaration_statement'):
+                pending = [statement]
+            else:
+                continue
+            while pending:
+                node = pending.pop()
+                if not node or node.type in ('lambda_expression', 'anonymous_method_expression',
+                                            'local_function_statement', 'query_expression', 'block'):
+                    continue
+                if node.type == 'declaration_expression':
+                    arg = node.parent
+                    args = arg.parent if arg and arg.type == 'argument' else None
+                    call = args.parent if args and args.type == 'argument_list' else None
+                    kind, name = node.child_by_field_name('type'), node.child_by_field_name('name')
+                    if (call and call.type == 'invocation_expression' and kind and kind.type != 'implicit_type' and
+                            name and name.type == 'identifier' and any(c.type == 'out' for c in arg.children)):
+                        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        result[spelling] = (kind, node, call, statement) if spelling not in result else None
+                    continue
+                pending.extend(node.named_children)
+        self.block_out_locals[block] = result
+        return result
+
+    def explicit_out_kind(self, node, method, raw, codec):
+        """A lexically visible typed out local, never an inferred out var."""
+        if node.type != 'identifier':
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        ranges = local_scope_ranges(method, raw, codec)
+        if not ranges or spelling not in ranges or ranges[spelling] is not None:
+            return None
+        current = node.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                                'query_expression'):
+                return None
+            if current.type == 'block':
+                if spelling in self.local_declarations(current, raw, codec):
+                    return None
+                declarations = self.explicit_out_declarations(current, raw, codec)
+                if spelling in declarations:
+                    entry = declarations[spelling]
+                    if not entry:
+                        return None
+                    kind, declaration, call, statement = entry
+                    if node.start_byte <= declaration.end_byte:
+                        return None
+                    if node.start_byte >= statement.end_byte:
+                        return kind
+                    if statement.type == 'if_statement':
+                        for branch in ('consequence', 'alternative'):
+                            body = statement.child_by_field_name(branch)
+                            if body and body.start_byte <= node.start_byte < body.end_byte:
+                                return kind
+                    ancestor = node.parent
+                    while ancestor and ancestor != statement:
+                        if ancestor.type == 'binary_expression':
+                            op, left, right = (ancestor.child_by_field_name(field) for field in ('operator', 'left', 'right'))
+                            if (op and op.type in ('&&', '||') and left and right and
+                                    left.start_byte <= call.start_byte < left.end_byte and
+                                    right.start_byte <= node.start_byte < right.end_byte):
+                                return kind
+                        ancestor = ancestor.parent
+                    return None
+            if current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
+                    return None
+            if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                    current, spelling, raw, codec) is not False:
+                return None
+            current = current.parent
+        return None
+
     def positive_pattern_kind(self, node, method, raw, codec):
         """Exact type of a declaration pattern on a definitely-positive path."""
         if node.type != 'identifier':
@@ -2332,9 +2416,9 @@ class ReceiverBindings:
             return None
 
         name = text(node)
-        pattern_kind = self.positive_pattern_kind(node, method, raw, codec)
-        if pattern_kind:
-            reference = self.reference(pattern_kind, owner, method, raw, codec, aliases)
+        declared_kind = self.positive_pattern_kind(node, method, raw, codec) or self.explicit_out_kind(node, method, raw, codec)
+        if declared_kind:
+            reference = self.reference(declared_kind, owner, method, raw, codec, aliases)
             return ('type', reference) if reference else None
         if method.type == 'variable_declarator':
             parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
