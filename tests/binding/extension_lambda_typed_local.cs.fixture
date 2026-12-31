@@ -1,0 +1,22 @@
+using System;
+using E;
+namespace N {
+ class Outer {
+  class Visitor {
+   void Run(object[] items) {
+    Array.ForEach(items, item => {
+      if(item is string s) {
+        string alias = s;
+        if(!alias.Valid()) alias = ""; // call:valid
+        if(alias.Valid()) return; // call:valid
+        bool flag = true;
+        if(flag.Valid()) return; // call:valid
+      }
+    });
+   }
+  }
+ }
+}
+namespace E {
+ static class Ext { public static bool Valid(this object value) => true; } // target:valid
+}

@@ -13,6 +13,8 @@ on:
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
       - 'test_csharp_extension_out_binding.py'
+      - 'test_csharp_generic_out_binding.py'
+      - 'csharp_anonymous_binding.py'
       - 'tests/python-binding/**'
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
@@ -32,6 +34,8 @@ on:
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
       - 'test_csharp_extension_out_binding.py'
+      - 'test_csharp_generic_out_binding.py'
+      - 'csharp_anonymous_binding.py'
       - 'tests/python-binding/**'
       - 'tests/binding/**'
       - 'tools/test-binding-cases.py'
@@ -81,7 +85,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding test_csharp_generic_out_binding
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash

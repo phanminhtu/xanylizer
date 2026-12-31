@@ -1,0 +1,40 @@
+using System;
+using System.Data;
+using static System.Environment.SpecialFolder;
+
+namespace N {
+    using E;
+    partial class Reader {
+        public static object Convert(Type type, DataRow row, DataSet ds) => null; // target:convert
+        private void Convert(DataRow row, object instance, DataSet ds) {}
+        void Read(Type childType, DataRow[] rows, DataSet ds) {
+            rows.Visit(row => { // call:first
+                object child = Convert(childType, row, ds); // call:convert
+            });
+        }
+    }
+}
+namespace N {
+    using E2;
+    partial class Reader {
+        void ReadAgain(DataRow[] rows) {
+            rows.Visit(row => { // call:second
+                Console.WriteLine(row["Name"]);
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:first
+        public static void Visit<T>(this System.Collections.Generic.IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this System.Collections.IEnumerable values, Action<object> action) {}
+    }
+}
+namespace E2 {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:second
+        public static void Visit<T>(this System.Collections.Generic.IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this System.Collections.IEnumerable values, Action<object> action) {}
+    }
+}

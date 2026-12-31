@@ -1,0 +1,24 @@
+using E;
+namespace N {
+    class C {
+        void Run(int[] items) {
+            var data = new { Text = "x" };
+            data.Render(); // call:render
+            foreach (int item in items) {
+                var nested = new { item, Label = "x" };
+                nested.Render(); // call:render
+                data.Render(); // call:render
+            }
+            new { Text = "y" }.Render(); // call:render
+            var empty = new {};
+            empty.Render(); // call:render
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Render(this object value) => ""; // target:render
+        public static string Render(this object value, int count) => "";
+        public static T Render<T>(this string text) => default;
+    }
+}

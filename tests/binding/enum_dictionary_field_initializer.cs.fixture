@@ -1,0 +1,23 @@
+using System.Collections.Generic;
+namespace Demo
+{
+    public enum Mode
+    {
+        Ready, // target:ready
+        Busy // target:busy
+    }
+    public class Consumer
+    {
+        public Mode Mode { get; set; }
+        private static readonly Dictionary<Mode, (string Text, int Size)> entries = new()
+        {
+            { Mode.Ready, ("ready", 1) }, // read:ready
+            { Mode.Busy, ("busy", 2) }, // read:busy
+        };
+        private static readonly Mode[] modes = new[]
+        {
+            Demo.Mode.Ready, // read:ready
+            Demo.Mode.Busy // read:busy
+        };
+    }
+}

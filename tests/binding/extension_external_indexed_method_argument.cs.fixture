@@ -1,0 +1,18 @@
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        const string ColumnName = "value";
+        static void Run(DataRow row, DataTable table, int index, string name) {
+            row.IsNull(table.Columns[index]).Render(); // call:scalar
+            row.IsNull(row.Table.Columns[name]).Render(); // call:scalar
+            row.IsNull(table.Columns[Reader.ColumnName]).Render(); // call:scalar
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int Render(this bool value) => 0; // target:scalar
+        public static int Render(this object value) => 1; // target:object
+    }
+}

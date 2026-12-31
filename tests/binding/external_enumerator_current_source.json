@@ -1,0 +1,3 @@
+{
+  "System.Collections.Generic.IEnumerator`1": ["interface", ["System.Collections.IEnumerator", "System.IDisposable"], ["Current"], "", {}, {}, [], [null, []], {"Current": 0}]
+}

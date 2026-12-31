@@ -30,7 +30,7 @@ def source_indexer_match(rows, arguments, access, same_type):
     # require more complete overload analysis.
     if (arguments is None or len(arguments) != 1 or arguments[0] == 'null' or
             any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
-            not rows or any(row[1] is None for row in rows)):
+            not rows or any(row[1] is None or any('!' in kind or '~' in kind for kind in row[1]) for row in rows)):
         return None
     matches = [row for row in rows if row[1][0] == arguments[0]]
     if len(matches) != 1:
@@ -63,8 +63,8 @@ def generic_parts(spelling):
 
 
 
-def scalar_tuple_reference(node, owner, raw, codec, expression_type=None):
-    """Encode only unnamed tuples with exact primitive element types."""
+def scalar_tuple_reference(node, owner, raw, codec, expression_type=None, allow_named_types=False):
+    """Encode tuple identity for exact primitive slots, not named-member lookup."""
     from csharp_method_candidates import SCALAR_TYPES
     from csharp_scalar_binding import numeric_literal_type
 
@@ -73,12 +73,17 @@ def scalar_tuple_reference(node, owner, raw, codec, expression_type=None):
     parts = [c for c in node.named_children if c.type != 'comment']
     if not 2 <= len(parts) <= 7:
         return None
-    values = []
+    values, names = [], set()
     for part in parts:
         if node.type == 'tuple_type':
-            kind = part.child_by_field_name('type')
-            if part.type != 'tuple_element' or part.child_by_field_name('name') or not kind or kind.type != 'predefined_type':
+            kind, name = part.child_by_field_name('type'), part.child_by_field_name('name')
+            if part.type != 'tuple_element' or name and not allow_named_types or not kind or kind.type != 'predefined_type':
                 return None
+            if name:
+                spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                if name.type != 'identifier' or spelling in names or re.fullmatch(r'Item[0-9]+', spelling):
+                    return None
+                names.add(spelling)
             value = raw[kind.start_byte:kind.end_byte].decode(codec)
         else:
             if part.type != 'argument' or part.child_by_field_name('name'):
@@ -663,7 +668,8 @@ class ReceiverBindings:
             if part.type == 'predefined_type':
                 values.append('#' + raw[part.start_byte:part.end_byte].decode(codec))
                 continue
-            reference = self.reference(part, owner, context, raw, codec, aliases)
+            reference = (scalar_tuple_reference(part, owner, raw, codec, allow_named_types=True)
+                         if part.type == 'tuple_type' else self.reference(part, owner, context, raw, codec, aliases))
             if not reference:
                 return None
             value = reference[1]
@@ -775,6 +781,13 @@ class ReceiverBindings:
                 if spelling == 'ConcurrentDictionary' and spelling not in self.simple_type_names:
                     value = self.external_value_type(node, raw, codec, owner, context, aliases)
                     if value and value.startswith('@external::System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2<'):
+                        return owner, value[1:]
+                if spelling == 'IEnumerator' and spelling not in self.simple_type_names:
+                    value = self.external_value_type(node, raw, codec, owner, context, aliases)
+                    enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+                    parts = generic_parts(value) if value else None
+                    if (parts and parts[0] == '@external::' + enumerator and len(parts[1]) == 1 and
+                            parts[1][0].startswith('global::') and self.exact_pair_slot(owner, parts[1][0])):
                         return owner, value[1:]
                 if spelling == 'ConcurrentBag' and spelling not in self.simple_type_names:
                     value = self.external_value_type(node, raw, codec, owner, context, aliases, allow_open=True)
@@ -1019,7 +1032,9 @@ class ReceiverBindings:
                                         key in assembly, key in protected, base_access)
 
     def instance_visibility(self, declaring, caller, receiver, public, assembly, protected, base_access=False):
-        if declaring == caller or public or assembly:
+        # A private member is visible within the declaring type's lexical
+        # body, including its nested types (but not sibling/containing types).
+        if declaring == caller or (declaring and caller and caller.startswith(declaring + '+')) or public or assembly:
             return True
         # Protected access through an instance requires the receiver's static
         # type to be the accessing class or a subclass of it. Explicit base
@@ -1049,7 +1064,18 @@ class ReceiverBindings:
         if not bound:
             return None
         value = bound[1]
-        return value[1:] if value.startswith('#') else '@' + value if value.startswith('global::') else None
+        if value.startswith('#'):
+            return value[1:]
+        if value.startswith('global::') and self.resolve(bound):
+            return '@' + value
+        if value.startswith('tuple::<') and scalar_or_tuple_slot(value):
+            return '@' + value
+        if value.startswith('external::'):
+            parts = generic_parts(value[10:])
+            name = parts[0] if parts else value[10:]
+            if name in self.external_types and name not in self.types and '!' not in value:
+                return '@' + value
+        return None
 
     def scalar_member(self, owner, name, caller, static_only=None, receiver=None, base_access=False):
         """Read a scalar member only when its declaration and access are known."""
@@ -1419,6 +1445,107 @@ class ReceiverBindings:
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         return 'global::' + target if target in self.enum_members and name in self.enum_members[target] else None
 
+    def static_field_enum_constant(self, node, method, owner, raw, codec, aliases):
+        """Read a simple source enum constant in a static field initializer."""
+        if (node.type != 'member_access_expression' or node.has_error or method.type != 'variable_declarator' or '+' in owner or
+                method.parent.type != 'variable_declaration' or method.parent.parent.type != 'field_declaration' or
+                not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                        for c in method.parent.parent.named_children)):
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        target = self.resolve(self.reference(qualifier, owner, method, raw, codec, aliases))
+        if (target not in self.enum_members or name not in self.enum_members[target] or
+                self.resolve((owner, spelling)) != target):
+            return None
+        names, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+        if names is None or scoped is None or spelling in names or spelling in scoped:
+            return None
+        # C# permits the type and a same-name (instance) value with exactly
+        # that type. An enum constant is static: the static field initializer
+        # cannot use the instance property as its receiver.
+        key = owner, spelling
+        if key in self.scalar_members:
+            value = self.scalar_members[key]
+            if not value or value[1] or value[0] != '@global::' + target:
+                return None
+        elif not self.unshadowed_qualifier(owner, spelling):
+            return None
+        return target
+
+    def qualified_source_enum_constant(self, node, method, owner, raw, codec, aliases):
+        """Prove an absolute namespace-qualified source enum, excluding value/type shadows."""
+        if (node.type != 'member_access_expression' or node.has_error or '+' in owner or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration',
+                                    'variable_declarator', 'indexer_declaration')):
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not qualifier or qualifier.type != 'member_access_expression' or not member or member.type != 'identifier':
+            return None
+        qualified = raw[qualifier.start_byte:qualifier.end_byte].decode(codec)
+        if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+', qualified) or qualified not in self.enum_members:
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if name not in self.enum_members[qualified]:
+            return None
+        target = self.resolve(self.reference(qualifier, owner, method, raw, codec, aliases))
+        if target != qualified:
+            return None
+        root = qualifier
+        while root and root.type == 'member_access_expression':
+            root = root.child_by_field_name('expression')
+        if not root or root.type != 'identifier':
+            return None
+        spelling = raw[root.start_byte:root.end_byte].decode(codec)
+        names, scoped = local_names(method, raw, codec), anonymous_shadows(root, method, raw, codec)
+        if (names is None or scoped is None or spelling in names or spelling in scoped or
+                spelling not in self.namespaces or spelling in self.global_aliases or
+                not self.unshadowed_qualifier(owner, spelling, require_type_name=False)):
+            return None
+        # Inherited nested types can also hide the namespace. The ordinary
+        # type resolver deliberately returns no answer for an opaque CLR base;
+        # require complete nested-name absence evidence in that case.
+        current, seen = owner, set()
+        while current:
+            if current in seen or (current, spelling) in self.nested_names:
+                return None
+            seen.add(current)
+            if current not in self.base_types:
+                break
+            base = self.bases.get(current)
+            current = self.resolve(base, base=True)
+            if not current and not self.external_nested_type_absent(base, spelling):
+                return None
+        reference = self.reference(root, owner, method, raw, codec, aliases)
+        if (not reference or reference[1] != spelling or self.resolve(reference) or
+                self.receiver(root, method, owner, raw, codec, aliases)):
+            return None
+        # A nearer namespace or type can hide the global namespace even if
+        # that nearer namespace does not contain the requested enum. Only
+        # accept the literal absolute namespace path when no such prefix exists.
+        namespace = owner.split('+', 1)[0].rpartition('.')[0]
+        while namespace:
+            candidate = namespace + '.' + spelling
+            if candidate in self.namespaces or candidate in self.types or candidate in self.external_types:
+                return None
+            namespace = namespace.rpartition('.')[0]
+        scope = method
+        while scope:
+            if spelling in aliases.get(scope.id, {}):
+                return None
+            for _, imported in self.namespace_imports.get(scope.id, ()):
+                candidate = imported + '.' + spelling
+                if candidate in self.namespaces or candidate in self.types or candidate in self.external_types:
+                    return None
+            scope = scope.parent
+        if any(imported + '.' + spelling in self.namespaces or imported + '.' + spelling in self.types or
+               imported + '.' + spelling in self.external_types for imported in self.global_namespaces):
+            return None
+        return target
+
     def nested_source_enum_constant(self, node, method, owner, raw, codec, aliases):
         """Prove a nested source enum constant without interpreting a value chain as a type."""
         if (node.type != 'member_access_expression' or node.has_error or
@@ -1551,8 +1678,7 @@ class ReceiverBindings:
         only about choosing an exact declaration on target, not inheriting
         an indexer from a base or selecting a conversion-based overload.
         """
-        if (target not in self.classes or not target or chr(96) in target or
-                target in self.incomplete_type_bases):
+        if (target not in self.classes or not target or target in self.incomplete_type_bases):
             return False
         if target not in self.base_types:
             return True
@@ -1562,8 +1688,10 @@ class ReceiverBindings:
         base = self.resolve(reference, base=True)
         if base in self.classes:
             return True
-        return (reference[1].startswith('external::') and
-                self.external_types.get(reference[1][10:], (None,))[0] == 'class')
+        parts = generic_parts(reference[1])
+        definition = parts[0] if parts else reference[1]
+        return (definition.startswith('external::') and
+                self.external_types.get(definition[10:], (None,))[0] == 'class')
 
     def generic_integer_indexer_reference(self, node, method, owner, raw, codec, aliases):
         """Exact List<T> indexer from a constructed receiver and CLI VAR/int proof."""
@@ -1600,6 +1728,42 @@ class ReceiverBindings:
             return owner, slot
         return None
 
+    def closed_source_generic_indexer_reference(self, expression, node, method, owner, raw, codec, aliases):
+        """Substitute a direct source indexer's result on a proved closed receiver."""
+        from csharp_scalar_binding import scalar_arguments
+        if expression.type not in ('identifier', 'member_access_expression'):
+            return None
+        root = self.receiver(expression, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference:
+            value = (self.linq_source_member_value(expression, method, owner, raw, codec, aliases) or
+                     (None if self.static_imports(method) else
+                      self.static_source_member_value(expression, method, owner, raw, codec, aliases)))
+            reference = (owner, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or not target or target not in self.classes or '+' in target or
+                target.startswith('file:') or '!' in reference[1] or target in self.incomplete_type_bases or
+                len(parts[1]) != len(self.type_parameters.get(target, ()))):
+            return None
+        if target in self.base_types:
+            base = self.substitute(reference, self.bases.get(target))
+            base_parts = generic_parts(base[1]) if base else None
+            external = base_parts[0] if base_parts else base[1] if base else ''
+            if (self.resolve(base, base=True) not in self.classes and
+                    (not external.startswith('external::') or
+                     self.external_types.get(external[10:], (None,))[0] != 'class')):
+                return None
+        rows = self.source_indexers.get(target)
+        # A key containing a class slot can become identical after
+        # substitution. Do not silently exclude those competitors.
+        if not rows or any(not row[1] or any('!' in kind or '~' in kind for kind in row[1]) for row in rows):
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        match = source_indexer_match(rows, values, 1, target == owner)
+        result = self.substitute(reference, match[4]) if match else None
+        return result if result and '!' not in result[1] else None
+
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
         from csharp_scalar_binding import scalar_arguments
@@ -1609,6 +1773,9 @@ class ReceiverBindings:
         receiver = node.child_by_field_name('expression')
         if not receiver:
             return None
+        closed = self.closed_source_generic_indexer_reference(receiver, node, method, owner, raw, codec, aliases)
+        if closed:
+            return closed
         target = self.source_indexer_instance_type(receiver, method, owner, raw, codec, aliases)
         if not target and receiver.type == 'member_access_expression':
             qualifier, name = receiver.child_by_field_name('expression'), receiver.child_by_field_name('name')
@@ -1650,12 +1817,33 @@ class ReceiverBindings:
             root = self.receiver(receiver, method, owner, raw, codec, aliases)
             reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
         elif receiver.type == 'element_access_expression':
-            reference = self.source_indexer_result_reference(receiver, method, owner, raw, codec, aliases)
+            from csharp_extension_binding import dictionary_element_reference
+            reference = (self.source_indexer_result_reference(receiver, method, owner, raw, codec, aliases) or
+                         dictionary_element_reference(receiver, method, owner, raw, codec, self, aliases))
         target = self.resolve(reference)
         if (target not in self.classes or '+' in target or target.startswith('file:') or
-                target in self.base_types or target in self.incomplete_type_bases or self.type_parameters.get(target)):
+                target in self.incomplete_type_bases or self.type_parameters.get(target)):
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        # A direct source group may have a base class. Require the whole
+        # base path and no same-name competing declaration before inferring
+        # its scalar result. Unknown external inheritance remains opaque.
+        current, seen = target, set()
+        while current in self.base_types:
+            if current in seen or current in self.incomplete_type_bases:
+                return None
+            seen.add(current)
+            base = self.bases.get(current)
+            parent = self.resolve(base, base=True)
+            if not parent:
+                if base and base[1].startswith('external::') and self.external_extension_safe(base, name):
+                    break
+                return None
+            if (parent not in self.classes or parent in self.incomplete_type_bases or
+                    (parent, name) in self.method_returns or (parent, name) in self.scalar_members or
+                    (parent, name) in self.nested_names):
+                return None
+            current = parent
         key = target, name
         rows = self.scalar_result_methods.get(key)
         if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
@@ -1869,6 +2057,44 @@ class ReceiverBindings:
             return None
         return entry[0]
 
+    def external_indexed_scalar_method_result(self, node, method, owner, raw, codec, aliases):
+        """A scalar instance call with one exactly typed external indexer argument."""
+        if not node or node.type != 'invocation_expression' or node.has_error:
+            return None
+        function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling not in ('GetCellValue', 'IsNull'):
+            return None
+        arguments = [c for c in args.named_children if c.type != 'comment']
+        if (len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name') or
+                any(c.type in ('ref', 'out', 'in') for c in arguments[0].children)):
+            return None
+        values = [c for c in arguments[0].named_children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'element_access_expression':
+            return None
+        reference = self.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        argument = self.external_expression_reference(values[0], method, owner, raw, codec, aliases)
+        if (not reference or not reference[1].startswith('external::') or
+                not argument or not argument[1].startswith('external::') or
+                argument[1][10:] not in self.external_types or argument[1][10:] in self.types):
+            return None
+        current, seen = reference[1][10:], set()
+        while current and current not in seen:
+            seen.add(current)
+            info = self.external_types.get(current)
+            if not info or current in self.types or info[0] not in ('class', 'struct'):
+                return None
+            if spelling in info[2]:
+                return self.external_scalar_method_result((owner, 'external::' + current), spelling,
+                                                          ['@' + argument[1]])
+            current = info[1][0] if info[0] == 'class' and info[1] else None
+        return None
+
     def external_nominal_method_result(self, reference, name, arguments):
         """Exact nominal return and unique applicable positional scalar signature."""
         from csharp_method_candidates import SCALAR_TYPES, WIDENING
@@ -1927,6 +2153,28 @@ class ReceiverBindings:
             return name not in self.types and self.external_types.get(name, (None,))[0] in (
                 'class', 'struct', 'interface')
         return False
+
+    def source_enumerator_current_reference(self, node, method, owner, raw, codec, aliases):
+        """An explicit closed IEnumerator<SourceType> with exact CLI Current slot 0."""
+        if not node or node.type != 'member_access_expression':
+            return None
+        receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
+                raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'Current'):
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or not reference[1].startswith('external::'):
+            return None
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        parts = generic_parts(reference[1][10:])
+        info = self.external_types.get(enumerator)
+        if (not parts or parts[0] != enumerator or len(parts[1]) != 1 or not info or
+                info[0] != 'interface' or enumerator in self.types or 'Current' not in info[2] or
+                len(info) < 9 or info[8].get('Current') != 0):
+            return None
+        element = parts[1][0]
+        return (owner, element) if element.startswith('global::') and self.exact_pair_slot(owner, element) else None
 
     def key_value_pair_getter_reference(self, reference, name):
         if not reference or not reference[1].startswith('external::'):
@@ -2005,7 +2253,9 @@ class ReceiverBindings:
         # Reject an unknown base/member group. Source classes with no explicit
         # base still inherit Object, whose existing members cannot prove this.
         from csharp_extension_binding import OBJECT_MEMBERS
-        if name in OBJECT_MEMBERS or self.static_imports(method):
+        # An unqualified simple-name lookup stops at the enclosing class's
+        # declared method group; using-static members do not augment it.
+        if name in OBJECT_MEMBERS or (owner, name) not in self.callback_parameter_groups and self.static_imports(method):
             return False
         pending, seen = [owner], set()
         while pending:
@@ -2710,9 +2960,29 @@ class ReceiverBindings:
                 invocation, declaration, method, owner, raw, codec, aliases)
         return self.inferred_out_values[key]
 
+    def source_out_receiver_reference(self, receiver, name, method, owner, raw, codec, aliases):
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] in ('type', 'member') else None
+        target = self.resolve(reference)
+        if not target:
+            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, nominal[1:]) if nominal and nominal.startswith('@global::') else None
+            target = self.resolve(reference)
+        if target not in self.classes or target in self.incomplete_type_bases:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        key = target, spelling
+        group = self.source_out_methods.get(key)
+        if not group or key in self.members or key in self.nested_names or any(row is None for row in group):
+            return None
+        return reference
+
     def prove_inferred_out_value(self, invocation, declaration, method, owner, raw, codec, aliases):
         """Infer out var only from a complete compatible source method group."""
-        from csharp_scalar_binding import scalar_arguments, select_overload
+        from csharp_scalar_binding import ScalarSignature, scalar_arguments, select_overload
+        from csharp_method_candidates import SCALAR_TYPES
+        if self.global_var_alias or 'var' in self.simple_type_names or any('var' in scope for scope in aliases.values()):
+            return None
         function = invocation.child_by_field_name('function')
         args = invocation.child_by_field_name('arguments')
         if not function or function.type != 'member_access_expression' or not args or invocation.has_error:
@@ -2732,42 +3002,53 @@ class ReceiverBindings:
             return self.extension_bindings.explicit_out_value(
                 invocation, declaration, receiver, name, position, len(arguments), method,
                 owner, raw, codec, self, aliases) if self.extension_bindings else None
-        root = self.receiver(receiver, method, owner, raw, codec, aliases)
-        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        reference = self.source_out_receiver_reference(receiver, name, method, owner, raw, codec, aliases)
+        if not reference:
+            return None
         target = self.resolve(reference)
-        if not target:
-            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
-            reference = (owner, nominal[1:]) if nominal and nominal.startswith('@global::') else None
-            target = self.resolve(reference)
-        if target not in self.classes or target in self.incomplete_type_bases:
-            return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-        key = target, spelling
-        group = self.source_out_methods.get(key)
-        if not group or key in self.members or key in self.nested_names or any(row is None for row in group):
-            return None
-        signatures, closed = {}, set()
+        group = self.source_out_methods[(target, spelling)]
+        signatures, outputs = {}, {}
         for i, (signature, accessible) in enumerate(group):
             if len(signature) != len(arguments):
                 continue
             if (target != owner and not accessible or signature.modes[position] != 'out' or
                     any(mode for j, mode in enumerate(signature.modes) if j != position)):
                 return None
-            value = signature[position]
-            if value.startswith('!'):
-                value = self.bound_value(reference, target, value)
-            if not value or not value.startswith('@global::') or not self.resolve((owner, value[1:])):
+            types = [self.bound_value(reference, target, t) if t.startswith('!') else t for t in signature]
+            if not all(types) or any('!' in t or '~' in t for t in types):
                 return None
-            closed.add(value)
-            signatures[i] = signature
-        if len(closed) != 1:
+            value = types[position]
+            if (value not in SCALAR_TYPES | {'object'} and
+                    not (value.startswith('@global::') and self.resolve((owner, value[1:]))) and
+                    not (value.startswith('@external::') and value[11:] in self.external_types) and
+                    not (value.startswith('@tuple::<') and scalar_or_tuple_slot(value[1:]))):
+                return None
+            outputs[i] = value
+            # An implicitly typed out variable does not supply an argument
+            # type to overload resolution. Prove a unique winner using the
+            # other slots; otherwise differing out types would arbitrarily
+            # select one overload based on our own invented type.
+            signatures[i] = ScalarSignature(types[:position] + types[position + 1:],
+                                            signature.names[:position] + signature.names[position + 1:],
+                                            [False] * (len(types) - 1))
+        if not outputs:
             return None
-        value = next(iter(closed))
         actual = scalar_arguments(invocation, method, raw, codec, self, owner, aliases,
-                                  inferred_out=(declaration.id, value))
-        chosen = select_overload(actual, list(signatures), signatures, require_scalar=True,
-                                 bindings=self, receiver=reference, declaring=target)
-        return value if chosen is not None else None
+                                  inferred_out=(declaration.id, next(iter(outputs.values()))))
+        if actual is None or not self.conversion_safe(outputs.values()):
+            return None
+        inputs = list(actual[:position]) + list(actual[position + 1:])
+        if not self.conversion_safe([*inputs, *(t for sig in signatures.values() for t in sig)]):
+            return None
+        exact = [i for i, signature in signatures.items() if list(signature) == inputs]
+        # Tuple conversions are outside this restricted proof. Only a
+        # unique exact closed tuple input can choose the output slot.
+        if any(t.startswith('@tuple::<') for t in [*inputs, *(t for sig in signatures.values() for t in sig)]):
+            return outputs[exact[0]] if len(exact) == 1 else None
+        chosen = (exact[0] if len(exact) == 1 else select_overload(
+            inputs, list(signatures), signatures, require_scalar=True, bindings=self))
+        return outputs[chosen] if chosen is not None else None
 
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
@@ -3223,6 +3504,9 @@ class ReceiverBindings:
             reference = self.generic_integer_indexer_reference(node, method, owner, raw, codec, aliases)
             return ('type', reference) if reference else None
         if node.type == 'member_access_expression':
+            current = self.source_enumerator_current_reference(node, method, owner, raw, codec, aliases)
+            if current:
+                return 'type', current
             instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if instance and instance.type == 'this' and name and name.type == 'identifier':
                 return 'member', (owner, text(name))
@@ -3247,7 +3531,7 @@ class ReceiverBindings:
         if entry and entry[0].type == 'implicit_type':
             value = self.inferred_out_value(entry[2], entry[1], method, owner, raw, codec, aliases)
             if value:
-                return 'type', (owner, value[1:])
+                return 'type', (owner, value[1:] if value.startswith('@') else '#' + value)
         if method.type == 'variable_declarator':
             parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
             reference = parameters.get(name) if parameters is not None else None
@@ -3418,6 +3702,9 @@ class ReceiverBindings:
                 initializer = next((c for c in variable.named_children
                                     if c != variable_name and c.type != 'comment'), None)
                 if initializer and initializer.type in ('identifier', 'member_access_expression'):
+                    current = self.source_enumerator_current_reference(initializer, method, owner, raw, codec, aliases)
+                    if current:
+                        return 'type', current
                     # Infer a readable source member or an exact nominal CLI
                     # getter chain. Do not replace a nominal collection with
                     # the lossy array/keyed receiver encoding.

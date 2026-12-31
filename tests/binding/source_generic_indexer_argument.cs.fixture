@@ -1,0 +1,34 @@
+using System.Collections.ObjectModel;
+using System.Collections.Generic;
+namespace N {
+    class Row {}
+    class Keyed<T> : KeyedCollection<long, T> {
+        public T this[string key] => default; // target:item
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    static class Registry {
+        public static Keyed<Row> Rows { get; } = new Keyed<Row>();
+    }
+    class FilterBase {}
+    class Filter : FilterBase {
+        public string Text() => ""; // target:text
+    }
+    class Base {
+        protected Dictionary<string,Filter> Filters = new Dictionary<string,Filter>();
+        public void Build(Row row, string filter) {} // target:row
+        public void Build(string label, string[] options) {} // target:label
+    }
+    class Reader : Base {
+        void Run(Keyed<Row> rows) {
+            Build(rows["a"], ""); // call:row
+            Build(Registry.Rows["b"], ""); // call:row
+            Build("text", new[] {"x"}); // call:label
+            Build(Registry.Rows["b"], Filters["b"].Text()); // call:row,text
+            Build(Registry.Rows["c"], Filters["b"].Text()+Filters["c"].Text()); // call:row,text
+            Row value = rows["c"]; // read:item
+        }
+        void Shadow(string Rows) {
+            Build("text", new[] {"x"}); // call:label
+        }
+    }
+}

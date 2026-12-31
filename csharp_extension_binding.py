@@ -67,7 +67,102 @@ def namespace_import(spelling):
     return match[1] if match else None
 
 
-def visible_namespaces(owner, root, raw, codec, global_imports):
+def nested_static_extension_import(spelling, namespace, bindings):
+    """A verified nested type cannot declare C# extension methods."""
+    match = re.fullmatch(r'(?:global\s+)?using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*;',
+                         spelling)
+    if not match:
+        return False
+    target = match[1]
+    if namespace and not target.startswith('global::'):
+        return False  # Relative type/alias lookup requires additional evidence.
+    qualified = target.removeprefix('global::')
+    source = bindings.qualified_types.get(qualified, set())
+    if qualified in bindings.external_types or qualified in bindings.namespaces:
+        return False
+    parent, _, child = qualified.rpartition('.')
+    info = bindings.external_types.get(parent)
+    external = bool(info and len(info) > 15 and child in info[15] and parent not in bindings.qualified_types)
+    if external:
+        return not source
+    return len(source) == 1 and '+' in next(iter(source))
+
+
+def lexical_extension_namespace(spelling, namespace, bindings):
+    """Resolve a namespace-local using relative to the nearest visible namespace."""
+    imported = namespace_import(spelling)
+    if not imported:
+        return None
+    if not namespace or re.match(r'(?:global\s+)?using\s+global::', spelling):
+        return imported
+    first = imported.split('.', 1)[0]
+    while True:
+        prefix = namespace + '.' if namespace else ''
+        head, full = prefix + first, prefix + imported
+        if head in bindings.qualified_types or head in bindings.external_types:
+            return None
+        if head in bindings.namespaces:
+            return full if full in bindings.namespaces else None
+        if not namespace:
+            return None
+        namespace = namespace.rpartition('.')[0]
+
+
+def scoped_visible_namespaces(owner, root, raw, codec, global_imports, bindings, context):
+    """Collect imports from the actual containing namespace declarations only."""
+    if owner.startswith('file:'):
+        return None
+    namespace = owner.split('+', 1)[0].rpartition('.')[0]
+    visible = {''} | global_imports
+    prefix = namespace
+    while prefix:
+        visible.add(prefix)
+        prefix = prefix.rpartition('.')[0]
+    scopes, current = [], context
+    while current and current != root:
+        if current.type in ('namespace_declaration', 'file_scoped_namespace_declaration'):
+            scopes.append(current)
+        current = current.parent
+    prefix = ''
+    lexical = [('', root)]
+    for declaration in reversed(scopes):
+        name = declaration.child_by_field_name('name')
+        if not name:
+            return None
+        part = raw[name.start_byte:name.end_byte].decode(codec)
+        prefix = prefix + '.' + part if prefix else part
+        body = declaration.child_by_field_name('body') if declaration.type == 'namespace_declaration' else declaration
+        if not body:
+            return None
+        lexical.append((prefix, body))
+    if prefix != namespace:
+        return None
+    aliases = set(bindings.global_aliases)
+    for namespace, scope in lexical:
+        for node in scope.named_children:
+            if node.type == 'using_directive' and (name := node.child_by_field_name('name')):
+                aliases.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+        for node in scope.named_children:
+            if node.type != 'using_directive' or node.child_by_field_name('name') is not None:
+                continue
+            spelling = raw[node.start_byte:node.end_byte].decode(codec)
+            named = re.match(r'(?:global\s+)?using\s+(?:static\s+)?([A-Za-z_]\w*)[.;\s]', spelling)
+            if named and named[1] in aliases:
+                return None
+            if re.match(r'(?:global\s+)?using\s+static\b', spelling):
+                if not nested_static_extension_import(spelling, namespace, bindings):
+                    return None
+                continue
+            imported = lexical_extension_namespace(spelling, namespace, bindings)
+            if not imported:
+                return None
+            visible.add(imported)
+    return visible
+
+
+def visible_namespaces(owner, root, raw, codec, global_imports, bindings=None, context=None):
+    if bindings is not None and context is not None:
+        return scoped_visible_namespaces(owner, root, raw, codec, global_imports, bindings, context)
     if owner.startswith('file:'):
         return None
     # Nested/generic callers share the lexical namespace of their top-level
@@ -455,6 +550,134 @@ class ExtensionBindings:
             return None
         target = self.resolve_external_nominal(inner, '@' + captured_ref[1], len(values), namespaces, values, bindings)
         return outer_result(((body, inner_name, target),)) if target else None
+
+    def typed_lambda_local_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact zero-argument scalar extension on an explicit local inside a lambda."""
+        if (self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
+                any(c.type != 'comment' for c in arguments.named_children)):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling not in self.methods:
+            return None
+        current = invocation.parent
+        while current and current != method and current.type not in (
+                'lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            current = current.parent
+        if not current or current == method or current.type not in ('lambda_expression', 'anonymous_method_expression'):
+            return None
+        primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
+        if not primitive:
+            return None
+        target = self.resolve(spelling, primitive, 0, namespaces, [], bindings=bindings, require_applicable=True)
+        return [(invocation, name, target)] if target else None
+
+    def anonymous_object_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Bind object-only extensions on an exact anonymous value, without a member-type guess."""
+        from csharp_anonymous_binding import anonymous_local_initializer, anonymous_properties_syntax
+
+        if (self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not receiver or not name or name.type != 'identifier' or
+                any(c.type != 'comment' for c in arguments.named_children)):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(spelling, ())):
+            return None
+        initializer = anonymous_local_initializer(receiver, method, raw, codec, bindings, aliases)
+        entries = anonymous_properties_syntax(initializer, raw, codec)
+        if entries is None or any(property[0] == spelling for property in entries):
+            return None
+        # Anonymous types are sealed reference types with Object ancestry.
+        # Their exact property types are irrelevant to zero-argument object
+        # extension applicability. Unknown/generic overloads still block it.
+        target = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
+        return [(invocation, name, target)] if target else None
+
+    def zero_action_this_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Prove a unique external-receiver extension with Action block and source this."""
+        from csharp_receiver_binding import static_scope
+
+        if (self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                owner not in bindings.classes or owner in bindings.incomplete_type_bases or
+                '+' in owner or chr(96) in owner or static_scope(method, raw, codec)):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces and
+                not (row[8] and (2 < row[9] or 2 > row[3] and not (row[10] and row[10].params)))]
+        # Do not treat a lambda as a normal already-typed argument when an
+        # overload could instead target another delegate or expression tree.
+        if len(rows) != 1:
+            return None
+        signature = rows[0][10]
+        if (not signature or len(signature) != 3 or signature.generic_arity or signature.params or
+                any(signature.modes) or signature[1] != '@external::System.Action' or
+                not signature[2].startswith('@external::')):
+            return None
+        delegate = bindings.external_types.get('System.Action')
+        expected = bindings.external_types.get(signature[2][11:])
+        if (not delegate or delegate[0] != 'class' or tuple(delegate[1][:1]) != ('System.MulticastDelegate',) or
+                'System.Action' in bindings.types or len(delegate) <= 19 or delegate[19] is None or
+                tuple(delegate[19]) != () or not expected or expected[0] != 'class' or signature[2][11:] in bindings.types):
+            return None
+        args = [c for c in arguments.named_children if c.type != 'comment']
+        if len(args) != 2:
+            return None
+        values = []
+        for argument in args:
+            children = [c for c in argument.children if c.type != 'comment']
+            if argument.type != 'argument' or argument.child_by_field_name('name') or len(children) != 1:
+                return None
+            values.append(children[0])
+        expression, instance = values
+        if expression.type != 'lambda_expression' or instance.type != 'this':
+            return None
+        parameters, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameters or parameters.type != 'parameter_list' or
+                any(c.type != 'comment' for c in parameters.named_children) or
+                not body or body.type != 'block' or any(c.type in ('modifier', 'async') for c in expression.children)):
+            return None
+        current = invocation.parent
+        while current != method:
+            if not current or current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+                return None
+            current = current.parent
+        pending = [body]
+        while pending:
+            child = pending.pop()
+            if child.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'yield_statement'):
+                return None
+            if child.type == 'return_statement' and any(c.type != 'comment' for c in child.named_children):
+                return None
+            pending.extend(child.named_children)
+        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        actual = '@' + reference[1] if reference and reference[1].startswith('external::') else None
+        if not actual or signature[0] != actual:
+            return None
+        owner_type = '@global::' + owner
+        if not bindings.implicit_conversion(owner_type, signature[2]):
+            return None
+        target = self.resolve_external_class(spelling, actual, 2, namespaces,
+                                             ['@external::System.Action', owner_type], bindings)
+        return [(invocation, name, target)] if target == rows[0][1] else None
 
     def func_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove every generic Func selector before emitting either outer or inner calls."""
@@ -1141,6 +1364,11 @@ def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):
 
 
 def lambda_local_index_type(node, method, raw, codec, bindings):
+    kind = lambda_local_primitive_type(node, method, raw, codec, bindings)
+    return kind if kind in ('int', 'string') else None
+
+
+def lambda_local_primitive_type(node, method, raw, codec, bindings):
     """Prove an ordinary explicitly typed local in the nearest anonymous body."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS
 
@@ -1157,7 +1385,7 @@ def lambda_local_index_type(node, method, raw, codec, bindings):
                         any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                     return None
                 kind = primitive_type(declaration.child_by_field_name('type'), raw, codec)
-                return kind if kind in ('int', 'string') else None
+                return kind if kind in PRIMITIVES else None
         current = current.parent
     return None
 
@@ -2030,6 +2258,10 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+            if receiver and name(function.child_by_field_name('name')) in ('GetCellValue', 'IsNull'):
+                result = bindings.external_indexed_scalar_method_result(node, method, owner, raw, codec, aliases or {})
+                if result:
+                    return result
             if receiver and name(function.child_by_field_name('name')) == 'ToString':
                 from csharp_scalar_binding import scalar_arguments
                 value = source_member_value(receiver)

@@ -113,13 +113,13 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
             parts = item.named_children
             if item.type != 'type_parameter_constraint':
                 return None
-            # Tree-sitter represents the reference-type constraint as an
-            # unnamed class token, not a type node. Keep it distinct from
-            # a nominal base constraint and prove the substituted type.
-            if not parts and [c.type for c in item.children if c.type != 'comment'] == ['class']:
+            # Tree-sitter represents class/struct constraints as unnamed
+            # tokens. Keep these separate from nominal base constraints.
+            tokens = [c.type for c in item.children if c.type != 'comment']
+            if not parts and tokens in (['class'], ['struct']):
                 if base:
                     return None
-                base = 'class'
+                base = tokens[0]
                 continue
             if len(parts) != 1:
                 return None
@@ -298,7 +298,8 @@ def homogeneous_implicit_array(node, expression_type):
 
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
-                                 type_arguments=None, typed_value=None, allow_named=False):
+                                 type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
+                                 allow_tuple=False):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -312,6 +313,10 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
         return None
 
     def literal(node):
+        if allow_tuple and node.type == 'tuple_expression':
+            from csharp_receiver_binding import scalar_tuple_reference
+            reference = scalar_tuple_reference(node, '', raw, codec, literal)
+            return '@' + reference[1] if reference else None
         if node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
             return literal(children[0]) if len(children) == 1 else None
@@ -351,6 +356,10 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
         if (out_value and len(children) == 2 and children[0].type == 'out' and
                 children[1].type == 'declaration_expression'):
             kind = out_value(children[1])
+            modes.append('out')
+        elif (out_identifier and len(children) == 2 and children[0].type == 'out' and
+                children[1].type == 'identifier'):
+            kind = out_identifier(children[1])
             modes.append('out')
         elif len(children) == 1 and children[0].is_named:
             kind = literal(children[0])
@@ -421,6 +430,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if contextual_pair and not proved_context:
         return None
 
+    def exact_tuple_out_call(args, function):
+        if not bindings or not owner or not args or not function or function.type != 'member_access_expression':
+            return False
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return False
+        if not any(c.type == 'argument' and any(x.type == 'out' for x in c.children) and
+                   any(x.type == 'declaration_expression' and (kind := x.child_by_field_name('type')) and
+                       kind.type == 'implicit_type' for x in c.named_children) for c in args.named_children):
+            return False
+        reference = bindings.source_out_receiver_reference(receiver, name, method, owner, raw, codec, aliases or {})
+        return bool(reference and '<' in reference[1])
+
     def out_declaration_value(operand):
         declaration = operand.child_by_field_name('type')
         variable = operand.child_by_field_name('name')
@@ -448,20 +470,52 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not generic_types or not all(generic_types):
                 return None
         has_out = bool(bindings and owner and not contextual_pair and args and any(
-            c.type == 'argument' and any(x.type == 'out' for x in c.children) and
-            any(x.type == 'declaration_expression' for x in c.named_children) for c in args.named_children))
+            c.type == 'argument' and any(x.type == 'out' for x in c.children) for c in args.named_children))
+        def scoped_out_identifier(node):
+            root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+            reference = root[1] if root and root[0] == 'type' else None
+            if reference and reference[1].startswith('#') and reference[1][1:] in SCALAR_TYPES | {'object'}:
+                return reference[1][1:]
+            target = bindings.resolve(reference)
+            if target:
+                if reference[1].startswith('global::'):
+                    return '@' + reference[1]
+                if not bindings.type_parameters.get(target):
+                    return '@global::' + target.replace('+', '.')
+            if reference and reference[1].startswith('external::') and reference[1][10:] in bindings.external_types:
+                return '@' + reference[1]
+            return None
         def scoped_value(node):
             # A declared scalar local/parameter already passed receiver
             # scope validation. Extend only the out-declaration call path.
             if has_out and node.type == 'identifier':
                 root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
-                if root and root[0] == 'type' and root[1][1].startswith('#'):
-                    scalar = root[1][1][1:]
+                reference = bindings.receiver_reference(root, owner) if root and root[0] in ('type', 'iteration') else None
+                if reference and reference[1].startswith('#'):
+                    scalar = reference[1][1:]
                     if scalar in SCALAR_TYPES | {'object'}:
                         return scalar
             kind = captured_index_type(node, method, owner, raw, codec, bindings, aliases or {})
             if kind:
                 return kind
+            if has_out and node.type == 'member_access_expression':
+                value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
+                if value in SCALAR_TYPES | {'object'}:
+                    return value
+                instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+                if instance and member and member.type == 'identifier':
+                    root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+                    if root and root[0] == 'iteration':
+                        element = bindings.receiver_reference(root, owner)
+                        target = bindings.resolve(element)
+                        spelling = text(member, raw, codec).removeprefix('@')
+                        value = (bindings.scalar_member(target, spelling, owner, False, element) if target
+                                 else bindings.external_member(element, spelling))
+                        if value in SCALAR_TYPES | {'object'}:
+                            return value
+                reference = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+                if reference and reference[1].startswith('#') and reference[1][1:] in SCALAR_TYPES | {'object'}:
+                    return reference[1][1:]
             # A source enum constant is independent of loop variables only
             # when its qualifier is proved not to be a shadowed value.
             enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
@@ -487,7 +541,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                            out_value=out_declaration_value if has_out else None,
                                            type_arguments=generic_types,
                                            typed_value=explicit_value if generic_types or named else None,
-                                           allow_named=named)
+                                           allow_named=named,
+                                           out_identifier=scoped_out_identifier if has_out else None,
+                                           allow_tuple=has_out and any(c.type == 'argument' and
+                                               any(x.type == 'tuple_expression' for x in c.named_children)
+                                               for c in args.named_children) and exact_tuple_out_call(
+                                                   args, invocation.child_by_field_name('function')))
     if bindings is None:
         bindings = ReceiverBindings(())
 
@@ -560,7 +619,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}))
         if node.type == 'element_access_expression':
             from csharp_extension_binding import string_indexer_type
-            return string_indexer_type(node, expression)
+            scalar = string_indexer_type(node, expression)
+            if scalar or not owner:
+                return scalar
+            reference = bindings.source_indexer_result_reference(node, method, owner, raw, codec, aliases or {})
+            if not reference or '!' in reference[1]:
+                return None
+            kind = reference[1]
+            if kind.startswith('#') and kind[1:] in SCALAR_TYPES | {'object'}:
+                return kind[1:]
+            target = bindings.resolve(reference)
+            if target and bindings.kinds.get(target) in ('class', 'record', 'interface', 'struct', 'enum'):
+                return '@' + (kind if kind.startswith('global::') else 'global::' + target.replace('+', '.'))
+            return None
         if node.type == 'conditional_access_expression' and owner:
             from csharp_extension_binding import conditional_to_string_type
             return conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases or {}, None)
@@ -672,6 +743,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                  if invocation.type == 'constructor_initializer' else invocation.child_by_field_name('arguments'))
     if not arguments:
         return None
+    tuple_out = any(c.type == 'argument' and any(x.type == 'tuple_expression' for x in c.named_children)
+                    for c in arguments.named_children) and exact_tuple_out_call(
+                        arguments, invocation.child_by_field_name('function'))
     result, names, modes = [], [], []
     for argument in arguments.named_children:
         if argument.type == 'comment':
@@ -688,6 +762,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if operand.type == 'declaration_expression':
             # A typed out declaration is the exact argument type, not a read.
             kind = out_declaration_value(operand) if mode == 'out' else None
+        elif tuple_out and not mode and operand.type == 'tuple_expression':
+            from csharp_receiver_binding import scalar_tuple_reference
+            reference = scalar_tuple_reference(operand, owner, raw, codec, expression)
+            kind = '@' + reference[1] if reference else None
         else:
             kind = expression(operand)
         if kind is None:
@@ -752,7 +830,22 @@ def constraints_satisfied(signature, inferred, bindings):
             return False
         if base == 'class' and not bindings.reference_type(actual):
             return False
-        if base and base != 'class' and not (bindings.implicit_conversion(actual, base) or
+        if base == 'struct':
+            # Non-nullable value types only; unknown/open/nullable types
+            # and unconstrained type parameters are not proof of struct.
+            if actual not in SCALAR_TYPES - {'string'}:
+                if '!' in actual or '~' in actual:
+                    return False
+                if actual.startswith('@global::') and not actual.endswith(('[]', '?')):
+                    kind = bindings.kinds.get(bindings.resolve(('', actual[1:])))
+                    if kind not in ('struct', 'enum'):
+                        return False
+                elif actual.startswith('@external::') and not actual.endswith(('[]', '?')):
+                    if chr(96) in actual or bindings.external_types.get(actual[11:], (None,))[0] != 'struct':
+                        return False
+                else:
+                    return False
+        if base and base not in ('class', 'struct') and not (bindings.implicit_conversion(actual, base) or
                          base == '@external::System.Enum' and known_enum(actual, bindings)):
             if not actual.startswith('@global::'):
                 return False
@@ -985,6 +1078,10 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                     return None
                 types = [inferred[int(t[1:])] if t.startswith('~') else
                          substitute_external_parameter(t, inferred) for t in types]
+            # Exact ref/out/in slots can disqualify a competitor before
+            # checking an unrelated uncertain external value conversion.
+            if any(mode and a != t for a, t, mode in zip(arguments, types, modes)):
+                continue
             if not external_conversions_known(types):
                 return None
             if all((a == t if mode else convert(a, t)) for a, t, mode in zip(arguments, types, modes)):

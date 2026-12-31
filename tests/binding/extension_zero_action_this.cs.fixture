@@ -1,0 +1,26 @@
+using System;
+using System.IO;
+using E;
+using Callback = System.Action;
+namespace N {
+    class C : MemoryStream {
+        void Run(EventArgs args, int choice) {
+            switch (choice) {
+                case 0:
+                    args.Apply(() => { Work(); }, this); // call:apply,work
+                    break;
+                default:
+                    args.Apply(() => { // call:apply
+                        Work(); // call:work
+                    }, this); // skip
+                    break;
+            }
+        }
+        void Work() {} // target:work
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Apply(this EventArgs args, Callback callback, Stream owner) => callback(); // target:apply
+    }
+}

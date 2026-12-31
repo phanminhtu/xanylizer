@@ -1,0 +1,38 @@
+namespace Sample
+{
+    public class Container
+    {
+        private int state; // target:state
+        private int Value { get; set; } // target:value
+
+        public class Reader
+        {
+            private readonly Container owner; // target:owner
+            public Reader(Container owner)
+            {
+                this.owner = owner; // write:owner
+            }
+            public int Read() => owner.state; // read:owner,state
+            public int ReadProperty() => owner.Value; // read:owner,value
+            public void Write(Container item)
+            {
+                item.state = 1; // write:state
+                item.Value = 2; // write:value
+            }
+            public class Nested
+            {
+                public int Read(Container item) => item.state; // read:state
+            }
+        }
+    }
+
+    public class Other
+    {
+        public int state; // target:other
+    }
+
+    public class Consumer
+    {
+        public int Read(Other item) => item.state; // read:other
+    }
+}

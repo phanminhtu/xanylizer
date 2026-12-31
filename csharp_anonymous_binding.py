@@ -41,6 +41,83 @@ def named_display_type(value, owner, bindings, depth=0):
     return base.replace('+', '.') + '<' + ', '.join(args) + '>' if all(args) else None
 
 
+def anonymous_properties_syntax(node, raw, codec):
+    """Extract exact declared property names without inferring their value types."""
+    if not node or node.type != 'anonymous_object_creation_expression' or node.has_error:
+        return None
+    children = [c for c in node.children if c.type != 'comment']
+    if len(children) < 3 or [c.type for c in children[:2]] != ['new', '{'] or children[-1].type != '}':
+        return None
+    properties, part, names = [], [], set()
+    for child in [*children[2:-1], None]:
+        if child is not None and child.type != ',':
+            part.append(child)
+            continue
+        if not part and child is None:
+            break
+        if len(part) == 3 and part[0].type == 'identifier' and part[1].type == '=' and part[2].is_named:
+            anchor, expression = part[0], part[2]
+            explicit = True
+        elif len(part) == 1 and part[0].type == 'identifier':
+            anchor = expression = part[0]
+            explicit = False
+        elif len(part) == 1 and part[0].type == 'member_access_expression':
+            expression = part[0]
+            explicit = False
+            anchor = expression.child_by_field_name('name')
+            if not anchor or anchor.type != 'identifier':
+                return None
+        else:
+            return None
+        name = raw[anchor.start_byte:anchor.end_byte].decode(codec).removeprefix('@')
+        if not name or name in names:
+            return None
+        names.add(name)
+        properties.append((name, anchor, expression, explicit))
+        part = []
+    return properties
+
+
+def anonymous_local_initializer(node, method, raw, codec, bindings, aliases):
+    """Locate one exact anonymous var initializer in the receiver's lexical scope."""
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS, local_names, scope_shadows
+
+    if node.type == 'anonymous_object_creation_expression':
+        return node
+    if (node.type != 'identifier' or bindings.global_var_alias or 'var' in bindings.simple_type_names or
+            any('var' in scope for scope in aliases.values())):
+        return None
+    name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+    current = node.parent
+    while current != method:
+        if not current:
+            return None
+        if current.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
+            if scope_shadows(current, name, raw, codec) is not False:
+                return None
+        elif current.type == 'switch_statement':
+            names = local_names(current, raw, codec)
+            if names is None or name in names:
+                return None
+        elif current.type in SCOPED_EXPRESSIONS:
+            return None
+        if current.type in ('block', 'switch_section'):
+            entry = bindings.local_declarations(current, raw, codec).get(name)
+            if entry:
+                statement, declaration, variables, variable = entry
+                kind = declaration.child_by_field_name('type')
+                if (statement.end_byte > node.start_byte or not kind or kind.type != 'implicit_type' or
+                        len(variables) != 1 or any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                    return None
+                variable_name = variable.child_by_field_name('name')
+                values = [c for c in variable.named_children if c != variable_name and c.type != 'comment']
+                if len(values) == 1 and values[0].type == 'anonymous_object_creation_expression':
+                    return values[0]
+                return None
+        current = current.parent
+    return None
+
+
 def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, extension_context=None, depth=0):
     """Return a display key and property anchors, or no proof for the entire shape.
 
@@ -79,37 +156,15 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
             return named_display_type(value, owner, bindings)
         return None
 
-    children = [c for c in node.children if c.type != 'comment']
-    if len(children) < 3 or [c.type for c in children[:2]] != ['new', '{'] or children[-1].type != '}':
+    entries = anonymous_properties_syntax(node, raw, codec)
+    if entries is None:
         return None
-    properties, part, names = [], [], set()
-    for child in [*children[2:-1], None]:
-        if child is not None and child.type != ',':
-            part.append(child)
-            continue
-        if not part and child is None:
-            break
-        if len(part) == 3 and part[0].type == 'identifier' and part[1].type == '=' and part[2].is_named:
-            anchor, expression = part[0], part[2]
-            explicit = True
-        elif len(part) == 1 and part[0].type == 'identifier':
-            anchor = expression = part[0]
-            explicit = False
-        elif len(part) == 1 and part[0].type == 'member_access_expression':
-            expression = part[0]
-            explicit = False
-            anchor = expression.child_by_field_name('name')
-            if not anchor or anchor.type != 'identifier':
-                return None
-        else:
-            return None
-        name = raw[anchor.start_byte:anchor.end_byte].decode(codec).removeprefix('@')
+    properties = []
+    for name, anchor, expression, explicit in entries:
         value = expression_type(expression)
-        if not name or name in names or not value:
+        if not value:
             return None
-        names.add(name)
         properties.append((name, value, anchor, explicit))
-        part = []
     key = ('<anonymous type: ' + ', '.join(kind + ' ' + name for name, kind, _, _ in properties) + '>'
            if properties else '<empty anonymous type>')
     result = key, tuple(properties)

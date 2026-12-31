@@ -1,0 +1,30 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item {
+        public int Quantity { get; set; } // target:quantity
+        public int Amount() => Quantity; // target:amount
+    }
+    class Reader {
+        void Run(List<Item> items, IEnumerator<Item> parameter) {
+            IEnumerator<Item> iterator = items.GetEnumerator();
+            while (iterator.MoveNext()) {
+                var current = iterator.Current;
+                _ = current.Quantity; // read:quantity
+                current.Amount(); // call:amount
+                current.Quantity.ConvertValue(); // call:object
+                _ = iterator.Current.Quantity; // read:quantity
+                iterator.Current.Amount(); // call:amount
+                iterator.Current.Quantity.ConvertValue(); // call:object
+            }
+            var other = parameter.Current;
+            _ = other.Quantity; // read:quantity
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}

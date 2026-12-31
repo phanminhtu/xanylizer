@@ -1,0 +1,58 @@
+using System.Collections.ObjectModel;
+namespace N
+{
+    interface IItem {}
+    class Item : IItem
+    {
+        public bool Ready { get; set; } // target:ready
+    }
+    class Items<T> : KeyedCollection<long, T> where T : IItem
+    {
+        protected override long GetKeyForItem(T item) => 0;
+        public bool TryGet(string key, out T item) { item = default; return true; } // target:items
+    }
+    class Pair<K,V>
+    {
+        public bool TryGet(K key, out V value) { value = default; return true; } // target:forward
+        public bool TryGet(V value, out K key) { key = default; return true; } // target:reverse
+    }
+    class Table
+    {
+        public Items<Item> Columns { get; } = new Items<Item>();
+    }
+    class Descriptor
+    {
+        public string Name { get; set; }
+    }
+    class Reader
+    {
+        public Table Table { get; } = new Table();
+        Pair<string, Item> map = new Pair<string, Item>();
+        Pair<string, System.Text.StringBuilder> external = new Pair<string, System.Text.StringBuilder>();
+        void Run(Descriptor d, Item item)
+        {
+            var table = Table;
+            if (table.Columns.TryGet(d.Name, out Item result)) // call:items
+                result.Ready = true; // write:ready
+            if (Table.Columns.TryGet(d.Name, out var other)) // call:items
+                other.Ready = true; // write:ready
+            if (map.TryGet(d.Name, out var row)) // call:forward
+                row.Ready = true; // write:ready
+            if (map.TryGet(item, out var key)) // call:reverse
+                System.Console.WriteLine(key);
+            if (external.TryGet("x", out var builder)) // call:forward
+                builder.Clear();
+        }
+        void Loop(string[] names)
+        {
+            foreach(var name in names)
+            {
+                if (map.TryGet(name, out var item)) // call:forward
+                    item.Ready = true; // write:ready
+                Item prior;
+                if (Table.Columns.TryGet(name, out prior)) // call:items
+                    prior.Ready = true; // write:ready
+            }
+        }
+    }
+}

@@ -1202,6 +1202,8 @@ namespace E {
         self.assertIsNone(source_indexer_choice(rows, ['int'], 1, False))
         self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
                                                 ['string'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows + [('slot', ['!T'], (True, True), (True, True))],
+                                                ['string'], 1, False))
 
     def test_array_callbacks_python_only_conservative_cases(self):
         # These intentionally incomplete cases remain visible separately from

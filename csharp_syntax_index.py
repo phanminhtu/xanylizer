@@ -346,6 +346,28 @@ def conditional_source_receiver(condition, method, owner, raw, codec, bindings, 
     return None
 
 
+def enum_static_field_context(node, types, raw, codec):
+    """A direct constant expression in a static field initializer, not a captured lambda."""
+    parent = node.parent
+    while parent and parent.type in ('initializer_expression', 'tuple_expression', 'argument', 'argument_list',
+                                     'object_creation_expression', 'implicit_object_creation_expression',
+                                     'array_creation_expression', 'implicit_array_creation_expression',
+                                     'parenthesized_expression', 'binary_expression', 'prefix_unary_expression',
+                                     'cast_expression', 'conditional_expression'):
+        parent = parent.parent
+    if (not parent or parent.type != 'variable_declarator' or parent.parent.type != 'variable_declaration' or
+            parent.parent.parent.type != 'field_declaration' or
+            not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in parent.parent.parent.named_children)):
+        return None
+    equals = next((c for c in parent.children if c.type == '='), None)
+    if not equals or node.start_byte < equals.end_byte:
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = member_name_node(parent)
+    return (parent, min(owners)[1], member) if owners and member else None
+
+
 def enum_attribute_context(node, types):
     """Find the direct declared member owning a constant attribute argument."""
     parent = node.parent
@@ -489,6 +511,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     if evidence['items'].get('ReferencePath'):
         # Foreach binds GetEnumerator/Current without explicit calls in source.
         member_names.update(('GetEnumerator', 'Current', 'op_Implicit', 'op_Subtraction'))
+        # Names at the root of source namespace qualifiers can be hidden by
+        # inherited CLR value members, so include them in the metadata scan.
+        member_names.update(row['key'].split('.', 1)[0] for row in catalog['types']
+                            if '.' in row['key'] and not row['key'].startswith('file:'))
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             source = projected.decode(codec)
@@ -826,6 +852,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         pending, shadows, locals_by_method = [tree.root_node], {}, {}
         top_shadows = None
         extension_scopes = {}
+
+        def extension_scope(owner, node):
+            scope = node
+            while scope.parent and scope.type not in ('class_declaration', 'struct_declaration',
+                                                       'record_declaration', 'interface_declaration'):
+                scope = scope.parent
+            key = owner, scope.id
+            if key not in extension_scopes:
+                extension_scopes[key] = visible_namespaces(owner, tree.root_node, projected, codec,
+                                                          extensions.imports, bindings, node)
+            return extension_scopes[key]
+
         array_lambda_cache = {}
         array_callback_arguments = {}
         selector_bound = set()
@@ -849,6 +887,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             return names
 
         def element_target(receiver, parent, owner):
+            expression = receiver.child_by_field_name('expression')
+            if expression:
+                closed = bindings.closed_source_generic_indexer_reference(expression, receiver, parent, owner, projected, codec, aliases)
+                if closed:
+                    return 'type', closed
             vector = bindings.generic_integer_indexer_reference(receiver, parent, owner, projected, codec, aliases)
             if vector:
                 return 'type', vector
@@ -921,10 +964,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 context = member_context(node, types, projected, codec, bindings, aliases)
                 if context:
                     parent, owner, member = context
-                    if owner not in extension_scopes:
-                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
                     shape = anonymous_shape(node, parent, owner, projected, codec, bindings, aliases,
-                                            anonymous_cache, (extensions, extension_scopes[owner]))
+                                            anonymous_cache, (extensions, extension_scope(owner, node)))
                     if shape:
                         synthetic, properties = shape
                         enclosing = source_position(raw, member, codec, file)
@@ -1166,12 +1207,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
                     attribute = not context and enum_candidate
                     if attribute:
-                        context = enum_attribute_context(node, types)
+                        context = enum_attribute_context(node, types) or enum_static_field_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
                                 if enum_candidate else None)
-                        nested_enum = (bindings.nested_source_enum_constant(node, parent, owner, projected, codec, aliases)
+                        nested_enum = ((bindings.nested_source_enum_constant(node, parent, owner, projected, codec, aliases) or
+                                        bindings.qualified_source_enum_constant(node, parent, owner, projected, codec, aliases) or
+                                        bindings.static_field_enum_constant(node, parent, owner, projected, codec, aliases))
                                        if enum_candidate and not enum else None)
                         if attribute and not enum and not nested_enum:
                             # Do not reinterpret an unproved attribute constant
@@ -1223,12 +1266,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         spelling not in shadows[key] and spelling not in scoped):
                                     target = ('static_qualifier', (owner, spelling, reference, target,
                                                                    root_reference, tuple(reversed(chain))))
-                            # A direct KeyValuePair getter can carry a closed
-                            # source slot across CLI metadata; the ordinary
-                            # source-only chain lookup cannot resolve that hop.
+                            # A direct KeyValuePair or IEnumerator getter
+                            # can carry a closed source slot across CLI metadata;
+                            # the ordinary source-only chain cannot resolve it.
                             pair_name = receiver.child_by_field_name('name')
                             if (pair_name and pair_name.type == 'identifier' and
-                                    projected[pair_name.start_byte:pair_name.end_byte].decode(codec).removeprefix('@') in ('Key', 'Value')):
+                                    projected[pair_name.start_byte:pair_name.end_byte].decode(codec).removeprefix('@') in ('Key', 'Value', 'Current')):
                                 pair_target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                                 if (pair_target and pair_target[0] == 'type' and
                                         pair_target[1][1].startswith('global::') and bindings.resolve(pair_target[1])):
@@ -1394,7 +1437,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if not name or name.type != 'identifier' or receiver and receiver.type not in (
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
                     'element_access_expression', 'invocation_expression', 'object_creation_expression',
-                    'array_creation_expression', 'implicit_array_creation_expression',
+                    'anonymous_object_creation_expression', 'array_creation_expression', 'implicit_array_creation_expression',
                     'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
@@ -1435,18 +1478,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if not source_action and receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'array_creation_expression',
-                    'implicit_array_creation_expression', 'string_literal', 'verbatim_string_literal',
+                    'anonymous_object_creation_expression', 'implicit_array_creation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
                 if arity is None and not field_initializer:
-                    if owner not in extension_scopes:
-                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                    selected = (extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
-                                                              extension_scopes[owner]) or
+                    selected = (extensions.typed_lambda_local_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                  extension_scope(owner, node)) or
+                                extensions.anonymous_object_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                  extension_scope(owner, node)) or
+                                extensions.zero_action_this_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                  extension_scope(owner, node)) or
+                                extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                              extension_scope(owner, node)) or
                                 extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,
-                                                                  extension_scopes[owner]) or
+                                                                  extension_scope(owner, node)) or
                                 extensions.enumerable_action_call(node, parent, owner, projected, codec, bindings, aliases,
-                                                                  extension_scopes[owner]))
+                                                                  extension_scope(owner, node)))
                     if selected:
                         enclosing = source_position(raw, member, codec, file)
                         for call, identifier, location in selected:
@@ -1463,9 +1510,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                if not field_initializer else None)
                 if array_count is not None:
                     count, element, non_generic_safe = array_count
-                    if owner not in extension_scopes:
-                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                    namespaces = extension_scopes[owner]
+                    namespaces = extension_scope(owner, node)
                     if namespaces:
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
@@ -1495,17 +1540,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
-                if owner not in extension_scopes:
-                    extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
                 array_context = (array_lambda_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
                                                       array_lambda_cache) if bindings.contextual_parameters and
                                  arity is None and not field_initializer else None)
                 primitive = (None if array_context else primitive_receiver(
-                    receiver, parent, owner, projected, codec, bindings, aliases, (extensions, extension_scopes[owner])))
+                    receiver, parent, owner, projected, codec, bindings, aliases, (extensions, extension_scope(owner, node))))
                 if primitive:
-                    if owner not in extension_scopes:
-                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                    namespaces = extension_scopes[owner]
+                    namespaces = extension_scope(owner, node)
                     if namespaces:
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
@@ -1540,7 +1581,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     nullable = (nullable_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                                 if spelling in extensions.methods else None)
                     if nullable:
-                        namespaces = extension_scopes[owner]
+                        namespaces = extension_scope(owner, node)
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         if values is None:
                             values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
@@ -1553,7 +1594,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     sequence = (bindings.declared_string_sequence_reference(receiver, parent, owner, projected, codec, aliases)
                                 if spelling in extensions.methods else None)
                     if sequence:
-                        namespaces = extension_scopes[owner]
+                        namespaces = extension_scope(owner, node)
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
@@ -1562,7 +1603,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
                     nominal_result = (extensions.nominal_result_reference(
-                        receiver, parent, owner, projected, codec, bindings, aliases, extension_scopes[owner])
+                        receiver, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
                         if spelling in extensions.methods and receiver.type in ('identifier', 'invocation_expression') else None)
                     if not nominal_result and spelling in extensions.methods and receiver.type in (
                             'parenthesized_expression', 'cast_expression'):
@@ -1572,16 +1613,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         calls.append((('nominal_result_extension', (spelling, '@' + nominal_result[1],
-                                      argument_count(node), extension_scopes[owner], values)), '.' + spelling,
+                                      argument_count(node), extension_scope(owner, node), values)), '.' + spelling,
                                       owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
                                       None, receiver.type, None, argument_count(node)))
                         continue
                     contextual = array_context or array_lambda_receiver(receiver, parent, owner, projected, codec,
                                                                          bindings, aliases, array_lambda_cache)
                     if contextual:
-                        if owner not in extension_scopes:
-                            extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                        namespaces = extension_scopes[owner]
+                        namespaces = extension_scope(owner, node)
                         if namespaces:
                             outer_name, count, non_generic_safe, kind = contextual
                             at = source_position(raw, name, codec, file)
@@ -1694,6 +1733,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if arity is None and receiver.type in ('identifier', 'member_access_expression'):
+                    args = node.child_by_field_name('arguments')
+                    if args and any(c.type == 'argument' and any(x.type == 'out' for x in c.children)
+                                    for c in args.named_children):
+                        reference = bindings.source_out_receiver_reference(
+                            receiver, name, parent, owner, projected, codec, aliases)
+                        if reference and '<' in reference[1]:
+                            target_owner = 'source_out_type', reference
                 if (not target_owner and bindings.external_types and
                         receiver.type in ('member_access_expression', 'element_access_expression')):
                     reference = bindings.external_expression_reference(receiver, parent, owner, projected, codec, aliases)
@@ -1767,12 +1814,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
                     target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result')):
-                if owner not in extension_scopes:
-                    extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                if extension_scopes[owner]:
+                if extension_scope(owner, node):
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
-                                              extension_scopes[owner], scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)))
+                                              extension_scope(owner, node), scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)))
 
         clear_scope_caches()
 
@@ -1955,8 +2000,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 receiver_reference = receiver_ref(target_owner, owner)
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
+            exact_source_out = isinstance(target_owner, tuple) and target_owner[0] == 'source_out_type'
             if isinstance(target_owner, tuple):
-                if target_owner[0] == 'lookup':
+                if exact_source_out:
+                    # A complete own source out group, used only after full
+                    # closed-signature applicability. An applicable derived
+                    # declaration precedes an external base overload.
+                    receiver_reference = target_owner[1]
+                    target_owner = bindings.resolve(receiver_reference)
+                    lookup_mode = 'typed'
+                elif target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context, *imports = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
                     if not target_owner and lookup_mode in ('unqualified', 'this') and arity is None and count is not None:
@@ -2100,7 +2153,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:

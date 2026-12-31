@@ -1,0 +1,14 @@
+using System;
+namespace N {
+    internal static class Check {
+        internal static ArgumentException Empty(string name) => new ArgumentException(name); // target:empty
+        internal static ArgumentOutOfRangeException Range<T>(string name, T value) where T : struct => new ArgumentOutOfRangeException(name); // target:range
+    }
+    public class B {}
+    public class A : B {
+        public A(int count, string name) {
+            if (count < 0) throw Check.Range("count", 0); // call:range
+            if (name.Length == 0) throw Check.Empty("name"); // call:empty
+        }
+    }
+}

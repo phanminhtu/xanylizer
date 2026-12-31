@@ -1,0 +1,7 @@
+{
+  "System.Data.DataRow": ["class", [], ["Table", "IsNull"], "", {"Table": "@external::System.Data.DataTable"}, {}, [], [null, []], {}, null, null, {"IsNull": ["bool", [["int"], ["string"], ["@external::System.Data.DataColumn"], ["@external::System.Data.DataColumn", "@external::System.Data.DataRowVersion"]]]}],
+  "System.Data.DataTable": ["class", [], ["Columns"], "", {"Columns": "@external::System.Data.DataColumnCollection"}],
+  "System.Data.DataColumnCollection": ["class", [], [], "@external::System.Data.DataColumn", {}, {}, [["int"], ["string"]]],
+  "System.Data.DataColumn": ["class", [], [], ""],
+  "System.Data.DataRowVersion": ["struct", [], [], ""]
+}

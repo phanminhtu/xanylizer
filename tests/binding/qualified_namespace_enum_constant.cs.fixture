@@ -1,0 +1,37 @@
+namespace Metadata
+{
+    public enum Mode
+    {
+        Ready, // target:ready
+        Busy // target:busy
+    }
+}
+namespace Demo
+{
+    public class Config
+    {
+        public int Ready { get; } // target:otherready
+    }
+    public class Alternative
+    {
+        public Config Mode { get; } // target:othermode
+    }
+    public class Consumer
+    {
+        public Metadata.Mode Read() => Metadata.Mode.Ready; // read:ready
+        public bool Compare() => Metadata.Mode.Busy == Metadata.Mode.Ready; // read:busy,ready
+        public int Shadow(Alternative Metadata) => Metadata.Mode.Ready; // read:othermode,otherready
+    }
+    public class SourceBase
+    {
+        protected Alternative Metadata { get; } // target:shadow
+    }
+    public class Shadowed : SourceBase
+    {
+        public int Read() => Metadata.Mode.Ready; // read:shadow,othermode,otherready
+    }
+    public class Derived : System.IO.MemoryStream
+    {
+        public Metadata.Mode Read() => Metadata.Mode.Ready; // read:ready
+    }
+}

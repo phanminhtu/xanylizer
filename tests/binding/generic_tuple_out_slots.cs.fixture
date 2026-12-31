@@ -1,0 +1,32 @@
+namespace N
+{
+    class Room
+    {
+        public string Code { get; set; }
+    }
+    class Pair<K, V>
+    {
+        public bool Locate(K key, out V value) { value = default; return true; } // target:forward
+        public bool Locate(V value, out K key) { key = default; return true; } // target:reverse
+    }
+    class Grid
+    {
+        Pair<(string Room, string Day), (int Row, int Column)> positions = new Pair<(string, string), (int, int)>();
+        void Run(Room[] items, string day, int row, int column)
+        {
+            foreach (var item in items)
+                for (int i = 0; i < 1; i++)
+                {
+                    if (positions.Locate((item.Code, day), out var position)) // call:forward
+                        position.Item1.Use(); // call:number
+                }
+            if (positions.Locate((row, column), out var key)) // call:reverse
+                key.Item1.Use(); // call:text
+        }
+    }
+    static class Extensions
+    {
+        public static void Use(this int number) {} // target:number
+        public static void Use(this string text) {} // target:text
+    }
+}
