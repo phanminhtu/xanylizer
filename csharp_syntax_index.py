@@ -1677,8 +1677,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 context = context.parent
                             if context and context.type == 'lambda_expression':
                                 iteration = bindings.linq_parameter(context, parent, owner, projected, codec, aliases)
-                                if (iteration and iteration[1][2] in LINQ_PREDICATES | LINQ_ORDERING and
-                                        iteration[1][2] not in bindings.linq_methods):
+                                if (iteration and (iteration[0] == 'type' or
+                                        iteration[0] == 'linq_iteration' and
+                                        iteration[1][2] in LINQ_PREDICATES | LINQ_ORDERING and
+                                        iteration[1][2] not in bindings.linq_methods)):
                                     # Receiver and LINQ scope are known; do not infer a target
                                     # from arity when an argument cannot be proved.
                                     mode = 'strict_scalar_extension'
@@ -1992,11 +1994,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             # C# permits the same simple name to denote both a value and its
             # type in a member access. Prove identity before allowing the type
             # interpretation; generic definitions alone are not type identity.
+            declaring = caller
             value = bindings.members.get((caller, spelling))
+            if not value and (caller, spelling) not in bindings.scalar_members:
+                inherited = bindings.declared_value_member(caller, spelling)
+                if inherited and inherited == bindings.member_owner(caller, '.' + spelling, methods, nonmethods):
+                    declaring = inherited
+                    value = bindings.members.get((declaring, spelling))
             target = bindings.resolve(type_reference)
             if (value and target and '<' not in value[1] and '<' not in type_reference[1] and
                     bindings.resolve(value) == target and
-                    bindings.instance_accessible((caller, spelling), caller, caller)):
+                    bindings.instance_accessible((declaring, spelling), caller, caller)):
                 return target
             return None
 
@@ -2463,7 +2471,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         else:
                             declaring = bindings.member_owner(same, '.' + member_name, methods, nonmethods)
                             if not (bindings.instance_accessible((declaring, member_name), owner, same) or
-                                    bindings.instance_accessible((declaring, member_name), owner, same, write=True)):
+                                    bindings.instance_accessible((declaring, member_name), owner, same, write=True) or
+                                    not declaring and bindings.source_class_external_getter(same, member_name, owner)):
                                 continue
             readable = bindings.instance_accessible(key, owner, receiver_owner, base_access=receiver[0] == 'base')
             writable = bindings.instance_accessible(key, owner, receiver_owner, write=True,

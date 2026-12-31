@@ -1,0 +1,118 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Linq.Expressions.Expression": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Linq.Expressions.MemberExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "Expression"
+    ],
+    "",
+    {
+      "Expression": "@external::System.Linq.Expressions.Expression"
+    }
+  ],
+  "System.Linq.Expressions.UnaryExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "Operand"
+    ],
+    "",
+    {
+      "Operand": "@external::System.Linq.Expressions.Expression"
+    }
+  ],
+  "System.Linq.Expressions.BinaryExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "Left",
+      "Right",
+      "Conversion"
+    ],
+    "",
+    {
+      "Left": "@external::System.Linq.Expressions.Expression",
+      "Right": "@external::System.Linq.Expressions.Expression",
+      "Conversion": "@external::System.Linq.Expressions.LambdaExpression"
+    }
+  ],
+  "System.Linq.Expressions.MethodCallExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "Object"
+    ],
+    "",
+    {
+      "Object": "@external::System.Linq.Expressions.Expression"
+    }
+  ],
+  "System.Linq.Expressions.ListInitExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "NewExpression"
+    ],
+    "",
+    {
+      "NewExpression": "@external::System.Linq.Expressions.NewExpression"
+    }
+  ],
+  "System.Linq.Expressions.ConditionalExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [
+      "Test",
+      "IfTrue",
+      "IfFalse"
+    ],
+    "",
+    {
+      "Test": "@external::System.Linq.Expressions.Expression",
+      "IfTrue": "@external::System.Linq.Expressions.Expression",
+      "IfFalse": "@external::System.Linq.Expressions.Expression"
+    }
+  ],
+  "System.Linq.Expressions.LambdaExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [],
+    ""
+  ],
+  "System.Linq.Expressions.NewExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [],
+    ""
+  ]
+}

@@ -386,6 +386,8 @@ class ReceiverBindings:
         self.nested_names = {(name.rsplit('+', 1)[0], name.rsplit('+', 1)[1].split('`')[0])
                              for name in self.types if '+' in name}
         self.accessible_nested = set()
+        self.protected_nested = set()
+        self.protected_nested_checks = set()
         self.members = {}
         self.scalar_members = {}
         self.scalar_element_members = {}
@@ -941,8 +943,12 @@ class ReceiverBindings:
                 if scope in self.base_types and not base:
                     current, seen = scope, set()
                     while current in self.base_types:
-                        if current in seen or (current, spelling) in self.nested_names:
+                        if current in seen:
                             return None
+                        if (current, spelling) in self.nested_names:
+                            nested = current + '+' + spelling
+                            return nested if (current != scope and current in self.classes and nested in self.protected_nested and
+                                              self.nested_type_visible(nested, scope)) else None
                         seen.add(current)
                         reference = self.bases.get(current)
                         parent = self.resolve(reference, base=True)
@@ -954,7 +960,9 @@ class ReceiverBindings:
                         if self.kinds.get(current) == 'interface':
                             break
                     if (current, spelling) in self.nested_names:
-                        return None
+                        nested = current + '+' + spelling
+                        return nested if (current != scope and current in self.classes and nested in self.protected_nested and
+                                          self.nested_type_visible(nested, scope)) else None
                 if (scope, spelling) in self.nested_names:
                     return None
                 if '+' not in scope:
@@ -983,7 +991,22 @@ class ReceiverBindings:
         if target in self.accessible_nested:
             return True
         parent = target.rsplit('+', 1)[0]
-        return bool(caller and (caller == parent or caller.startswith(parent + '+')))
+        if caller and (caller == parent or caller.startswith(parent + '+')):
+            return True
+        # A known source derived class may use a protected nested type
+        # declared on its base. Do not broaden lexical nesting or accept
+        # an opaque external base path. Guard recursive qualified-base
+        # visibility lookups while proving the class ancestry.
+        if target in self.protected_nested and caller and '+' not in caller and '+' not in parent:
+            key = target, caller
+            if key in self.protected_nested_checks:
+                return False
+            self.protected_nested_checks.add(key)
+            try:
+                return self.source_derives_from(caller, parent)
+            finally:
+                self.protected_nested_checks.remove(key)
+        return False
 
     def visible_type(self, matches, caller=None):
         if len(matches) != 1:
@@ -2637,6 +2660,8 @@ class ReceiverBindings:
         self.kinds[owner] = kind
         if '+' in owner and ('public' in modifiers or 'internal' in modifiers) and 'private' not in modifiers:
             self.accessible_nested.add(owner)
+        if '+' in owner and 'protected' in modifiers and 'private' not in modifiers:
+            self.protected_nested.add(owner)
         if kind == 'class':
             self.classes.add(owner)
             if base_list:
@@ -2852,7 +2877,8 @@ class ReceiverBindings:
         seen = set()
         while current and current not in seen and current in self.classes:
             if (current in self.incomplete_type_bases or (current, name) in self.scalar_members or
-                    (current, name) in self.members or (current, name) in self.nested_names or current not in self.base_types):
+                    (current, name) in self.members or (current, name) in self.method_returns or
+                    (current, name) in self.nested_names or current not in self.base_types):
                 return None
             seen.add(current)
             base = self.bases.get(current)
@@ -3859,6 +3885,53 @@ class ReceiverBindings:
                     return None
             if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
                     current, spelling, raw, codec) is not False:
+                return None
+            current = current.parent
+        return None
+
+    def switch_case_pattern_kind(self, node, method, raw, codec):
+        """A single direct declaration case, for exact nominal argument proof."""
+        if node.type != 'identifier':
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        ranges = local_scope_ranges(method, raw, codec)
+        if not ranges or spelling not in ranges or ranges[spelling] is not None:
+            return None
+        parameters = method.child_by_field_name('parameters')
+        if any(p.type == 'parameter' and (name := p.child_by_field_name('name')) and
+               raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling
+               for p in (parameters.named_children if parameters else ())):
+            return None
+        current = node.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                                'query_expression', 'labeled_statement'):
+                return None
+            if current.type in ('block', 'switch_section') and spelling in self.local_declarations(current, raw, codec):
+                return None
+            if current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
+                    return None
+            if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                    current, spelling, raw, codec) is not False:
+                return None
+            if current.type == 'switch_section':
+                children = [c for c in current.children if c.type != 'comment']
+                previous = current.prev_named_sibling
+                while previous and previous.type == 'comment':
+                    previous = previous.prev_named_sibling
+                preceding = ([c for c in previous.children if c.type != 'comment']
+                             if previous and previous.type == 'switch_section' else [])
+                if (len(children) >= 4 and children[0].type == 'case' and
+                        children[1].type == 'declaration_pattern' and children[2].type == ':' and
+                        children[2].end_byte <= node.start_byte and not current.has_error and
+                        not (preceding and preceding[-1].type == ':')):
+                    pattern = children[1]
+                    name, kind = pattern.child_by_field_name('name'), pattern.child_by_field_name('type')
+                    if (name and kind and kind.type != 'implicit_type' and
+                            raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling):
+                        return kind
                 return None
             current = current.parent
         return None

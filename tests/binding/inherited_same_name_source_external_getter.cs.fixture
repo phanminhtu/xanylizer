@@ -1,0 +1,16 @@
+using System.IO;
+namespace Demo {
+    public class Widget : MemoryStream {
+        public static string Caption => "caption"; // target:caption
+    }
+    public class Base {
+        protected Widget Widget = new Widget(); // target:widget
+        public long Read() => Widget.Position; // read:widget
+    }
+    public class Derived : Base {
+        public long Read2() => Widget.Position; // read:widget
+        public void Write2() { Widget.Position = 0; } // read:widget
+        public string Caption() => Widget.Caption; // read:caption
+        public long Shadow(Widget Widget) => Widget.Position; // skip
+    }
+}

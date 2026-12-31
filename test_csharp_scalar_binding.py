@@ -8,6 +8,17 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_source_external_getter_rejects_hidden_source_method(self):
+        data = ('class', ('System.Object',), frozenset({'Value'}), '', {'Value': 'int'})
+        bindings = ReceiverBindings(['N.Widget'], external_types={
+            'Lib.Base': data, 'System.Object': ('class', (), frozenset(), '')})
+        bindings.classes.add('N.Widget')
+        bindings.base_types.add('N.Widget')
+        bindings.bases['N.Widget'] = ('N.Widget', 'external::Lib.Base')
+        self.assertEqual(bindings.source_class_external_getter('N.Widget', 'Value', 'N.Widget'), ('N.Widget', '#int'))
+        bindings.method_returns['N.Widget', 'Value'] = None
+        self.assertIsNone(bindings.source_class_external_getter('N.Widget', 'Value', 'N.Widget'))
+
     def test_same_external_value_requires_exact_instance_member_evidence(self):
         data = ('class', ('System.Object',), frozenset({'Start', 'Changed', 'Static', 'Unknown'}), '')
         data = data + ({}, {}, (), (None, ()), {}, None, None, {}, frozenset({'Start'}), None, False, frozenset(), None, None, {'Changed': 'Lib.Handler'})
@@ -1678,6 +1689,32 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(actual(b))
         external['Lib.Base'] = metadata[:2] + (frozenset({'Metadata'}),) + metadata[3:]
         self.assertIsNone(actual(b))
+
+    def test_inherited_protected_nested_type_requires_known_class_path_and_nearest_visibility(self):
+        base, middle, child, unrelated = 'N.Base', 'N.Middle', 'N.Child', 'N.Other'
+        nested, hidden = base + '+target', middle + '+target'
+        def binding(hiding=None, opaque=False):
+            types = [base, middle, child, unrelated, nested]
+            if hiding is not None:
+                types.append(hidden)
+            b = ReceiverBindings(types)
+            b.add_type(base, 'class', None, None)
+            b.add_type(nested, 'struct', None, None, {'protected'})
+            b.add_type(middle, 'class', True, (middle, 'external::Lib.Unknown') if opaque else (middle, 'global::N.Base'))
+            b.add_type(child, 'class', True, (child, 'global::N.Middle'))
+            b.add_type(unrelated, 'class', None, None)
+            if hiding is not None:
+                b.add_type(hidden, 'struct', None, None, {hiding})
+            return b
+        b = binding()
+        self.assertEqual(b.resolve((child, 'target')), nested)
+        self.assertEqual(b.resolve((child, 'global::N.Base.target')), nested)
+        self.assertIsNone(b.resolve((unrelated, 'target')))
+        self.assertIsNone(b.resolve((unrelated, 'global::N.Base.target')))
+        self.assertIsNone(binding('private').resolve((child, 'target')))
+        self.assertEqual(binding('protected').resolve((child, 'target')), hidden)
+        self.assertIsNone(binding(opaque=True).resolve((child, 'target')))
+        self.assertIsNone(binding(opaque=True).resolve((child, 'global::N.Base.target')))
 
     def test_private_sibling_nested_lookup_requires_external_base_absence(self):
         outer = 'N.Outer'

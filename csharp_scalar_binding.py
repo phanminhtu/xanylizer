@@ -847,6 +847,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not receiver or not name or name.type != 'identifier':
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
+            if (not contextual_pair and receiver.type == 'identifier' and
+                    text(receiver, raw, codec).removeprefix('@') in switch_names):
+                kind = bindings.switch_case_pattern_kind(receiver, method, raw, codec)
+                value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+                if value and value.startswith('@external::') and value[11:] not in bindings.types:
+                    info = bindings.external_types.get(value[11:], (None,))
+                    if info[0] in ('class', 'struct', 'interface'):
+                        result = bindings.external_member((owner, value[1:]), spelling)
+                        if (result and result.startswith('@external::') and result[11:] not in bindings.types and
+                                bindings.external_types.get(result[11:], (None,))[0] in ('class', 'struct', 'interface')):
+                            return result
             if contextual_pair and receiver.type == 'identifier' and text(receiver, raw, codec).removeprefix('@') == contextual_pair[1]:
                 result = bindings.contextual_pair_member(node, contextual_pair[1], contextual_pair[2], raw, codec)
                 return result[1][1:] if result and result[1].startswith('#') else None

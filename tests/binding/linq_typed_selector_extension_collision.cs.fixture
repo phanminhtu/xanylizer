@@ -1,0 +1,31 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo
+{
+    public class Item
+    {
+        public string Name { get; } // target:name
+        public bool IsActive { get; } // target:active
+    }
+    public class Registry
+    {
+        public static Registry Current { get; } // target:current
+        public IEnumerable<Item> AllItems { get; } // target:all
+    }
+    public static class Helpers
+    {
+        public static string Substring(this string text, string start, string end) => text;
+    }
+    public class Consumer
+    {
+        public void Run()
+        {
+            _ = Registry.Current.AllItems // read:current,all
+                 .Where(item => item.IsActive) // read:active
+                 .OrderBy(item => item.Name); // read:name
+            _ = Registry.Current.AllItems // read:current,all
+                 .GroupBy(item => item.Name.Substring(0, item.Name.IndexOf('.')), StringComparer.OrdinalIgnoreCase); // read:name
+        }
+    }
+}

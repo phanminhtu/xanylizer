@@ -1,0 +1,28 @@
+using System.Linq.Expressions;
+namespace Sample
+{
+    class Visitor
+    {
+        private static bool Inspect(Expression value) // target:expression
+        {
+            switch (value)
+            {
+                case MemberExpression member:
+                    return Inspect(member.Expression); // call:expression
+                case UnaryExpression unary:
+                    return Inspect(unary.Operand); // call:expression
+                case BinaryExpression binary:
+                    return Inspect(binary.Left) || Inspect(binary.Right) || Inspect(binary.Conversion); // call:expression
+                case MethodCallExpression call:
+                    return Inspect(call.Object); // call:expression
+                case ListInitExpression list:
+                    return Inspect(list.NewExpression); // call:expression
+                case ConditionalExpression condition:
+                    return Inspect(condition.Test) || Inspect(condition.IfTrue) || Inspect(condition.IfFalse); // call:expression
+                default:
+                    return false;
+            }
+        }
+        private static bool Inspect(object value) => false; // target:object
+    }
+}
