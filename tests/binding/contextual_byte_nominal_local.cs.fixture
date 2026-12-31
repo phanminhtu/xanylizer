@@ -1,0 +1,25 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class Column { public string Name; }
+    class Columns<T> {
+        public void ForEach(Action<T> callback) {} // target:each
+    }
+    class Reader {
+        void Run(FileInfo e, Columns<Column> columns) {
+            columns.ForEach(col => { // call:each
+                var image = e.Directory.Bytes(col.Name).ToNominal(); // call:bytes,nominal
+                if (image.NotNull()) {} // call:has
+            });
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static byte[] Bytes(this DirectoryInfo row, string name) => new byte[0]; // target:bytes
+        public static byte[] Bytes(this DirectoryInfo row, int index) => new byte[0];
+        public static Uri ToNominal(this byte[] bytes) => null; // target:nominal
+        public static bool NotNull(this object value) => value != null; // target:has
+    }
+}

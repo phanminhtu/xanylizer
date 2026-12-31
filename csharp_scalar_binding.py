@@ -2115,10 +2115,22 @@ def exact_tuple_identity_winner(arguments, targets, signatures, bindings):
     return exact[0] if len(exact) == 1 else None
 
 
-def select_open_caller_single_argument(arguments, targets, signatures, declaring, bindings):
+def select_open_caller_single_argument(arguments, targets, signatures, declaring, bindings, receiver=None):
     """Exact source/open argument identity; exclude only unrelated proved classes."""
-    if declaring != arguments.caller_generic_target or len(arguments) != 1 or any(arguments.names) or any(arguments.modes):
+    if len(arguments) != 1 or any(arguments.names) or any(arguments.modes):
         return None
+    if declaring != arguments.caller_generic_target:
+        # The typed method-owner pass has already found a single inherited
+        # source group at this arity. Preserve the original receiver proof;
+        # only a complete closed source ancestry can admit its base owner.
+        target = arguments.caller_generic_target
+        hierarchy = bindings.source_hierarchy(target)
+        if (not receiver or bindings.resolve(receiver) != target or
+                any(c in receiver[1] for c in ('!', '~', '?', '<', '[', chr(96))) or
+                not hierarchy or declaring not in hierarchy or
+                any(t not in bindings.classes or t in bindings.incomplete_type_bases or
+                    bindings.type_parameters.get(t) for t in hierarchy)):
+            return None
     value = arguments[0]
 
     def disjoint_class(left, right):
@@ -2221,7 +2233,7 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         if getattr(arguments, 'caller_generic_array', False):
             return select_open_caller_array(arguments, targets, signatures, declaring, bindings)
         if hasattr(arguments, 'caller_generic_target'):
-            return select_open_caller_single_argument(arguments, targets, signatures, declaring, bindings)
+            return select_open_caller_single_argument(arguments, targets, signatures, declaring, bindings, receiver)
         return exact_open_caller_identity(arguments, targets, signatures, declaring)
     tuple_formal = any(any(value.startswith('@tuple::<') for value in signature or ())
                        for signature in signatures.values())

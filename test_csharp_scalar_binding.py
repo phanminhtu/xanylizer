@@ -1448,6 +1448,36 @@ class ScalarBindingTests(unittest.TestCase):
                 receiver = call.child_by_field_name('function').child_by_field_name('expression')
                 self.assertEqual(declared_array_element(receiver, method, 'C', raw, codec, ReceiverBindings(['C']), {}), expected)
 
+    def test_array_string_setter_requires_exact_string_indexer_and_public_setter(self):
+        from csharp_extension_binding import array_lambda_string_setter
+        raw = b"""using Lib; class C { void Run(Band band, string prefix, string[] groups) {
+            groups.Visit(g => band.Columns[prefix+g].Header.Caption = g);
+        }}"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        call = method.child_by_field_name('body').named_children[0].named_children[0]
+        expression = call.child_by_field_name('arguments').named_children[0].named_children[0]
+        assignment = expression.child_by_field_name('body')
+        obj = ('class', (), frozenset(), '')
+        external = {'System.Object': obj,
+                    'Lib.Band': ('class', ('System.Object',), frozenset({'Columns'}), '', {'Columns': '@external::Lib.Columns'}),
+                    'Lib.Columns': ('class', ('System.Object',), frozenset({'Item'}), '@external::Lib.Column', {}, {}, (('string',),)),
+                    'Lib.Column': ('class', ('System.Object',), frozenset({'Header'}), '', {'Header': '@external::Lib.Header'}),
+                    'Lib.Header': ('class', ('System.Object',), frozenset({'Caption'}), '') + (None,)*31 + ({'Caption':'string'},)}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def check():
+            return array_lambda_string_setter(assignment, 'g', 'string', method, 'C', raw, codec, bindings, aliases)
+        self.assertTrue(check())
+        header = external['Lib.Header']
+        external['Lib.Header'] = header[:35] + ({'Caption':'object'},)
+        self.assertFalse(check())
+        external['Lib.Header'] = header[:35]
+        self.assertFalse(check())
+        external['Lib.Header'] = header
+        external['Lib.Columns'] = external['Lib.Columns'][:6] + ((('int',),),)
+        self.assertFalse(check())
+
     def test_array_member_lambda_requires_object_absence_and_declared_array(self):
         from csharp_extension_binding import array_lambda_member, declared_array_element
         raw = b'class C { void Run() { fields.Visit(x => x.Name); } }'

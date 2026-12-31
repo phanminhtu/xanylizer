@@ -1,0 +1,17 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+namespace Demo {
+    public class Group : GroupBox {}
+    public class Base : UserControl {
+        protected Group Group = new Group(); // target:group
+    }
+    public class Caller : Base {
+        public void Run(Control child) {
+            Action remove = () => Group.Controls.Remove(child); // read:group
+            Group.Controls.Add(child); // read:group
+            child.Location = Group.PointToClient(Cursor.Position); // read:group
+        }
+        public Point Shadow(Group Group) => Group.PointToClient(Cursor.Position); // skip
+    }
+}

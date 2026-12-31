@@ -3721,7 +3721,7 @@ class ReceiverBindings:
                              self.kinds.get(declared) in ('class', 'interface', 'record', 'struct')) else None
 
     def inherited_external_getter_reference(self, node, method, owner, raw, codec):
-        """Read an implicit/this public external getter through a complete source class chain."""
+        """Read an implicit/this or explicit base public external getter."""
         if (not node or owner not in self.base_types or method.type not in (
                 'method_declaration', 'constructor_declaration', 'property_declaration') or static_scope(method, raw, codec)):
             return None
@@ -3732,7 +3732,40 @@ class ReceiverBindings:
             member = node
         elif node.type == 'member_access_expression':
             expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
-            if not expression or expression.type != 'this' or not member or member.type != 'identifier':
+            if not expression or expression.type not in ('this', 'base') or not member or member.type != 'identifier':
+                return None
+            if expression.type == 'base':
+                # Explicit base lookup skips members declared by the current
+                # class. Only a verified direct CLI class base is admitted;
+                # unknown, generic and source bases use the ordinary resolver.
+                if owner not in self.classes or owner in self.incomplete_type_bases:
+                    return None
+                current = node
+                while current and current != method:
+                    if current.type in ('lambda_expression', 'anonymous_method_expression') and any(
+                            c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                            for c in current.named_children):
+                        return None
+                    current = current.parent
+                if current != method:
+                    return None
+                base = self.bases.get(owner)
+                if not base or not base[1].startswith('external::'):
+                    return None
+                name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                current, seen = base[1][10:], set()
+                while current and current not in seen:
+                    if current in self.types:
+                        return None
+                    seen.add(current)
+                    info = self.external_types.get(current)
+                    if not info or info[0] != 'class':
+                        return None
+                    if name in info[2]:
+                        from csharp_method_candidates import SCALAR_TYPES
+                        value = info[4].get(name) if len(info) > 4 else None
+                        return (owner, '#' + value) if value in SCALAR_TYPES | {'object'} else None
+                    current = info[1][0] if info[1] else None
                 return None
         else:
             return None
@@ -3764,6 +3797,89 @@ class ReceiverBindings:
                 return None
             current = self.resolve(base, base=True)
         return None
+
+    def source_class_external_member_info(self, current, name):
+        """Nearest unhidden CLI member declaration through a source class chain."""
+        seen = set()
+        while current and current not in seen and current in self.classes:
+            if (current in self.incomplete_type_bases or (current, name) in self.scalar_members or
+                    (current, name) in self.members or (current, name) in self.method_returns or
+                    (current, name) in self.nested_names or current not in self.base_types):
+                return None
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                target = base[1][10:]
+                while target and target not in seen:
+                    seen.add(target)
+                    info = self.external_types.get(target)
+                    if not info or target in self.types or info[0] != 'class':
+                        return None
+                    if name in info[2]:
+                        return target, info
+                    target = info[1][0] if info[1] else None
+                return None
+            current = self.resolve(base, base=True)
+        return None
+
+    def source_class_external_nominal_getter_exists(self, current, name):
+        """Prove only an inherited instance property read, not its return type."""
+        found = self.source_class_external_member_info(current, name)
+        if not found:
+            return False
+        _, info = found
+        # Exact PropertyMap/MethodSemantics proof of a unique public
+        # instance nominal getter. Its nested return may be absent from
+        # the public type catalog; do not infer that return type.
+        value = info[24].get(name) if len(info) > 24 and info[24] else None
+        return bool(value and value.startswith('@external::') and len(info) > 4 and info[4].get(name) == value)
+
+    def source_class_point_to_client_value_read(self, current, name, argument):
+        point = '@external::System.Drawing.Point'
+        if (name != 'PointToClient' or argument != point or 'System.Drawing.Point' in self.types or
+                self.external_types.get('System.Drawing.Point', (None,))[0] != 'struct'):
+            return False
+        found = self.source_class_external_member_info(current, name)
+        if not found or found[0] != 'System.Windows.Forms.Control':
+            return False
+        info = found[1]
+        shape = info[11].get(name) if len(info) > 11 and info[11] else None
+        return bool(shape and shape[0] == point and tuple(tuple(row) for row in shape[1]) == ((point,),))
+
+    def point_to_client_argument(self, invocation, method, owner, raw, codec, aliases):
+        """One exact Cursor.Position point, including a same-name inherited Cursor getter."""
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        if len(rows) != 1 or rows[0].type != 'argument' or invocation.has_error:
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        value = values[0] if len(values) == 1 else None
+        if not value or value.type != 'member_access_expression':
+            return None
+        point = '@external::System.Drawing.Point'
+        if self.static_external_member_value(value, method, owner, raw, codec, aliases) == point:
+            return point
+        receiver, member = value.child_by_field_name('expression'), value.child_by_field_name('name')
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[receiver.start_byte:receiver.end_byte].decode(codec) != 'Cursor' or
+                raw[member.start_byte:member.end_byte].decode(codec) != 'Position' or
+                static_scope(method, raw, codec)):
+            return None
+        names, scoped = local_names(method, raw, codec), anonymous_shadows(receiver, method, raw, codec)
+        cursor = 'System.Windows.Forms.Cursor'
+        ref = self.reference(receiver, owner, method, raw, codec, aliases)
+        inherited = self.source_class_external_getter(owner, 'Cursor', owner)
+        info = self.external_types.get(cursor)
+        if (names is None or scoped is None or 'Cursor' in names or 'Cursor' in scoped or
+                not ref or ref[1] not in ('external::' + cursor, 'global::' + cursor) or
+                inherited != (owner, 'external::' + cursor) or
+                not self.source_class_external_nominal_getter_exists(owner, 'Cursor') or cursor in self.types or not info or
+                info[0] != 'class' or 'Position' not in info[2] or len(info) <= 21 or
+                info[21].get('Position') != point):
+            return None
+        return point
 
     def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
         """Infer a known external value, optionally rooted in a contextual parameter."""
@@ -6579,7 +6695,8 @@ class ReceiverBindings:
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
 
-    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces, allow_exact_list=False):
+    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces,
+                                             allow_exact_list=False, require_enumerable_result=False):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -6665,6 +6782,25 @@ class ReceiverBindings:
                 other = self.grouped_linq_ancestry(receiver)
                 if not other or receiver in ancestry or list_name in other or not operator_free(other):
                     return None
+        if require_enumerable_result:
+            # The grouped projection needs the Enumerable.Select result,
+            # not just a contextual parameter. The exact IEnumerable source
+            # cannot implicitly convert to the distinct alternate receiver
+            # kinds below. Check every *visible* candidate's metadata;
+            # older frameworks need not contain unrelated newer APIs whose
+            # declarations are absent from the complete scope inventory.
+            if parts[0] != 'external::' + enumerable or 'System.Linq.Enumerable' not in candidates:
+                return None
+            alternatives = {
+                'System.Linq.Queryable': (queryable, 'interface'),
+                'System.Linq.ParallelEnumerable': (parallel, 'class'),
+                'System.Data.EnumerableRowCollectionExtensions': (row_collection, 'class'),
+                'System.Data.TypedTableBaseExtensions': (typed_table, 'class'),
+                'System.Linq.ImmutableArrayExtensions': (immutable, 'struct'),
+            }
+            if any(definition in self.types or self.external_types.get(definition, (None,))[0] != kind
+                   for declaring, (definition, kind) in alternatives.items() if declaring in candidates):
+                return None
         # Both applicable one-parameter selector shapes have the same
         # input element type. We do not claim a particular framework target.
         return owner, parts[1][0]
@@ -6764,23 +6900,9 @@ class ReceiverBindings:
         if not shape or shape[1] != node or not selected or selected[1] != (selector,):
             return None
         sequence = self.framework_grouped_data_rows(selected[0], method, owner, raw, codec, aliases, namespaces)
-        group = self.framework_select_parameter_reference(call, sequence, method, owner, raw, codec, namespaces) if sequence else None
+        group = self.framework_select_parameter_reference(
+            call, sequence, method, owner, raw, codec, namespaces, require_enumerable_result=True) if sequence else None
         if not group:
-            return None
-        # Every competing selector's receiver is a known distinct
-        # interface/class/struct. The exact IEnumerable source cannot
-        # implicitly convert to these definitions (including through
-        # user-defined conversions, which cannot involve interface types).
-        tick = chr(96)
-        alternatives = {
-            'System.Linq.IQueryable' + tick + '1': 'interface',
-            'System.Linq.ParallelQuery' + tick + '1': 'class',
-            'System.Data.EnumerableRowCollection' + tick + '1': 'class',
-            'System.Data.TypedTableBase' + tick + '1': 'class',
-            'System.Collections.Immutable.ImmutableArray' + tick + '1': 'struct',
-        }
-        if any(definition in self.types or self.external_types.get(definition, (None,))[0] != kind
-               for definition, kind in alternatives.items()):
             return None
         values = {}
         entries = anonymous_properties_syntax(node, raw, codec)
