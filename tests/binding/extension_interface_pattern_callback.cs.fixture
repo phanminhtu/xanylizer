@@ -1,0 +1,26 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using E;
+namespace N {
+    class Reader {
+        void Run(Assembly assembly, IList<MemberInfo> members) {
+            assembly.DefinedTypes.Visit(info => { // call:sequence
+                if (info is Type type)
+                    Console.WriteLine(type.Name);
+            });
+            members.Visit(member => { // call:sequence
+                if (member is MethodInfo method)
+                    Console.WriteLine(method.Name);
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:sequence
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

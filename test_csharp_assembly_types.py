@@ -268,6 +268,35 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertEqual(assembly_types(managed_fixture(generic=True, nested_table=True), {'op_Implicit'})['Example.Base'][15],
                          frozenset({'Hidden'}))
 
+    def test_external_class_incompatibility_requires_both_complete_operator_free_chains(self):
+        def entry(base, implicit=False, kind='class'):
+            return (kind, (base,) if base else (), frozenset(), '', {}, {}, (), (None, ()),
+                    {}, None, None, {}, frozenset(), None, implicit)
+        types = {
+            'System.Object': entry(None),
+            'Example.Base': entry('System.Object'),
+            'Example.Derived': entry('Example.Base'),
+            'Example.Other': entry('System.Object'),
+        }
+        bindings = ReceiverBindings([], external_types=types)
+        derived, base, other = ('@external::Example.' + name for name in ('Derived', 'Base', 'Other'))
+        self.assertTrue(bindings.impossible_external_class_conversion(derived, other))
+        self.assertFalse(bindings.impossible_external_class_conversion(derived, base))
+        self.assertFalse(bindings.impossible_external_class_conversion(derived, derived))
+        for owner, replacement in (
+                ('Example.Base', entry('System.Object', True)),
+                ('Example.Other', entry('System.Object', True)),
+                ('Example.Other', entry('System.Object')[:14]),
+                ('Example.Other', entry('System.Object', kind='interface')),
+                ('Example.Other', entry('Missing')),
+                ('Example.Other', entry('Example.Other'))):
+            original = types[owner]
+            types[owner] = replacement
+            self.assertFalse(bindings.impossible_external_class_conversion(derived, other))
+            types[owner] = original
+        bindings.types.add('Example.Other')
+        self.assertFalse(bindings.impossible_external_class_conversion(derived, other))
+
     def test_external_vector_incompatibility_requires_complete_operator_scan(self):
         clean = assembly_types(managed_fixture(), {'op_Implicit'})
         dirty = assembly_types(managed_fixture(implicit_operator=True), {'op_Implicit'})

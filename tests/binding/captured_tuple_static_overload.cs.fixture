@@ -1,0 +1,21 @@
+namespace N {
+    class Item {
+        public string Key => ""; // target:key
+    }
+    static class Catalog {
+        public static int Get(string key, byte[] bytes = null) => 0;
+        public static int Get(string key, (int width, int height) dimensions, byte[] bytes = null) => 1; // target:tuple
+        public static int Get(string key, int width, int height, byte[] bytes = null) => 2;
+    }
+    class C {
+        void Run(Item item) {
+            (int w, int h) dimensions = (16, 16);
+            Local(item); // call:local
+            void Local(Item entry) { // target:local
+                Catalog.Get( // call:tuple
+                    entry.Key, // read:key
+                    dimensions);
+            }
+        }
+    }
+}

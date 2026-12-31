@@ -1,0 +1,26 @@
+namespace N {
+    class Filters {}
+    class Table {
+        public int Value { get; } // target:value
+        public void Read(Filters filters) {} // target:filters
+        public void Read(object key = null, string name = null) {} // target:object
+    }
+    class Base {
+        public Table Table { get; } = new Table(); // target:table
+    }
+    class Model : Base {}
+    class Shadow : Model {
+        public new string Table { get; } // target:shadow
+    }
+    class Reader {
+        void Run(int id) {
+            new Model().Table.Read(); // call:object
+            new Model().Table.Read(id, "key"); // call:object
+            new Model().Table.Read(new Filters()); // call:filters
+            _ = new Model().Table.Value; // read:table,value
+            _ = new Shadow().Table; // read:shadow
+            var local = new Model().Table;
+            local.Read(); // call:object
+        }
+    }
+}

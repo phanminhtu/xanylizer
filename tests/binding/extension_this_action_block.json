@@ -1,0 +1,85 @@
+{
+  "System.EventArgs": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Action": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    []
+  ],
+  "System.Func`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ]
+}

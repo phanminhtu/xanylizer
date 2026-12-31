@@ -377,6 +377,36 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
     return ScalarArguments(result, names, type_arguments or (), modes) if any(names) or any(modes) or type_arguments else result
 
 
+def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, aliases):
+    """A local function's explicitly typed, preceding outer tuple local."""
+    from csharp_receiver_binding import local_names, static_scope
+    if method.type != 'local_function_statement' or static_scope(method, raw, codec):
+        return None
+    names = local_names(method, raw, codec)
+    if names is None or spelling in names:
+        return None
+    current = method.parent
+    while current:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'for_statement', 'foreach_statement', 'using_statement',
+                            'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'block':
+            entry = bindings.local_declarations(current, raw, codec).get(spelling)
+            if entry:
+                statement, declaration, variables, _ = entry
+                kind = declaration.child_by_field_name('type')
+                if (statement.end_byte > method.start_byte or len(variables) != 1 or
+                        not kind or kind.type != 'tuple_type' or
+                        any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                    return None
+                return value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if current.type in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        current = current.parent
+    return None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
@@ -609,12 +639,35 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return scoped_value(node) or bindings.static_external_member_value(
                 node, method, owner, raw, codec, aliases or {})
 
+        # A single ordinary positional argument can carry an exact source
+        # nominal type through using/loop scopes. Preserve the independent
+        # external nominal and out/ref fallback proofs below.
+        ordinary = [c for c in args.named_children if c.type != 'comment'] if args else []
+        source_single = bool(bindings and owner and not contextual_pair and not generic_types and
+                             not named and not has_out and not has_ref and invocation.type == 'invocation_expression' and
+                             len(ordinary) == 1 and ordinary[0].type == 'argument' and
+                             not ordinary[0].child_by_field_name('name'))
+        def exact_source(value):
+            if (value and value.startswith('@global::') and not any(c in value for c in ('!', '~', '?')) and
+                    bindings.resolve(('', value[1:])) in bindings.classes):
+                return value
+            return None
+
+        def scoped_source_value(node):
+            value = scoped_out_identifier(node) if node.type == 'identifier' else bindings.linq_source_member_value(
+                node, method, owner, raw, codec, aliases or {})
+            return exact_source(value) or scoped_value(node)
+
+        def scoped_source_creation(node):
+            return exact_source(explicit_value(node))
+
         values = positional_literal_arguments(invocation, raw, codec,
-                                           scoped_named_value if named else scoped_value
+                                           scoped_named_value if named else scoped_source_value if source_single else scoped_value
                                            if bindings and owner and not contextual_pair else None,
                                            out_value=out_declaration_value if has_out else None,
                                            type_arguments=generic_types,
-                                           typed_value=explicit_value if generic_types or named else None,
+                                           typed_value=explicit_value if generic_types or named else
+                                           scoped_source_creation if source_single else None,
                                            allow_named=named,
                                            out_identifier=scoped_out_identifier if has_out else None,
                                            ref_identifier=scoped_ref_identifier if has_ref else None,
@@ -673,6 +726,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return parameter_types.get(spelling)
         if spelling == 'value' and setter_value:
             return value_type(method.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+        if owner and method.type == 'local_function_statement':
+            return captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, aliases)
         if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration'):
             return None
         return bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
@@ -1197,7 +1252,37 @@ def exact_explicit_generic_identity_winner(arguments, targets, signatures, bindi
     return exact[0] if len(exact) == 1 else None
 
 
+def exact_tuple_identity_winner(arguments, targets, signatures, bindings):
+    """Choose a unique fully exact positional tuple call, never guess tuple conversions."""
+    if (not arguments or any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+            getattr(arguments, 'type_arguments', ()) or any(a == 'null' or any(c in a for c in ('!', '~', '?')) for a in arguments)):
+        return None
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if (signature is None or any('!' in t or '~' in t or t.startswith('?') for t in signature) or
+                bindings and not bindings.conversion_safe([*arguments, *signature])):
+            return None
+        if isinstance(signature, ScalarSignature):
+            if signature.generic_arity or signature.params or any(signature.modes) or signature.constraints:
+                return None
+            if len(arguments) > len(signature) or not all(signature.optional[len(arguments):]):
+                continue
+        elif len(arguments) != len(signature):
+            continue
+        if list(signature[:len(arguments)]) == list(arguments):
+            exact.append(target)
+    return exact[0] if len(exact) == 1 else None
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    tuple_formal = any(any(value.startswith('@tuple::<') for value in signature or ())
+                       for signature in signatures.values())
+    if arguments is None and tuple_formal:
+        return None
+    if (tuple_formal and arguments and any(value.startswith('@tuple::<') for value in arguments) and
+            not any(getattr(arguments, 'modes', ())) and not getattr(arguments, 'type_arguments', ())):
+        return exact_tuple_identity_winner(arguments, targets, signatures, bindings)
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
         return targets[0]
@@ -1219,7 +1304,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         # An impossible argument rules out the overload even if another
         # argument has an unknown external conversion.
         if any(a == 'object' and t.startswith('@external::') and t != '@external::System.Object' or
-               bindings and bindings.impossible_external_array_conversion(a, t) or
+               bindings and (bindings.impossible_external_array_conversion(a, t) or
+                             bindings.impossible_external_class_conversion(a, t)) or
                not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
                for a, t in zip(arguments, types)):
             return True

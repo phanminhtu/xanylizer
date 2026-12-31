@@ -1176,6 +1176,11 @@ class ReceiverBindings:
     def value_type(self, node, raw, codec, owner, context, aliases):
         if not node:
             return None
+        if node.type == 'tuple_type':
+            # Parameter and value identity ignores tuple element names.
+            # Member lookup still uses the original stricter reference path.
+            reference = scalar_tuple_reference(node, owner, raw, codec, allow_named_types=True)
+            return '@' + reference[1] if reference else None
         if node.type in ('generic_name', 'qualified_name'):
             external = self.external_value_type(node, raw, codec, owner, context, aliases)
             if external:
@@ -1275,6 +1280,41 @@ class ReceiverBindings:
             pending.extend((name, ()) for name in nominal if name is not None)
         return parts[1][0] if elements == {0} else None
 
+    def external_interface_sequence_element(self, reference, operation):
+        """Prove one closed framework collection element via generic interface ancestry."""
+        prefix = 'System.Collections.Generic.'
+        enumerable = prefix + 'IEnumerable' + chr(96) + '1'
+        allowed = {prefix + name + chr(96) + '1' for name in
+                   ('IEnumerable', 'IList', 'ICollection', 'IReadOnlyList', 'IReadOnlyCollection')}
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or not parts[0].startswith('external::') or parts[0][10:] not in allowed or
+                len(parts[1]) != 1 or not self.exact_pair_slot(reference[0], parts[1][0])):
+            return None
+        pending, seen, elements = [(parts[0][10:], (0,))], set(), set()
+        while pending:
+            name, arguments = pending.pop()
+            if (name, arguments) in seen:
+                continue
+            if len(seen) >= 64:
+                return None
+            seen.add((name, arguments))
+            info = self.external_types.get(name)
+            if not info or info[0] != 'interface' or name in self.types or operation in info[2]:
+                return None
+            if name == enumerable:
+                if len(arguments) != 1:
+                    return None
+                elements.add(arguments[0])
+            generic = info[7][1] if len(info) >= 8 else ()
+            if sum(base is None for base in info[1]) != len(generic):
+                return None
+            for parent, positions in generic:
+                if any(not isinstance(index, int) or not 0 <= index < len(arguments) for index in positions):
+                    return None
+                pending.append((parent, tuple(arguments[index] for index in positions)))
+            pending.extend((name, ()) for name in info[1] if name is not None)
+        return parts[1][0] if elements == {0} else None
+
     def impossible_external_array_conversion(self, source, target):
         """Exclude class/vector conversions after a full CLI operator scan."""
         from csharp_method_candidates import SCALAR_TYPES
@@ -1300,6 +1340,28 @@ class ReceiverBindings:
                 return True
             name = info[1][0] if info[1] else None
         return False
+
+    def impossible_external_class_conversion(self, source, target):
+        """Disprove a nominal class conversion with complete operator-free base chains."""
+        if (not source.startswith('@external::') or not target.startswith('@external::') or
+                source == target or generic_parts(source[11:]) or generic_parts(target[11:])):
+            return False
+
+        def class_chain(name):
+            seen = set()
+            while name and name not in seen:
+                info = self.external_types.get(name)
+                if (not info or info[0] != 'class' or name in self.types or
+                        len(info) <= 14 or info[14] is not False):
+                    return None
+                seen.add(name)
+                if name == 'System.Object':
+                    return seen
+                name = info[1][0] if info[1] else None
+            return None
+
+        left, right = class_chain(source[11:]), class_chain(target[11:])
+        return bool(left and right and target[11:] not in left)
 
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import SCALAR_TYPES, WIDENING
@@ -1415,6 +1477,38 @@ class ReceiverBindings:
             seen.add(typename)
             typename = target[1][0] if target[1] else None
         return True
+
+    def same_external_value_member(self, value, qualifier, name, called=False, count=None):
+        """Prove a same-name value is needed for an exact CLI instance member."""
+        if not value or not qualifier or not name:
+            return False
+        def nominal(reference):
+            spelling = reference[1]
+            if not spelling.startswith(('external::', 'global::')):
+                return None
+            target = spelling.split('::', 1)[1]
+            return target if target not in self.types and target in self.external_types else None
+        target = nominal(value)
+        if not target or target != nominal(qualifier):
+            return False
+        if not called and self.external_member((value[0], 'external::' + target), name):
+            return True
+        if called and count != 0:
+            return False
+        # Public instance zero-argument method or public instance event, as
+        # proved by the existing CLI signature/MethodSemantics inventory.
+        current, seen = target, set()
+        while current and current not in seen:
+            seen.add(current)
+            info = self.external_types.get(current)
+            if not info or current in self.types or info[0] not in ('class', 'struct'):
+                return False
+            if name in info[2]:
+                if called:
+                    return len(info) > 12 and name in info[12]
+                return bool(len(info) > 18 and info[18].get(name))
+            current = info[1][0] if info[1] else None
+        return False
 
     def external_extension_safe(self, reference, name, count=None):
         if not reference:
@@ -2911,8 +3005,10 @@ class ReceiverBindings:
             value = self.external_indexer(base, kind)
         if value in PRIMITIVES:
             return owner, '#' + value
-        if value and value.startswith('@external::') and value[11:] in self.external_types:
-            return owner, value[1:]
+        if value and value.startswith('@external::'):
+            reference = owner, value[1:]
+            if value[11:] in self.external_types or self.external_interface_sequence_element(reference, None):
+                return reference
         return None
 
     def linq_element_result(self, invocation, method, owner, raw, codec, aliases):
@@ -4277,6 +4373,62 @@ class ReceiverBindings:
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         return bool(target and self.scalar_member(target, name, owner, False, reference) == 'string')
 
+    def linq_group_string_key(self, selector, reference, owner, raw, codec):
+        """A direct string key or the exact built-in Substring(int[,int]) key chain."""
+        if self.linq_string_ordering_key(selector, reference, owner, raw, codec):
+            return True
+        expression, compared = selector
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not compared or not parameter or parameter.type != 'implicit_parameter' or not body:
+            return False
+        target = self.resolve(reference)
+        string_info = self.external_types.get('System.String')
+        if not target or not string_info or string_info[0] != 'class' or 'System.String' in self.types:
+            return False
+
+        def property_string(node):
+            if not node or node.type != 'member_access_expression':
+                return False
+            root, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                    raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+                return False
+            name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+            return self.scalar_member(target, name, owner, False, reference) == 'string'
+
+        def call(node, operation):
+            if node.type != 'invocation_expression' or operation not in string_info[2]:
+                return None
+            function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+            if not function or function.type != 'member_access_expression' or not arguments:
+                return None
+            name, root = function.child_by_field_name('name'), function.child_by_field_name('expression')
+            if not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != operation or not property_string(root):
+                return None
+            result = []
+            for arg in arguments.named_children:
+                if arg.type == 'comment':
+                    continue
+                values = [c for c in arg.named_children if c.type != 'comment']
+                if arg.type != 'argument' or arg.child_by_field_name('name') or len(values) != 1:
+                    return None
+                result.append(values[0])
+            return result
+
+        from csharp_scalar_binding import numeric_literal_type
+        arguments = call(body, 'Substring')
+        if arguments is None or len(arguments) not in (1, 2):
+            return False
+        for arg in arguments:
+            if arg.type == 'integer_literal' and numeric_literal_type(arg.type, raw[arg.start_byte:arg.end_byte].decode(codec)) == 'int':
+                continue
+            index = call(arg, 'IndexOf')
+            if not index or len(index) != 1 or index[0].type not in ('character_literal', 'string_literal'):
+                return False
+            if index[0].type == 'string_literal' and raw[index[0].start_byte:index[0].end_byte].decode(codec).endswith('u8'):
+                return False
+        return True
+
     def linq_ordered_interface_safe(self, owner, operation=None):
         """Exact IOrderedEnumerable<T> -> IEnumerable<T> interface and no member hiding."""
         ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
@@ -4622,7 +4774,7 @@ class ReceiverBindings:
         if expression.type == 'this':
             return None if static_scope(method, raw, codec) else self.scalar_member(owner, spelling, owner, False)
         root = self.receiver(expression, method, owner, raw, codec, aliases) if expression.type in (
-            'identifier', 'parenthesized_expression', 'cast_expression') else None
+            'identifier', 'parenthesized_expression', 'cast_expression', 'object_creation_expression') else None
         if root:
             reference = self.receiver_reference(root, owner) if root[0] in ('type', 'call_result') else None
         else:
@@ -4640,13 +4792,14 @@ class ReceiverBindings:
         if not value:
             return None
         list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
         parts = generic_parts(value)
-        if parts and parts[0] == '@external::' + list_name and len(parts[1]) == 1:
-            element = parts[1][0]
-            info = self.external_types.get(list_name)
+        if parts and parts[0] in ('@external::' + list_name, '@external::' + enumerable) and len(parts[1]) == 1:
+            definition, element = parts[0][11:], parts[1][0]
+            info = self.external_types.get(definition)
             if (element.startswith('global::') and self.resolve((owner, element)) and
-                    info and info[0] == 'class' and list_name not in self.types and
-                    self.external_extension_safe((owner, 'external::' + list_name), operation)):
+                    info and info[0] == ('class' if definition == list_name else 'interface') and definition not in self.types and
+                    self.external_extension_safe((owner, 'external::' + definition), operation)):
                 return 'type', (owner, element + '[]')
             return None
         if not value.startswith('@global::'):
@@ -4750,6 +4903,16 @@ class ReceiverBindings:
         operation = raw[name.start_byte:name.end_byte].decode(codec)
         if operation not in LINQ_OPERATIONS or operation in ('ToList', 'ToArray'):
             return None
+        # GroupBy(key, StringComparer) has a single framework key-selector
+        # parameter type. Keep older one-argument GroupBy paths unchanged.
+        if operation == 'GroupBy' and len(arguments.named_children) == 2:
+            selector = self.linq_ordering_selector(invocation, method, owner, raw, codec, aliases)
+            if not selector or not selector[1] or selector[0] != expression or not self.linq_operation_available(expression, operation):
+                return None
+            root = self.declared_linq_collection(collection, method, owner, raw, codec, aliases, operation)
+            sequence = self.receiver_reference(root, owner) if root else None
+            reference = (sequence[0], sequence[1][:-2]) if sequence and sequence[1].endswith('[]') else None
+            return ('type', reference) if reference and self.resolve(reference) and self.linq_group_string_key(selector, reference, owner, raw, codec) else None
         selector = None
         if operation in LINQ_ORDERING | LINQ_SECONDARY_ORDERING:
             selector = self.linq_ordering_selector(invocation, method, owner, raw, codec, aliases)
@@ -4850,7 +5013,7 @@ class ReceiverBindings:
                 root = self.implicit_member(current, method, owner, raw, codec, shadows)
         elif current.type == 'element_access_expression':
             root = self.element_receiver(current, method, owner, raw, codec, aliases, shadows)
-        elif current.type in ('parenthesized_expression', 'cast_expression'):
+        elif current.type in ('parenthesized_expression', 'cast_expression', 'object_creation_expression'):
             root = self.receiver(current, method, owner, raw, codec, aliases)
         else:
             return None

@@ -1,0 +1,33 @@
+using System.Text;
+namespace Sample
+{
+    class Server
+    {
+        public object Scalar(string query, params StringBuilder[] values) => null; // target:ordinary
+        public T Scalar<T,U>(string query, params StringBuilder[] values) => default; // target:otherarity
+        protected string TableName(string table) => table; // target:tablename
+    }
+    class Sql : Server
+    {
+        public T Scalar<T>(string query, params StringBuilder[] values) => default; // target:generic
+        public string Read() => Scalar<string>("query"); // call:generic
+    }
+    class Dal : Sql
+    {
+        public int Run(string query, StringBuilder[] parameters)
+        {
+            Scalar<int>(query); // call:generic
+            Scalar<int>("prefix" + TableName(query)); // call:generic,tablename
+            Scalar<int>(query, new StringBuilder("value")); // call:generic
+            Scalar<int>(query, parameters); // call:generic
+            return 0;
+        }
+    }
+    class Reader
+    {
+        void Run(Dal dal)
+        {
+            dal.Scalar<string>("query"); // call:generic
+        }
+    }
+}

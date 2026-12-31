@@ -1,0 +1,29 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class C : MemoryStream {
+        void Run(bool flag) {
+            this.Apply(() => { Work(); }); // call:apply,work
+            this.Apply(() => { // call:apply
+                if (flag) return;
+                Work(); // call:work
+                Action nested = () => Work(); // call:work
+                nested();
+            });
+        }
+        int Value {
+            set => this.Apply(() => { Work(); }); // call:apply,work
+        }
+        static void RunExternal(Stream stream, Action action) {
+            stream.Apply(action, synchronous: false); // call:apply
+        }
+        void Work() {} // target:work
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Apply(this Stream value, Action action, bool synchronous = false) => action(); // target:apply
+        public static T Apply<T>(this Stream value, Func<T> func) => func();
+    }
+}

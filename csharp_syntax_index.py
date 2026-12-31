@@ -1255,7 +1255,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression',
-                        'invocation_expression', 'parenthesized_expression', 'cast_expression', 'member_binding_expression', 'alias_qualified_name') and name and name.type == 'identifier' and access and not is_call:
+                        'invocation_expression', 'parenthesized_expression', 'cast_expression', 'member_binding_expression',
+                        'alias_qualified_name', 'object_creation_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
@@ -1492,17 +1493,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 part = parent_node.child_by_field_name('name')
                                 called = (parent_node.parent.type == 'invocation_expression' and
                                           parent_node.parent.child_by_field_name('function') == parent_node)
+                                call_count = (argument_count(parent_node.parent)
+                                              if called and part and part.type == 'identifier' else None)
                                 if called and part and part.type == 'generic_name':
                                     part = next((c for c in part.named_children if c.type == 'identifier'), None)
                                 if part and part.type == 'identifier':
                                     location = source_position(raw, part, codec, file)
                                     qualifier = (projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'),
                                                  called, location['line'], location['column'],
-                                                 bindings.reference(node, owner, parent, projected, codec, aliases))
+                                                 bindings.reference(node, owner, parent, projected, codec, aliases), call_count)
                                 else:
-                                    qualifier = (None, False, 0, 0, None)
+                                    qualifier = (None, False, 0, 0, None, None)
                             elif parent_node.type == 'member_access_expression':
-                                qualifier = (None, False, 0, 0, None)
+                                qualifier = (None, False, 0, 0, None, None)
                             imports = bindings.static_imports(parent)
                             if direct_constructor_assignment(node, parent):
                                 constructor_assignments[(owner, file, at['line'], at['column'])] = static_scope(parent, projected, codec)
@@ -1562,6 +1565,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             owner = min(owners)[1]
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
+            if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
+                selected = extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
+                                                                    aliases, extension_scope(owner, node))
+                if selected:
+                    enclosing = source_position(raw, member, codec, file)
+                    at = source_position(raw, name, codec, file)
+                    selector_bound.add(node.id)
+                    calls.append((('verified_selector_extension', selected[0][2]), '.' + projected[
+                                  name.start_byte:name.end_byte].decode(codec).removeprefix('@'), owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                  None, receiver.type, None, argument_count(node)))
+                    continue
             if not source_action and receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'array_creation_expression',
@@ -1593,6 +1608,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
                                           None, receiver.type, None, argument_count(call)))
                         continue
+                byte_vector = (extensions.exact_byte_vector_zero_call(node, receiver, parent, owner, projected,
+                                codec, bindings, aliases, extension_scope(owner, node)) if arity is None and not field_initializer else None)
+                if byte_vector:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension', byte_vector), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                                  receiver.type, None, 0))
+                    continue
                 array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
                                if not field_initializer else None)
                 if array_count is not None:
@@ -1898,7 +1923,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                            root_reference, bool(root_receiver)))
                         elif current and current.type == 'element_access_expression':
                             root_receiver = element_target(current, parent, owner)
-                        elif current and current.type in ('parenthesized_expression', 'cast_expression'):
+                        elif current and current.type in ('parenthesized_expression', 'cast_expression', 'object_creation_expression'):
                             root_receiver = bindings.receiver(current, parent, owner, projected, codec, aliases)
                         if root_receiver and names:
                             target_owner = target_owner or ('chain', (root_receiver, tuple(reversed(names)), owner))
@@ -1950,6 +1975,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         methods.setdefault((owner, name), []).append(i)
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
+        # Explicit method type arguments fix the arity before C# searches
+        # source base groups. A nongeneric same-name declaration cannot
+        # compete with a generic invocation. Keep all same-arity groups
+        # and nonmethod blockers, and prove applicability as before.
+        explicit_arity_groups = {}
+        for (declaring, name), candidates in methods.items():
+            for candidate in candidates:
+                row = rows_by_owner[declaring][candidate]
+                method_arity = method_info.get((declaring, *row[2:5]), {}).get('arity', 0)
+                if method_arity:
+                    explicit_arity_groups.setdefault(method_arity, {}).setdefault((declaring, name), []).append(candidate)
+        generic_nonmethods = nonmethods | {(declaring, '.' + name) for declaring, name in bindings.nested_names}
 
         def same_name_instance_type(caller, spelling, type_reference):
             # C# permits the same simple name to denote both a value and its
@@ -2118,6 +2155,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if target_id is not None and enclosing is not None:
                     edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
+            lookup_methods = methods if arity is None else explicit_arity_groups.get(arity, {})
+            lookup_nonmethods = nonmethods if arity is None else generic_nonmethods
             receiver_reference = None
             if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result'):
                 receiver_reference = receiver_ref(target_owner, owner)
@@ -2129,7 +2168,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if constrained_type:
                     receiver_reference = target_owner[1]
                     lookup_mode = 'typed'
-                    target_owner = bindings.method_owner(bindings.resolve(receiver_reference), target, methods, nonmethods, lookup_mode)
+                    target_owner = bindings.method_owner(bindings.resolve(receiver_reference), target, lookup_methods, lookup_nonmethods, lookup_mode)
                 elif exact_source_out:
                     # A complete own source out group, used only after full
                     # closed-signature applicability. An applicable derived
@@ -2139,7 +2178,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     lookup_mode = 'typed'
                 elif target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context, *imports = target_owner[1]
-                    target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
+                    target_owner = bindings.method_owner(owner_key, target, lookup_methods, lookup_nonmethods, lookup_mode)
                     if not target_owner and lookup_mode in ('unqualified', 'this') and arity is None and count is not None:
                         target_owner = nearest_exact_inherited_destination(owner_key, target, arguments, count, static_context)
                     if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
@@ -2190,7 +2229,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         lookup_mode = 'typed'
                     elif (bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
                           (member := bindings.static_chain_reference(root_reference, names, owner_key))):
-                        target_owner = bindings.method_owner(bindings.resolve(member), target, methods, nonmethods, 'typed')
+                        target_owner = bindings.method_owner(bindings.resolve(member), target, lookup_methods, lookup_nonmethods, 'typed')
                         lookup_mode = 'typed'
                     elif owner_key in bindings.base_types or (owner_key, '.' + spelling) in methods:
                         target_owner = None
@@ -2198,7 +2237,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         target_owner = bindings.resolve(reference)
                         lookup_mode = 'static_type'
                         if target_owner:
-                            target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
+                            target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                 elif target_owner[0] in ('name', 'static_type'):
                     if target_owner[0] == 'name':
                         owner_key, spelling, reference, instance = target_owner[1]
@@ -2218,7 +2257,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 # parameter bounds and retained unrelated overloads.
                                 if target_owner and (target_owner, target) not in methods:
                                     lookup_mode = 'typed'
-                                    target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
+                                    target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                         else:
                             target_owner = (bindings.resolve(reference) if bindings.unshadowed_qualifier(
                                 owner_key, spelling, methods, nonmethods) else None)
@@ -2227,16 +2266,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         target_owner = bindings.resolve(target_owner[1])
                         lookup_mode = 'static_type'
                     if lookup_mode == 'static_type' and target_owner:
-                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, 'typed')
+                        target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, 'typed')
                 else:
                     if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration', 'call_result', 'source_indexer_result'):
                         lookup_mode = 'typed'
                     target_owner = receiver_target(target_owner, owner)
                     if lookup_mode == 'typed' and target_owner:
-                        target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
+                        target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                     if is_base and target_owner and (target_owner, target) not in methods:
                         lookup_mode = 'base'
-                        target_owner = bindings.method_owner(owner, target, methods, nonmethods, lookup_mode)
+                        target_owner = bindings.method_owner(owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                 if not target_owner:
                     continue
             targets = methods.get((target_owner, target), [])
@@ -2253,7 +2292,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if not targets and not lookup_mode and not is_base:
                 lookup_mode = 'this' if receiver_kind == 'this' else 'typed'
-                target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
+                target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                 targets = methods.get((target_owner, target), [])
             if arguments is not None:
                 targets = [i for i in targets if not incompatible_leading_argument(
@@ -2408,18 +2447,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if unqualified and receiver[1][2]:
                 reference = bindings.members.get(key)
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
-                    member_name, called, member_line, member_column, type_reference = receiver[1][2]
+                    member_name, called, member_line, member_column, type_reference, call_count = receiver[1][2]
                     same = same_name_instance_type(owner, name, type_reference)
-                    # CLI metadata proves that a same-name external type's
-                    # public instance getter requires the source value. A
-                    # static property has no instance getter evidence and
-                    # must not produce a read of the source field/property.
-                    external_getter = (not called and member_name and type_reference and
-                                       reference[1].startswith('external::') and reference[1] == type_reference[1] and
-                                       reference[1][10:] not in bindings.types and
-                                       bindings.external_types.get(reference[1][10:], (None,))[0] in ('class', 'struct') and
-                                       bindings.external_member(reference, member_name))
-                    if not external_getter:
+                    # An exact public instance getter, event or zero-argument
+                    # method requires the source value. Static/unknown members
+                    # do not prove a source field/property read.
+                    external_instance = bindings.same_external_value_member(reference, type_reference, member_name,
+                                                                            called, call_count)
+                    if not external_instance:
                         if not same or not member_name:
                             continue
                         if called:

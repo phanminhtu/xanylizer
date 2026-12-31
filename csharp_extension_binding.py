@@ -205,7 +205,9 @@ class ExtensionBindings:
         self.enumerable_actions = set()
         self.scalar_returns = {}
         self.nominal_returns = {}
+        self.byte_vector_returns = set()
         self.func_selector_shapes = {}
+        self.zero_input_func_shapes = {}
         self.enum_object_signatures = {}
         self.enum_receiver_signatures = {}
 
@@ -248,7 +250,7 @@ class ExtensionBindings:
                     bindings.external_types.get('System.Collections.Generic.IEnumerable' + chr(96) + '1', (None,))[0] == 'interface'
                     else None)
         nullable = receiver_type if nullable_value_type(receiver_type, bindings) else None
-        signature_receiver = receiver or nominal or sequence or nullable
+        signature_receiver = receiver or nominal or sequence or nullable or (receiver_type if receiver_type == 'byte[]' else None)
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         base_simple = (signature_receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
@@ -316,6 +318,8 @@ class ExtensionBindings:
             shape = generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal)
             if shape:
                 self.func_selector_shapes[location] = shape
+            if zero_input_func_shape(method, raw, codec, bindings, owner, aliases, nominal):
+                self.zero_input_func_shapes[location] = nominal
         result = primitive_type(method.child_by_field_name('returns'), raw, codec)
         if simple and full_signature and result:
             self.scalar_returns[location] = result
@@ -323,6 +327,8 @@ class ExtensionBindings:
             value = bindings.value_type(method.child_by_field_name('returns'), raw, codec, owner, method, aliases or {})
             if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] in ('class', 'interface', 'struct'):
                 self.nominal_returns[location] = value
+            if value == 'byte[]' and nominal:
+                self.byte_vector_returns.add(location)
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
@@ -387,6 +393,82 @@ class ExtensionBindings:
         return exact[0] if len(exact) == 1 else None
 
 
+    @staticmethod
+    def cli_extension_absent(name, bindings):
+        obj = bindings.external_types.get('System.Object')
+        return bool(obj and len(obj) > 22 and isinstance(obj[22], (tuple, list, set, frozenset)) and
+                    name not in obj[22])
+
+    def exact_byte_vector(self, node, method, owner, raw, codec, bindings, aliases, namespaces, depth=0):
+        """A concrete byte[] cast, source getter, declaration or verified extension return."""
+        if not node or node.has_error or depth > 10:
+            return False
+        if node.type == 'parenthesized_expression':
+            values = [c for c in node.named_children if c.type != 'comment']
+            return len(values) == 1 and self.exact_byte_vector(values[0], method, owner, raw, codec,
+                                                               bindings, aliases, namespaces, depth + 1)
+        if node.type == 'cast_expression':
+            kind, value = node.child_by_field_name('type'), node.child_by_field_name('value')
+            return bool(kind and value and bindings.value_type(kind, raw, codec, owner, method, aliases) == 'byte[]' and
+                        (primitive_receiver(value, method, owner, raw, codec, bindings, aliases,
+                                            (self, namespaces)) == 'object' or
+                         self.exact_byte_vector(value, method, owner, raw, codec, bindings, aliases,
+                                                namespaces, depth + 1)))
+        if node.type in ('identifier', 'member_access_expression') and bindings.linq_source_member_value(
+                node, method, owner, raw, codec, aliases) == 'byte[]':
+            return True
+        if node.type == 'invocation_expression':
+            from csharp_scalar_binding import scalar_arguments
+            function = node.child_by_field_name('function')
+            if function and function.type == 'member_access_expression':
+                receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+                if receiver and name and name.type == 'identifier':
+                    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    if any(row[1] in self.byte_vector_returns for row in self.methods.get(spelling, ())) and self.cli_extension_absent(spelling, bindings):
+                        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+                        values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                        if reference and reference[1].startswith('external::') and values is not None:
+                            location = self.resolve_external_nominal(spelling, '@' + reference[1], len(values),
+                                                                      namespaces, values, bindings)
+                            if location in self.byte_vector_returns:
+                                return True
+        return declared_array_element(node, method, owner, raw, codec, bindings, aliases) == 'byte'
+
+    def exact_byte_vector_zero_call(self, invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Select a unique visible exact byte[] extension for a zero-argument call."""
+        if self.static_import or not namespaces or invocation.has_error:
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        name = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not name or name.type != 'identifier' or not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = self.methods.get(spelling, ())
+        if (spelling in ARRAY_MEMBERS | OBJECT_MEMBERS or not any(row[7] == 'byte[]' for row in rows) or
+                not self.cli_extension_absent(spelling, bindings)):
+            return None
+        for typename in ('System.Array', 'System.Object'):
+            info = bindings.external_types.get(typename)
+            if not info or info[0] != 'class' or typename in bindings.types or spelling in info[2]:
+                return None
+        exact, visible = [], set()
+        for row in rows:
+            if row[0] not in namespaces or row[8] and row[9] > 0:
+                continue
+            if row[2] in PRIMITIVES - {'object'}:
+                continue
+            signature = row[10]
+            if (not signature or signature.params or signature.generic_arity or any(signature.modes) or
+                    len(signature) != 1 or signature[0] not in ('byte[]', 'object')):
+                return None
+            visible.add(row[0])
+            if signature[0] == 'byte[]':
+                exact.append(row[1])
+        if (len(exact) == 1 and len(visible) == 1 and
+                self.exact_byte_vector(receiver, method, owner, raw, codec, bindings, aliases, namespaces)):
+            return exact[0]
+        return None
+
     def enumerable_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Match exact IEnumerable<T> or proved source keyed collection with Action<T>."""
         from csharp_receiver_binding import generic_parts
@@ -406,10 +488,16 @@ class ExtensionBindings:
         if not any(row[1] in self.enumerable_actions for row in rows):
             return None
         definition = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
-        reference = bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
-                                                                    aliases, frozenset({definition}), allow_nominal=True)
+        interfaces = frozenset('System.Collections.Generic.' + name + chr(96) + '1' for name in
+                               ('IEnumerable', 'IList', 'ICollection', 'IReadOnlyList', 'IReadOnlyCollection'))
+        reference = (bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
+                                                                     aliases, interfaces, allow_nominal=True) or
+                     bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
         parts = generic_parts(reference[1]) if reference else None
-        if parts and parts[0] == 'external::' + definition and len(parts[1]) == 1:
+        interface_slot = bindings.external_interface_sequence_element(reference, spelling)
+        if interface_slot:
+            slot = interface_slot
+        elif parts and parts[0] == 'external::' + definition and len(parts[1]) == 1:
             slot = parts[1][0]
         else:
             # The custom source class must have a complete closed
@@ -429,10 +517,15 @@ class ExtensionBindings:
                     (owner, 'external::' + definition), spelling)):
             return None
         element = slot[1:] if slot.startswith('#') else '@' + slot
-        if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot))):
+        if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot)) or
+                interface_slot and slot.startswith('external::') and bindings.external_types.get(slot[10:], (None,))[0] == 'class'):
             return None
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
-        if not shape or shape[0] != 1 or not shape[2]:
+        if not shape or shape[0] != 1:
+            return None
+        pattern_only = (not shape[2] and interface_slot and
+                        pattern_only_action_parameter(invocation, element, method, owner, raw, codec, bindings, aliases))
+        if not shape[2] and not pattern_only:
             return None
         candidates, possible_namespaces = [], set()
         for row in rows:
@@ -448,7 +541,7 @@ class ExtensionBindings:
             if candidate[0] == 'object_sequence':
                 # For T=object this competitor is applicable, but the
                 # generic interface has identity receiver conversion.
-                if element == 'object':
+                if element == 'object' or pattern_only:
                     possible_namespaces.add(row[0])
                 continue
             if row[1] not in self.enumerable_actions:
@@ -604,6 +697,78 @@ class ExtensionBindings:
         # extension applicability. Unknown/generic overloads still block it.
         target = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
         return [(invocation, name, target)] if target else None
+
+    def source_this_action_block_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Select an Action block on source this, excluding proved non-inferable Func<T>."""
+        from csharp_receiver_binding import static_scope
+        if (self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                owner not in bindings.classes or owner in bindings.incomplete_type_bases or
+                '+' in owner or chr(96) in owner or static_scope(method, raw, codec)):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'this' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces and
+                not (row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)))]
+        if not rows or not bindings.unshadowed_qualifier(owner, spelling, require_type_name=False):
+            return None
+        delegate = bindings.external_types.get('System.Action')
+        if (not delegate or delegate[0] != 'class' or tuple(delegate[1][:1]) != ('System.MulticastDelegate',) or
+                'System.Action' in bindings.types or len(delegate) <= 19 or delegate[19] is None or tuple(delegate[19]) != ()):
+            return None
+        args = [c for c in arguments.named_children if c.type != 'comment']
+        if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+            return None
+        values = [c for c in args[0].children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'lambda_expression':
+            return None
+        expression = values[0]
+        parameters, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameters or parameters.type != 'parameter_list' or
+                any(c.type != 'comment' for c in parameters.named_children) or
+                not body or body.type != 'block' or any(c.type in ('modifier', 'async') for c in expression.children)):
+            return None
+        # Nested function results are independent of the outer block's
+        # return inference. A void block cannot infer T in Func<T>.
+        pending = [body]
+        while pending:
+            child = pending.pop()
+            if child.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+                continue
+            if child.type == 'yield_statement' or child.type == 'return_statement' and any(
+                    c.type != 'comment' for c in child.named_children):
+                return None
+            pending.extend(child.named_children)
+        current = invocation.parent
+        while current != method:
+            if not current or current.type == 'local_function_statement':
+                return None
+            if current.type in ('lambda_expression', 'anonymous_method_expression') and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in current.children):
+                return None
+            current = current.parent
+        actual = '@global::' + owner
+        candidates = []
+        for row in rows:
+            if row[1] in self.zero_input_func_shapes:
+                continue
+            signature = row[10]
+            if (not signature or len(signature) < 2 or signature.params or signature.generic_arity or
+                    any(signature.modes) or signature[1] != '@external::System.Action' or
+                    not all(signature.optional[2:]) or not signature[0].startswith('@external::') or
+                    bindings.external_types.get(signature[0][11:], (None,))[0] != 'class' or
+                    signature[0][11:] in bindings.types or not bindings.implicit_conversion(actual, signature[0])):
+                return None
+            candidates.append(row)
+        if len(candidates) != 1 or not bindings.conversion_safe((actual, candidates[0][10][0])):
+            return None
+        return [(invocation, name, candidates[0][1])]
 
     def zero_action_this_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove a unique external-receiver extension with Action block and source this."""
@@ -1028,6 +1193,8 @@ class ExtensionBindings:
         for row in self.methods.get(name, ()):
             if row[0] not in namespaces:
                 continue
+            if row[1] in self.zero_input_func_shapes and count != 1:
+                continue
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
@@ -1287,6 +1454,41 @@ class ExtensionBindings:
             kind in (receiver, 'object', 'generic')) else None
 
 
+def pattern_only_action_parameter(invocation, element, method, owner, raw, codec, bindings, aliases):
+    """Both Action targets are valid if the parameter is only an exact reference-type pattern subject."""
+    obj = bindings.external_types.get('System.Object')
+    function = invocation.child_by_field_name('function')
+    name = function.child_by_field_name('name') if function else None
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') if name else ''
+    if (not spelling or not obj or len(obj) <= 22 or not isinstance(obj[22], (tuple, list, set, frozenset)) or
+            spelling in obj[22] or not bindings.source_extension_inventory_complete or not bindings.reference_type(element)):
+        return False
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    expression = next((c for c in rows[0].named_children if c.type == 'lambda_expression'), None) if len(rows) == 1 else None
+    parameter = expression.child_by_field_name('parameters') if expression else None
+    body = expression.child_by_field_name('body') if expression else None
+    if not parameter or parameter.type != 'implicit_parameter' or not body:
+        return False
+    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+    pending, found = [body], False
+    while pending:
+        node = pending.pop()
+        if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            parent = node.parent
+            if parent.type != 'is_pattern_expression' or parent.child_by_field_name('expression') != node:
+                return False
+            pattern = parent.child_by_field_name('pattern')
+            kind = pattern.child_by_field_name('type') if pattern and pattern.type == 'declaration_pattern' else None
+            value = bindings.value_type(kind, raw, codec, owner, method, aliases)
+            if (not value or not bindings.reference_type(value) or not bindings.conversion_safe((element, value)) or
+                    not (bindings.implicit_conversion(element, value) or bindings.implicit_conversion(value, element))):
+                return False
+            found = True
+        pending.extend(node.named_children)
+    return found
+
+
 def declared_func_selector(expression, invocation, input_type, method, owner, raw, codec, bindings, aliases):
     """An exact method parameter Func<TInput,TResult> can infer the forwarded generic result."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, generic_parts
@@ -1321,6 +1523,20 @@ def declared_func_selector(expression, invocation, input_type, method, owner, ra
     if re.fullmatch(r'#~[0-9]+', slot):
         return int(slot[2:]) < len(generic_names)
     return bindings.exact_pair_slot(owner, slot)
+
+
+def zero_input_func_shape(method, raw, codec, bindings, owner, aliases, nominal):
+    """Exactly one generic slot inferred only from a zero-input Func<T>."""
+    from csharp_scalar_binding import scalar_signature
+
+    signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                 bindings=bindings, owner=owner, aliases=aliases, extension=True)
+    func = 'System.Func' + chr(96) + '1'
+    info = bindings.external_types.get(func)
+    return bool(signature and list(signature) == [nominal, '@external::' + func + '<#~0>'] and
+                signature.generic_arity == 1 and not signature.params and not any(signature.modes) and
+                not any(signature.optional) and info and info[0] == 'class' and
+                tuple(info[1][:1]) == ('System.MulticastDelegate',) and func not in bindings.types)
 
 
 def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal):
@@ -2042,11 +2258,72 @@ def constructor_requires_element(node, parameter, element, method, owner, raw, c
                 not bindings.implicit_conversion('object', formal))
 
 
+def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases):
+    """Both Action targets are valid when the parameter is unused or only an exact object key."""
+    obj = bindings.external_types.get('System.Object')
+    function = invocation.child_by_field_name('function')
+    name = function.child_by_field_name('name') if function else None
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') if name else ''
+    if (not spelling or not obj or len(obj) <= 22 or not isinstance(obj[22], (tuple, list, set, frozenset)) or
+            spelling in obj[22] or not bindings.source_extension_inventory_complete):
+        return False
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    expression = next((c for c in rows[0].named_children if c.type == 'lambda_expression'), None) if len(rows) == 1 else None
+    parameter = expression.child_by_field_name('parameters') if expression else None
+    body = expression.child_by_field_name('body') if expression else None
+    if not parameter or parameter.type != 'implicit_parameter' or not body:
+        return False
+    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            arg = node.parent
+            subscript = arg.parent if arg and arg.type == 'argument' else None
+            access = subscript.parent if subscript and subscript.type == 'bracketed_argument_list' else None
+            if (not access or access.type != 'element_access_expression' or
+                    access.child_by_field_name('subscript') != subscript or arg.child_by_field_name('name') or
+                    [c for c in arg.children if c.type != 'comment'] != [node] or
+                    [c for c in subscript.named_children if c.type != 'comment'] != [arg]):
+                return False
+            captured = access.child_by_field_name('expression')
+            if not captured or captured.type != 'identifier':
+                return False
+            root = bindings.receiver(captured, method, owner, raw, codec, aliases)
+            reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not reference or not reference[1].startswith('external::'):
+                return False
+            current, seen, exact = [reference[1][10:]], set(), False
+            while current:
+                typename = current.pop()
+                if typename in seen:
+                    continue
+                seen.add(typename)
+                info = bindings.external_types.get(typename)
+                if not info or info[0] != 'interface' or typename in bindings.types:
+                    return False
+                if info[3] != '':
+                    if (exact or info[3] != 'object' or len(info) <= 6 or
+                            [tuple(s) for s in info[6]] != [('object',)]):
+                        return False
+                    exact = True
+                current.extend(info[1])
+            if not exact:
+                return False
+        pending.extend(node.named_children)
+    return True
+
+
 def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
         return None
-    return lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
+    shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
+    if shape and shape[0] == 1 and not shape[2] and array_action_object_key_or_unused(
+            invocation, method, owner, raw, codec, bindings, aliases):
+        return 1, element_value, True  # Both callbacks valid; array receiver has identity conversion.
+    return shape
 
 
 def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases):

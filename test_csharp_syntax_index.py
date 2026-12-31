@@ -1240,7 +1240,7 @@ namespace E {
         self.assertIsNone(source_indexer_choice([unknown[:5] + ((1, 2),), exact], ['int', 'int'], 1, False))
 
         raw = b"""class C {
-            public int this[(int, int) tuple] => 1;
+            public int this[(Unknown, int) tuple] => 1;
             public int this[int i, int j] => 2;
             public int this[int i, string j = ""] => 3;
             public int this[params int[] data] => 4;

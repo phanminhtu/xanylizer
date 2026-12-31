@@ -1,0 +1,84 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    []
+  ],
+  "System.Array": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "int"
+      ],
+      [
+        "string"
+      ]
+    ]
+  ]
+}

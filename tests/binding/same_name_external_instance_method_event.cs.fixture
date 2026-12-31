@@ -1,0 +1,15 @@
+using System;
+using Timer = System.Timers.Timer;
+namespace Demo {
+    public class Caller {
+        public Timer Timer = new Timer(); // target:timer
+        public void Run() {
+            Timer.Start(); // read:timer
+            Timer.Stop(); // read:timer
+            Timer.Elapsed += (_, args) => {}; // read:timer
+        }
+        public void Shadow(Timer Timer) {
+            Timer.Start(); // skip
+        }
+    }
+}

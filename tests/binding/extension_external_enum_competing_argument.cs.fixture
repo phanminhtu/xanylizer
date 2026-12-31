@@ -1,0 +1,23 @@
+using System;
+using System.Data;
+using E;
+namespace N {
+    class MySet : DataSet {}
+    class Reader {
+        DataSet grid = new();
+        MySet derived = new();
+        void Run() {
+            grid.Tables[0].Columns["a"].AddValue(new[] {"x","y"}); // call:object
+            grid.Tables[0].Columns["a"].AddValue(typeof(DataColumn)); // call:object
+            derived.Tables[0].Columns["a"].AddValue(typeof(DataColumn)); // call:object
+            derived.Tables[0].Columns["a"].AddValue(new[] {"x","y"}); // call:object
+            grid.Tables[0].Columns["a"].AddValue(DayOfWeek.Monday); // call:enum
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void AddValue(this DataColumn column, object value) {} // target:object
+        public static void AddValue(this DataColumn column, Enum value) {} // target:enum
+    }
+}

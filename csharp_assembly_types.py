@@ -270,6 +270,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if cursor >= end:
             return None
         kind = number('B', cursor)
+        if not indexed and convention == 0x20 and kind == 0x15 and cursor + 1 < end and number('B', cursor + 1) == 0x12:
+            encoded, position = compressed(cursor + 2, end)
+            definition = type_name(encoded)
+            count, position = compressed(position, end)
+            allowed = {'System.Collections.Generic.' + base + chr(96) + '1' for base in
+                       ('IEnumerable', 'IList', 'ICollection', 'IReadOnlyList', 'IReadOnlyCollection')}
+            if definition in allowed and count == 1 and position < end:
+                slot_kind = number('B', position)
+                if slot_kind == 0x12:
+                    slot, position = compressed(position + 1, end)
+                    element = type_name(slot)
+                    if element and position == end:
+                        return '@external::' + definition + '<external::' + element + '>'
         if kind in (0x0e, 0x1c):
             return 'string' if kind == 0x0e else 'object'
         if kind == 0x12:
@@ -515,8 +528,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if flags & 7 != 1:
             continue
         parent = type_name(base)
-        kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
-                else 'class')
+        # System.Enum is the abstract class base for enum value types,
+        # not itself a value type (even though it derives from ValueType).
+        kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum') and
+                not (definitions[i] == 'System.Enum' and parent == 'System.ValueType' and flags & 0x80) else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
@@ -688,6 +703,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
         # signature; keep the older string/object/class and indexer contracts.
         getters.update({name: value for name, value in scalar_getters.items()
                         if getter_counts.get(name) == 1 and name not in direct_names})
+        getters = {name: value for name, value in getters.items()
+                   if not (value.startswith('@external::') and '<' in value) or
+                   getter_counts.get(name) == 1 and name not in direct_names}
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
         indexer = '' if not indexers else indexers[0] if len(set(indexers)) == 1 else None
         info = (kind, bases, frozenset(names), indexer)

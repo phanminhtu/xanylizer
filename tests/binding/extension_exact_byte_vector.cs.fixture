@@ -1,0 +1,24 @@
+using System.Data;
+using E;
+namespace N {
+    class Source {
+        public byte[] Image { get; set; }
+    }
+    class Reader {
+        void Run(DataRow row, DataTable table, Source source, object value, byte[] bytes, int index, string key) {
+            ((byte[])value).Render(); // call:vector
+            ((byte[])row[key]).Render(); // call:vector
+            source.Image.Render(); // call:vector
+            bytes.Render(); // call:vector
+            row.Bytes(key).Render(); // call:bytes,vector
+            table.Rows[index].Bytes(key).Render(); // call:bytes,vector
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static byte[] Bytes(this DataRow row, string key) => (byte[])row[key]; // target:bytes
+        public static int Render(this byte[] bytes) => 1; // target:vector
+        public static int Render(this object value) => 0; // target:object
+    }
+}

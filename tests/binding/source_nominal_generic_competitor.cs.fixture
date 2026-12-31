@@ -14,6 +14,10 @@ namespace N {
             var local = new Filters();
             Read(local); // call:filters
             Read(value, "key"); // call:object
+            for (int i=0; i<1; i++) {
+                Read(parameter); // call:filters
+                Read(new Filters()); // call:filters
+            }
             Read<Model>(predicate); // call:expression
         }
     }
