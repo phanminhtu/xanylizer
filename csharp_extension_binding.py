@@ -1507,6 +1507,12 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
                     return 'string'
                 from csharp_scalar_binding import scalar_arguments
                 values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                if values is None:
+                    # A foreach/for or anonymous scope can block ordinary
+                    # scalar arguments even for literals. Reuse the bounded
+                    # contextual argument proof; the string receiver and
+                    # exact built-in parameter shape are still required.
+                    values = contextual_scalar_arguments(node, method, owner, raw, codec, bindings, aliases or {})
                 if (values is not None and not any(getattr(values, 'names', ())) and
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):

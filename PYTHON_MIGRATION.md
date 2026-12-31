@@ -1429,3 +1429,11 @@ competing or unknown outer import evidence. The actual evaluated Regex
 metadata preserves Match.Groups, GroupCollection[int/string], and
 Capture.Value, allowing exact source extension selection through those
 chains when the alias is resolved.
+
+Known built-in string result chains such as Regex group
+`match.Groups[5].Value.Replace(".", "").ToDecimal()` inside a foreach now
+use the existing bounded contextual scalar argument proof when the ordinary
+scalar walker declines that lexical scope. Positional literals, primitive
+casts and proved captures still require a precisely supported string method
+parameter shape. Unknown/named/mismatched contextual arguments remain
+unbound.

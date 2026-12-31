@@ -1,0 +1,7 @@
+{
+  "System.Text.RegularExpressions.Match": ["class", ["System.Text.RegularExpressions.Group"], ["Groups"], "", {"Groups": "@external::System.Text.RegularExpressions.GroupCollection"}],
+  "System.Text.RegularExpressions.GroupCollection": ["class", ["System.Object", "System.Collections.ICollection", "System.Collections.IEnumerable"], [], "@external::System.Text.RegularExpressions.Group", {}, {}, [["int"], ["string"]]],
+  "System.Text.RegularExpressions.Group": ["class", ["System.Text.RegularExpressions.Capture"], [], ""],
+  "System.Text.RegularExpressions.Capture": ["class", ["System.Object"], ["Value"], "", {"Value": "string"}],
+  "System.Object": ["class", [], [], ""]
+}

@@ -1,0 +1,27 @@
+using System.Text.RegularExpressions;
+using E;
+namespace N
+{
+    class Caller
+    {
+        void Run(Match[] matches)
+        {
+            foreach (Match match in matches)
+            {
+                _ = match.Groups[1].Value.ToInt(); // call:integer
+                _ = match.Groups[5].Value.Replace(".", "").ToDecimal(); // call:decimal
+            }
+        }
+    }
+}
+namespace E
+{
+    public static class Convert
+    {
+        public static int ToInt(this object value) => 0; // target:integer
+        public static int ToInt(this object value, object fallback = null) => 0;
+        public static decimal ToDecimal(this string value) => 0; // target:decimal
+        public static decimal ToDecimal(this object value) => 0;
+        public static decimal ToDecimal(this bool value) => 0;
+    }
+}
