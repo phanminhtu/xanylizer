@@ -297,12 +297,13 @@ def homogeneous_implicit_array(node, expression_type):
     return None
 
 
-def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None):
+def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
+                                 type_arguments=None, typed_value=None):
     """Positional literals, optionally with separately proved scoped values."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
         function = function.child_by_field_name('name')
-    if function and function.type == 'generic_name':
+    if function and function.type == 'generic_name' and not type_arguments:
         return None
     arguments = (invocation.child_by_field_name('subscript') if invocation.type == 'element_access_expression'
                  else next((c for c in invocation.named_children if c.type == 'argument_list'), None)
@@ -324,6 +325,8 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
             return homogeneous_implicit_array(node, literal)
         if scoped_value and node.type in ('identifier', 'member_access_expression'):
             return scoped_value(node)
+        if typed_value and node.type in ('object_creation_expression', 'cast_expression', 'array_creation_expression'):
+            return typed_value(node)
         if node.type == 'null_literal':
             return 'null'
         spelling = text(node, raw, codec)
@@ -352,7 +355,7 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
         if kind is None:
             return None
         result.append(kind)
-    return ScalarArguments(result, [None] * len(result), (), modes) if any(modes) else result
+    return ScalarArguments(result, [None] * len(result), type_arguments or (), modes) if any(modes) or type_arguments else result
 
 
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
@@ -418,6 +421,16 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if literal_only:
         from csharp_extension_binding import captured_index_type
         args = invocation.child_by_field_name('arguments') if invocation.type == 'invocation_expression' else None
+        function = invocation.child_by_field_name('function') if args else None
+        if function and function.type == 'member_access_expression':
+            function = function.child_by_field_name('name')
+        generic_types = None
+        if function and function.type == 'generic_name' and bindings and owner and not contextual_pair:
+            items = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+            generic_types = [value_type(c, raw, codec, bindings, owner, method, aliases)
+                             for c in items.named_children if c.type != 'comment'] if items else []
+            if not generic_types or not all(generic_types):
+                return None
         has_out = bool(bindings and owner and not contextual_pair and args and any(
             c.type == 'argument' and any(x.type == 'out' for x in c.children) and
             any(x.type == 'declaration_expression' for x in c.named_children) for c in args.named_children))
@@ -437,9 +450,16 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             # when its qualifier is proved not to be a shadowed value.
             enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
             return '@' + enum if enum else None
+        def explicit_value(node):
+            if node.has_error:
+                return None
+            return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+
         return positional_literal_arguments(invocation, raw, codec,
                                            scoped_value if bindings and owner and not contextual_pair else None,
-                                           out_value=out_declaration_value if has_out else None)
+                                           out_value=out_declaration_value if has_out else None,
+                                           type_arguments=generic_types,
+                                           typed_value=explicit_value if generic_types else None)
     if bindings is None:
         bindings = ReceiverBindings(())
 

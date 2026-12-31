@@ -869,8 +869,9 @@ class ScalarBindingTests(unittest.TestCase):
                 calls.append(node)
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['C'])
-        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
-                         [['string'], ['int'], None, None, None, None])
+        values = [scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls]
+        self.assertEqual(values, [['string'], ['int'], None, None, ['int'], None])
+        self.assertEqual(list(values[4].type_arguments), ['int'])
 
     def test_contextual_string_results_retain_exact_positional_signature(self):
         from csharp_extension_binding import primitive_receiver

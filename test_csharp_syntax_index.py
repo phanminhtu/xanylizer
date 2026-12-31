@@ -202,6 +202,10 @@ class Reader {
     void Run(dynamic unknown) {
         var first = new Base().Read<Entry>(unknown);
         first.Touch();
+        for (int i = 0; i < 2; i++) {
+            var dynamicItem = new Base().Read<Entry>(unknown);
+            dynamicItem.Touch();
+        }
         var second = new Derived().Read<Entry>("x");
         second.Touch();
     }
