@@ -1,0 +1,7 @@
+{
+  "System.DateTime":["struct",["System.ValueType"],["Day","Now"],"",{"Day":"int"}],
+  "System.IO.FileInfo":["class",["System.IO.FileSystemInfo"],["Exists"],"",{"Exists":"bool"}],
+  "System.IO.FileSystemInfo":["class",["System.Object"],["FullName"],"",{"FullName":"string"}],
+  "System.ValueType":["class",["System.Object"],[],""],
+  "System.Object":["class",[],[],""]
+}

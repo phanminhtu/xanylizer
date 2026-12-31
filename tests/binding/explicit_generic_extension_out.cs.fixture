@@ -1,0 +1,56 @@
+using System.Collections.Generic;
+using N.Extensions;
+namespace N
+{
+    class Payload
+    {
+        public List<Item> Items { get; set; } // target:items
+    }
+    class Result
+    {
+        public Payload Data { get; set; } // target:data
+    }
+    class Item
+    {
+        public int Number { get; set; } // target:number
+    }
+    class Response
+    {
+        public string Content { get; set; }
+    }
+    class ResponseSet
+    {
+        public List<Response> Responses { get; set; } // target:responses
+    }
+    class Reader
+    {
+        void Run(ResponseSet set)
+        {
+            foreach (var response in set.Responses) // read:responses
+            {
+                if (response.Content.TryRead<Result>(out var result)) // call:try_read
+                {
+                    if (result.Data.Items != null) // read:data,items
+                    {
+                        foreach (var item in result.Data.Items) // read:data,items
+                            item.Number = 1; // write:number
+                    }
+                }
+                if (response.Content.TryFixed<int>(out var fixedResult)) // call:try_fixed
+                {
+                    fixedResult.Data // read:data
+                        .Items = null; // write:items
+                }
+            }
+        }
+    }
+}
+namespace N.Extensions
+{
+    static class Conversion
+    {
+        public static bool TryRead<T>(this string text, out T value) { value = default; return true; } // target:try_read
+        public static bool TryRead<T>(this object text, out T value) { value = default; return false; } // target:try_object
+        public static bool TryFixed<T>(this string text, out Result value) { value = default; return true; } // target:try_fixed
+    }
+}

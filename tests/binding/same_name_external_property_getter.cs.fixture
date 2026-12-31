@@ -1,0 +1,16 @@
+using System;
+using System.IO;
+namespace Sample
+{
+    public class Consumer
+    {
+        private DateTime DateTime { get; } // target:date
+        private FileInfo FileInfo { get; } // target:file
+        public int Day() => DateTime.Day; // read:date
+        public string Path() => FileInfo.FullName; // read:file
+        public bool Exists() => FileInfo.Exists; // read:file
+        public DateTime Static() => DateTime.Now; // skip
+        public static DateTime StaticContext() => DateTime.Now; // skip
+        public int Shadow(DateTime DateTime) => DateTime.Day; // skip
+    }
+}

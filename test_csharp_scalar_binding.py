@@ -783,11 +783,13 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(result, [None, ('type', ('C', 'Item')), None, None])
 
     def test_for_header_explicit_local_receiver_has_only_loop_lifetime(self):
-        raw = b"""class C { void Run() {
+        raw = b"""class C { void Run(dynamic unknown) {
             F(i);
             for (int i = 0; i < 2; i++) { F(i); }
             F(i);
             for (var j = 0; j < 2; j++) { F(j); }
+            F(j);
+            for (var k = unknown; k < 2; k++) { F(k); }
         }}"""
         codec, tree = parse_source(raw)
         bindings = ReceiverBindings(['C'])
@@ -802,7 +804,7 @@ class ScalarBindingTests(unittest.TestCase):
             while method.type != 'method_declaration':
                 method = method.parent
             result.append(bindings.receiver(argument, method, 'C', raw, codec, {}))
-        self.assertEqual(result, [None, ('type', ('C', '#int')), None, None])
+        self.assertEqual(result, [None, ('type', ('C', '#int')), None, ('type', ('C', '#int')), None, None])
 
     def test_switch_section_local_receiver_never_leaks_to_other_cases(self):
         raw = b"""class Item {} class C { void Run(int flag) {
@@ -893,7 +895,8 @@ class ScalarBindingTests(unittest.TestCase):
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['C'])
         values = [scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls]
-        self.assertEqual(values, [['string'], ['int'], None, None, ['int'], None])
+        self.assertEqual(values, [['string'], ['int'], None, ['string'], ['int'], None])
+        self.assertEqual(values[3].names, ['value'])
         self.assertEqual(list(values[4].type_arguments), ['int'])
 
     def test_contextual_string_results_retain_exact_positional_signature(self):
@@ -2842,6 +2845,33 @@ class ScalarBindingTests(unittest.TestCase):
         del bindings.scalar_members[('C', 'Status')]
         bindings.incomplete_type_bases.add('C')
         self.assertEqual(kinds(methods[0]), [None] * 6)
+
+    def test_concurrent_dictionary_tuple_key_requires_exact_scalar_component_types(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""using System.Collections.Concurrent;
+        class C {
+            void Run(ConcurrentDictionary<(string,string),string> map, string key, string site, int number, dynamic unknown) {
+                map[(key,site)].Use();
+                map[(key,number)].Use();
+                map[(key,unknown)].Use();
+                map[("a","b")].Use();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = next(n for n in tree.root_node.named_children if n.type == 'class_declaration').child_by_field_name('body').named_children[0]
+        dictionary = 'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2'
+        info = ('class', ('System.Object',), frozenset({'Item'}), None, {}, {}, (), (None, ()), {}, (1, 0))
+        bindings = ReceiverBindings(['C'], external_types={dictionary: info})
+        bindings.classes.add('C')
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        self.assertEqual([primitive_receiver(n, method, 'C', raw, codec, bindings, aliases) for n in values],
+                         ['string', None, None, 'string'])
 
     def test_dictionary_indexer_scalar_member_requires_nominal_declaration_and_key(self):
         from csharp_extension_binding import primitive_receiver

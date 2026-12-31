@@ -1,0 +1,24 @@
+using System.Data;
+using E;
+namespace N {
+    class Grid {
+        public DataTable DataTable { get; set; }
+    }
+    class Reader {
+        void Run(Grid grid) {
+            var table = grid.DataTable;
+            for (var i = 0; i < table.Rows.Count; i++) {
+                var row = table.Rows[i];
+                row["amount"].ConvertValue(); // call:object
+                row[i].ConvertValue(); // call:object
+                i.ConvertValue(); // call:number
+            }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this int value) => 2; // target:number
+    }
+}

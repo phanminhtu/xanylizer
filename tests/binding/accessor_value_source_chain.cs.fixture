@@ -1,0 +1,57 @@
+namespace Sample
+{
+    public class Model
+    {
+        public Meta Table { get; } // target:table
+    }
+    public class Meta
+    {
+        public string Name { get; } // target:name
+    }
+    public class Alternative
+    {
+        public int Table { get; } // target:other
+    }
+    public class Consumer
+    {
+        public Model Source
+        {
+            get
+            {
+                Alternative value = null;
+                _ = value.Table; // read:other
+                return null;
+            }
+            set
+            {
+                _ = value.Table.Name; // read:table,name
+            }
+        }
+
+        public Model Initial
+        {
+            get => null;
+            init
+            {
+                _ = value.Table.Name; // read:table,name
+            }
+        }
+
+        public Model this[int index]
+        {
+            get => null;
+            set => _ = value.Table.Name; // read:table,name
+        }
+
+        public static Model StaticSource
+        {
+            get => null;
+            set => _ = value.Table.Name; // read:table,name
+        }
+
+        public void Shadow(Alternative value)
+        {
+            _ = value.Table; // read:other
+        }
+    }
+}

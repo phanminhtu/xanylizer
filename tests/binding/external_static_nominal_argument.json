@@ -1,0 +1,113 @@
+{
+  "System.Collections.IList": [
+    "interface",
+    [
+      "System.Collections.ICollection",
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.ICollection": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Text.StringBuilder": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Null"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {
+      "Null": "@external::System.IO.Stream"
+    }
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ],
+  "System.Text.Encoding": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "UTF8"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {
+      "UTF8": "@external::System.Text.Encoding"
+    }
+  ]
+}

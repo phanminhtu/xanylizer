@@ -1,0 +1,22 @@
+using System.Collections.Concurrent;
+using E;
+namespace N {
+    class Row { public string Name { get; set; } }
+    static class Cache {
+        public static ConcurrentDictionary<(string,string),string> Names = new();
+    }
+    class Reader {
+        void Run(Row row, string site) {
+            Cache.Names[(row.Name,site)].ConvertValue(); // call:text
+            Cache.Names[("key","site")].ConvertValue(); // call:text
+            var value = Cache.Names[(row.Name,site)];
+            value.ConvertValue(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this string value) => 1; // target:text
+        public static int ConvertValue(this object value) => 0;
+    }
+}

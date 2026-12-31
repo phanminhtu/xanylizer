@@ -459,6 +459,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
+    external_simple_names = {name.rsplit('.', 1)[-1] for name in external_types
+                             if '+' not in name and chr(96) not in name}
     bindings.source_indexers = indexer_declarations
     extensions = ExtensionBindings()
     # Global imports apply to files that precede their declaration in the Compile list.
@@ -507,18 +509,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 name = node.child_by_field_name('name')
                 target = declarations.get((file, name.start_byte)) if name else None
                 body = node.child_by_field_name('body')
-                if target and '+' not in target and not target.startswith('file:') and body and not node.has_error:
+                if target and chr(96) not in target and not target.startswith('file:') and body and not node.has_error:
                     names = [child.child_by_field_name('name') for child in body.named_children
                              if child.type == 'enum_member_declaration']
                     if all(names):
                         values = [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names]
                         if len(set(values)) == len(values):
-                            bindings.enum_members[target] = frozenset(values)
-                            bindings.kinds[target] = 'enum'
+                            if '+' in target:
+                                modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                                             for c in node.named_children if c.type == 'modifier'}
+                                bindings.add_type(target, 'enum', None, None, modifiers)
+                                bindings.nested_enum_members[target] = frozenset(values)
+                            else:
+                                bindings.enum_members[target] = frozenset(values)
+                                bindings.kinds[target] = 'enum'
                             for value in values:
                                 # Enum members are implicitly public static readonly
                                 # constants. Preserve their source read references.
-                                bindings.add_member(target, value, (target, 'global::' + target),
+                                bindings.add_member(target, value, (target, 'global::' + target.replace('+', '.')),
                                                     public=True, static=True, readable=True, assembly_readable=True)
                 continue
             if node.type in type_nodes:
@@ -626,13 +634,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         # for contextual Action<T> applicability proof. Every
                         # duplicate/unsupported method remains a blocker.
                         callback = None
-                        if bounds == (1, 1) and not any(c.type in ('type_parameter_list',
+                        callback_signature = None
+                        callback_bounds = parameter_range(node, allow_params=True)
+                        if callback_bounds and callback_bounds[0] == callback_bounds[1] and not any(c.type in ('type_parameter_list',
                                 'explicit_interface_specifier') for c in node.named_children):
                             sig = scalar_signature(node, projected, codec, allow_static=True,
                                                    bindings=bindings, owner=owner, aliases=aliases)
-                            if sig and len(sig) == 1 and not sig.params and not any(sig.modes) and not any(sig.optional):
-                                callback = sig[0], 'static' in modifiers
+                            if sig and not sig.params and not any(sig.modes) and not any(sig.optional):
+                                callback_signature = tuple(sig), 'static' in modifiers
+                                if len(sig) == 1:
+                                    callback = sig[0], 'static' in modifiers
                         callback_key = owner, spelling
+                        bindings.callback_parameter_groups.setdefault(callback_key, []).append(
+                            (callback_bounds, callback_signature))
                         bindings.callback_parameters[callback_key] = (
                             callback if callback_key not in bindings.callback_parameters else None)
                         bindings.add_source_action_method(owner, spelling, node, projected, codec, aliases,
@@ -707,8 +721,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             extension_tree = tree
         extensions.add_method(owner, spelling, location, node, projected, codec, bindings, aliases)
     extension_declarations.clear()
+    bindings.extension_bindings = extensions
     declared_value_names = {name for _, name in bindings.scalar_members}
-    enum_value_names = {name for members in bindings.enum_members.values() for name in members}
+    enum_value_names = {name for members in (*bindings.enum_members.values(),
+                                              *bindings.nested_enum_members.values()) for name in members}
     # The declaration prepass includes unsupported method signatures as names.
     # A qualified invocation cannot hit a source method or extension with any
     # other name. Unqualified calls can still address local functions.
@@ -1103,7 +1119,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression',
                         'invocation_expression', 'parenthesized_expression', 'cast_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
-                    enum_candidate = (access == 1 and receiver.type == 'identifier' and
+                    enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
                     attribute = not context and enum_candidate
                     if attribute:
@@ -1112,11 +1128,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         parent, owner, member = context
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
                                 if enum_candidate else None)
-                        if attribute and not enum:
+                        nested_enum = (bindings.nested_source_enum_constant(node, parent, owner, projected, codec, aliases)
+                                       if enum_candidate and not enum else None)
+                        if attribute and not enum and not nested_enum:
                             # Do not reinterpret an unproved attribute constant
                             # as an ordinary value/member access in the body.
                             continue
-                        if enum:
+                        if nested_enum:
+                            target = ('nested_enum_constant', nested_enum)
+                        elif enum:
                             spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                             target = ('static_qualifier', (owner, spelling, (owner, enum), None, None, ()))
                         elif receiver.type in ('this', 'base'):
@@ -1251,6 +1271,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     parent_node.child_by_field_name('condition') == node or
                     parent_node.type == 'switch_statement' and parent_node.child_by_field_name('value') == node or
                     parent_node.type == 'foreach_statement' and parent_node.child_by_field_name('right') == node or
+                    parent_node.type == 'is_pattern_expression' and parent_node.child_by_field_name('expression') == node or
+                    parent_node.type == 'is_expression' and parent_node.child_by_field_name('left') == node or
                     parent_node.type in ('lock_statement', 'switch_expression') and
                     next((c for c in parent_node.named_children if c.type != 'comment'), None) == node or
                     parent_node.type == 'conditional_access_expression' and parent_node.child_by_field_name('condition') == node)
@@ -1290,7 +1312,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             qualifier = None
-                            if parent_node.type == 'member_access_expression' and spelling in bindings.simple_type_names:
+                            if (parent_node.type == 'member_access_expression' and
+                                    (spelling in bindings.simple_type_names or spelling in external_simple_names)):
                                 part = parent_node.child_by_field_name('name')
                                 called = (parent_node.parent.type == 'invocation_expression' and
                                           parent_node.parent.child_by_field_name('function') == parent_node)
@@ -1529,12 +1552,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 continue
             generic_receiver = None
             if arity is not None and receiver and receiver.type != 'this':
-                # Explicit generic arguments on a proved source instance
-                # use the same typed method-group and applicability pass.
+                # Explicit generic calls on proved source instances or
+                # unshadowed source type qualifiers use the typed pass.
                 reference = bindings.explicit_generic_instance_reference(receiver, parent, owner, projected, codec, aliases)
-                if not reference:
-                    continue
-                generic_receiver = 'type', reference
+                if reference:
+                    generic_receiver = 'type', reference
+                else:
+                    reference = bindings.explicit_generic_static_reference(receiver, parent, owner, projected, codec, aliases)
+                    if not reference:
+                        continue
+                    generic_receiver = 'static_type', reference
             target_owner = owner
             receiver_kind = receiver.type if receiver else 'unqualified'
             local_target, found_local = None, False
@@ -2068,6 +2095,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 else:
                     target_owner = bindings.resolve(reference)
                     static_qualified = True
+            elif receiver[0] == 'nested_enum_constant':
+                target_owner = receiver[1]
+                static_qualified = True
             elif receiver[0] == 'static_call_result':
                 reference, qualifier, called, count = receiver[1]
                 declaring = bindings.resolve(reference)
@@ -2101,16 +2131,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
                     member_name, called, member_line, member_column, type_reference = receiver[1][2]
                     same = same_name_instance_type(owner, name, type_reference)
-                    if not same or not member_name:
-                        continue
-                    if called:
-                        if (file, member_line, member_column, owner) not in value_call_sites:
+                    # CLI metadata proves that a same-name external type's
+                    # public instance getter requires the source value. A
+                    # static property has no instance getter evidence and
+                    # must not produce a read of the source field/property.
+                    external_getter = (not called and member_name and type_reference and
+                                       reference[1].startswith('external::') and reference[1] == type_reference[1] and
+                                       reference[1][10:] not in bindings.types and
+                                       bindings.external_types.get(reference[1][10:], (None,))[0] in ('class', 'struct') and
+                                       bindings.external_member(reference, member_name))
+                    if not external_getter:
+                        if not same or not member_name:
                             continue
-                    else:
-                        declaring = bindings.member_owner(same, '.' + member_name, methods, nonmethods)
-                        if not (bindings.instance_accessible((declaring, member_name), owner, same) or
-                                bindings.instance_accessible((declaring, member_name), owner, same, write=True)):
-                            continue
+                        if called:
+                            if (file, member_line, member_column, owner) not in value_call_sites:
+                                continue
+                        else:
+                            declaring = bindings.member_owner(same, '.' + member_name, methods, nonmethods)
+                            if not (bindings.instance_accessible((declaring, member_name), owner, same) or
+                                    bindings.instance_accessible((declaring, member_name), owner, same, write=True)):
+                                continue
             readable = bindings.instance_accessible(key, owner, receiver_owner, base_access=receiver[0] == 'base')
             writable = bindings.instance_accessible(key, owner, receiver_owner, write=True,
                                                     base_access=receiver[0] == 'base')

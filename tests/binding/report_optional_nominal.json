@@ -1,0 +1,55 @@
+{
+  "System.Collections.IList": [
+    "interface",
+    [
+      "System.Collections.ICollection",
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.ICollection": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Text.StringBuilder": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ]
+}

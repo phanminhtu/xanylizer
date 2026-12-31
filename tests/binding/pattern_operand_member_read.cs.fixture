@@ -1,0 +1,20 @@
+namespace Sample
+{
+    public class Marker { }
+    public class Consumer
+    {
+        private object Marker { get; } // target:marker
+        public bool Positive() => Marker is Marker; // read:marker
+        public bool Declared() => Marker is Marker item; // read:marker
+        public bool Null() => Marker is null; // read:marker
+        public bool NotNull() => Marker is not null; // read:marker
+        public bool TypeOnly(object candidate) => candidate is Marker; // skip
+        public bool WithTypePattern(object candidate) => candidate is Marker item; // skip
+        public bool Shadowed(object candidate)
+        {
+            if (candidate is Marker Marker) // skip
+                return Marker != null; // skip
+            return false;
+        }
+    }
+}

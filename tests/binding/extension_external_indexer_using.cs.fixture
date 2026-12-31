@@ -1,0 +1,28 @@
+using System.Data;
+using System.Data.Common;
+using E;
+namespace N {
+    class Reader {
+        static void Run(IDataReader from) {
+            from[0].ConvertValue(); // call:object
+            using (DataTable table = new DataTable())
+            using (IDataReader reader = table.CreateDataReader()) {
+                reader["value"].ConvertValue(); // call:object
+                for (int column = 0; column < reader.FieldCount; column++) {
+                    reader[column].ConvertValue(); // call:object
+                }
+            }
+            using (DbDataReader other = new DataTable().CreateDataReader())
+                other[0].ConvertValue(); // call:object
+            using (DataTableReader concrete = new DataTable().CreateDataReader()) {
+                concrete["value"].ConvertValue(); // call:object
+            }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}

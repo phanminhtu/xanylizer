@@ -360,6 +360,23 @@ def assembly_types(data, member_names=()):
             arguments.append(value)
         return (element, tuple(arguments)) if cursor == end else None
 
+    def static_field_value(at):
+        """Decode the exact field type of a public static non-generic nominal field."""
+        if not blobs:
+            return None
+        value = integer(at + 2 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor + 2 >= end or number('B', cursor) != 0x06:
+            return None
+        if number('B', cursor + 1) not in (0x11, 0x12):
+            return None
+        encoded, cursor = compressed(cursor + 2, end)
+        name = type_name(encoded)
+        return '@external::' + name if name and cursor == end else None
+
     interfaces, generic_interfaces = {}, {}
     for i in range(rows[9]):
         at = offsets[9] + i * sizes[9]
@@ -423,6 +440,7 @@ def assembly_types(data, member_names=()):
         subtraction_signatures = []
         checked_subtraction = False
         event_types = {}
+        static_values, static_method_conflicts = {}, set()
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
@@ -441,6 +459,10 @@ def assembly_types(data, member_names=()):
                     names.add(name)
                     direct_names.add(name)
                     non_method_names.add(name)
+                    if not arity and kind == 'class':
+                        field_flags = number('H', at)
+                        static_values.setdefault(name, []).append(static_field_value(at)
+                            if field_flags & 7 == 6 and field_flags & 0x10 else None)
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
@@ -465,6 +487,11 @@ def assembly_types(data, member_names=()):
                     non_method_names.add(member)
                 if name.startswith('get_') and name[4:] in member_names:
                     getter_counts[name[4:]] = getter_counts.get(name[4:], 0) + 1
+                    if not arity and kind == 'class':
+                        signature = (method_signature(at, zero_only=True, static=True)
+                                     if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
+                        static_values.setdefault(name[4:], []).append(
+                            signature[0] if signature and signature[0].startswith('@external::') else None)
                 if arity and name == 'Item':
                     direct_names.add(name)
                 if arity and (name.startswith('get_') or name == 'set_Item'):
@@ -497,6 +524,7 @@ def assembly_types(data, member_names=()):
                 if name in member_names:
                     names.add(name)
                     direct_names.add(name)
+                    static_method_conflicts.add(name)
                     signature = (method_signature(at, vector=True) if method_flags & 7 == 6 and
                                  not method_flags & (0x10 | 0x800) else None)
                     overloads.setdefault(name, []).append(signature)
@@ -623,6 +651,15 @@ def assembly_types(data, member_names=()):
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
                         implicit_operator, frozenset(nested_names.get(i, ())), None, None, {}, None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'op_Subtraction': tuple(subtraction_signatures)},)
+        static_nominal_members = {name: values[0] for name, values in static_values.items()
+                                  if len(values) == 1 and values[0] and name not in static_method_conflicts
+                                  and name not in nested_names.get(i, ()) and name not in event_types}
+        if static_nominal_members:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_nominal_members,)
     return result
 
 

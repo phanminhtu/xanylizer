@@ -1,0 +1,47 @@
+using System.Collections.Generic;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+        public override string ToString() => Name;
+    }
+    class Base {
+        public T Read<T>(int key) where T : class => default; // target:read
+        public List<T> Rows<T>(int key) where T : class => default; // target:rows
+        public static T Create<T>(int key) where T : class => default; // target:create
+        public static List<T> List<T>(int key) where T : class => default; // target:list
+    }
+    class Child : Base {
+        void Run() {
+            var local = Read<Item>(1); // call:read
+            local.Name = "x"; // write:name
+            local.Touch(); // call:touch
+            var self = this.Read<Item>(2); // call:read
+            self.Touch(); // call:touch
+            this.Read<Item>(3).Touch(); // call:read,touch
+            var rows = Rows<Item>(1); // call:rows
+            rows[0].Touch(); // call:touch
+            var own = Create<Item>(1); // call:create
+            own.Touch(); // call:touch
+        }
+        void Shadow() {
+            object Read<T>(int key) => null; // target:local
+            var shadow = Read<Item>(1); // call:local
+            shadow.ToString(); // skip
+            this.Read<Item>(1).Touch(); // call:read,touch
+        }
+        static void StaticRun() {
+            var value = Create<Item>(1); // call:create
+            value.Touch(); // call:touch
+            var rows = Base.List<Item>(1); // call:list
+            rows[0].Touch(); // call:touch
+        }
+    }
+    class Reader {
+        void Run() {
+            var value = Base.Create<Item>(1); // call:create
+            value.Touch(); // call:touch
+            Base.Create<Item>(2).Touch(); // call:create,touch
+        }
+    }
+}

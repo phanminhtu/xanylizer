@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False, callback_ctor=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False, callback_ctor=False, static_nominal=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -23,6 +23,9 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
     find, mixed, static = map(string, ('Find', 'Mixed', 'op_Implicit' if implicit_operator else 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
+    if static_nominal:
+        assert not generic and not nested_table
+        valid |= 1 << 4
     if nested_table:
         valid |= 1 << 41
     if generic:
@@ -150,6 +153,8 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             ])
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
                                        4 + bool(nested_ancestry) + bool(numeric_getters), 8 + bool(nested_table), 9 + len(getters), 2, 3))
+    elif static_nominal:
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 3, 12, 1))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6 + bool(nested_table), 9, 1))
     if nested_table:
@@ -166,12 +171,17 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     for flags, name, namespace, parent, method in (
             (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
             (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
-        tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
+        tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 4 if static_nominal and method == 10 else 1,
+                                  method + (3 if static_nominal and method == 10 else 0)))
     if generic:
         tables.extend(struct.pack('<IHHHHH', 1, generic_type, example, 6, 1, 10))
         tables.extend(struct.pack('<IHHHHH', 1, closed_type, example, 14, 1, 10 + len(getters)))
     if nested_table:
         tables.extend(struct.pack('<IHHHHH', 3, string('Hidden'), 0, 5, 1, 10 + (len(getters) if generic else 0)))
+    if static_nominal:
+        # Blob at offset 15 (length 3; FIELD, CLASS Base).
+        for flags, name in ((0x16, 'Field'), (0x06, 'InstanceField'), (0x11, 'PrivateField')):
+            tables.extend(struct.pack('<HHH', flags, string(name), 15))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
@@ -181,12 +191,19 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         offset = len(blob)
         blob.extend(bytes([len(data)]) + data)
         return offset
+    if static_nominal:
+        assert signature(b'\x06\x12\x08') == 15
     no_args = signature(b'\x20\x00\x1d\x12\x08')
     with_string = signature(b'\x20\x01\x1d\x12\x08\x0e')
     object_result = signature(b'\x20\x01\x1c\x0e')
     for flags, name, sig in ((6, find, no_args), (6, find, with_string), (6, mixed, no_args),
                               (6, mixed, object_result), (0x16, static, no_args)):
         tables.extend(struct.pack('<IHHHHH', 0, 0, flags, name, sig, 1))
+    if static_nominal:
+        for flags, name, data in ((0x816, 'get_Choice', b'\x00\x00\x12\x08'),
+                                  (0x806, 'get_InstanceChoice', b'\x20\x00\x12\x08'),
+                                  (0x811, 'get_PrivateChoice', b'\x00\x00\x12\x08')):
+            tables.extend(struct.pack('<IHHHHH', 0, 0, flags, string(name), signature(data), 1))
     if generic:
         for flags, name, data in getters:
             tables.extend(struct.pack('<IHHHHH', 0, 0, flags, string(name), signature(data), 1))
@@ -439,6 +456,12 @@ class AssemblyTypeTests(unittest.TestCase):
         bindings.external_types[dictionary] = info[:9]
         self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#int'))
 
+    def test_external_static_nominal_member_metadata(self):
+        names = {'Field', 'Choice', 'InstanceField', 'PrivateField', 'InstanceChoice', 'PrivateChoice'}
+        info = assembly_types(managed_fixture(static_nominal=True), names)['Example.Base']
+        self.assertEqual(info[21], {'Field': '@external::Example.Base', 'Choice': '@external::Example.Base'})
+        self.assertIsNone(info[14])
+
     def test_external_scalar_getter_requires_exact_unique_public_signature(self):
         name = 'Example.Generic' + chr(96) + '2'
         expected = {'IntValue': 'int', 'LongValue': 'long', 'FloatValue': 'float',
@@ -503,6 +526,24 @@ class AssemblyTypeTests(unittest.TestCase):
         types['Example.Base'] = ('class', ('System.Object',), frozenset(), 'object')
         self.assertIsNone(bindings.external_indexer(reference, 'int'))
         self.assertEqual(bindings.external_indexer(reference), 'object')
+
+    def test_inherited_interface_indexer_requires_unique_complete_declaration(self):
+        info = ('interface', (), frozenset(), 'object', {}, {}, (('int',), ('string',)))
+        types = {
+            'Base': info,
+            'Left': ('interface', ('Base',), frozenset(), ''),
+            'Right': ('interface', ('Base',), frozenset(), ''),
+            'Diamond': ('interface', ('Left', 'Right'), frozenset(), ''),
+        }
+        bindings = ReceiverBindings([], external_types=types)
+        reference = ('', 'external::Diamond')
+        self.assertEqual(bindings.external_indexer(reference, 'int'), 'object')
+        self.assertEqual(bindings.external_indexer(reference, 'string'), 'object')
+        self.assertIsNone(bindings.external_indexer(reference, 'long'))
+        types['Right'] = info
+        self.assertIsNone(bindings.external_indexer(reference, 'int'))
+        types['Right'] = ('interface', ('Missing',), frozenset(), '')
+        self.assertIsNone(bindings.external_indexer(reference, 'int'))
 
     def test_verified_external_array_return_overloads(self):
         types = assembly_types(managed_fixture(), {'Find', 'Mixed', 'Static'})

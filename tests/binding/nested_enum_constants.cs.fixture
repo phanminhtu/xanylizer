@@ -1,0 +1,34 @@
+namespace Sample
+{
+    public class Widget
+    {
+        public enum State
+        {
+            Ready, // target:ready
+            Busy // target:busy
+        }
+        private State initial = State.Ready; // read:ready
+        public bool Run() => State.Busy == State.Ready; // read:busy,ready
+
+        private enum InternalState
+        {
+            Pending // target:pending
+        }
+        private InternalState Internal() => InternalState.Pending; // read:pending
+
+        public bool Shadow(Alternative State) => State.Busy; // read:otherbusy
+    }
+
+    public class Alternative
+    {
+        public bool Busy { get; } // target:otherbusy
+        public Alternative State { get; } // target:otherstate
+    }
+
+    public class Consumer
+    {
+        public Widget.State Read() => Widget.State.Ready; // read:ready
+        public bool Compare() => Widget.State.Busy == Widget.State.Ready; // read:busy,ready
+        public bool Shadow(Alternative Widget) => Widget.State.Busy; // read:otherstate,otherbusy
+    }
+}

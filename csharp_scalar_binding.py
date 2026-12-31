@@ -298,8 +298,8 @@ def homogeneous_implicit_array(node, expression_type):
 
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
-                                 type_arguments=None, typed_value=None):
-    """Positional literals, optionally with separately proved scoped values."""
+                                 type_arguments=None, typed_value=None, allow_named=False):
+    """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
         function = function.child_by_field_name('name')
@@ -336,13 +336,18 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
                 'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
         return None if kind == 'string' and spelling.lower().endswith('u8') else kind
 
-    result, modes = [], []
+    result, modes, names = [], [], []
     for argument in arguments.named_children:
         if argument.type == 'comment':
             continue
-        if argument.type != 'argument' or argument.child_by_field_name('name'):
+        if argument.type != 'argument':
             return None
-        children = [c for c in argument.children if c.type != 'comment']
+        name = argument.child_by_field_name('name')
+        if name and not allow_named:
+            return None
+        children = [c for c in argument.children if c.type != 'comment' and c != name and
+                    not (name and c.type == ':')]
+        names.append(text(name, raw, codec).removeprefix('@') if name else None)
         if (out_value and len(children) == 2 and children[0].type == 'out' and
                 children[1].type == 'declaration_expression'):
             kind = out_value(children[1])
@@ -355,7 +360,7 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
         if kind is None:
             return None
         result.append(kind)
-    return ScalarArguments(result, [None] * len(result), type_arguments or (), modes) if any(modes) or type_arguments else result
+    return ScalarArguments(result, names, type_arguments or (), modes) if any(names) or any(modes) or type_arguments else result
 
 
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
@@ -466,11 +471,23 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
 
+        # A named argument already requires full signature applicability.
+        # In a loop with exact literal/new/cast operands and independently
+        # proved getters we can retain its name, not discard the signature.
+        named = bool(bindings and owner and not contextual_pair and args and not has_out and
+                     not generic_types and any(c.type == 'argument' and c.child_by_field_name('name')
+                                               for c in args.named_children))
+        def scoped_named_value(node):
+            return scoped_value(node) or bindings.static_external_member_value(
+                node, method, owner, raw, codec, aliases or {})
+
         return positional_literal_arguments(invocation, raw, codec,
-                                           scoped_value if bindings and owner and not contextual_pair else None,
+                                           scoped_named_value if named else scoped_value
+                                           if bindings and owner and not contextual_pair else None,
                                            out_value=out_declaration_value if has_out else None,
                                            type_arguments=generic_types,
-                                           typed_value=explicit_value if generic_types else None)
+                                           typed_value=explicit_value if generic_types or named else None,
+                                           allow_named=named)
     if bindings is None:
         bindings = ReceiverBindings(())
 
@@ -620,7 +637,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 if target in bindings.enum_members:
                     source_enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
                     return '@' + source_enum if source_enum else None
-                return bindings.scalar_member(target, spelling, owner, True, reference) if target else exact_external_scalar(node)
+                if target:
+                    return bindings.scalar_member(target, spelling, owner, True, reference)
+                return (bindings.static_external_member_value(node, method, owner, raw, codec, aliases or {}) or
+                        exact_external_scalar(node))
             if target:
                 return bindings.scalar_member(target, spelling, owner, False, reference,
                                               base_access=receiver.type == 'base')

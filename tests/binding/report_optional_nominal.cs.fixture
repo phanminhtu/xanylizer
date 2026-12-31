@@ -1,0 +1,27 @@
+using System.Collections;
+using System.IO;
+using E;
+namespace N {
+    class C {
+        void Run(IList source, MemoryStream data, Translator translator) {
+            source.CreateItem(stream: new MemoryStream()) // call:create
+                .Render(stream: data, text: translator // call:render
+                    .Get(Mode.Normal)); // call:get
+            data.Render( // call:render
+                translator.Get(Mode.Normal), // call:get
+                stream: data);
+            source.CreateItem(stream: new MemoryStream()) // call:create
+                .Render(text: "value"); // call:render
+        }
+    }
+    class Translator {
+        public string Get(Mode mode) => ""; // target:get
+    }
+    enum Mode { Normal }
+}
+namespace E {
+    static class Ext {
+        public static ICollection CreateItem(this IList source, string text = "", Stream stream = null, int count = 0) => source; // target:create
+        public static int Render(this object source, string text = "", Stream stream = null, float[] offsets = null) => 0; // target:render
+    }
+}

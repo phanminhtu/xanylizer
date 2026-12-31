@@ -747,12 +747,10 @@ class ExtensionBindings:
 
     def resolve_external_class(self, name, actual, count, namespaces, arguments, bindings):
         """Resolve known nominal class and object extensions using a complete class chain."""
-        from csharp_scalar_binding import known_enum, select_overload
+        from csharp_scalar_binding import ScalarArguments, known_enum, select_overload
 
         if (self.static_import or name in OBJECT_MEMBERS or not namespaces or arguments is None or
-                any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
-                getattr(arguments, 'type_arguments', ()) or
-                any(arg not in PRIMITIVES and arg != 'null' and not known_enum(arg, bindings) for arg in arguments)):
+                any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
             return None
         chain, current = set(), actual
         while current and current not in chain:
@@ -812,16 +810,84 @@ class ExtensionBindings:
                 len(arguments) == 1 and known_enum(arguments[0], bindings)) else None
             signature = enum_competitor or row[10]
             if (not signature or signature.params or any(signature.modes) or
-                    not enum_competitor and (signature.generic_arity or
-                        any(value not in PRIMITIVES and not known_enum(value, bindings) for value in signature[1:]))):
+                    not enum_competitor and signature.generic_arity):
                 return None
             candidates.append((row, signature))
         if len({row[0][0] for row in candidates}) != 1:
             return None
         signatures = {i: signature for i, (_, signature) in enumerate(candidates)}
-        winner = select_overload([actual, *arguments], list(signatures), signatures,
+        values = (ScalarArguments([actual, *arguments], [None, *arguments.names], modes=['', *arguments.modes])
+                  if isinstance(arguments, ScalarArguments) else [actual, *arguments])
+        winner = select_overload(values, list(signatures), signatures,
                                  require_scalar=True, bindings=bindings)
         return candidates[winner][0][1] if winner is not None else None
+
+    def explicit_out_value(self, invocation, declaration, receiver, name, position, count, method,
+                           owner, raw, codec, bindings, aliases):
+        """Close an inferred out slot of an explicit generic scalar extension.
+
+        Require the same concrete source type across every possible overload,
+        then prove the full call by the ordinary extension resolver. Avoid
+        inventing a type solely from the caller's explicit type argument.
+        """
+        from csharp_scalar_binding import scalar_arguments, value_type
+
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        types = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        if (not identifier or not types or bindings.global_var_alias or
+                'var' in bindings.simple_type_names or any('var' in scope for scope in aliases.values())):
+            return None
+        spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        if spelling not in self.methods or self.static_import:
+            return None
+        kind = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases)
+        # Strings are sealed and the known framework member names are
+        # excluded by resolve(); no unknown nominal instance lookup here.
+        if kind != 'string':
+            return None
+        root = invocation
+        while root.parent:
+            root = root.parent
+        namespaces = visible_namespaces(owner, root, raw, codec, self.imports)
+        if not namespaces:
+            return None
+        explicit = [value_type(c, raw, codec, bindings, owner, method, aliases)
+                    for c in types.named_children if c.type != 'comment']
+        if not explicit or not all(explicit):
+            return None
+        closed = set()
+        for row in self.methods[spelling]:
+            if row[0] not in namespaces or row[2] not in (kind, 'object', 'generic', None):
+                continue
+            if row[7] and row[7].endswith('[]'):
+                continue
+            signature = row[10]
+            if not signature:
+                return None
+            if signature.generic_arity != len(explicit):
+                continue
+            if row[8] and (count < row[9] or count > row[3] and not signature.params):
+                continue
+            if (signature.params or any(signature.optional) or len(signature) != count + 1 or
+                    signature.modes[position + 1] != 'out' or signature.modes.count('out') != 1 or
+                    any(mode for i, mode in enumerate(signature.modes) if i != position + 1)):
+                return None
+            formal = signature[position + 1]
+            if re.fullmatch(r'~[0-9]+', formal):
+                slot = int(formal[1:])
+                if slot >= len(explicit):
+                    return None
+                formal = explicit[slot]
+            if not formal.startswith('@global::') or not bindings.resolve((owner, formal[1:])):
+                return None
+            closed.add(formal)
+        if len(closed) != 1:
+            return None
+        value = next(iter(closed))
+        actual = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases,
+                                  inferred_out=(declaration.id, value))
+        return value if actual is not None and self.resolve(
+            spelling, kind, count, namespaces, actual, bindings=bindings) else None
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None,
                 external_reference=None, require_applicable=False):
@@ -851,7 +917,7 @@ class ExtensionBindings:
                     inherited = any(row[0] in namespaces and row[7] and row[7].startswith('@external::') and
                         bindings.external_types.get(row[7][11:], (None,))[0] == 'class' and
                         bindings.implicit_conversion(actual, row[7]) for row in self.methods.get(name, ()))
-                    if exact or inherited:
+                    if exact or inherited or named:
                         return self.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
         hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
         def unrelated(row):
@@ -1228,7 +1294,7 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
     if not function or function.type != 'member_access_expression':
         return None
     receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-    if not receiver or receiver.type not in ('identifier', 'typeof_expression') or not name or name.type != 'identifier':
+    if not receiver or receiver.type not in ('identifier', 'typeof_expression', 'member_access_expression') or not name or name.type != 'identifier':
         return None
     if receiver.type == 'typeof_expression':
         # typeof(T), including open/generic operands, has exact System.Type
@@ -1238,6 +1304,8 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
                 'System.Type' in bindings.types):
             return None
         reference = owner, 'external::System.Type'
+    elif receiver.type == 'member_access_expression':
+        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases or {})
     else:
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
         if not root or root[0] != 'type':
@@ -1359,6 +1427,92 @@ def callback_requires_element(node, parameter, element, method, owner, raw, code
                 not bindings.implicit_conversion('object', formal))
 
 
+def callback_conversion_excluded(actual, formal, bindings):
+    """Prove a conversion impossible; incomplete nominal metadata is not evidence."""
+    if bindings.implicit_conversion(actual, formal):
+        return False
+    if actual == 'object' and (formal in SCALAR_TYPES or formal.startswith('@') and
+                               formal not in ('@external::System.Object', '@global::System.Object')):
+        # User-defined conversions from object to a derived type are forbidden.
+        return True
+    if actual in SCALAR_TYPES and formal in SCALAR_TYPES:
+        return True
+    if not all(v.startswith('@external::') for v in (actual, formal)):
+        return False
+    for value in (actual, formal):
+        name, seen = value[11:], set()
+        while name not in seen:
+            seen.add(name)
+            info = bindings.external_types.get(name)
+            if (not info or info[0] != 'class' or name in bindings.types or
+                    len(info) <= 14 or info[14] is not False):
+                return False
+            if name == 'System.Object':
+                break
+            name = info[1][0] if info[1] else ''
+        else:
+            return False
+    return True
+
+
+def multi_callback_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """Use exact positional captures to exclude every object callback overload."""
+    if node.type != 'invocation_expression' or node.has_error or element == 'object':
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'identifier' or not arguments:
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) < 2:
+        return False
+    from csharp_receiver_binding import anonymous_shadows, local_names, static_scope
+    spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+    groups = bindings.callback_parameter_groups.get((owner, spelling))
+    if not groups or not bindings.callback_group_safe(owner, spelling, method):
+        return False
+    lexical, anonymous = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+    if lexical is None or anonymous is None or spelling in lexical or spelling in anonymous:
+        return False
+    actuals, object_actuals = [], []
+    for row in rows:
+        if row.type != 'argument' or row.child_by_field_name('name'):
+            return False
+        values = [c for c in row.children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'identifier':
+            return False
+        operand = values[0]
+        name = raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@')
+        if name == parameter:
+            actuals.append(element)
+            object_actuals.append('object')
+        else:
+            root = bindings.receiver(operand, method, owner, raw, codec, aliases)
+            reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            value = (reference[1][1:] if reference and reference[1].startswith('#') else
+                     '@' + reference[1] if reference and reference[1].startswith(('external::', 'global::')) else None)
+            if not value or '$' in value or '!' in value:
+                return False
+            actuals.append(value)
+            object_actuals.append(value)
+    if actuals == object_actuals:
+        return False
+    signatures = []
+    for bounds, row in groups:
+        if bounds and not bounds[0] <= len(rows) <= bounds[1]:
+            continue
+        if not row:
+            return False
+        formals, static = row
+        if not bindings.conversion_safe((*actuals, *formals)):
+            return False
+        signatures.append((formals, static))
+    exact = [row for row in signatures if tuple(actuals) == row[0] and
+             (row[1] or not static_scope(method, raw, codec))]
+    return (len(exact) == 1 and
+            all(any(callback_conversion_excluded(a, f, bindings) for a, f in zip(object_actuals, formals))
+                for formals, _ in signatures))
+
+
 def constructor_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
     """Prove a direct constructor argument excludes the object callback."""
     if node.type != 'object_creation_expression' or element == 'object' or node.has_error:
@@ -1426,6 +1580,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
         if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
                 callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
+                multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True
@@ -1557,6 +1712,12 @@ def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases,
         if len(children) != 1:
             return None
         node = children[0]
+    if node.type == 'tuple_expression':
+        from csharp_receiver_binding import scalar_tuple_reference
+        def expression_type(part):
+            return primitive_receiver(part, method, owner, raw, codec, bindings, aliases, extension_context)
+        ref = scalar_tuple_reference(node, owner, raw, codec, expression_type)
+        return ref[1] if ref else None
     key = primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)
     if key:
         return '#' + key
@@ -1939,7 +2100,12 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                         body.start_byte <= node.start_byte < body.end_byte and any(
                             c.type == 'variable_declarator' and name(c.child_by_field_name('name')) == spelling
                             for c in initializer.named_children)):
-                    return primitive_type(initializer.child_by_field_name('type'), raw, codec)
+                    kind = initializer.child_by_field_name('type')
+                    if kind and kind.type == 'implicit_type':
+                        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                        if root and root[0] == 'type' and root[1][1].startswith('#') and root[1][1][1:] in PRIMITIVES:
+                            return root[1][1][1:]
+                    return primitive_type(kind, raw, codec)
                 return None
         if current.type == 'foreach_statement':
             variable = current.child_by_field_name('left')

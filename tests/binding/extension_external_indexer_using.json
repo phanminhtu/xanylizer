@@ -1,0 +1,8 @@
+{
+  "System.Data.IDataReader": ["interface", ["System.Data.IDataRecord", "System.IDisposable"], [], ""],
+  "System.Data.IDataRecord": ["interface", [], [], "object", {}, {}, [["int"], ["string"]]],
+  "System.IDisposable": ["interface", [], [], ""],
+  "System.Data.Common.DbDataReader": ["class", [], [], "object", {}, {}, [["int"], ["string"]]],
+  "System.Data.DataTableReader": ["class", ["System.Data.Common.DbDataReader"], [], "object", {}, {}, [["int"], ["string"]]],
+  "System.Data.DataTable": ["class", [], [], ""]
+}

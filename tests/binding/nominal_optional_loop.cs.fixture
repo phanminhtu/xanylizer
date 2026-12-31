@@ -1,0 +1,23 @@
+using System.Collections;
+using System.IO;
+using E;
+namespace N {
+    class C {
+        void Run(IList source, Item[] items) {
+            foreach (Item item in items) {
+                source.CreateItem(stream: new MemoryStream()) // call:create
+                    .Render( // call:render
+                        title: item.Name); // read:name
+                source.CreateItem(stream: Stream.Null) // call:create
+                    .Render(title: "value"); // call:render
+            }
+        }
+    }
+    class Item { public string Name => ""; } // target:name
+}
+namespace E {
+    static class Ext {
+        public static ICollection CreateItem(this IList source, string text = "", Stream stream = null, int count = 0) => source; // target:create
+        public static int Render(this object source, string title = "", Stream stream = null, float[] offsets = null) => 0; // target:render
+    }
+}

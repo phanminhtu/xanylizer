@@ -1,0 +1,28 @@
+using System.Collections;
+using System.IO;
+using System.Text;
+using E;
+namespace N {
+    class C {
+        void Run(IList values) {
+            values.Render( // call:stream
+                stream: Stream.Null);
+            values.Render( // call:encoding
+                encoding: Encoding.UTF8);
+            values.Render( // call:stream
+                stream: Stream.Null, size: 1);
+        }
+        void Shadow(IList values, Holder Stream) {
+            values.Render( // call:title
+                title: Stream.Null); // read:shadow
+        }
+    }
+    class Holder { public string Null => ""; } // target:shadow
+}
+namespace E {
+    static class Ext {
+        public static int Render(this IList value, Stream stream = null, int size = 0) => 0; // target:stream
+        public static int Render(this IList value, Encoding encoding = null, int size = 0) => 1; // target:encoding
+        public static int Render(this IList value, string title = null, int size = 0) => 2; // target:title
+    }
+}
