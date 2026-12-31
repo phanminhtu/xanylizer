@@ -309,6 +309,7 @@ class ReceiverBindings:
         self.scalar_members = {}
         self.scalar_element_members = {}
         self.method_returns = {}
+        self.static_sequence_returns = {}
         self.public_members = set()
         self.instance_members = set()
         self.writable_members = set()
@@ -1132,6 +1133,30 @@ class ReceiverBindings:
         return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                           DICTIONARY_INDEXER_TYPES)
 
+    def static_string_sequence_result(self, node, method, owner, raw, codec, aliases):
+        """Prove the nominal return of a unique accessible source static parameterless method."""
+        if not node or node.type != 'invocation_expression' or node.has_error:
+            return None
+        function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if (not function or function.type != 'member_access_expression' or not arguments or
+                any(c.type != 'comment' for c in arguments.named_children)):
+            return None
+        qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not member or member.type != 'identifier':
+            return None
+        reference = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
+        target = self.resolve(reference)
+        if (target not in self.classes or '+' in target or target.startswith('file:') or
+                target in self.base_types or target in self.incomplete_type_bases):
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = target, name
+        result = self.static_sequence_returns.get(key)
+        if not result or not self.method_returns.get(key) or key in self.nested_names or key in self.members:
+            return None
+        value, accessible = result
+        return (owner, value[1:]) if (accessible or target == owner) and self.string_collection_enumerable(value) else None
+
     def declared_string_sequence_reference(self, node, method, owner, raw, codec, aliases):
         reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                                STRING_COLLECTION_TYPES)
@@ -1146,6 +1171,8 @@ class ReceiverBindings:
             parts = generic_parts(value) if value else None
             return (parts and parts[0].startswith('@external::') and
                     parts[0][11:] in definitions)
+        if node.type == 'invocation_expression' and definitions == STRING_COLLECTION_TYPES:
+            return self.static_string_sequence_result(node, method, owner, raw, codec, aliases)
         if node.type == 'member_access_expression':
             qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not member or member.type != 'identifier':
@@ -1170,8 +1197,15 @@ class ReceiverBindings:
                             any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                         return None
                     kind = declaration.child_by_field_name('type')
-                    if not kind or kind.type == 'implicit_type':
+                    if not kind:
                         return None
+                    if kind.type == 'implicit_type':
+                        if (definitions != STRING_COLLECTION_TYPES or len(entry[2]) != 1 or
+                                self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values())):
+                            return None
+                        initializer = next((c for c in entry[3].named_children if c.type not in ('identifier', 'comment')), None)
+                        return self.static_string_sequence_result(initializer, method, owner, raw, codec, aliases)
                     break
             current = current.parent
         if kind is None:

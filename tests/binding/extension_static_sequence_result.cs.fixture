@@ -1,0 +1,24 @@
+using System;
+using System.Collections.Generic;
+using E;
+using Alias = N.Network;
+namespace N {
+    static class Network {
+        public static List<string> Get() => new(); // target:get
+    }
+    class C {
+        void Run() {
+            var list = Network.Get(); // call:get
+            list.Check("x"); // call:sequence
+            Network.Get().Check("x"); // call:get,sequence
+            Alias.Get().Check("x"); // call:get,sequence
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this IEnumerable<string> value, string key, StringComparison mode = StringComparison.Ordinal) => true; // target:sequence
+        public static bool Check(this string value, string key, StringComparison mode = StringComparison.Ordinal) => true;
+        public static bool Check(this object value, object key, StringComparison mode = StringComparison.Ordinal) => false;
+    }
+}

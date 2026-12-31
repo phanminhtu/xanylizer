@@ -915,7 +915,13 @@ overload after checking framework instance members and all competing
 signatures. Value-only [] encodings and unknown receiver declarations do
 not establish this receiver identity. Missing TypeSpec
 mappings, unknown/competing ancestry and other generic types do not
-establish this conversion.
+establish this conversion. A simple unshadowed source type
+qualifier can invoke a unique accessible parameterless static method with
+an exact nominal List<string>/HashSet<string> return. This preserves the
+closed return type separately from legacy array-shaped references, both for
+the immediate receiver and a single local var initialized from that call.
+Competing declarations, missing metadata, unknown bases, shadows and a
+non-implicit var type do not establish this result.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited

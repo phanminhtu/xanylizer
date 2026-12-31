@@ -469,8 +469,15 @@ def build_index(project, evaluated, replace=False):
                                      bindings.reference(returns, owner, node, projected, codec, aliases))
                         supported = (reference and node.child_by_field_name('parameters') and not any(
                             c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children))
+                        bounds = parameter_range(node)
                         bindings.add_method_return(owner, spelling, reference, 'static' in modifiers,
-                                                   bool(supported), parameter_range(node))
+                                                   bool(supported), bounds)
+                        if (supported and bounds == (0, 0) and 'static' in modifiers and
+                                returns.type in ('generic_name', 'qualified_name') and
+                                bindings.method_returns.get((owner, spelling))):
+                            value = bindings.value_type(returns, projected, codec, owner, node, aliases)
+                            if bindings.string_collection_enumerable(value):
+                                bindings.static_sequence_returns[(owner, spelling)] = value, assembly_accessible(modifiers)
                 continue
             if node.type not in ('field_declaration', 'property_declaration', 'event_field_declaration'):
                 continue

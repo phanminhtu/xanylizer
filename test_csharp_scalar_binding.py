@@ -675,6 +675,69 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_static_sequence_result_requires_unique_accessible_source_method(self):
+        raw = b"""using System.Collections.Generic;
+        class Network { }
+        class C {
+            void Run() {
+                var list = Network.Get();
+                list.Check("x");
+                Network.Get().Check("x");
+                Network.Get(1).Check("x");
+                Network.Other().Check("x");
+            }
+            void Shadow(Network Network) { Network.Get().Check("x"); }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = tree.root_node.named_children[-1]
+        method, shadow = declaration.child_by_field_name('body').named_children
+        collection = 'System.Collections.Generic.List' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        info = ('class', ('System.Object', None), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),)))
+        external = {collection: info, enumerable: ('interface', (), frozenset(), ''),
+                    'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['Network', 'C'], external_types=external)
+        bindings.classes.update({'Network', 'C'})
+        bindings.kinds.update({'Network': 'class', 'C': 'class'})
+        aliases = bindings.aliases(tree, raw, codec)
+        key = 'Network', 'Get'
+        source = '@external::' + collection + '<#string>'
+        bindings.add_method_return(*key, ('Network', '#string[]'), True, True, (0, 0))
+        bindings.static_sequence_returns[key] = source, True
+
+        def receivers(method):
+            pending, result = [method], []
+            while pending:
+                node = pending.pop()
+                if node.type == 'invocation_expression':
+                    function = node.child_by_field_name('function')
+                    name = function.child_by_field_name('name')
+                    if name and raw[name.start_byte:name.end_byte] == b'Check':
+                        result.append(function.child_by_field_name('expression'))
+                pending.extend(reversed(node.named_children))
+            return result
+
+        def actual(method):
+            return [bindings.declared_string_sequence_reference(value, method, 'C', raw, codec, aliases)
+                    for value in receivers(method)]
+
+        self.assertEqual(actual(method), [source, source, None, None])
+        self.assertEqual(actual(shadow), [None])
+        bindings.static_sequence_returns[key] = source, False
+        self.assertEqual(actual(method), [None] * 4)
+        bindings.static_sequence_returns[key] = source, True
+        bindings.global_var_alias = True
+        self.assertEqual(actual(method), [None, source, None, None])
+        bindings.global_var_alias = False
+        bindings.base_types.add('Network')
+        self.assertEqual(actual(method), [None] * 4)
+        bindings.base_types.clear()
+        bindings.static_sequence_returns[key] = source.replace('#string', '#int'), True
+        self.assertEqual(actual(method), [None] * 4)
+        bindings.static_sequence_returns[key] = source, True
+        bindings.add_method_return(*key, ('Network', '#string[]'), True, True, (0, 1))
+        self.assertEqual(actual(method), [None] * 4)
+
     def test_hashset_string_enumerable_requires_complete_nominal_generic_ancestry(self):
         prefix = 'System.Collections.Generic.'
         tick = chr(96)
