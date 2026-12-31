@@ -283,6 +283,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     proved_context = False
     while current != method:
         current = current.parent
+        if current == method and current.type == 'local_function_statement':
+            break
         if contextual_pair and current == contextual_pair[0]:
             proved_context = True
             continue

@@ -1274,3 +1274,9 @@ so overload bodies retain separate IDs even when their compact names match.
 Indexer parameters enter the ordinary scope/argument resolver; setter value
 remains a shadow rather than being mistaken for a source field. Ordinary
 source member reads/writes and method invocations in these bodies now bind.
+
+A local function is its own declaration and parameter scope, not an
+intervening nested scope when resolving its body. Stop at that exact
+local-function node before applying the nested-function blocker, allowing
+its typed receivers and scalar arguments to bind ordinary members and
+overloads. Unknown outer captures remain conservative.

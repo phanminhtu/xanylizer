@@ -702,6 +702,28 @@ class ScalarBindingTests(unittest.TestCase):
                 inner_argument = inner.child_by_field_name('arguments').named_children[0].named_children[0]
                 self.assertFalse(disjoint_local_shadow(method, inner_argument, 'value', raw, codec))
 
+    def test_local_function_receiver_uses_own_typed_parameter_not_unknown_capture(self):
+        raw = b'''class C {
+            void Outer(Item captured) {
+                void Local(Item column) {
+                    column.Touch();
+                    captured.Touch();
+                }
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        outer = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        local = outer.child_by_field_name('body').named_children[0]
+        calls = [row.named_children[0] for row in local.child_by_field_name('body').named_children]
+        bindings = ReceiverBindings(['C', 'Item'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        aliases = bindings.aliases(tree, raw, codec)
+        results = [bindings.receiver(call.child_by_field_name('function').child_by_field_name('expression'),
+                                    local, 'C', raw, codec, aliases) for call in calls]
+        self.assertEqual(bindings.resolve_receiver(results[0]), 'Item')
+        self.assertIsNone(results[1])
+
     def test_namespace_alias_does_not_import_extensions_or_block_outer_import(self):
         from csharp_extension_binding import visible_namespaces
         for source in (

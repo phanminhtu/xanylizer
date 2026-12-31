@@ -1,0 +1,26 @@
+namespace Demo
+{
+    public class Column
+    {
+        public int Kind { get; set; } // target:kind
+        public bool IsHtml { get; set; } // target:html
+        public int Convert(int value) => value; // target:number
+        public int Convert(string value) => 0; // target:text
+    }
+    public class Owner
+    {
+        public void Run(Column item)
+        {
+            int ValueSql(Column column, int value) // target:local
+            {
+                if (column.IsHtml) { } // read:html
+                int kind = column.Kind; // read:kind
+                column.Kind = value; // write:kind
+                var result = column.Convert(value); // call:number
+                var result2 = column.Convert("x"); // call:text
+                return kind + result + result2;
+            }
+            ValueSql(item, 1); // call:local
+        }
+    }
+}

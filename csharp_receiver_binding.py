@@ -2054,6 +2054,10 @@ class ReceiverBindings:
             current = current.parent
             if not current:
                 return None
+            # The local function itself is the declaring member, not a
+            # nested scope to reject. Its own parameters are examined below.
+            if current == method and current.type == 'local_function_statement':
+                break
             if current.type in ('lambda_expression', 'anonymous_method_expression'):
                 parameters = current.child_by_field_name('parameters')
                 if parameters and parameters.type == 'implicit_parameter' and text(parameters) == name:
