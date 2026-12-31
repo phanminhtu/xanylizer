@@ -141,6 +141,34 @@ class SyntaxIndexTests(unittest.TestCase):
             self.assertEqual(index.findusage('<anonymous type: string Text, bool Flag>.Text')['status'], 'found')
             self.assertNotIn('<anonymous type: int Text, bool Flag>', {entry[0] for entry in index.data['Types']})
 
+    def test_generic_source_result_never_guesses_dynamic_or_competing_inaccessible_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = """
+class Entry { public void Touch() {} }
+class Base { public T Read<T>(int key) where T:class => default; }
+class Derived : Base { private T Read<T>(string key) where T:class => default; }
+class Reader {
+    void Run(dynamic unknown) {
+        var first = new Base().Read<Entry>(unknown);
+        first.Touch();
+        var second = new Derived().Read<Entry>("x");
+        second.Touch();
+    }
+}
+"""
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            self.assertEqual(index.findusage('Entry.Touch')['items'], [])
+
     def test_inferred_out_var_rejects_ambiguous_output_and_unknown_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

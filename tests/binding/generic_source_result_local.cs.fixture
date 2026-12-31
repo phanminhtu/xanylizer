@@ -1,0 +1,27 @@
+using System;
+using System.Linq.Expressions;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Filter {}
+    class Base {
+        public T Read<T>(Filter param) where T : class => default; // target:filter
+        public T Read<T>(object value = null, string column = null, bool child = false) where T : class => default; // target:object
+        public T Read<T>(Expression<Func<T,bool>> predicate) where T : class => default; // target:expression
+        public T Create<T>() where T : class => default; // target:create
+    }
+    class Child : Base {}
+    class Reader {
+        void Run(Child child) {
+            var item = new Child().Read<Item>(new Filter()); // call:filter
+            item.Name = "x"; // write:name
+            item.Touch(); // call:touch
+            var other = child.Read<Item>("key", "column"); // call:object
+            other.Touch(); // call:touch
+            var third = child.Create<Item>(); // call:create
+            third.Touch(); // call:touch
+        }
+    }
+}

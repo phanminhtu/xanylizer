@@ -631,6 +631,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                           bounds, assembly_accessible(modifiers))
                         bindings.add_source_out_method(owner, spelling, node, projected, codec, aliases,
                                                        assembly_accessible(modifiers))
+                        bindings.add_generic_source_method(owner, spelling, node, projected, codec, aliases,
+                                                           'public' in modifiers, bounds)
 
                         if (supported and bounds == (0, 0) and 'static' in modifiers and
                                 returns.type in ('generic_name', 'qualified_name') and
@@ -1512,18 +1514,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if arity is not None and receiver and receiver.type != 'this':
                 # Explicit generic arguments on a proved source instance
                 # use the same typed method-group and applicability pass.
-                reference = None
-                if receiver.type == 'object_creation_expression':
-                    reference = bindings.reference(receiver.child_by_field_name('type'), owner,
-                                                   parent, projected, codec, aliases)
-                elif receiver.type in ('identifier', 'member_access_expression'):
-                    generic_root = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
-                    reference = bindings.receiver_reference(generic_root, owner) if generic_root and generic_root[0] == 'type' else None
-                    if not reference:
-                        value = bindings.linq_source_member_value(receiver, parent, owner, projected, codec, aliases)
-                        if value and value.startswith('@global::'):
-                            reference = owner, value[1:]
-                if not reference or bindings.resolve(reference) not in bindings.classes:
+                reference = bindings.explicit_generic_instance_reference(receiver, parent, owner, projected, codec, aliases)
+                if not reference:
                     continue
                 generic_receiver = 'type', reference
             target_owner = owner

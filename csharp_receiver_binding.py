@@ -349,6 +349,7 @@ class ReceiverBindings:
         self.block_locals = {}
         self.block_out_locals = {}
         self.inferred_out_values = {}
+        self.generic_result_cache = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.qualified_types = {}
@@ -369,6 +370,7 @@ class ReceiverBindings:
         self.callback_parameters = {}
         self.source_action_methods = {}
         self.source_out_methods = {}
+        self.generic_source_methods = {}
         self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
@@ -504,6 +506,7 @@ class ReceiverBindings:
         self.block_locals = {}
         self.block_out_locals = {}
         self.inferred_out_values = {}
+        self.generic_result_cache = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.collection_scopes = set()
@@ -2266,6 +2269,121 @@ class ReceiverBindings:
                 row = parts[1][0], accessible
         self.source_action_methods[key] = row if key not in self.source_action_methods else None
 
+    def explicit_generic_instance_reference(self, receiver, method, owner, raw, codec, aliases):
+        """Exact source instance receiver, never an unproved static qualifier."""
+        reference = None
+        if receiver.type == 'object_creation_expression':
+            reference = self.reference(receiver.child_by_field_name('type'), owner, method, raw, codec, aliases)
+        elif receiver.type in ('identifier', 'member_access_expression'):
+            root = self.receiver(receiver, method, owner, raw, codec, aliases)
+            reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not reference:
+                value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+                if value and value.startswith('@global::'):
+                    reference = owner, value[1:]
+        return reference if reference and self.resolve(reference) in self.classes else None
+
+    def add_generic_source_method(self, owner, name, node, raw, codec, aliases, public, bounds):
+        """Keep every generic overload as a return-proof candidate or blocker."""
+        from csharp_scalar_binding import scalar_signature, open_external_parameter
+        parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
+        if not parameters:
+            return
+        names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                 for p in parameters.named_children if p.type == 'type_parameter'
+                 and (n := p.child_by_field_name('name'))]
+        if not names:
+            return
+        signature = scalar_signature(node, raw, codec, allow_generic=True, allow_constraints=True,
+                                     bindings=self, owner=owner, aliases=aliases)
+        returns = node.child_by_field_name('returns')
+        template = None
+        if returns and returns.type == 'identifier':
+            spelling = raw[returns.start_byte:returns.end_byte].decode(codec).removeprefix('@')
+            if spelling in names:
+                template = '~' + str(names.index(spelling))
+        elif returns and returns.type in ('generic_name', 'qualified_name'):
+            template = open_external_parameter(returns, raw, codec, self, owner, node, aliases, names)
+        self.generic_source_methods.setdefault((owner, name), []).append(
+            (len(names), bounds, signature, template, public))
+
+    def generic_source_result_reference(self, invocation, method, owner, raw, codec, aliases):
+        if invocation.id not in self.generic_result_cache:
+            self.generic_result_cache[invocation.id] = None
+            self.generic_result_cache[invocation.id] = self.prove_generic_source_result(
+                invocation, method, owner, raw, codec, aliases)
+        return self.generic_result_cache[invocation.id]
+
+    def prove_generic_source_result(self, invocation, method, owner, raw, codec, aliases):
+        """Substitute the return of an exact explicit generic source instance call."""
+        from csharp_scalar_binding import scalar_arguments, select_overload, substitute_external_parameter
+        from csharp_method_candidates import SCALAR_TYPES
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression' or invocation.has_error:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'generic_name':
+            return None
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        if not identifier:
+            return None
+        spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        reference = self.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases)
+        actual_type = self.resolve(reference)
+        if not actual_type:
+            return None
+        # One source declaring group on a complete base path. Never select
+        # a base return when a different derived group could participate.
+        current, seen, declaring = actual_type, set(), None
+        while current:
+            if current in seen or current not in self.classes or current in self.incomplete_type_bases:
+                return None
+            seen.add(current)
+            key = current, spelling
+            if key in self.method_returns:
+                if declaring or key not in self.generic_source_methods:
+                    return None
+                declaring = current
+            elif key in self.scalar_members or key in self.nested_names:
+                return None
+            if current not in self.base_types:
+                break
+            base = self.bases.get(current)
+            parent = self.resolve(base, base=True)
+            if not parent:
+                if base and base[1].startswith('external::') and self.external_extension_safe(base, spelling):
+                    break
+                return None
+            current = parent
+        if not declaring:
+            return None
+        actual = scalar_arguments(invocation, method, raw, codec, self, owner, aliases)
+        type_arguments = getattr(actual, 'type_arguments', ())
+        if actual is None or not type_arguments or any(getattr(actual, 'modes', ())):
+            return None
+        group = self.generic_source_methods[(declaring, spelling)]
+        signatures, templates = {}, {}
+        for i, (arity, bounds, signature, template, public) in enumerate(group):
+            if arity != len(type_arguments) or bounds and not bounds[0] <= len(actual) <= bounds[1]:
+                continue
+            if signature is None or signature.params or any(signature.modes) or (declaring != owner and not public):
+                return None
+            signatures[i], templates[i] = signature, template
+        target = select_overload(actual, list(signatures), signatures, require_scalar=True,
+                                 bindings=self, receiver=reference, declaring=declaring)
+        if target is None or not templates[target]:
+            return None
+        template = templates[target]
+        inferred = dict(enumerate(type_arguments))
+        value = inferred[int(template[1:])] if template.startswith('~') else substitute_external_parameter(template, inferred)
+        if value in SCALAR_TYPES | {'object'}:
+            return owner, '#' + value
+        if value.startswith('@global::') and self.resolve((owner, value[1:])):
+            return owner, value[1:]
+        if value.startswith('@external::') and '~' not in value and '!' not in value:
+            return owner, value[1:]
+        return None
+
     def add_source_out_method(self, owner, name, node, raw, codec, aliases, accessible):
         """Retain every competing source declaration, including unsupported blockers."""
         from csharp_scalar_binding import scalar_signature
@@ -2731,7 +2849,8 @@ class ReceiverBindings:
             reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
             return ('type', reference) if reference and self.resolve(reference) else None
         if node.type == 'invocation_expression':
-            reference = self.linq_element_result(node, method, owner, raw, codec, aliases)
+            reference = (self.generic_source_result_reference(node, method, owner, raw, codec, aliases) or
+                         self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'AddDays':
