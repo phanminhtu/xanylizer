@@ -1071,7 +1071,7 @@ def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bi
 
 
 def array_lambda_member(node, parameter, element, owner, raw, codec, bindings):
-    """Prove a direct getter absent on object for a known external array element."""
+    """Prove a direct getter absent on object for a known nominal array element."""
     if node.type != 'member_access_expression':
         return None
     receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
@@ -1079,12 +1079,16 @@ def array_lambda_member(node, parameter, element, owner, raw, codec, bindings):
             raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
         return None
     name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-    if name in OBJECT_MEMBERS or not element.startswith('@external::'):
+    if name in OBJECT_MEMBERS or not element.startswith(('@external::', '@global::')):
         return None
     obj = bindings.external_types.get('System.Object')
     if not obj or obj[0] != 'class' or name in obj[2]:
         return None
-    return bindings.external_member((owner, element[1:]), name)
+    reference = owner, element[1:]
+    if element.startswith('@external::'):
+        return bindings.external_member(reference, name)
+    target = bindings.resolve(reference)
+    return bindings.scalar_member(target, name, owner, False, reference) if target else None
 
 
 def external_array_invocation(invocation, method, owner, raw, codec, bindings, aliases):

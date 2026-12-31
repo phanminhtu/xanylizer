@@ -1473,3 +1473,12 @@ The declaration prepass and lexical receiver proof supply the nominal target
 without guessing from the indexer key. The same proof is used for selected
 source indexer result types in var locals/member chains. Local shadows,
 inaccessible/unknown types and unsupported indexer overloads stay unbound.
+
+For source nominal array elements, a proved readable direct getter also
+rules out the competing Action<object> lambda. Once the exact outer array
+Action overload is selected from the complete declaration catalog, the
+lambda's implicit parameter is recorded in that file's syntax scope before
+its body is visited. Ordinary source member reads and calls, and nested
+primitive extensions, use this precise parameter reference; no parameter
+model is registered for an unproved outer overload. Context is cleared
+between files.

@@ -1,0 +1,34 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N
+{
+    public class Item
+    {
+        public string Name { get; set; } = ""; // target:name
+        public void Touch() {} // target:touch
+    }
+    class Reader
+    {
+        private Item[] items = new Item[0];
+        void Run()
+        {
+            items.Visit(item => { // call:array
+                _ = item.Name; // read:name
+                item.Touch(); // call:touch
+                item.Name.Flag(); // call:text
+            });
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static void Flag(this string value) {} // target:text
+    }
+}

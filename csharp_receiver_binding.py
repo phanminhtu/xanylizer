@@ -347,6 +347,7 @@ class ReceiverBindings:
         self.external_types = external_types or {}
         self.block_locals = {}
         self.field_delegate_bindings = {}
+        self.contextual_parameters = {}
         self.qualified_types = {}
         for name in self.types:
             if '`' not in name and not name.startswith('file:'):
@@ -496,6 +497,7 @@ class ReceiverBindings:
         aliases, pending = {}, [tree.root_node]
         self.block_locals = {}
         self.field_delegate_bindings = {}
+        self.contextual_parameters = {}
         self.collection_scopes = set()
         self.linq_scopes = set()
         self.static_scopes = {}
@@ -2236,6 +2238,9 @@ class ReceiverBindings:
             if current.type in ('lambda_expression', 'anonymous_method_expression'):
                 parameters = current.child_by_field_name('parameters')
                 if parameters and parameters.type == 'implicit_parameter' and text(parameters) == name:
+                    proved = self.contextual_parameters.get(current.id)
+                    if proved and proved[0] == name:
+                        return 'type', proved[1]
                     return self.linq_parameter(current, method, owner, raw, codec, aliases)
                 for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:

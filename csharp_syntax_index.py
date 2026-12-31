@@ -1233,7 +1233,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
                                if not field_initializer else None)
                 if array_count is not None:
-                    count, _, non_generic_safe = array_count
+                    count, element, non_generic_safe = array_count
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
                     namespaces = extension_scopes[owner]
@@ -1241,14 +1241,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        # All extension declarations are already indexed. A
+                        # selected outer array Action overload provides the
+                        # precise parameter type before visiting its body.
+                        if count == 1 and extensions.resolve_array(spelling, count, namespaces, non_generic_safe):
+                            args = node.child_by_field_name('arguments')
+                            row = next(c for c in args.named_children if c.type == 'argument')
+                            expression = next(c for c in row.named_children if c.type == 'lambda_expression')
+                            parameter = expression.child_by_field_name('parameters')
+                            param_name = projected[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+                            if element.startswith('@global::'):
+                                bindings.contextual_parameters[expression.id] = (param_name, (owner, element[1:]))
                         calls.append((('array_extension', (spelling, count, namespaces, non_generic_safe)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
                 if owner not in extension_scopes:
                     extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                primitive = primitive_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
-                                               (extensions, extension_scopes[owner]))
+                array_context = (array_lambda_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
+                                                      array_lambda_cache) if bindings.contextual_parameters and
+                                 arity is None and not field_initializer else None)
+                primitive = (None if array_context else primitive_receiver(
+                    receiver, parent, owner, projected, codec, bindings, aliases, (extensions, extension_scopes[owner])))
                 if primitive:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
@@ -1323,8 +1337,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
                                       None, receiver.type, None, argument_count(node)))
                         continue
-                    contextual = array_lambda_receiver(receiver, parent, owner, projected, codec,
-                                                       bindings, aliases, array_lambda_cache)
+                    contextual = array_context or array_lambda_receiver(receiver, parent, owner, projected, codec,
+                                                                         bindings, aliases, array_lambda_cache)
                     if contextual:
                         if owner not in extension_scopes:
                             extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)

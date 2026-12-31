@@ -1,0 +1,6 @@
+{
+  "System.Object": ["class", [], [], ""],
+  "System.Action`1": ["class", ["System.MulticastDelegate"], [], ""],
+  "System.Collections.IEnumerable": ["interface", [], [], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", [], [], ""]
+}
