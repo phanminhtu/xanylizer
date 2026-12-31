@@ -1,0 +1,51 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+namespace N {
+    class Store {
+        public class Entry {
+            public Cookie Cookie { get; set; } // target:cookie
+        }
+        readonly ConcurrentDictionary<string,ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>> map = new();
+        bool Find(string key) {
+            foreach (var domain in map.Values)
+                foreach (var path in domain.Values)
+                    if (path.TryGetValue(key, out var entry)) {
+                        var cookie = entry.Cookie; // read:cookie
+                        if (cookie.Session && cookie.Expires > DateTime.UtcNow) // read:session,expires
+                            return cookie.Name != null; // read:name
+                    }
+            return false;
+        }
+        bool FindDomain(string key, string domain) {
+            if (map.TryGetValue(domain, out var paths))
+                foreach (var path in paths.Values)
+                    if (path.TryGetValue(key, out var entry)) {
+                        var cookie = entry.Cookie; // read:cookie
+                        if (!cookie.Session && cookie.Expires <= DateTime.UtcNow) // read:session,expires
+                            continue;
+                        return true;
+                    }
+            return false;
+        }
+        void Shadow(string key, Dictionary<string, Other> other) {
+            foreach (var domain in map.Values)
+                foreach (var path in domain.Values)
+                    if (path.TryGetValue(key, out var entry)) {
+                        _ = entry.Cookie; // read:cookie
+                    }
+            {
+                if (other.TryGetValue(key, out Other entry))
+                    _ = entry.Cookie; // read:othercookie
+            }
+        }
+    }
+    class Cookie {
+        public bool Session { get; set; } // target:session
+        public DateTime Expires { get; set; } // target:expires
+        public string Name { get; set; } // target:name
+    }
+    class Other {
+        public Cookie Cookie { get; set; } // target:othercookie
+    }
+}

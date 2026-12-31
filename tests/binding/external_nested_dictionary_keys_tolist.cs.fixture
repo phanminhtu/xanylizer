@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Linq;
+namespace N {
+    class Store {
+        public class Entry {
+            public Cookie Cookie { get; set; } // target:cookie
+        }
+        readonly ConcurrentDictionary<string,ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>> map = new();
+        void Clean() {
+            foreach (var domainKey in map.Keys.ToList()) {
+                if (!map.TryGetValue(domainKey, out var paths)) continue;
+                foreach (var pathKey in paths.Keys.ToList()) {
+                    if (!paths.TryGetValue(pathKey, out var names)) continue;
+                    foreach (var name in names.Keys.ToList())
+                        if (names.TryGetValue(name, out var entry)) {
+                            var cookie = entry.Cookie; // read:cookie
+                            if (cookie.Session && cookie.Expires <= DateTime.UtcNow) // read:session,expires
+                                continue;
+                        }
+                }
+            }
+        }
+    }
+    class Cookie {
+        public bool Session { get; set; } // target:session
+        public DateTime Expires { get; set; } // target:expires
+    }
+}

@@ -26,7 +26,8 @@
     {},
     {},
     [
-      "Visit"
+      "Visit",
+      "Opaque"
     ],
     {},
     {},
@@ -34,7 +35,8 @@
     {
       "Visit": [
         "Hidden.Extensions"
-      ]
+      ],
+      "Opaque": null
     }
   ],
   "System.Reflection.Assembly": [

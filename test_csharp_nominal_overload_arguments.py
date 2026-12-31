@@ -49,6 +49,28 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(self.infer(source.replace('bool child', 'dynamic child')))
         self.assertIsNone(self.infer(source.replace('table.Rows[i], child', 'child')))
 
+    def test_open_caller_identity_requires_same_owner_and_entailed_constraints(self):
+        from csharp_scalar_binding import ScalarArguments, ScalarSignature, exact_open_caller_identity
+        constraint = (0, '@global::Sample.Model', False)
+        args = ScalarArguments(['@external::System.Data.DataTable', 'bool'], [None, None], ('!caller',))
+        args.caller_generic_owner = 'Sample.Reader'
+        args.caller_generic_constraint = constraint
+        exact = ScalarSignature(list(args), ['table', 'child'], [False, True], 1, constraints=[constraint])
+        other = ScalarSignature(['object', 'string'], ['value', 'column'], [False, True], 1, constraints=[constraint])
+        def select(rows, owner='Sample.Reader'):
+            return exact_open_caller_identity(args, list(rows), rows, owner)
+        self.assertEqual(select({1: exact, 2: other}), 1)
+        self.assertIsNone(select({1: exact, 2: None}))
+        self.assertIsNone(select({1: exact, 2: exact}))
+        self.assertIsNone(select({1: exact, 2: other}, 'Sample.Other'))
+        unsupported = ScalarSignature(list(other), other.names, other.optional, 1,
+                                      constraints=[(0, '@global::Sample.Other', False)])
+        self.assertIsNone(select({1: exact, 2: unsupported}))
+        needs_constructor = ScalarSignature(list(exact), exact.names, exact.optional, 1,
+                                            constraints=[(0, constraint[1], True)])
+        self.assertIsNone(select({1: needs_constructor, 2: other}))
+        self.assertIsNone(select({2: other}))
+
     def constrained(self, constraint, body, params=''):
         source = f"""namespace Sample {{ class Model {{}} interface IExtra {{}} class Reader {{
             void Run<T>({params}) {constraint} {{ {body} }}

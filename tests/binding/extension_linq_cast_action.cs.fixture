@@ -1,0 +1,30 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using E;
+namespace N {
+    class Item {
+        public int Count { get; set; } // target:count
+    }
+    class Holder {
+        public ArrayList Items { get; } = new ArrayList();
+    }
+    class Reader {
+        void Run(IEnumerable values, Holder holder) {
+            values.Cast<Item>().Each(item => item.Count++); // call:each
+            holder.Items.Cast<Item>().Each(item => { // call:each
+                item.Count = 1; // write:count
+            });
+            holder.Items.Cast<MemberInfo>().Each(member => Console.WriteLine(member.Name)); // call:each
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Each<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Each(this IEnumerable source, Action<object> action) {}
+        public static void Each<T>(this T[] source, Action<T> action) {}
+    }
+}

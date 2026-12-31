@@ -1,0 +1,31 @@
+using System;
+using System.Data;
+using System.Linq.Expressions;
+namespace N {
+    class Model {}
+    class Filter {}
+    class Repo {
+        T Fetch<T>(DataTable table, bool child = false) where T : Model => null; // target:table
+        T Fetch<T>(Filter param, bool child = false) where T : Model => null; // target:filter
+        T Fetch<T>(object value = null, string column = null, bool child = false) where T : Model => null;
+        T Fetch<T>(Expression<Func<T,bool>> predicate) where T : Model => null;
+        T Read<T>(bool child) where T : Model {
+            using (DataTable dt = new DataTable())
+                return Fetch<T>(dt, child); // call:table
+        }
+        T Read2<T>(Expression<Func<T,bool>> predicate) where T : Model {
+            using (DataTable dt = new DataTable())
+                return Fetch<T>(dt); // call:table
+        }
+        T Read3<T>(object value) where T : Model {
+            var param = new Filter();
+            return Fetch<T>(param); // call:filter
+        }
+        T Get<T>(Filter param) where T : class => null; // target:get
+        T Get<T>(object value = null, string column = null) where T : class => null;
+        T Read4<T>(object value) where T : class {
+            var param = new Filter();
+            return Get<T>(param); // call:get
+        }
+    }
+}

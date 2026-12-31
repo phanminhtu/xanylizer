@@ -1,0 +1,23 @@
+using System;
+using E;
+namespace N {
+    class Reader {
+        void Read(UriBuilder builder, int count) {
+            if (builder != null) {
+                Uri prior = builder.Uri;
+                if (prior != null)
+                    for (int i = 0; i < count; i++) {
+                        if (builder.Uri.Match(i + 1) > prior.Match(i+1)) { } // call:number
+                        if (builder.Uri.Match(i + 1) < prior.Match(i+1)) { } // call:number
+                        if (builder.Uri.Match(i + 1) == prior.Match(i+1)) { } // call:number
+                    }
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Match(this Uri uri, int ordinal) => 1; // target:number
+        public static int Match(this Uri uri, string ordinal) => 2; // target:text
+    }
+}

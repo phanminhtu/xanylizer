@@ -18,6 +18,12 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_typed_nearest_group_abstains_on_invalid_or_unproved_calls(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/typed_nearest_source_group_guards.cs.fixture'), 7)
+
     def test_bound_source_call_return_requires_unique_symbol_and_closed_unique_return(self):
         from csharp_syntax_index import bound_source_call_return
         caller, result, other = 'N.Caller', 'N.Result', 'N.Other'
@@ -33,6 +39,23 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertIsNone(bound_source_call_return(b, rows, selected))
         b.method_returns[caller, 'Fetch'] = ((caller, '!T'), False, (0, 0))
         self.assertIsNone(bound_source_call_return(b, rows, selected))
+
+    def test_bound_source_call_return_uses_selected_declaration_not_overload_name(self):
+        from csharp_syntax_index import bound_source_call_return
+        owner, one, two = 'N.C', 'N.One', 'N.Two'
+        b = ReceiverBindings([owner, one, two])
+        rows = {owner: [('.Open', 'Method', 'a.cs', 1, 4), ('.Open', 'Method', 'a.cs', 2, 4)]}
+        b.method_returns[(owner, 'Open')] = None  # Overload group: no name fallback.
+        b.bound_method_returns[(owner, 'a.cs', 1, 4)] = (owner, 'global::N.One')
+        b.bound_method_returns[(owner, 'a.cs', 2, 4)] = (owner, 'global::N.Two')
+        self.assertEqual(bound_source_call_return(b, rows, {(owner, 0)}, exact_declaration=True), (owner, 'global::N.One'))
+        self.assertEqual(bound_source_call_return(b, rows, {(owner, 1)}, exact_declaration=True), (owner, 'global::N.Two'))
+        self.assertIsNone(bound_source_call_return(b, rows, {(owner, 0), (owner, 1)}, exact_declaration=True))
+        b.bound_method_returns[(owner, 'a.cs', 2, 4)] = (owner, '!T')
+        self.assertIsNone(bound_source_call_return(b, rows, {(owner, 1)}, exact_declaration=True))
+        del b.bound_method_returns[(owner, 'a.cs', 2, 4)]
+        b.method_returns[(owner, 'Open')] = ((owner, 'global::N.One'), False, (0, 1))
+        self.assertIsNone(bound_source_call_return(b, rows, {(owner, 1)}, exact_declaration=True))
 
     def test_direct_conditional_receiver_does_not_guess_chained_access(self):
         from csharp_syntax_index import direct_conditional_condition
@@ -443,6 +466,50 @@ class RootList<T> : Factory<T> where T : class, new() {
                 counts = index.findusage('N.RootList' + chr(96) + '1.Count', limit=0)
                 self.assertCountEqual([row['operation'] for row in counts['items']], ['Read', 'Write'])
                 self.assertTrue(all(row['file'] == files[0] for row in roots['items'] + counts['items']))
+
+    def test_nullable_source_reference_kind_is_file_order_independent(self):
+        engine = """namespace N;
+sealed partial class Engine {
+    private Grid? grid;
+    private Engine? child;
+    internal void Detach(Grid target) {}
+    void Reset() { child?.Detach(grid); }
+    sealed class Records {
+        private Engine owner;
+        void Clear(Engine previous, Engine[] items) {
+            previous.Detach(owner.grid);
+            foreach (Engine item in items)
+                item.Detach(owner.grid);
+        }
+    }
+}
+"""
+        grid = """namespace N;
+sealed class Grid {
+    private Engine? engine;
+    void Reset() { engine?.Detach(this); }
+}
+"""
+        for first in (True, False):
+            with self.subTest(engine_first=first), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = root / 'A.csproj'
+                project.write_text('<Project />', encoding='utf-8')
+                files = ('AEngine.cs', 'ZGrid.cs') if first else ('ZEngine.cs', 'AGrid.cs')
+                for file, source in zip(files, (engine, grid)):
+                    (root / file).write_text(source, encoding='utf-8')
+                for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                             'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                    subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+                export = root / 'msbuild.json'
+                export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                              'DefineConstants': ''},
+                                              'Items': {'Compile': [{'Identity': f} for f in sorted(files)]}}),
+                                  encoding='utf-8')
+                index = Index(build_index(project, export))
+                result = index.findusage('N.Engine.Detach', limit=0)
+                self.assertCountEqual([(r['file'], r['line']) for r in result['items'] if r['kind'] == 'SyntaxInvocation'],
+                                      [(files[0], 6), (files[0], 10), (files[0], 12), (files[1], 4)])
 
     def test_field_initializer_extension_requires_exact_applicability_and_simple_context(self):
         with tempfile.TemporaryDirectory() as directory:

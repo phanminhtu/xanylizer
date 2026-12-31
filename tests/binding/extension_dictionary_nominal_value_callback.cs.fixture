@@ -1,0 +1,32 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    enum State { Active }
+    class Item {
+        public int Count { get; set; } // target:count
+    }
+    class Reader {
+        private Dictionary<State, Item> rows = new Dictionary<State, Item>();
+        void Run() {
+            rows.Each(pair => { // call:each
+                Item item = pair.Value;
+                item.Count = 0; // write:count
+            });
+            rows.Each(pair => { // call:each
+                pair.Value.Count++; // readwrite:count
+            });
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Each<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Each(this IEnumerable source, Action<object> action) {}
+        public static void Each<T>(this T[] source, Action<T> action) {}
+        public static void Each<T>(this List<T> source, Action<T> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> action) {}
+    }
+}

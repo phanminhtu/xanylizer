@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+using Sample.Ulti;
+
+namespace Sample
+{
+    class Reader
+    {
+        Model Current = new Model();
+        void Run(int mode)
+        {
+            if (State.Busy.Match(Current.Kind)) { } // call:enum
+            switch (mode)
+            {
+                case 0:
+                    if (State.Open.Match(Current.Kind)) { } break; // call:enum
+            }
+        }
+    }
+    static class LocalExtensions
+    {
+        public static bool Match(this Stream value, Stream other) => false; // target:stream
+    }
+}
+namespace Sample.Ulti
+{
+    enum State { Busy, Open }
+    class Model { public int Kind { get; set; } }
+    static class EnumExtensions
+    {
+        public static bool Match(this Enum value, object other) => true; // target:enum
+    }
+}

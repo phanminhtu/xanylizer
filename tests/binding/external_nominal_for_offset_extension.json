@@ -1,0 +1,5 @@
+{
+  "System.UriBuilder": ["class", ["System.Object"], ["Uri"], "", {"Uri":"@external::System.Uri"}],
+  "System.Uri": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""]
+}

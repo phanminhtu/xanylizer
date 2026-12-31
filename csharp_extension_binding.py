@@ -201,7 +201,8 @@ def cli_extension_absent(name, bindings, namespaces=None):
 
     Slot 22 is the original complete global name inventory. Slot 26 is
     optional and may be used only for a globally colliding name when every
-    declaring namespace and the current lexical import scope are known.
+    declaring namespace for that name and the current lexical import
+    scope are known. Unrelated names may have an uncertain owner.
     """
     obj = bindings.external_types.get('System.Object')
     if not obj or len(obj) <= 22 or not isinstance(obj[22], (tuple, list, set, frozenset)):
@@ -216,12 +217,17 @@ def cli_extension_absent(name, bindings, namespaces=None):
             extensions and (extensions.static_import or not extensions.global_scope_complete or
                 any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports))):
         return False
+    from csharp_assembly_types import valid_extension_namespace
     inventory = obj[26]
     if (not isinstance(inventory, dict) or set(inventory) != set(obj[22]) or
-            any(not isinstance(origins, (tuple, list)) or not origins or
-                any(not isinstance(namespace, str) for namespace in origins) for origins in inventory.values())):
+            any(origins is not None and (not isinstance(origins, (tuple, list)) or not origins or
+                any(not valid_extension_namespace(namespace) for namespace in origins) or
+                len(set(origins)) != len(origins)) for origins in inventory.values())):
         return False
-    return namespaces.isdisjoint(inventory[name])
+    # A known extension name with an uncertain owner is a blocker only
+    # for that name. Global structural uncertainty remains slot26=None.
+    origins = inventory[name]
+    return origins is not None and namespaces.isdisjoint(origins)
 
 
 class ExtensionBindings:
@@ -581,6 +587,8 @@ class ExtensionBindings:
         reference = (bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
                                                                      aliases, interfaces | {hashset}, allow_nominal=True) or
                      bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
+        if not reference and receiver.type == 'invocation_expression':
+            reference = bindings.linq_cast_sequence_reference(receiver, method, owner, raw, codec, aliases, namespaces)
         if not reference and receiver.type in ('identifier', 'member_access_expression'):
             value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
             value_parts = generic_parts(value) if value else None
@@ -1196,6 +1204,14 @@ class ExtensionBindings:
                 continue
             signature = row[10]
             if row[8] and (count < row[9] or count > row[3] and not (signature and signature.params)):
+                continue
+            # Enum constants can box only to Enum, its class ancestry or
+            # an implemented interface. Exclude a competing nominal CLR
+            # class receiver only with complete operator-free class chains.
+            # This does not decide generic/interface or unknown formals.
+            if (signature and not signature.generic_arity and not signature.params and
+                    not any(signature.modes) and row[7] and signature[0] == row[7] and
+                    bindings.impossible_external_class_conversion(enum, row[7])):
                 continue
             if (not signature or signature[0] not in (enum, 'object') or signature.generic_arity or
                     signature.params or any(signature.modes)):
@@ -2252,6 +2268,12 @@ def array_lambda_member(node, parameter, element, owner, raw, codec, bindings):
         return None
     reference = owner, element[1:]
     if element.startswith('@external::'):
+        # A closed KeyValuePair<K,V> getter may return a nominal source
+        # or external value, not only a primitive. Its verified VAR slot
+        # still excludes Action<object>, even if the lambda never uses Key.
+        pair = bindings.key_value_pair_getter_reference(reference, name)
+        if pair:
+            return pair[1][1:] if pair[1].startswith('#') else '@' + pair[1]
         return bindings.external_member(reference, name)
     target = bindings.resolve(reference)
     return bindings.scalar_member(target, name, owner, False, reference) if target else None
@@ -2945,6 +2967,67 @@ def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings,
             return None
         result.append(kind)
     return result
+
+
+def external_class_for_offset_arguments(invocation, method, owner, raw, codec, bindings, aliases,
+                                        extensions, namespaces, reference):
+    """One int loop-index offset on a proved external nominal extension receiver."""
+    from csharp_scalar_binding import numeric_literal_type
+
+    if (not reference or not reference[1].startswith('external::') or
+            reference[1][10:] in bindings.types or
+            bindings.external_types.get(reference[1][10:], (None,))[0] != 'class'):
+        return None
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    if not member or member.type != 'identifier' or invocation.has_error:
+        return None
+    name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    actual = '@' + reference[1]
+    if not any(row[0] in namespaces and row[7] == actual and row[10] and
+               list(row[10]) == [actual, 'int'] and not row[10].generic_arity and
+               not row[10].params and not any(row[10].modes) for row in extensions.methods.get(name, ())):
+        return None
+
+    def value(node):
+        if node.type != 'binary_expression':
+            return None
+        operator = node.child_by_field_name('operator')
+        left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+        if not operator or operator.type != '+' or not left or not right:
+            return None
+        if left.type == 'integer_literal' and right.type == 'identifier':
+            left, right = right, left
+        if (left.type != 'identifier' or right.type != 'integer_literal' or
+                numeric_literal_type(right.type, raw[right.start_byte:right.end_byte].decode(codec)) != 'int'):
+            return None
+        spelling = raw[left.start_byte:left.end_byte].decode(codec).removeprefix('@')
+        current = left.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression',
+                                'local_function_statement', 'query_expression'):
+                return None
+            if current.type == 'for_statement':
+                initializer = current.child_by_field_name('initializer')
+                body = current.child_by_field_name('body')
+                kind = initializer.child_by_field_name('type') if initializer and initializer.type == 'variable_declaration' else None
+                if (not body or not body.start_byte <= left.start_byte < body.end_byte or
+                        not kind or kind.type != 'predefined_type' or
+                        raw[kind.start_byte:kind.end_byte].decode(codec) != 'int' or
+                        not any(c.type == 'variable_declarator' and
+                                (declared := c.child_by_field_name('name')) and
+                                raw[declared.start_byte:declared.end_byte].decode(codec).removeprefix('@') == spelling
+                                for c in initializer.named_children)):
+                    return None
+                # Receiver lookup validates the lexical declaration and
+                # rejects a shadowed or different typed local.
+                root = bindings.receiver(left, method, owner, raw, codec, aliases)
+                return 'int' if root == ('type', (owner, '#int')) else None
+            current = current.parent
+        return None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['int'] else None
 
 
 def primitive_type(node, raw, codec):

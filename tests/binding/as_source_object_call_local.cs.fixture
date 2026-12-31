@@ -1,0 +1,28 @@
+namespace Demo
+{
+    class PickerBase { }
+    class Picker : PickerBase
+    {
+        public object Choose() => new Item(); // target:choose
+    }
+    class Item
+    {
+        public int ID { get; set; } // target:id
+    }
+    class Other
+    {
+        public int ID { get; set; } // target:other
+    }
+    class Reader
+    {
+        public void Run(Picker picker, object value)
+        {
+            var selected = picker.Choose() as Item; // call:choose
+            if (selected is null) return;
+            _ = ((Item)selected).ID; // read:id
+            _ = selected.ID; // read:id
+            var different = value as Other;
+            _ = different.ID; // read:other
+        }
+    }
+}

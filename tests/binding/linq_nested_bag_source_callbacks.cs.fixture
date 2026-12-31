@@ -1,0 +1,29 @@
+using System.Collections.Concurrent;
+using System.Linq;
+namespace Demo
+{
+    class Holder<T>
+    {
+        public ConcurrentBag<T> Records { get; } = new ConcurrentBag<T>(); // target:records
+    }
+    class Item : Holder<Item>
+    {
+        private int key; // target:key
+        public string Label { get; set; } = ""; // target:label
+        public void Compare(Item other)
+        {
+            var missing = other.Records // read:records
+                .Where(candidate => !Records.Any(existing => // read:records
+                    existing.key == candidate.key && // read:key
+                    existing.Label == candidate.Label)); // read:label
+        }
+        public void Shadow(Other[] Records)
+        {
+            _ = Records.Any(value => value.Key == 0); // read:other
+        }
+    }
+    class Other
+    {
+        public int Key { get; set; } // target:other
+    }
+}

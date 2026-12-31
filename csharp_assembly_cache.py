@@ -12,7 +12,7 @@ SCHEMA = (
     (list,), (dict,), (list, type(None)), (list, type(None)), (dict,), (list,),
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
-    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,),
+    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -21,7 +21,7 @@ def _digest(raw):
 
 
 def _engine():
-    digest = hashlib.sha256(b'XanylizerAssemblyMetadata/2')
+    digest = hashlib.sha256(b'XanylizerAssemblyMetadata/3')
     for filename in ('csharp_assembly_types.py', 'csharp_assembly_cache.py', 'project_evidence.py'):
         digest.update(filename.encode())
         digest.update(Path(__file__).with_name(filename).read_bytes())
@@ -103,14 +103,25 @@ def _valid_slots(row):
         if i == 28 and any(name != 'CreateInstance' or item != '@external::System.Type'
                            for name, item in value.items()):
             return False
+        if i == 29 and any(name not in ('ToList', 'Cast') or not _array(item,
+                            lambda owner: type(owner) in (str, type(None)))
+                           for name, item in value.items()):
+            return False
+        if i == 30 and any(name != 'Cast' or not isinstance(item, list) or tuple(item) not in (
+                ('System.Collections.IEnumerable', 'System.Collections.Generic.IEnumerable' + chr(96) + '1'),
+                ('System.Linq.IQueryable', 'System.Linq.IQueryable' + chr(96) + '1'),
+                ('System.Linq.ParallelQuery', 'System.Linq.ParallelQuery' + chr(96) + '1'),
+                ('System.Data.EnumerableRowCollection', 'System.Data.EnumerableRowCollection' + chr(96) + '1'))
+                for name, item in value.items()):
+            return False
     return True
 
 
 def _decode(payload, inventory_enabled):
     data = json.loads(payload)
-    if not isinstance(data, list) or len(data) != 3 or not isinstance(data[0], dict):
+    if not isinstance(data, list) or len(data) != 4 or not isinstance(data[0], dict):
         raise ValueError('Invalid metadata payload')
-    rows, extension_names, namespaces = data
+    rows, extension_names, namespaces, exact_shapes = data
     if inventory_enabled:
         if not isinstance(extension_names, list) or any(
                 type(name) not in (str, type(None)) for name in extension_names):
@@ -122,14 +133,20 @@ def _decode(payload, inventory_enabled):
             inventory.scope_complete = False
         elif (not isinstance(namespaces, dict) or None in inventory or
               set(namespaces) != set(inventory) or any(
-                  not isinstance(scopes, list) or not scopes or
+                  scopes is not None and (not isinstance(scopes, list) or not scopes or
                   not all(valid_extension_namespace(scope) for scope in scopes) or
-                  len(set(scopes)) != len(scopes)
+                  len(set(scopes)) != len(scopes))
                   for scopes in namespaces.values())):
             raise ValueError('Invalid extension namespace inventory')
         else:
-            inventory.namespaces = {name: set(scopes) for name, scopes in namespaces.items()}
-    elif extension_names is None and namespaces is None:
+            inventory.namespaces = {name: None if scopes is None else set(scopes)
+                                    for name, scopes in namespaces.items()}
+        if (not isinstance(exact_shapes, dict) or set(exact_shapes) != set(inventory.exact_shapes) or
+                any(not _array(owners, lambda owner: type(owner) in (str, type(None))) or
+                    bool(owners) != (name in inventory) for name, owners in exact_shapes.items())):
+            raise ValueError('Invalid exact extension candidate inventory')
+        inventory.exact_shapes = exact_shapes
+    elif extension_names is None and namespaces is None and exact_shapes is None:
         inventory = None
     else:
         raise ValueError('Unexpected extension inventory')
@@ -200,7 +217,10 @@ class AssemblyMetadataCache:
             names = sorted(inventory, key=lambda name: (name is not None, name or '')) if inventory is not None else None
             from csharp_assembly_types import ExtensionInventory
             namespaces = inventory.namespace_map() if isinstance(inventory, ExtensionInventory) else None
-            payload = json.dumps([found, names, namespaces], default=_json_default, ensure_ascii=False, separators=(',', ':'))
+            exact_shapes = (inventory.exact_shapes if isinstance(inventory, ExtensionInventory) else
+                            {name: [None] if name in inventory else [] for name in ('ToList', 'Cast')}
+                            if inventory is not None else None)
+            payload = json.dumps([found, names, namespaces, exact_shapes], default=_json_default, ensure_ascii=False, separators=(',', ':'))
             if len(payload) > MAX_PAYLOAD:
                 return
             self.connection.execute('INSERT OR REPLACE INTO assembly_metadata VALUES(?,?,?,?,?)',

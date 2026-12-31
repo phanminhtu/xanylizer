@@ -1,0 +1,33 @@
+namespace Meta {
+    public enum Mode {
+        Ready, // target:ready
+        Save // target:save
+    }
+    public class Other {
+        public int Ready { get; set; } // target:other
+    }
+}
+namespace UI {
+    using Meta;
+    class Base {
+        private Mode current;
+        protected Mode Mode { // target:property
+            set {
+                current = value;
+                switch (current) {
+                    case Mode.Ready: // read:ready
+                        break;
+                    case Mode.Save: // read:save
+                        break;
+                }
+            }
+        }
+        int Shadow(Other Mode) => Mode.Ready; // read:other
+    }
+    class Derived : Base {
+        public Derived() {
+            Mode // write:property
+                = Mode.Save; // read:save
+        }
+    }
+}

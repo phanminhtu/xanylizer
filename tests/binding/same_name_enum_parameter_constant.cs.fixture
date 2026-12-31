@@ -1,0 +1,41 @@
+namespace Meta {
+    public enum Mode {
+        Normal, // target:normal
+        Heading, // target:heading
+    }
+    public class Other {
+        public int Normal { get; set; } // target:other
+    }
+}
+namespace UI {
+    using Meta;
+    class Reader {
+        static void Use(Mode value) {}
+        static void Write(Mode Mode) {
+            if (Mode != default)
+                switch (Mode) {
+                    case Mode.Normal: // read:normal
+                        break;
+                    case Mode.Heading: // read:heading
+                        Use(
+                            Mode.Normal); // read:normal
+                        break;
+                }
+        }
+        static void Loop(Mode Mode, int[] rows) {
+            foreach (var row in rows) {
+                if (Mode ==
+                    Mode.Normal) // read:normal
+                    Use(
+                        Mode.Heading); // read:heading
+            }
+        }
+        int Shadow(Other Mode) => Mode.Normal; // read:other
+        bool Compare(Mode Mode) => Mode ==
+            Mode.Heading; // read:heading
+        Reader(Mode Mode) {
+            Use(
+                Mode.Normal); // read:normal
+        }
+    }
+}

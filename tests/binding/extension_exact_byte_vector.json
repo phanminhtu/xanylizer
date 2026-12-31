@@ -27,7 +27,8 @@
     {},
     [
       "Bytes",
-      "Render"
+      "Render",
+      "Opaque"
     ],
     {},
     {},
@@ -38,7 +39,8 @@
       ],
       "Render": [
         "Hidden.Extensions"
-      ]
+      ],
+      "Opaque": null
     }
   ],
   "System.Array": [

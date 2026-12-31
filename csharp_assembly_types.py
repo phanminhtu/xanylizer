@@ -22,28 +22,45 @@ class ExtensionInventory(set):
         super().__init__()
         self.namespaces = {}
         self.scope_complete = True
+        self.exact_shapes = {'ToList': [], 'Cast': []}
 
     def record(self, name, namespace):
         self.add(name)
-        if not name or not valid_extension_namespace(namespace):
+        if not name:
             self.scope_complete = False
-        else:
-            self.namespaces.setdefault(name, set()).add(namespace)
+        elif not valid_extension_namespace(namespace):
+            # The method name itself is known. Do not lose unrelated
+            # namespace proofs because this specific owner is uncertain.
+            self.namespaces[name] = None
+        elif name not in self.namespaces:
+            self.namespaces[name] = {namespace}
+        elif self.namespaces[name] is not None:
+            self.namespaces[name].add(namespace)
 
     def namespace_map(self):
         if (not self.scope_complete or None in self or set(self.namespaces) != set(self) or
-                any(not scopes for scopes in self.namespaces.values())):
+                any(scopes is not None and not scopes for scopes in self.namespaces.values())):
             return None
-        return {name: tuple(sorted(scopes)) for name, scopes in self.namespaces.items()}
+        return {name: None if scopes is None else tuple(sorted(scopes))
+                for name, scopes in self.namespaces.items()}
 
     def merge(self, inventory):
         self.update(inventory)
+        for name in self.exact_shapes:
+            if isinstance(inventory, ExtensionInventory):
+                self.exact_shapes[name].extend(inventory.exact_shapes[name])
+            elif name in inventory:
+                self.exact_shapes[name].append(None)
         scopes = inventory.namespace_map() if isinstance(inventory, ExtensionInventory) else None
         if scopes is None:
             self.scope_complete = False
         else:
             for name, namespaces in scopes.items():
-                self.namespaces.setdefault(name, set()).update(namespaces)
+                if namespaces is None:
+                    self.record(name, None)
+                else:
+                    for namespace in namespaces:
+                        self.record(name, namespace)
 
 
 def assembly_types(data, member_names=(), extension_methods=None):
@@ -129,7 +146,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
              4 + string_size + blob_size,  # File
              8 + 2 * string_size + coded(2, (38, 35, 39)),  # ExportedType
              8 + string_size + coded(2, (38, 35, 39)),  # ManifestResource
-             2 * index(2))  # NestedClass
+             2 * index(2),  # NestedClass
+             4 + coded(1, (2, 6)) + string_size,  # GenericParam
+             coded(1, (6, 10)) + blob_size,  # MethodSpec
+             index(42) + type_size)  # GenericParamConstraint
     offsets = []
     for i, width in enumerate(sizes):
         offsets.append(cursor)
@@ -191,6 +211,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     # Method-level ExtensionAttribute is a complete collision inventory for
     # C# extension lookup, including internal types and duplicate type names.
     # Scan independently from the public type catalog.
+    exact_extension_rows = []
     if extension_methods is not None:
         if 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in refs:
             extension_methods.add(None)  # Unsupported C# 14 extension metadata.
@@ -202,6 +223,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         nested_owners = set()
         if scoped_inventory:
             if (rows[5] or 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in definitions or
+                    rows[6] and (not method_starts or method_starts[0] != 1) or
                     any(not 1 <= start <= rows[6] + 1 for start in method_starts) or
                     method_starts != sorted(method_starts)):
                 extension_methods.scope_complete = False
@@ -253,6 +275,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     at = offsets[2] + (owner_index - 1) * sizes[2]
                     namespace = string(integer(at + 4 + string_size, string_size))
                 extension_methods.record(name, namespace)
+                if name in extension_methods.exact_shapes:
+                    exact_extension_rows.append((name, owner_index if namespace is not None else None, row))
 
     def compressed(at, end):
         if at >= end:
@@ -265,6 +289,81 @@ def assembly_types(data, member_names=(), extension_methods=None):
         for i in range(1, width):
             value = (value << 8) | number('B', at + i)
         return value, at + width
+
+    def unconstrained_method_slots(method_row, arity):
+        """Exactly arity unflagged generic method slots with no CLI constraints."""
+        owner_width = coded(1, (2, 6))
+        slots = {}
+        for i in range(rows[42]):
+            at = offsets[42] + i * sizes[42]
+            if integer(at + 4, owner_width) != ((method_row << 1) | 1):
+                continue
+            position, flags = number('H', at), number('H', at + 2)
+            if position in slots or flags:
+                return False
+            slots[position] = i + 1
+        if set(slots) != set(range(arity)):
+            return False
+        return not any(integer(offsets[44] + i * sizes[44], index(42)) in slots.values()
+                       for i in range(rows[44]))
+
+    def exact_tolist_shape(owner_index, row):
+        """Known CLR generic extension's exact List<MVAR0> result and formal."""
+        if not owner_index or rows[5] or rows[7] or not blobs:
+            return None
+        owner = definitions[owner_index]
+        formal = {'System.Linq.Enumerable': 'System.Collections.Generic.IEnumerable',
+                  'System.Linq.ParallelEnumerable': 'System.Linq.ParallelQuery'}.get(owner)
+        owner_flags = details[owner_index][0]
+        if (not formal or owner_flags & 7 != 1 or owner_flags & 0x180 != 0x180 or
+                not unconstrained_method_slots(row, 1)):
+            return None
+        at = offsets[6] + (row - 1) * sizes[6]
+        flags = number('H', at + 6)
+        if flags & 7 != 6 or not flags & 0x10 or flags & 0x800:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x10:
+            return None
+        arity, cursor = compressed(cursor + 1, end)
+        count, cursor = compressed(cursor, end)
+        if arity != 1 or count != 1:
+            return None
+        for stem in ('System.Collections.Generic.List', formal):
+            if cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+                return None
+            encoded, cursor = compressed(cursor + 2, end)
+            slots, cursor = compressed(cursor, end)
+            if (type_name(encoded) != stem + chr(96) + '1' or slots != 1 or
+                    cursor >= end or number('B', cursor) != 0x1e):
+                return None
+            slot, cursor = compressed(cursor + 1, end)
+            if slot != 0:
+                return None
+        if cursor != end:
+            return None
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        if not 1 <= start <= limit <= rows[8] + 1:
+            return None
+        flags = {}
+        for param in range(start, limit):
+            entry = offsets[8] + (param - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            if sequence not in (0, 1) or sequence in flags:
+                return None
+            flags[sequence] = number('H', entry)
+        return owner if 1 in flags and not flags[1] & (1 | 2 | 0x10) else None
+
+    for name, owner_index, row in exact_extension_rows:
+        shape = (exact_tolist_shape(owner_index, row) if name == 'ToList' else
+                 definitions[owner_index] if owner_index else None)
+        extension_methods.exact_shapes[name].append(shape)
 
     def generic_ancestry(encoded):
         """Decode generic TypeSpec ancestry with positional VAR or nested generic VARs."""
@@ -584,6 +683,40 @@ def assembly_types(data, member_names=(), extension_methods=None):
             return None
         return result
 
+    def static_linq_cast_signature(at, row, owner):
+        """Public unconstrained Cast<TResult>(known sequence) with exact MVAR0 return."""
+        shapes = {
+            'System.Linq.Enumerable': ('System.Collections.IEnumerable', 'System.Collections.Generic.IEnumerable' + chr(96) + '1'),
+            'System.Linq.Queryable': ('System.Linq.IQueryable', 'System.Linq.IQueryable' + chr(96) + '1'),
+            'System.Linq.ParallelEnumerable': ('System.Linq.ParallelQuery', 'System.Linq.ParallelQuery' + chr(96) + '1'),
+            'System.Data.EnumerableRowCollectionExtensions': ('System.Data.EnumerableRowCollection', 'System.Data.EnumerableRowCollection' + chr(96) + '1'),
+        }
+        expected = shapes.get(owner)
+        if not expected or not blobs or not unconstrained_method_slots(row, 1):
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x10:
+            return None
+        arity, cursor = compressed(cursor + 1, end)
+        count, cursor = compressed(cursor, end)
+        if arity != 1 or count != 1 or cursor + 2 > end or (number('B',cursor),number('B',cursor+1)) != (0x15,0x12):
+            return None
+        encoded, cursor = compressed(cursor + 2, end)
+        if type_name(encoded) != expected[1]:
+            return None
+        generic_count, cursor = compressed(cursor, end)
+        if generic_count != 1 or cursor >= end or number('B', cursor) != 0x1e:
+            return None
+        slot, cursor = compressed(cursor + 1, end)
+        if slot != 0 or cursor >= end or number('B', cursor) != 0x12:
+            return None
+        encoded, cursor = compressed(cursor + 1, end)
+        return expected if cursor == end and type_name(encoded) == expected[0] else None
+
     def static_callback_first_argument(at):
         """One target argument can only match a known static first formal."""
         if not blobs:
@@ -820,6 +953,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_nominal_methods = []
         path_root_signatures = []
         static_callback_methods = []
+        static_cast_methods = []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
@@ -857,6 +991,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
                     subtraction_signatures.append(method_signature(at, static=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
+                if name == 'Cast' and name in member_names and definitions[i] in (
+                        'System.Linq.Enumerable', 'System.Linq.Queryable', 'System.Linq.ParallelEnumerable',
+                        'System.Data.EnumerableRowCollectionExtensions'):
+                    static_cast_methods.append(static_linq_cast_signature(at, row, definitions[i])
+                                               if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800 else None)
                 if name == 'CreateInstance' and definitions[i] == 'System.Activator' and name in member_names:
                     # Inspect every same-name static overload, including
                     # multi-argument/params rows whose first formal still
@@ -1165,6 +1304,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'CreateInstance': '@external::System.Type'},)
+        if (len(static_cast_methods) == 1 and static_cast_methods[0] and
+                'Cast' not in non_method_names and 'Cast' not in nested_names.get(i, ())):
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'Cast': static_cast_methods[0]},)
     return result
 
 
@@ -1225,6 +1371,11 @@ def reference_types(items, project, member_names=(), metadata_cache=None):
         inventory = None if None in extension_methods else frozenset(extension_methods)
         # Preserve the legacy global name inventory (22), and add the
         # separate namespace proof (26) without changing later slots.
-        types['System.Object'] = padded[:22] + (inventory,) + padded[23:26] + (
+        type_row = padded[:22] + (inventory,) + padded[23:26] + (
             extension_methods.namespace_map(),) + padded[27:]
+        # Preserve candidate multiplicity; unknown signatures and unusual
+        # owners are deliberately carried as blockers rather than dropped.
+        type_row += ({},) * max(0, 29 - len(type_row))
+        shapes = {name: tuple(owners) for name, owners in extension_methods.exact_shapes.items()}
+        types['System.Object'] = type_row[:29] + (shapes,) + type_row[30:]
     return {name: info for name, info in types.items() if info}, hashes

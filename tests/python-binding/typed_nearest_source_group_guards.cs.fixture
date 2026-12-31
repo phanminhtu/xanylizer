@@ -1,0 +1,37 @@
+namespace N {
+    class Record {}
+    class Other {}
+    class Base {
+        public void Show() {}
+        public void Show(object row) {}
+    }
+    class Good : Base {
+        public void Show(Record row) {} // target:good
+    }
+    class UnknownSignature : Base {
+        public void Show(Record row) {}
+        public void Show(dynamic row) {}
+    }
+    class Hidden : Base {
+        private void Show(Record row) {}
+    }
+    class Ambiguous : Base {
+        public void Show(Record row, bool child = false) {}
+        public void Show(Record row, string name = null) {}
+    }
+    class UnknownBase : MissingClass {
+        public void Show(Record row) {}
+    }
+    class Reader {
+        void Run(Good good, UnknownSignature unknown, Hidden hidden, Ambiguous ambiguous, UnknownBase missing,
+                 Record row, dynamic value, Other other) {
+            good.Show(row); // call:good
+            good.Show(value); // skip
+            good.Show(other); // skip
+            unknown.Show(row); // skip
+            hidden.Show(row); // skip
+            ambiguous.Show(row); // skip
+            missing.Show(row); // skip
+        }
+    }
+}

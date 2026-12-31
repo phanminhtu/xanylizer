@@ -443,11 +443,76 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
     return None
 
 
+def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Bind an explicit single caller slot without pretending it is a concrete type."""
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type != 'generic_name' or method.type != 'method_declaration' or
+            invocation.has_error or method.has_error):
+        return None
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (len(slots) != 1 or not slots[0] or len(actual) != 1 or actual[0].type != 'identifier' or
+            text(slots[0], raw, codec).removeprefix('@') != text(actual[0], raw, codec).removeprefix('@')):
+        return None
+    # Restrict the new proof to the ordinary lexical body or an evaluated
+    # using resource. A captured/open slot in nested scopes needs more proof.
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if caller is None or len(caller.constraints) != 1:
+        return None
+    index, base, constructor = caller.constraints[0]
+    if (index != 0 or constructor or not base or base != 'class' and not (
+            base.startswith('@global::') and not any(c in base for c in ('!', '~', '?', '<', chr(96))) and
+            bindings.resolve(('', base[1:])) in bindings.classes)):
+        return None
+
+    def declared_operand(node):
+        if node.type != 'identifier':
+            return None
+        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not ref:
+            return None
+        spelling = ref[1]
+        if spelling.startswith('#') and spelling[1:] in SCALAR_TYPES | {'object'}:
+            return spelling[1:]
+        if spelling.startswith('external::') and bindings.external_types.get(spelling[10:], (None,))[0] == 'class':
+            return '@' + spelling
+        target = bindings.resolve(ref)
+        if (target in bindings.classes and not bindings.type_parameters.get(target) and
+                not any(c in spelling for c in ('!', '~', '?', '<'))):
+            return '@global::' + target.replace('+', '.')
+        return None
+
+    values = positional_literal_arguments(invocation, raw, codec, scoped_value=declared_operand,
+                                           type_arguments=('!caller',))
+    if (not values or any(value == 'null' or any(c in value for c in ('!', '~', '?', '<', '['))
+                          for value in values) or not any(value.startswith('@') for value in values)):
+        return None
+    values.caller_generic_constraint = caller.constraints[0]
+    values.caller_generic_owner = owner
+    return values
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and contextual_pair is None and inferred_out is None:
         proved = bindings.proven_nominal_arguments.get(invocation.id)
         if proved is not None:
             return list(proved)
+    if (bindings and owner and contextual_pair is None and inferred_out is None and
+            extension_context is None and (open_values := open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases)) is not None):
+        return open_values
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
@@ -1465,7 +1530,34 @@ def exact_tuple_identity_winner(arguments, targets, signatures, bindings):
     return exact[0] if len(exact) == 1 else None
 
 
+def exact_open_caller_identity(arguments, targets, signatures, declaring):
+    """A same-owner, open-T call is provable only by a closed exact argument vector."""
+    if (declaring != arguments.caller_generic_owner or any(arguments.names) or any(arguments.modes) or
+            arguments.type_arguments != ('!caller',)):
+        return None
+    exact = []
+    for target in targets:
+        sig = signatures.get(target)
+        if (not isinstance(sig, ScalarSignature) or sig.generic_arity != 1 or sig.params or any(sig.modes) or
+                any(c != arguments.caller_generic_constraint for c in sig.constraints) or
+                any('!' in value or value.startswith('?') for value in sig)):
+            return None
+        if len(arguments) > len(sig) or not all(sig.optional[len(arguments):]):
+            continue
+        if list(sig[:len(arguments)]) == list(arguments):
+            exact.append((target, len(sig) - len(arguments)))
+    if len(exact) == 1:
+        return exact[0][0]
+    winners = [target for target, omitted in exact if omitted == 0]
+    return winners[0] if len(winners) == 1 else None
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'caller_generic_constraint', None):
+        if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values()
+                                                                       for t in sig or ())]):
+            return None
+        return exact_open_caller_identity(arguments, targets, signatures, declaring)
     tuple_formal = any(any(value.startswith('@tuple::<') for value in signature or ())
                        for signature in signatures.values())
     if arguments is None and tuple_formal:

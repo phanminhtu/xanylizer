@@ -737,6 +737,75 @@ class AssemblyTypeTests(unittest.TestCase):
             cache.put('hash', {'Values'}, {dictionary: info}, set())
             self.assertEqual(cache.get('hash', {'Values'}), ({dictionary: info}, set()))
 
+    def test_linq_scalar_interface_list_requires_exact_unique_cli_overloads(self):
+        import json
+        from unittest.mock import patch
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        from csharp_extension_binding import ExtensionBindings
+        path = Path(__file__).with_name('tests') / 'binding' / 'external_nested_dictionary_keys_tolist.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(path.read_text()).items()}
+        bindings = ReceiverBindings(['N.C'], external_types=types)
+        bindings.extension_bindings = ExtensionBindings()
+        raw = b'using System.Linq; namespace N { class C { void M() { foreach (var key in keys.ToList()) {} } } }'
+        root = Parser(Language(tree_sitter_c_sharp.language())).parse(raw).root_node
+        def find(node, kind):
+            if node.type == kind:
+                return node
+            for child in node.named_children:
+                found = find(child, kind)
+                if found:
+                    return found
+            return None
+        call, method = find(root, 'invocation_expression'), find(root, 'method_declaration')
+        obj = types['System.Object']
+        ref = ('N.C', 'external::System.Collections.Generic.ICollection' + chr(96) + '1<#string>')
+        with patch.object(bindings, 'external_expression_reference', return_value=ref), patch.object(
+                bindings, 'linq_operation_available', return_value=True):
+            self.assertEqual(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}),
+                             ('N.C', '#string'))
+            for proof in (None, (), ('System.Linq.Enumerable', None),
+                          ('System.Linq.Enumerable', 'System.Linq.Enumerable'),
+                          ('System.Linq.Enumerable', 'Unknown.Extension')):
+                types['System.Object'] = obj[:29] + ({'ToList': proof},)
+                self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
+            types['System.Object'] = obj
+            types.pop('System.Linq.ParallelQuery' + chr(96) + '1')
+            self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
+
+    def test_embedded_foreach_if_out_declaration_is_true_branch_only(self):
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        parser = Parser(Language(tree_sitter_c_sharp.language()))
+        bindings = ReceiverBindings([])
+
+        def check(condition, expected):
+            raw = ('class C { void M() { foreach (var p in values) if (' + condition +
+                   ') Use(entry); else Use(entry); Use(entry); } }').encode()
+            root = parser.parse(raw).root_node
+            def find(node, kind):
+                if node.type == kind:
+                    return node
+                for child in node.named_children:
+                    found = find(child, kind)
+                    if found:
+                        return found
+                return None
+            statement = find(root, 'if_statement')
+            method = find(root, 'method_declaration')
+            true_use = find(statement.child_by_field_name('consequence'), 'argument').named_children[0]
+            false_use = find(statement.child_by_field_name('alternative'), 'argument').named_children[0]
+            after = method.child_by_field_name('body').named_children[-1]
+            after_use = find(after, 'argument').named_children[0]
+            self.assertEqual(bool(bindings.visible_out_declaration(true_use, method, raw, 'utf-8')), expected)
+            self.assertIsNone(bindings.visible_out_declaration(false_use, method, raw, 'utf-8'))
+            self.assertIsNone(bindings.visible_out_declaration(after_use, method, raw, 'utf-8'))
+
+        check('p.TryGetValue(key, out var entry)', True)
+        check('guard && p.TryGetValue(key, out var entry)', False)
+        check('p.TryGetValue(key, ref entry)', False)
+
     def test_nested_concurrent_dictionary_call_proof_requires_exact_key_and_out(self):
         from unittest.mock import patch
         from tree_sitter import Language, Parser
@@ -911,8 +980,34 @@ class AssemblyTypeTests(unittest.TestCase):
             assembly_types(raw, {'Render'}, legacy)
             assembly_types(raw, {'Render'}, scoped)
             self.assertEqual(scoped, legacy)
-            self.assertIsNone(scoped.namespace_map(), variant)
+            if variant == 'nested':
+                self.assertEqual(scoped.namespace_map(), {**expected, 'NestedOnly': None})
+            elif variant == 'unknown_namespace':
+                self.assertEqual(scoped.namespace_map(), {'Render': None, 'GlobalOnly': ('',)})
+            else:
+                self.assertIsNone(scoped.namespace_map(), variant)
             self.assertEqual(None in legacy, variant == 'marker')
+
+    def test_extension_namespace_uncertainty_is_sticky_only_for_exact_name(self):
+        from csharp_assembly_types import ExtensionInventory
+        known, uncertain = ExtensionInventory(), ExtensionInventory()
+        known.record('ForEach', 'Library.One')
+        known.record('Other', 'Library.One')
+        uncertain.record('Other', None)
+        uncertain.record('Other', 'Library.Two')
+        uncertain.record('Another', 'Library.Two')
+        for first, second in ((known, uncertain), (uncertain, known)):
+            merged = ExtensionInventory()
+            merged.merge(first)
+            merged.merge(second)
+            self.assertEqual(merged.namespace_map(), {
+                'ForEach': ('Library.One',), 'Other': None, 'Another': ('Library.Two',)})
+            # A genuinely incomplete table/namespace inventory must
+            # continue blocking the whole scoped proof.
+            broken = ExtensionInventory()
+            broken.scope_complete = False
+            merged.merge(broken)
+            self.assertIsNone(merged.namespace_map())
 
     def test_extension_namespace_inventory_preserves_cache_and_global_slot(self):
         import json
@@ -935,9 +1030,9 @@ class AssemblyTypeTests(unittest.TestCase):
             self.assertEqual(cache.hits, 1)
             key = cache._key(fresh[1][str(dll.resolve())],names)
             payload = db.execute('SELECT payload FROM assembly_metadata').fetchone()[0]
-            rows, global_names, namespaces = json.loads(payload)
+            rows, global_names, namespaces, exact_shapes = json.loads(payload)
             del namespaces['Render'] # complete inventory cannot omit a global name
-            corrupt = json.dumps([rows, global_names, namespaces])
+            corrupt = json.dumps([rows, global_names, namespaces, exact_shapes])
             db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
                        (corrupt, cache._integrity(key, corrupt), *key))
             self.assertEqual(reference_types(items, root/'A.csproj', names, cache), fresh)
@@ -947,7 +1042,8 @@ class AssemblyTypeTests(unittest.TestCase):
             # inventory still lists every extension method from the assembly.
             dll.write_bytes(extension_namespace_fixture(nested=True))
             nested = reference_types(items, root/'A.csproj', names, cache)
-            self.assertIsNone(nested[0]['System.Object'][26])
+            self.assertEqual(nested[0]['System.Object'][26],
+                             {'Render': ('Library.First','Library.Second'), 'GlobalOnly': ('',), 'NestedOnly': None})
             self.assertIn('NestedOnly', nested[0]['System.Object'][22])
             self.assertEqual(reference_types(items, root/'A.csproj', names, cache), nested)
             self.assertEqual(cache.hits, 2)

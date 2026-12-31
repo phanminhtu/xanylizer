@@ -1,0 +1,40 @@
+using System;
+namespace Demo
+{
+    public class Result : IDisposable
+    {
+        public bool Ready { get; set; } // target:ready
+        public int Number { get; set; } // target:number
+        public void Dispose() { }
+    }
+    public class Alternate
+    {
+        public bool Ready { get; set; } // target:alternate
+    }
+    public static class Factory
+    {
+        public static Result Find(string key, bool enabled = true) => new Result(); // target:find
+    }
+    public class Reader
+    {
+        private Result Open(string key, params int[] flags) => new Result(); // target:open
+        public void Run(string key)
+        {
+            var found = Factory.Find(key); // call:find
+            _ = found.Ready; // read:ready
+            found.Number = 3; // write:number
+            using (var result = Open(key, 1, 2)) // call:open
+                _ = result.Ready; // read:ready
+            using (var result = Open(key)) // call:open
+            using (var another = Open(key)) // call:open
+            {
+                _ = result.Ready; // read:ready
+                another.Number = 7; // write:number
+            }
+        }
+        public void Shadow(Alternate found)
+        {
+            _ = found.Ready; // read:alternate
+        }
+    }
+}

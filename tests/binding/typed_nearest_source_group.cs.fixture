@@ -1,0 +1,29 @@
+using System.ComponentModel;
+namespace N {
+    sealed class Record {
+        public Record CreateRecord() => new Record(); // target:create
+        public object Open() {
+            using var dialog = new Dialog();
+            return dialog.FormDialog(this); // call:record
+        }
+    }
+    class BaseForm : Component {}
+    class BaseToolbar : BaseForm {
+        public object FormDialog() => null;
+        public object FormDialog(object row) => null;
+    }
+    class Dialog : BaseToolbar {
+        public new object FormDialog() => null; // target:zero
+        public object FormDialog(Record row) => null; // target:record
+    }
+    class Reader {
+        Record DDE { get; } = new Record();
+        void Run() {
+            using (var dialog = new Dialog()) {
+                dialog.FormDialog(); // call:zero
+                dialog.FormDialog(new Record()); // call:record
+                dialog.FormDialog(DDE.CreateRecord()); // call:record,create
+            }
+        }
+    }
+}

@@ -1,0 +1,35 @@
+namespace Sample
+{
+    class Base
+    {
+        public const byte Reject = 2; // target:reject
+    }
+    class Handler : Base
+    {
+        private const byte Retry = 1; // target:retry
+        private const byte Shadow = 3; // target:shadow
+        void Handle(byte code)
+        {
+            const byte Shadow = 4;
+            switch (code)
+            {
+                case Retry: break; // read:retry
+                case Reject: break; // read:reject
+                case Shadow: break; // skip
+                default: break;
+            }
+        }
+    }
+    class Marker {}
+    class Other
+    {
+        void Handle(object value)
+        {
+            switch (value)
+            {
+                case Marker: break; // skip
+                default: break;
+            }
+        }
+    }
+}
