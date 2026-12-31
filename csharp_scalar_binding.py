@@ -347,6 +347,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type in ('object_creation_expression', 'array_creation_expression'):
             return value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
         if node.type == 'invocation_expression' and owner:
+            if bindings.simple_nameof_operand(node, method, owner, raw, codec) is not None:
+                return 'string'
             receiver = bindings.receiver(node, method, owner, raw, codec, aliases or {})
             reference = bindings.receiver_reference(receiver, owner) if receiver else None
             if reference and reference[1].startswith('#'):

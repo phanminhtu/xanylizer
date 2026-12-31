@@ -1575,6 +1575,34 @@ class ReceiverBindings:
                     return False
         return True
 
+    def simple_nameof_operand(self, invocation, method, owner, raw, codec):
+        """Prove the contextual operator, not a user-defined method/delegate."""
+        if owner not in self.kinds or invocation is None or invocation.type != 'invocation_expression' or method.type not in (
+                'method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration'):
+            return None
+        function = invocation.child_by_field_name('function')
+        if (not function or function.type != 'identifier' or
+                raw[function.start_byte:function.end_byte].decode(codec) != 'nameof'):
+            return None
+        arguments = invocation.child_by_field_name('arguments')
+        items = [item for item in arguments.named_children if item.type != 'comment'] if arguments else []
+        values = [item for item in items[0].named_children if item.type != 'comment'] if len(items) == 1 and items[0].type == 'argument' else []
+        if len(values) != 1 or values[0].type != 'identifier' or any(
+                c.type in ('ref', 'out', 'in', ':') for c in items[0].children):
+            return None
+        lexical = local_names(method, raw, codec)
+        anonymous = anonymous_shadows(invocation, method, raw, codec)
+        if (lexical is None or anonymous is None or 'nameof' in lexical or 'nameof' in anonymous or
+                self.static_imports(method)):
+            return None
+        current = owner
+        while current:
+            if ((current, 'nameof') in self.nested_names or 'nameof' in self.type_parameters.get(current, ()) or
+                    not self.unshadowed_qualifier(current, 'nameof', require_type_name=False)):
+                return None
+            current = current.rpartition('+')[0]
+        return values[0]
+
     def conversion_safe(self, values):
         for value in values:
             if not value or not value.startswith('@'):

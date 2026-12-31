@@ -1026,11 +1026,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     creation = initializer.parent
                     # An object-initializer member belongs to the explicit new
                     # object's type, not the enclosing instance or lexical local.
-                    # Nested member/collection initializers and target-typed new
-                    # need different evidence; do not fall through to implicit this.
-                    if (creation.type == 'object_creation_expression' and access_kind(node) == 2 and
-                            parent_node.child_by_field_name('right') is not None and
-                            parent_node.child_by_field_name('right').type != 'initializer_expression'):
+                    # A direct nested initializer reads the existing member;
+                    # an ordinary assignment writes it. Target-typed new and
+                    # deeper nesting need separate proof, never implicit this.
+                    right = parent_node.child_by_field_name('right')
+                    if creation.type == 'object_creation_expression' and access_kind(node) == 2 and right is not None:
                         context = member_context(creation, types, projected, codec, bindings, aliases)
                         if context:
                             parent, owner, member = context
@@ -1040,7 +1040,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 at = source_position(raw, node, codec, file)
                                 enclosing = source_position(raw, member, codec, file)
                                 accesses.append((('type', reference), spelling, owner, file, at['line'],
-                                                 at['column'], enclosing['line'], enclosing['column'], 2))
+                                                 at['column'], enclosing['line'], enclosing['column'],
+                                                 1 if right.type == 'initializer_expression' else 2))
                     continue
                 expression_roles = ('argument', 'assignment_expression', 'binary_expression', 'prefix_unary_expression',
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
@@ -1064,6 +1065,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    nameof_operand = False
+                    if not context and parent_node.type == 'argument':
+                        argument_list = parent_node.parent
+                        invocation = argument_list.parent if argument_list and argument_list.type == 'argument_list' else None
+                        if invocation and invocation.type == 'invocation_expression':
+                            candidate = member_context(invocation, types, projected, codec, bindings, aliases)
+                            if candidate and bindings.simple_nameof_operand(
+                                    invocation, candidate[0], candidate[1], projected, codec) == node:
+                                context, nameof_operand = candidate, True
                     if context:
                         parent, owner, member = context
                         if parent.id not in locals_by_method:
@@ -1102,7 +1112,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             imports = bindings.static_imports(parent)
                             if direct_constructor_assignment(node, parent):
                                 constructor_assignments[(owner, file, at['line'], at['column'])] = static_scope(parent, projected, codec)
-                            accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier, imports)),
+                            accesses.append((('unqualified', (owner, False if nameof_operand else static_scope(parent, projected, codec), qualifier, imports)),
                                              spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
             if node.type != 'invocation_expression' or node.id in selector_bound:

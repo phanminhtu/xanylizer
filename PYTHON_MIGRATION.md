@@ -1187,7 +1187,7 @@ not yet a persistent semantic/incremental binder.
 Explicit `new SourceType { Member = value }` assignments now use the
 constructed object's type rather than the enclosing instance/local shadow.
 Ordinary source field/property setter and visibility checks still apply,
-including hidden members in derived classes. Nested member/collection
+including hidden members in derived classes. Deeper nested member/collection
 initializers, target-typed new, and init-only setters remain outside this
 first proof; unsupported forms never fall back to an implicit this write.
 
@@ -1338,3 +1338,15 @@ scope, type, visibility and static checks. The constructed object's
 assignment left-hand side remains separate, including nested member
 initializers; it never falls back to an implicit enclosing member.
 Anonymous and with-expression member labels retain the conservative boundary.
+
+For a direct explicit object initializer, `Member = { ... }` reads the
+existing source member with an accessible getter rather than assigning it.
+Only the explicit constructed type supplies that lookup; deeper nested
+constructed members still need independent proof.
+
+A simple `nameof(identifier)` is a string-valued operator only when the
+context proves that the spelling is not shadowed by a source/inherited
+member, local/delegate, static import, or unresolved base. Its operand may
+reference an ordinary unshadowed source field/property even from static
+code. The existing access and visibility checks apply. Qualified and
+otherwise complex nameof operands need separate proof.

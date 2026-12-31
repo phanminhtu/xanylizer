@@ -8,6 +8,37 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_simple_nameof_requires_unshadowed_context(self):
+        def operand(source, shadow=False, incomplete=False):
+            raw = source.encode()
+            codec, tree = parse_source(raw)
+            bindings = ReceiverBindings(['C'])
+            bindings.kinds['C'] = 'class'
+            bindings.aliases(tree, raw, codec)
+            if shadow:
+                bindings.scalar_members['C', 'nameof'] = None
+            if incomplete:
+                bindings.incomplete_type_bases.add('C')
+            klass = next(node for node in tree.root_node.named_children if node.type == 'class_declaration')
+            body = klass.child_by_field_name('body')
+            method = next(node for node in body.named_children if node.type == 'method_declaration')
+            pending = [method]
+            while pending:
+                node = pending.pop()
+                if node.type == 'invocation_expression':
+                    return bindings.simple_nameof_operand(node, method, 'C', raw, codec)
+                pending.extend(node.named_children)
+            self.fail('No invocation')
+
+        normal = 'class C { int Value; string M() => nameof(Value); }'
+        self.assertIsNotNone(operand(normal))
+        self.assertIsNone(operand(normal, shadow=True))
+        self.assertIsNone(operand(normal, incomplete=True))
+        self.assertIsNone(operand('using static Other; ' + normal))
+        self.assertIsNone(operand('class C { int Value; string M(System.Func<int,string> nameof) => nameof(Value); }'))
+        self.assertIsNone(operand('class C { int Value; string M() => @nameof(Value); }'))
+        self.assertIsNone(operand('class C { int Value; string M() => nameof(Value: Value); }'))
+
     def test_inherited_method_requires_external_base_name_evidence(self):
         external = {'Lib.Base': ('class', (), frozenset(), '')}
         bindings = ReceiverBindings(['N.Parent', 'N.Child'], external_types=external)

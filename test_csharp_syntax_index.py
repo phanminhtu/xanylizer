@@ -447,7 +447,9 @@ class Model {
                                       [('N.Settings.Current', 'SyntaxRead'), ('N.Data.Count', 'SyntaxRead')])
             explicit = index.query('calls', 'N.Model.Explicit', detail=True, limit=0)[0]['items']
             self.assertEqual([(row['member'], row['kind']) for row in explicit], [('N.Item.Value', 'SyntaxWrite')])
-            for member in ('invalid', 'deferred', 'Implicit', 'Nested'):
+            nested = index.query('calls', 'N.Model.Nested', detail=True, limit=0)[0]['items']
+            self.assertEqual([(row['member'], row['kind']) for row in nested], [('N.Item.Child', 'SyntaxRead')])
+            for member in ('invalid', 'deferred', 'Implicit'):
                 self.assertEqual(index.query('calls', 'N.Model.' + member, detail=True, limit=0)[0]['items'], [])
 
     def test_internal_static_members_respect_accessor_visibility(self):
@@ -1265,7 +1267,7 @@ record Pair(int Number) {
             plain = index.query('calls', 'N.Counter.Plain', detail=True, limit=0)[0]['items']
             self.assertCountEqual([(r['member'], r['kind']) for r in plain],
                                   [('N.Counter.Value', 'SyntaxWrite'), ('N.Counter.Value', 'SyntaxReadWrite'),
-                                   ('N.Counter.Value', 'SyntaxRead')])
+                                   ('N.Counter.Value', 'SyntaxRead'), ('N.Counter.Value', 'SyntaxRead')])
             for method in ('Shadow', 'Local'):
                 self.assertEqual(index.query('calls', 'N.Counter.' + method, detail=True, limit=0)[0]['items'], [])
             scoped = index.query('calls', 'N.Counter.Scoped', detail=True, limit=0)[0]['items']

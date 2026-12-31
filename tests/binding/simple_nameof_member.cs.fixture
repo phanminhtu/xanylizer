@@ -1,0 +1,36 @@
+namespace Demo
+{
+    public class Base<T> { }
+    public class Bag<T> : Base<T>
+    {
+        public bool Success { get; set; } // target:success
+        protected void Changed(string propertyName) { } // target:stringchanged
+        protected void Changed(int propertyValue) { } // target:intchanged
+        public bool Flag
+        {
+            set
+            {
+                Changed( // call:stringchanged
+                    nameof(Success)); // read:success
+            }
+        }
+        public static string Name() =>
+            nameof(Success); // read:success
+        public void Local(bool Success)
+        {
+            Changed( // call:stringchanged
+                nameof(Success)); // skip
+        }
+    }
+
+    public class Shadow
+    {
+        private int nameof(int value) => value; // target:fake
+        private void Changed(int value) { } // target:changed
+        public void Run()
+        {
+            Changed( // call:changed
+                nameof(1)); // call:fake
+        }
+    }
+}

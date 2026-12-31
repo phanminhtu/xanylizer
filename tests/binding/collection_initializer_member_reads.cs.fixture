@@ -4,7 +4,7 @@ namespace Demo
     public class Item
     {
         public string Name { get; set; } // target:name
-        public List<object> Parts { get; } = new List<object>();
+        public List<object> Parts { get; } = new List<object>(); // target:parts
     }
     public class Owner
     {
@@ -24,7 +24,7 @@ namespace Demo
                     Name // read:ownername
             };
             var nested = new Item {
-                Parts = {
+                Parts = { // read:parts
                     PrimValue // read:prime
                 }
             };
