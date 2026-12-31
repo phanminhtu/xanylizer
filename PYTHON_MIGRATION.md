@@ -675,9 +675,17 @@ Where, Any, All, Count and LongCount can also infer the element of an
 explicitly declared array or nominal List<T>. The framework operation must
 exist in reference metadata and System.Linq must be in scope. Competing
 source method names, receiver member names, static imports, unverified
-collections, named arguments and implicit collection declarations are
+collections, named arguments and unproved implicit declarations are
 conservative blockers. The declaration prepass records source operation
 names independently of Compile item order.
+The same verified collection inference supports one-parameter OrderBy and
+OrderByDescending selectors. For subsequent LINQ operations, a zero-argument
+ToList on either ordering preserves the verified element through the direct
+chain or an ordinary var initializer. Both framework operations and nominal
+IOrderedEnumerable<T>/List<T> must be present; source/member collisions,
+unknown collection roots, unsupported selector shapes and arbitrary var
+aliases do not establish a result. The inferred element is local to LINQ
+contextual analysis, not an assertion that the ordered list is an array.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

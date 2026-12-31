@@ -530,6 +530,66 @@ class ScalarBindingTests(unittest.TestCase):
         del bindings.external_types['System.Linq.Enumerable']
         self.assertEqual(inferred(), [False] * 9)
 
+    def test_ordered_linq_collection_requires_complete_verified_chain(self):
+        raw = b'''using System.Linq;
+        using System.Collections.Generic;
+        class Reader {
+            void Run(List<Item> items, Item[] array, Custom custom) {
+                var sorted = items.OrderBy(x => x.Name).ToList();
+                sorted.FirstOrDefault(x => x.Name.Flag());
+                var descending = array.OrderByDescending(x => x.Name).ToList();
+                descending.FirstOrDefault(x => x.Name.Flag());
+                var wrong = items.Select(x => x.Name).ToList();
+                wrong.FirstOrDefault(x => x.Name.Flag());
+                var named = items.OrderBy(keySelector: x => x.Name).ToList();
+                named.FirstOrDefault(x => x.Name.Flag());
+                var comparer = items.OrderBy(x => x.Name, null).ToList();
+                comparer.FirstOrDefault(x => x.Name.Flag());
+                var extra = items.OrderBy(x => x.Name).ToList(1);
+                extra.FirstOrDefault(x => x.Name.Flag());
+                var other = custom.OrderBy(x => x.Name).ToList();
+                other.FirstOrDefault(x => x.Name.Flag());
+                var alias = sorted;
+                alias.FirstOrDefault(x => x.Name.Flag());
+                sorted.Count(x => x.Name.Flag());
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        pending, lambdas, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'lambda_expression':
+                invocation = node.parent.parent.parent
+                function = invocation.child_by_field_name('function')
+                name = function.child_by_field_name('name') if function else None
+                if name and raw[name.start_byte:name.end_byte] in (b'FirstOrDefault', b'Count'):
+                    lambdas.append(node)
+            pending.extend(reversed(node.named_children))
+        external = {
+            'System.Linq.Enumerable': ('class', (), frozenset({'OrderBy', 'OrderByDescending', 'ToList', 'FirstOrDefault', 'Count'}), ''),
+            'System.Linq.IOrderedEnumerable'+chr(96)+'1': ('interface', (), frozenset(), ''),
+            'System.Collections.Generic.List'+chr(96)+'1': ('class', (), frozenset({'Count'}), ''),
+        }
+        bindings = ReceiverBindings(['Reader', 'Item', 'Custom'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def inferred():
+            return [bool(bindings.linq_parameter(node, method, 'Reader', raw, codec, aliases)) for node in lambdas]
+        self.assertEqual(inferred(), [True, True] + [False] * 7)
+        for name in ('ToList', 'FirstOrDefault'):
+            bindings.linq_methods.add(name)
+            self.assertEqual(inferred(), [False] * 9)
+            bindings.linq_methods.clear()
+        bindings.linq_methods.add('OrderBy')
+        self.assertEqual(inferred(), [False, True] + [False] * 7)
+        bindings.linq_methods.clear()
+        bindings.global_var_alias = True
+        self.assertEqual(inferred(), [False] * 9)
+        bindings.global_var_alias = False
+        del bindings.external_types['System.Linq.IOrderedEnumerable'+chr(96)+'1']
+        self.assertEqual(inferred(), [False] * 9)
+
     def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {

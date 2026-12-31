@@ -1,0 +1,28 @@
+using System.Linq;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public int Rank { get; set; } // target:rank
+    }
+    class Reader {
+        void Run(List<Item> items, Item[] array, string[] labels) {
+            var sorted = items.OrderBy(x => x.Name).ToList(); // read:name
+            sorted.FirstOrDefault(x => x.Name.Flag()); // call:text
+            var ordered = array.OrderByDescending(x => x.Rank).ToList(); // read:rank
+            ordered.Where(x => x.Name.Flag()); // call:text
+            var names = labels.OrderBy(x => x).ToList();
+            names.Any(x => x.Flag()); // call:text
+            var second = sorted.OrderByDescending(x => x.Rank).ToList(); // read:rank
+            second.FirstOrDefault(x => x.Name.Flag()); // call:text
+            array.OrderBy(x => x.Rank).ToList().FirstOrDefault(x => x.Name.Flag()); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false; // target:object
+    }
+}

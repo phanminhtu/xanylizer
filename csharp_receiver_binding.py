@@ -6,7 +6,8 @@ GLOBAL_TYPE = re.compile(r'global::([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\Z')
 SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
 LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last', 'SingleOrDefault', 'Single',
                              'Where', 'Any', 'All', 'Count', 'LongCount'})
-LINQ_OPERATIONS = LINQ_PREDICATES | {'Select', 'GroupBy'}
+LINQ_ORDERING = frozenset({'OrderBy', 'OrderByDescending'})
+LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList'}
 SCOPED_EXPRESSIONS = {
     'lambda_expression', 'anonymous_method_expression', 'local_function_statement',
     'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'switch_statement',
@@ -1338,9 +1339,63 @@ class ReceiverBindings:
         ref = self.reference(kind, owner, method, raw, codec, aliases)
         return ('type', ref) if ref else None
 
-    def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation):
+    def linq_operation_available(self, node, operation):
+        """A verified framework name in an unambiguous LINQ import scope."""
+        scope, imported = node, self.implicit_collections or self.global_linq
+        static_import = self.global_static_import
+        while scope:
+            imported = imported or scope.id in self.linq_scopes
+            static_import = static_import or scope.id in self.static_scopes
+            scope = scope.parent
+        enumerable = self.external_types.get('System.Linq.Enumerable')
+        return (imported and not static_import and operation not in self.linq_methods and
+                'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
+                operation in enumerable[2])
+
+    def ordered_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth):
+        """Preserve element identity only through OrderBy[Descending](lambda).ToList()."""
+        if depth > 12 or node.type != 'invocation_expression':
+            return None
+        function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        name, ordered = function.child_by_field_name('name'), function.child_by_field_name('expression')
+        if (not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ToList' or
+                any(c.type != 'comment' for c in args.named_children) or not ordered or
+                ordered.type != 'invocation_expression' or not self.linq_operation_available(node, 'ToList')):
+            return None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        ordered_name = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
+        list_info, ordered_info = self.external_types.get(list_name), self.external_types.get(ordered_name)
+        if (not list_info or list_info[0] != 'class' or operation in list_info[2] or list_name in self.types or
+                not ordered_info or ordered_info[0] != 'interface' or 'ToList' in ordered_info[2] or
+                ordered_name in self.types):
+            return None
+        function, args = ordered.child_by_field_name('function'), ordered.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        name, source = function.child_by_field_name('name'), function.child_by_field_name('expression')
+        selector = [c for c in args.named_children if c.type != 'comment']
+        if (not name or name.type != 'identifier' or not source or len(selector) != 1 or
+                selector[0].type != 'argument' or selector[0].child_by_field_name('name')):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec)
+        children = [c for c in selector[0].children if c.type != 'comment']
+        if (spelling not in LINQ_ORDERING or not self.linq_operation_available(ordered, spelling) or
+                len(children) != 1 or children[0].type != 'lambda_expression'):
+            return None
+        parameter = children[0].child_by_field_name('parameters')
+        if not parameter or parameter.type != 'implicit_parameter':
+            return None
+        return self.declared_linq_collection(source, method, owner, raw, codec, aliases, spelling, depth + 1)
+
+    def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth=0):
         """Prove the nominal array/List declaration, not just the [] reference suffix."""
-        if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        if depth > 12 or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        if node.type == 'invocation_expression':
+            return self.ordered_linq_collection(node, method, owner, raw, codec, aliases, operation, depth)
+        if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
         current, kind = node.parent, None
@@ -1355,6 +1410,13 @@ class ReceiverBindings:
                             any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                         return None
                     kind = declaration.child_by_field_name('type')
+                    if kind and kind.type == 'implicit_type':
+                        if (self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values()) or len(entry[2]) != 1):
+                            return None
+                        initializer = next((c for c in entry[3].named_children if c.type not in ('identifier', 'comment')), None)
+                        return (self.ordered_linq_collection(initializer, method, owner, raw, codec, aliases, operation, depth)
+                                if initializer else None)
                     break
             current = current.parent
         if kind is None:
@@ -1395,27 +1457,24 @@ class ReceiverBindings:
                 len(arguments.named_children) != 1 or not function or function.type != 'member_access_expression'):
             return None
         name, collection = function.child_by_field_name('name'), function.child_by_field_name('expression')
-        if not name or name.type != 'identifier' or not collection or collection.type != 'identifier':
+        if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
-        if operation not in LINQ_OPERATIONS:
+        if operation not in LINQ_OPERATIONS or operation == 'ToList':
             return None
-        scope, imported = expression, self.implicit_collections or self.global_linq
-        static_import = self.global_static_import
-        while scope:
-            imported = imported or scope.id in self.linq_scopes
-            static_import = static_import or scope.id in self.static_scopes
-            scope = scope.parent
-        if not imported:
-            return None
-        if operation in LINQ_PREDICATES:
-            enumerable = self.external_types.get('System.Linq.Enumerable')
-            if (static_import or operation in self.linq_methods or 'System.Linq.Enumerable' in self.types or
-                    not enumerable or enumerable[0] != 'class' or operation not in enumerable[2] or
-                    argument.child_by_field_name('name')):
+        if operation in LINQ_PREDICATES | LINQ_ORDERING:
+            if not self.linq_operation_available(expression, operation) or argument.child_by_field_name('name'):
                 return None
             root = self.declared_linq_collection(collection, method, owner, raw, codec, aliases, operation)
         else:
+            if collection.type != 'identifier':
+                return None
+            scope, imported = expression, self.implicit_collections or self.global_linq
+            while scope:
+                imported = imported or scope.id in self.linq_scopes
+                scope = scope.parent
+            if not imported:
+                return None
             root = self.receiver(collection, method, owner, raw, codec, aliases)
         reference = self.receiver_reference(root, owner) if root else None
         return ('linq_iteration', (root, owner, operation)) if reference and reference[1].endswith('[]') else None
