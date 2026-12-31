@@ -1,0 +1,9 @@
+class Reader {
+    static T Scalar<T>(string sql) => default(T); // target:stringSql
+    static T Scalar<T>(int sql) => default(T); // target:intSql
+    string Run(string value) => Scalar<string>("prefix:" + value.Trim() + ":suffix"); // call:stringSql
+    string Local(string value) {
+        string text = value;
+        return Scalar<string>("prefix:" + text.Trim()); // call:stringSql
+    }
+}

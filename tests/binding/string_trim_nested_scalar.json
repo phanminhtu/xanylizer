@@ -1,0 +1,42 @@
+{
+  "System.String": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Trim"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "Trim": [
+        "string",
+        [
+          [],
+          [
+            "char"
+          ],
+          [
+            "char[]"
+          ]
+        ]
+      ]
+    }
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

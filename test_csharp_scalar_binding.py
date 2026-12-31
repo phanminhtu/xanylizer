@@ -4778,6 +4778,50 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(arguments(methods[0], 'Caller')[3], None)
         self.assertEqual(arguments(methods[1], 'Model'), [None, None])
 
+    def test_nested_parameterless_trim_requires_exact_string_instance_group(self):
+        raw = b"""class C {
+            void Run(string text, dynamic unknown, object boxed, C custom) {
+                Probe("prefix" + text.Trim());
+                string local = text;
+                Probe(local.Trim() + ":suffix");
+                Probe("prefix" + text.Trim('a'));
+                Probe("prefix" + unknown.Trim());
+                Probe("prefix" + boxed.Trim());
+                Probe("prefix" + custom.Trim());
+                Probe("prefix" + text.Trim<char>());
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, calls = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function and raw[function.start_byte:function.end_byte] == b'Probe':
+                    calls.append(node)
+            pending.extend(reversed(node.named_children))
+        from csharp_scalar_binding import scalar_arguments
+        string_info = ('class', ('System.Object',), frozenset({'Trim'}), '', {}, {}, (), (None, ()),
+                       {}, None, None, {'Trim': ('string', ((), ('char',), ('char[]',)))})
+        obj_info = ('class', (), frozenset(), '')
+        def run(string=string_info, obj=obj_info, shadow=False):
+            external = {'System.String': string, 'System.Object': obj}
+            binding = ReceiverBindings(['C'] + (['System.String'] if shadow else []), external_types=external)
+            return [scalar_arguments(call, method, raw, codec, binding, 'C', {}) for call in calls]
+        self.assertEqual(run(), [['string'], ['string']] + [None] * 5)
+        net48 = string_info[:11] + ({'Trim': ('string', ((), ('char[]',)))},)
+        self.assertEqual(run(net48), [['string'], ['string']] + [None] * 5)
+        for proof in (None, ('string', ((),)), ('string', (('char[]',),)),
+                      ('string', ((), (), ('char[]',))), ('string', ((), ('int',), ('char[]',))),
+                      ('object', ((), ('char[]',))), ('string', ((), ('char[]',), (True,)))):
+            bad = string_info[:11] + ({'Trim': proof},)
+            self.assertEqual(run(bad), [None] * 7, proof)
+        self.assertEqual(run(string_info[:11]), [None] * 7)
+        self.assertEqual(run(string_info[:2] + (frozenset(),) + string_info[3:]), [None] * 7)
+        self.assertEqual(run(obj=('class', (), frozenset({'Trim'}), '')), [None] * 7)
+        self.assertEqual(run(shadow=True), [None] * 7)
+
     def test_string_concatenation_receiver_requires_proven_builtin_operands(self):
         from csharp_extension_binding import primitive_receiver
         from csharp_scalar_binding import numeric_expression_type

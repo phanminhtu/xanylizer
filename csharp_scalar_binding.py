@@ -1384,6 +1384,36 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
+            # An ordinary parameterless String.Trim has exact static
+            # string result, including as a nested concatenation operand.
+            # Require the receiver's lexical declaration and the complete
+            # known CLR overload group; do not infer a method by spelling.
+            function = node.child_by_field_name('function')
+            member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+            if (not contextual_pair and member and member.type == 'identifier' and
+                    text(member, raw, codec).removeprefix('@') == 'Trim' and not node.has_error):
+                instance = function.child_by_field_name('expression')
+                arguments = node.child_by_field_name('arguments')
+                if (instance and instance.type == 'identifier' and arguments and
+                        not any(c.type != 'comment' for c in arguments.named_children) and
+                        identifier_type(text(instance, raw, codec).removeprefix('@')) == 'string'):
+                    root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+                    reference = root[1] if root and root[0] == 'type' else None
+                    if reference and reference[1] == '#string':
+                        info = bindings.external_types.get('System.String', ())
+                        obj = bindings.external_types.get('System.Object', ())
+                        proof = info[11].get('Trim') if len(info) > 11 and isinstance(info[11], dict) else None
+                        if (info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                                'Trim' in info[2] and obj and obj[0] == 'class' and not obj[1] and
+                                'Trim' not in obj[2] and 'System.String' not in bindings.types and
+                                'System.Object' not in bindings.types and isinstance(proof, (tuple, list)) and
+                                len(proof) == 2 and proof[0] == 'string' and isinstance(proof[1], (tuple, list)) and
+                                all(isinstance(row, (tuple, list)) and all(type(value) is str for value in row)
+                                    for row in proof[1])):
+                            signatures = [tuple(row) for row in proof[1]]
+                            if (len(signatures) == len(set(signatures)) and set(signatures) in (
+                                    {(), ('char[]',)}, {(), ('char',), ('char[]',)})):
+                                return 'string'
             if bindings.simple_nameof_operand(node, method, owner, raw, codec) is not None:
                 return 'string'
             receiver = bindings.receiver(node, method, owner, raw, codec, aliases or {})

@@ -1218,6 +1218,31 @@ def assembly_types(data, member_names=(), extension_methods=None):
             arguments.append(value)
         return (element, tuple(arguments)) if cursor == end else None
 
+    def string_trim_signature(at):
+        """Exact ordinary String.Trim result and its only supported CLR formals."""
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if cursor >= end or number('B', cursor) != 0x0e:  # STRING
+            return None
+        cursor += 1
+        if count == 0 and cursor == end:
+            return ()
+        if count != 1:
+            return None
+        if cursor + 1 == end and number('B', cursor) == 0x03:
+            return ('char',)
+        if cursor + 2 == end and (number('B', cursor), number('B', cursor + 1)) == (0x1d, 0x03):
+            return ('char[]',)
+        return None
+
     parameter_attributes = None
 
     def required_instance_formals(row):
@@ -1597,6 +1622,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         string_implicit_operators = []
+        string_trim_overloads = []
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -1632,6 +1658,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         name in ('op_Implicit', 'op_CheckedImplicit')):
                     string_implicit_operators.append(name == 'op_Implicit' and method_flags & 7 == 6 and
                                                      method_flags & 0x810 == 0x810 and string_span_implicit_signature(at))
+                if name == 'Trim' and name in member_names and definitions[i] == 'System.String':
+                    # Include every same-name declaration, even malformed,
+                    # inaccessible, static or otherwise unsupported overloads.
+                    string_trim_overloads.append(string_trim_signature(at) if (
+                        method_flags & 7 == 6 and not method_flags & (0x10 | 0x800)) else None)
                 checked_subtraction |= name == 'op_CheckedSubtraction'
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
                     subtraction_signatures.append(method_signature(at, static=True)
@@ -1861,6 +1892,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
                           (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or name not in non_method_names) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
+        # The ordinary zero-parameter member wins over a one-parameter
+        # member with an omitted optional argument or an expanded params
+        # char[]; a required char/char[] overload is simply inapplicable.
+        # Require a unique complete known overload group on the CLR String.
+        if (string_trim_overloads and None not in string_trim_overloads and
+                len(set(string_trim_overloads)) == len(string_trim_overloads) and
+                set(string_trim_overloads) in ({(), ('char[]',)}, {(), ('char',), ('char[]',)}) and
+                'Trim' not in non_method_names and 'Trim' not in nested_names.get(i, ()) and
+                'Trim' not in events_by_owner.get(i, {})):
+            scalar_methods['Trim'] = ('string', tuple(string_trim_overloads))
         if scalar_methods:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None)
