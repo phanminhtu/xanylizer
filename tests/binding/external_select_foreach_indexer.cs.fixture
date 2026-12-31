@@ -1,0 +1,26 @@
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Read(DataTable dataSource, string filter) {
+            if (dataSource != null) {
+                var rows = dataSource.Select(filter);
+                if (rows.Length > 0)
+                    foreach (var row in rows) {
+                        if (row["Amount"].ConvertValue() > row["Balance"].ConvertValue()) { } // call:object
+                        _ = row[0].ConvertValue(); // call:object
+                    }
+            }
+        }
+        void Direct(DataTable source) {
+            foreach (var item in source.Select("Amount > 0"))
+                _ = item["Amount"].ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static decimal ConvertValue(this object value) => 0; // target:object
+        public static decimal ConvertValue(this string value) => 1; // target:text
+    }
+}

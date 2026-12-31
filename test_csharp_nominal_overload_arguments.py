@@ -71,6 +71,32 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(select({1: needs_constructor, 2: other}))
         self.assertIsNone(select({2: other}))
 
+    def test_target_typed_interpolation_does_not_disprove_nominal_overload(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/interpolated_scalar_nominal_guard.cs.fixture'), 4)
+
+    def test_user_defined_external_conversion_and_params_remain_unproved(self):
+        from csharp_scalar_binding import ScalarSignature, select_overload
+        def entry(kind, base=None, implicit=False):
+            return (kind, (base,) if base else (), frozenset(), '', {}, {}, (), (None, ()),
+                    {}, None, None, {}, frozenset(), None, implicit, frozenset())
+        data = {'System.String': entry('class', 'System.Object'),
+                'System.Object': entry('class'),
+                'Example.Convertible': entry('class', 'System.Object', True)}
+        bindings = ReceiverBindings([], external_types=data)
+        value = ScalarSignature(['object'], ['value'], [False])
+        converted = ScalarSignature(['@external::Example.Convertible'], ['value'], [False])
+        params = ScalarSignature(['@external::Example.Convertible[]'], ['values'], [True], params=True)
+        for competitor in (converted, params):
+            self.assertIsNone(select_overload(['string'], [0, 1], {0: value, 1: competitor},
+                                             require_scalar=True, bindings=bindings))
+        # An ordinary string->object reference conversion is still not a
+        # license to choose over a missing or incomplete external formal.
+        self.assertIsNone(select_overload(['string'], [0, 1], {0: value, 1: None},
+                                         require_scalar=True, bindings=bindings))
+
     def constrained(self, constraint, body, params=''):
         source = f"""namespace Sample {{ class Model {{}} interface IExtra {{}} class Reader {{
             void Run<T>({params}) {constraint} {{ {body} }}

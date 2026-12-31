@@ -1,0 +1,36 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+    class Filter {}
+    class Model {
+        public T Fetch<T>(DateTime from, DateTime to, object date = null) where T : Model => null;
+        public T Fetch<T>(Expression<Func<T,bool>> predicate) where T : Model => null;
+        public T Fetch<T>(object value = null, string column = null, bool child = false) where T : Model => null; // target:value
+        public T Fetch<T>(Filter parameter, bool child = false) where T : Model => null;
+        public T Fetch<T>(DataTable table, bool child = false) where T : Model => null;
+        public void Load(List<object> filters = null, List<object> select = null, List<object> range = null) {}
+        public void Load(Filter filter, bool child = false) {}
+        public void Load(object value = null, string column = null, bool child = false) {} // target:load
+        public void Load(DataRow row) {}
+        public T Load<T>(Expression<Func<T,bool>> predicate, bool child = false) where T : Model => null;
+    }
+    class Item : Model {
+        public long ID { get; set; }
+        public string Column { get; set; }
+        public string Code { get; set; }
+    }
+    class Reader {
+        void Run(Item row, int key) {
+            var a = new Item().Fetch<Item>(row.ID, "ID"); // call:value
+            var b = new Item().Fetch<Item>(row.Code, row.Column); // call:value
+            row.Load(row.Code, "Code"); // call:load
+            row.Load("1", "Status"); // call:load
+            row.Load(row.ID, "ID"); // call:load
+            row.Load(key); // call:load
+            row.Load(row.ID); // call:load
+            row.Load(row.Code); // call:load
+        }
+    }
+}

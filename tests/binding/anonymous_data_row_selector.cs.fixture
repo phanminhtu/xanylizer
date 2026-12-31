@@ -1,0 +1,18 @@
+using System;
+using System.Data;
+using System.Linq;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run() {
+            using (DataTable records = new DataTable()) {
+                var result = records.AsEnumerable().Select(item => new {
+                    Number = item.Field<int>("number"),
+                    Label = item.Field<string>("label"),
+                    When = item.Field<DateTime>("when")
+                }).ToList();
+                Probe(); // call:probe
+            }
+        }
+    }
+}

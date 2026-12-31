@@ -24,6 +24,12 @@ class SyntaxIndexTests(unittest.TestCase):
         run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
         self.assertEqual(run_case(root / 'tests/python-binding/typed_nearest_source_group_guards.cs.fixture'), 7)
 
+    def test_unqualified_inapplicable_group_abstains_on_unproved_conversion(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/unqualified_inherited_inapplicable_group_guards.cs.fixture'), 5)
+
     def test_bound_source_call_return_requires_unique_symbol_and_closed_unique_return(self):
         from csharp_syntax_index import bound_source_call_return
         caller, result, other = 'N.Caller', 'N.Result', 'N.Other'
@@ -95,6 +101,70 @@ class SyntaxIndexTests(unittest.TestCase):
             pending.extend(reversed(node.named_children))
         self.assertEqual(roots, [(b'.P', b'c'), (b'.P', b'c'), (b'.Name', None),
                                  (b'.P', None), (b'.Run', None), (b'.P', None), (b'.P', None)])
+
+    def test_framework_data_row_anonymous_shape_requires_exact_visible_extension_candidates(self):
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/anonymous_data_row_selector.cs.fixture'
+            source = fixture.read_text(encoding='utf-8')
+            local = root / 'A.cs'
+            local.write_text(source, encoding='utf-8')
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                           'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *getters)
+                        for name, (kind, bases, members, indexer, *getters) in
+                        json.loads(fixture.with_name('anonymous_data_row_selector.json').read_text()).items()}
+            target = '<anonymous type: int Number, string Label, System.DateTime When>'
+            def run(metadata, replace=True):
+                with patch('csharp_syntax_index.reference_types', return_value=(metadata, {})):
+                    return Index(build_index(project, evidence, replace=replace))
+            def assert_present(idx):
+                for name in ('Number', 'Label', 'When'):
+                    result = idx.findusage(target + '.' + name)
+                    self.assertEqual(result['status'], 'found')
+                    self.assertEqual([item['kind'] for item in result['items']], ['SyntaxWrite'])
+            def assert_absent(idx):
+                self.assertNotIn(target, {row[0] for row in idx.data['Types']})
+
+            assert_present(run(external, False))
+            bad = deepcopy(external)
+            bad['System.Data.DataRowExtensions'][31]['Field'] = [
+                row for row in bad['System.Data.DataRowExtensions'][31]['Field']
+                if row[2] != ['System.Data.DataRow', '#string']]
+            assert_absent(run(bad))
+            bad = deepcopy(external)
+            bad['System.Object'][26]['Field'] = None
+            assert_absent(run(bad))
+            bad = deepcopy(external)
+            bad['System.Object'][29]['AsEnumerable'].append('System.Data|System.Data.UnknownExtension')
+            assert_absent(run(bad))
+            # Non-visible exact owners are safely irrelevant.
+            other = deepcopy(external)
+            other['System.Object'][29]['AsEnumerable'].append('Outside|Outside.UnknownExtension')
+            other['System.Object'][26]['AsEnumerable'].append('Outside')
+            assert_present(run(other))
+            # A locally visible source extension cannot be ignored.
+            local.write_text(source + """
+namespace N {
+    static class Shadow {
+        public static string Field<T>(this System.Data.DataRow row, string name) => name;
+    }
+}
+""", encoding='utf-8')
+            subprocess.run(['git', '-C', str(root), 'add', 'A.cs'], check=True, capture_output=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test',
+                            '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'shadow'],
+                           check=True, capture_output=True)
+            assert_absent(run(external))
 
     def test_anonymous_scalar_shapes_group_exact_properties_and_reject_unknown_values(self):
         with tempfile.TemporaryDirectory() as directory:

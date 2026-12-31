@@ -1,0 +1,5 @@
+{
+  "System.Object": ["class", [], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.String": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, true, [], null, null, {}, null, {}, {}, null, {"op_Implicit(string)": "@external::System.ReadOnlySpan`1<#char>"}],
+  "System.FormattableString": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []]
+}

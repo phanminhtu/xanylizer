@@ -8,13 +8,39 @@ import sys
 import tempfile
 import unittest
 
-from csharp_preprocessor import condition, preprocess, symbol_names
+from csharp_preprocessor import condition, preprocess, scan_line, symbol_names
 from csharp_index_evidence import compiler_evidence, verify_compiler_source
 from csharp_type_catalog import type_catalog
 from csharp_type_uses import type_uses
 
 
 class PreprocessorTests(unittest.TestCase):
+    def test_plain_token_runs_preserve_lexical_boundaries(self):
+        cases = (
+            (' \t\u00a0\u2003', None, (None, False)),
+            ('   int café = 4; \u2003', None, (None, True)),
+            ('\u00a0 // text', None, (None, False)),
+            ('int café = 4; /* open', None, ('comment', True)),
+            ('end */   ', 'comment', (None, False)),
+            ('end */  int x; // tail', 'comment', (None, True)),
+            ('int x = 1; string s = @"hello', None, ('verbatim', True)),
+            ('end"; char c = \'x\'; /* open', 'verbatim', ('comment', True)),
+            ('int x = 1; string s = $"{x}"; // tail', None, (None, True)),
+            ('int x = 1; string s = $"""', None, (('interpolated_raw', 3), True)),
+            ('hello {x}"""; /* open', ('interpolated_raw', 3), ('comment', True)),
+            ('string s = """', None, (3, True)),
+            ('end"""; string v = @$"text', 3, ('interpolated_verbatim', True)),
+            ('hello {x}"; // tail', 'interpolated_verbatim', (None, True)),
+        )
+        for line, state, expected in cases:
+            with self.subTest(line=line, state=state):
+                self.assertEqual(scan_line(line, state), expected)
+        for line in ('int x; $$"""', 'int x; "unterminated', "int x; 'unterminated"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                scan_line(line, None)
+        with self.assertRaisesRegex(ValueError, 'late #define'):
+            preprocess(b'int x; // ordinary text\n#define LATE\n', set())
+
     def test_expressions_and_precedence(self):
         symbols = symbol_names('DEBUG;A,B')
         for expression, expected in [('A && !C || false', True), ('false == false && A', True),

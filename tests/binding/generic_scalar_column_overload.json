@@ -1,0 +1,17 @@
+{
+  "System.Linq.Expressions.Expression`1": ["class", ["System.Linq.Expressions.LambdaExpression"], [], ""],
+  "System.Linq.Expressions.LambdaExpression": ["class", ["System.Linq.Expressions.Expression"], [], ""],
+  "System.Linq.Expressions.Expression": ["class", ["System.Object"], [], ""],
+  "System.Func`2": ["class", ["System.MulticastDelegate"], [], ""],
+  "System.MulticastDelegate": ["class", ["System.Delegate"], [], ""],
+  "System.Delegate": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Collections.Generic.List`1": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Data.DataTable": ["class", ["System.Object"], [], ""],
+  "System.DateTime": ["struct", ["System.ValueType"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.ValueType": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.String": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, true, [], null, null, {}, null, {}, {}, null, {"op_Implicit(string)": "@external::System.ReadOnlySpan`1<#char>"}],
+  "System.Int32": ["struct", ["System.ValueType"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Int64": ["struct", ["System.ValueType"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Data.DataRow": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []]
+}

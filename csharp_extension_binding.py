@@ -2969,24 +2969,31 @@ def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings,
     return result
 
 
+def exact_external_class_extension_argument(invocation, raw, codec, bindings, extensions,
+                                            namespaces, reference, formal):
+    """A visible, exact nominal-class extension with one known argument slot."""
+    if (not reference or not reference[1].startswith('external::') or
+            reference[1][10:] in bindings.types or
+            bindings.external_types.get(reference[1][10:], (None,))[0] != 'class'):
+        return False
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    if not member or member.type != 'identifier' or invocation.has_error:
+        return False
+    name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    actual = '@' + reference[1]
+    return any(row[0] in namespaces and row[7] == actual and row[10] and
+               list(row[10]) == [actual, formal] and not row[10].generic_arity and
+               not row[10].params and not any(row[10].modes) for row in extensions.methods.get(name, ()))
+
+
 def external_class_for_offset_arguments(invocation, method, owner, raw, codec, bindings, aliases,
                                         extensions, namespaces, reference):
     """One int loop-index offset on a proved external nominal extension receiver."""
     from csharp_scalar_binding import numeric_literal_type
 
-    if (not reference or not reference[1].startswith('external::') or
-            reference[1][10:] in bindings.types or
-            bindings.external_types.get(reference[1][10:], (None,))[0] != 'class'):
-        return None
-    function = invocation.child_by_field_name('function')
-    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
-    if not member or member.type != 'identifier' or invocation.has_error:
-        return None
-    name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-    actual = '@' + reference[1]
-    if not any(row[0] in namespaces and row[7] == actual and row[10] and
-               list(row[10]) == [actual, 'int'] and not row[10].generic_arity and
-               not row[10].params and not any(row[10].modes) for row in extensions.methods.get(name, ())):
+    if not exact_external_class_extension_argument(invocation, raw, codec, bindings, extensions,
+                                                   namespaces, reference, 'int'):
         return None
 
     def value(node):
@@ -3028,6 +3035,63 @@ def external_class_for_offset_arguments(invocation, method, owner, raw, codec, b
 
     values = positional_primitive_arguments(invocation, value)
     return values if values == ['int'] else None
+
+
+def external_class_datarow_object_arguments(invocation, method, owner, raw, codec, bindings, aliases,
+                                             extensions, namespaces, reference):
+    """One exact DataRow indexer object argument in a lexical for body."""
+    if not exact_external_class_extension_argument(invocation, raw, codec, bindings, extensions,
+                                                   namespaces, reference, 'object'):
+        return None
+    current, scoped = invocation.parent, False
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression',
+                            'local_function_statement', 'query_expression'):
+            return None
+        if current.type == 'for_statement':
+            body = current.child_by_field_name('body')
+            scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        current = current.parent
+    if current != method or not scoped:
+        return None
+
+    def exact_key(key, allowed):
+        from csharp_scalar_binding import numeric_literal_type
+        if key.type == 'integer_literal':
+            return 'int' in allowed and numeric_literal_type(key.type, raw[key.start_byte:key.end_byte].decode(codec)) == 'int'
+        if key.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+            return 'string' in allowed and not raw[key.start_byte:key.end_byte].decode(codec).lower().endswith('u8')
+        if key.type == 'identifier':
+            # A fallback scalar argument parser may ignore an ambiguous
+            # loop/header local. Require the lexical receiver's exact key
+            # declaration independently before the metadata indexer proof.
+            root = bindings.receiver(key, method, owner, raw, codec, aliases)
+            return bool(root and root[0] == 'type' and root[1][1] in {'#' + item for item in allowed})
+        return False
+
+    def value(node):
+        shape = indexer_key_expression(node)
+        if not shape or node.has_error:
+            return None
+        row, key = shape
+        if row.type not in ('identifier', 'element_access_expression') or row.has_error or not exact_key(key, ('int', 'string')):
+            return None
+        if row.type == 'element_access_expression':
+            inner = indexer_key_expression(row)
+            if not inner or not exact_key(inner[1], ('int',)):
+                return None
+        nominal = bindings.external_expression_reference(row, method, owner, raw, codec, aliases)
+        typename = 'System.Data.DataRow'
+        if (not nominal or nominal[1] != 'external::' + typename or typename in bindings.types or
+                bindings.external_types.get(typename, (None,))[0] != 'class'):
+            return None
+        # Both indexers (when the row comes from Rows[i]), the actual
+        # index key, and the exact object getter result use CLI evidence.
+        result = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+        return 'object' if result and result[1] == '#object' else None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['object'] else None
 
 
 def primitive_type(node, raw, codec):
@@ -3347,6 +3411,15 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                             primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context) in
                             ('int', 'long', 'char')):
                         return owner, element if element.startswith('#') else 'external::' + external
+            if (n.type == 'element_access_expression' and base and base[1] == 'external::System.Data.DataRow' and
+                    expression and expression.type == 'identifier'):
+                iteration = bindings.receiver(expression, method, owner, raw, codec, aliases or {})
+                if iteration and iteration[0] == 'iteration':
+                    # New nominal row-vector inference must not enter the
+                    # older value-only indexer fallback. Require an exact
+                    # metadata signature for the actual key.
+                    return (bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
+                            if not n.has_error and indexer_key_expression(n) else None)
             if exact_indexers and n.type == 'element_access_expression':
                 return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))

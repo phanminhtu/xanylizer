@@ -20,6 +20,14 @@ class ScalarSignature(list):
         self.constraints = constraints
 
 
+class InterpolatedStringValue(str):
+    """String-shaped but still subject to target-typed interpolation conversion."""
+
+
+def scalar_string_result(*operands):
+    return InterpolatedStringValue('string') if any(isinstance(v, InterpolatedStringValue) for v in operands) else 'string'
+
+
 class ScalarArguments(list):
     def __init__(self, types, names, type_arguments=(), modes=()):
         super().__init__(types)
@@ -949,7 +957,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'this' and owner and chr(96) not in owner and not static_scope(method, raw, codec):
             return '@global::' + owner.replace('+', '.')
         if node.type == 'interpolated_string_expression':
-            return 'string'
+            return InterpolatedStringValue('string')
         if node.type == 'prefix_unary_expression' and node.children[0].type == '!':
             values = [c for c in node.named_children if c.type != 'comment']
             return 'bool' if len(values) == 1 and expression(values[0]) == 'bool' else None
@@ -968,18 +976,23 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 left_type, right_type = expression(a), expression(b)
                 exact_int_comparison = (operator.type in ('<', '>', '<=', '>=', '==', '!=') and
                                         left_type == right_type == 'int')
+                # Both operands have exact System.String static type.
+                # Equality/inequality on sealed string returns bool; no
+                # unknown or user-defined operator needs to be inferred.
+                exact_string_comparison = (operator.type in ('==', '!=') and
+                                           left_type == right_type == 'string')
                 exact_enum_comparison = (operator.type in ('==', '!=') and
                     left_type == right_type and known_enum(left_type, bindings))
                 exact_null_comparison = (operator.type in ('==', '!=') and (
                         a.type == 'null_literal' and expression(b) in ('string', 'object') or
                         b.type == 'null_literal' and expression(a) in ('string', 'object')))
-                if not (exact_int_comparison or exact_enum_comparison or exact_null_comparison):
+                if not (exact_int_comparison or exact_string_comparison or exact_enum_comparison or exact_null_comparison):
                     return None
             a, b = expression(left), expression(right)
             # Exact scalar reference branch and null, or identical branch
             # types. Avoid target-typed conditional or unknown conversions.
             if a == b and a in SCALAR_TYPES | {'object'}:
-                return a
+                return scalar_string_result(a, b) if a == 'string' else a
             if a == 'null' and b in ('string', 'object'):
                 return b
             if b == 'null' and a in ('string', 'object'):
@@ -995,7 +1008,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 if coalesce_throw_left(node, raw, codec):
                     return left if left in ('string', 'object') else None
                 right = expression(node.child_by_field_name('right'))
-                return left if left == right and left in ('string', 'object') else None
+                if left == right and left in ('string', 'object'):
+                    return scalar_string_result(left, right) if left == 'string' else left
+                return None
             if operation == '|':
                 left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
                 return left if left == right and external_enum(left, bindings) else None
@@ -1003,7 +1018,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
             left = expression(node.child_by_field_name('left'))
             right = expression(node.child_by_field_name('right'))
-            return 'string' if left in SCALAR_TYPES | {'object'} and right in SCALAR_TYPES | {'object'} and 'string' in (left, right) else None
+            return (scalar_string_result(left, right) if left in SCALAR_TYPES | {'object'} and
+                    right in SCALAR_TYPES | {'object'} and 'string' in (left, right) else None)
         if node.type == 'member_access_expression' and owner:
             if not contextual_pair:
                 value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
@@ -1589,7 +1605,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         # argument has an unknown external conversion.
         if any(a == 'object' and t.startswith('@external::') and t != '@external::System.Object' or
                bindings and (bindings.impossible_external_array_conversion(a, t) or
-                             bindings.impossible_external_class_conversion(a, t)) or
+                             bindings.impossible_external_class_conversion(a, t) or
+                             bindings.impossible_scalar_external_nominal_conversion(a, t)) or
                not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
                for a, t in zip(arguments, types)):
             return True

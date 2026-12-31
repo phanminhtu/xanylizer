@@ -1,0 +1,14 @@
+using System;
+namespace N {
+    class Model {
+        public object Choose(object value) => value; // target:plain
+        public object Choose(FormattableString value) => value;
+        void Run(int x) {
+            Choose($"value {x}"); // skip
+            Choose(($"value {x}")); // skip
+            Choose((string)$"value {x}"); // call:plain
+            string staticValue = $"value {x}";
+            Choose(staticValue); // call:plain
+        }
+    }
+}

@@ -129,6 +129,8 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
     if node.id in cache:
         return cache[node.id]
     cache[node.id] = None
+    if extension_context:
+        bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1])
 
     def expression_type(expression, nesting=0):
         if not expression or nesting + depth > 16 or expression.has_error:
@@ -147,6 +149,11 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
         if expression.type == 'parenthesized_expression':
             children = [c for c in expression.named_children if c.type != 'comment']
             return expression_type(children[0], nesting + 1) if len(children) == 1 else None
+        if extension_context and expression.type == 'invocation_expression':
+            field = bindings.framework_data_row_field_result(expression, method, owner, raw, codec,
+                                                             aliases, extension_context[1])
+            if field:
+                return named_display_type(field, owner, bindings)
         value = primitive_receiver(expression, method, owner, raw, codec, bindings, aliases, extension_context)
         if value in PRIMITIVES:
             return value

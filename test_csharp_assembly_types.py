@@ -332,6 +332,111 @@ def extension_namespace_fixture(nested=False, marker=False, unknown_namespace=Fa
     return data
 
 
+def local_extension_marker_fixture(variant='static'):
+    """CLI rows for a local marker definition and exact static C#14 grouping."""
+    strings = bytearray(b'\0')
+    def string(value):
+        if not value:
+            return 0
+        index = len(strings)
+        strings.extend(value.encode() + b'\0')
+        return index
+
+    blob = bytearray(b'\0')
+    def signature(value):
+        assert len(value) < 128
+        index = len(blob)
+        blob.extend(bytes((len(value),)) + value)
+        return index
+
+    marker = '<M>$' + 'A' * 32
+    group = '<G>$' + 'B' * 32
+    marker_ctor = signature(b'\x20\x01\x01\x0e' if variant != 'bad_ctor' else b'\x20\x00\x01')
+    legacy_ctor = signature(b'\x20\x00\x01')
+    legacy_sig = signature(b'\x00\x01\x01\x0e')
+    modern_sig = signature(b'\x00\x01\x08\x08' if variant != 'generic' else b'\x10\x01\x01\x08\x1e\x00')
+    receiver_sig = signature(b'\x00\x01\x01\x0e')
+    legacy_value = signature(b'\x01\x00\x00\x00')
+    payload = b'\x01\x00\x24' + marker.encode('ascii') + b'\x00\x00'
+    if variant == 'bad_payload':
+        payload += b'\0'
+    elif variant == 'wrong_marker':
+        payload = b'\x01\x00\x24' + ('<M>$' + 'C' * 32).encode('ascii') + b'\x00\x00'
+    marker_value = signature(payload)
+    property_sig = signature(b'\x08\x00\x08')
+    namespace = 'System.Runtime.CompilerServices'
+    refs = [('System', 'Object'), ('System', 'Attribute')]
+    type_rows = [('', '<Module>', 0, 0, 1),
+                 ('System', 'Object', 1, 0, 1),
+                 (namespace, 'ExtensionMarkerAttribute', 0x100100, 9, 1),
+                 (namespace, 'ExtensionAttribute', 0x100100, 9, 2),
+                 ('Library', 'Extensions', 0x100181, 5, 3),
+                 ('', group if variant != 'bad_group' else 'UnprovedGroup', 0x502, 5, 5),
+                 ('', marker, 0x582, 5, 6)]
+    methods = [(0x1886, '.ctor', marker_ctor), (0x1886, '.ctor', legacy_ctor),
+               (0x96, 'VisitLegacy', legacy_sig),
+               (0x96, 'Cast' if variant == 'linq_name' else 'VisitModern' if variant != 'no_impl' else 'Other', modern_sig),
+               (0x86 if variant == 'instance' else 0x96, 'Cast' if variant == 'linq_name' else 'VisitModern', modern_sig),
+               (0x896, '<Extension>$' if variant != 'bad_receiver' else 'Other', receiver_sig)]
+    attrs = [(3 << 5, (2 << 3) | 2, legacy_value)]  # local legacy MethodDef ctor
+    memberrefs = []
+    if variant != 'unused':
+        parent, ctor = (5 << 5), (1 << 3) | 2
+        if variant == 'type_target':
+            parent = (6 << 5) | 3
+        elif variant == 'property_target':
+            parent = (1 << 5) | 9
+        elif variant == 'unknown_ctor':
+            ctor = (99 << 3) | 2
+        elif variant == 'memberref_ctor':
+            memberrefs.append(((3 << 3) | 0, '.ctor', marker_ctor))
+            ctor = (1 << 3) | 3
+        attrs.append((parent, ctor, marker_value))
+    nested = [(6, 5), (7, 6 if variant != 'bad_nesting' else 5)]
+    if variant == 'duplicate_nesting':
+        nested.append((7, 5))
+    records = {
+        1: [struct.pack('<HHH', 0, string(name), string(ns)) for ns, name in refs],
+        2: [struct.pack('<IHHHHH', flags, string(name), string(ns), base, 1,
+                        0 if variant == 'bad_method_list' and name == group else start)
+            for ns, name, flags, base, start in type_rows],
+        6: [struct.pack('<IHHHHH', 0, 0, flags, string(name), sig, 1) for flags, name, sig in methods],
+        10: [struct.pack('<HHH', parent, string(name), sig) for parent, name, sig in memberrefs],
+        12: [struct.pack('<HHH', parent, ctor, value) for parent, ctor, value in attrs],
+        41: [struct.pack('<HH', child, parent) for child, parent in nested],
+    }
+    if variant == 'property_target':
+        records[21] = [struct.pack('<HH', 6, 1)]
+        records[23] = [struct.pack('<HHH', 0, string('VisitModern'), property_sig)]
+    tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1,
+                                   sum(1 << tag for tag in records), 0))
+    for tag in sorted(records):
+        tables.extend(struct.pack('<I', len(records[tag])))
+    for tag in sorted(records):
+        tables.extend(b''.join(records[tag]))
+    version = b'v4.0.30319\0\0'
+    header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
+    header.extend(struct.pack('<HH', 0, 3))
+    start = len(header) + 12 + 20 + 16
+    header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
+    header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
+    header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
+    metadata = header + tables + strings + blob
+    data = bytearray(0x400 + len(metadata))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x14c, 1)
+    struct.pack_into('<H', data, 0x94, 224)
+    struct.pack_into('<H', data, 0x98, 0x10b)
+    struct.pack_into('<I', data, 0x98 + 92, 16)
+    struct.pack_into('<II', data, 0x98 + 96 + 14 * 8, 0x2000, 72)
+    struct.pack_into('<IIII', data, 0x98 + 224 + 8, len(data) - 0x200, 0x2000, len(data) - 0x200, 0x200)
+    struct.pack_into('<II', data, 0x208, 0x2200, len(metadata))
+    data[0x400:] = metadata
+    return data
+
+
 class AssemblyTypeTests(unittest.TestCase):
     def test_external_nested_name_absence_requires_complete_cli_inventory(self):
         metadata = assembly_types(managed_fixture(nested_table=True), {'op_Implicit'})
@@ -374,6 +479,64 @@ class AssemblyTypeTests(unittest.TestCase):
             types[owner] = original
         bindings.types.add('Example.Other')
         self.assertFalse(bindings.impossible_external_class_conversion(derived, other))
+
+    def test_intrinsic_scalar_external_nominal_incompatibility_requires_exact_operator_evidence(self):
+        def entry(kind, base=None, implicit=False):
+            return (kind, (base,) if base else (), frozenset(), '', {}, {}, (), (None, ()),
+                    {}, None, None, {}, frozenset(), None, implicit, frozenset())
+        span = '@external::System.ReadOnlySpan' + chr(96) + '1<#char>'
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        list_type = '@external::' + list_name + '<#object>'
+        string = entry('class', 'System.Object', True) + (
+            None, None, {}, None, {}, {}, None, {'op_Implicit(string)': span})
+        metadata = {
+            'System.Object': entry('class'),
+            'System.ValueType': entry('class', 'System.Object'),
+            'System.String': string,
+            'System.Int32': entry('struct', 'System.ValueType'),
+            'System.Int64': entry('struct', 'System.ValueType'),
+            'System.DateTime': entry('struct', 'System.ValueType'),
+            'System.Data.DataRow': entry('class', 'System.Object'),
+            list_name: entry('class', 'System.Object'),
+            'Example.Convertible': entry('class', 'System.Object', True),
+            'Example.ConvertibleStruct': entry('struct', 'System.ValueType', True),
+            'Example.Interface': entry('interface'),
+            'Example.UnknownBase': entry('class', 'Example.Unknown'),
+            'Example.Unscanned': entry('struct', 'System.ValueType')[:14],
+        }
+        b = ReceiverBindings([], external_types=metadata)
+        prove = b.impossible_scalar_external_nominal_conversion
+        from csharp_scalar_binding import InterpolatedStringValue
+        self.assertFalse(prove(InterpolatedStringValue('string'), '@external::System.DateTime'))
+        self.assertFalse(prove(InterpolatedStringValue('string'), list_type))
+        for source, target in (('string', '@external::System.DateTime'), ('string', list_type),
+                               ('int', list_type), ('long', '@external::System.Data.DataRow')):
+            self.assertTrue(prove(source, target))
+        for source, target in (
+                ('string', span), ('null', list_type), ('int', '@external::System.Int64'),
+                ('string', '@external::System.Nullable' + chr(96) + '1<external::System.DateTime>'),
+                ('string', '@external::Example.Convertible'),
+                ('string', '@external::Example.ConvertibleStruct'),
+                ('int', '@external::Example.Convertible'),
+                ('string', '@external::Example.Interface'),
+                ('string', '@external::Example.UnknownBase'),
+                ('string', '@external::Example.Unscanned'),
+                ('string', '@external::Example.Unknown'),
+                ('int', '@external::System.Object'),
+                ('int', '@external::System.ValueType'),
+                ('int', '@external::System.Enum'),
+                ('string', '@external::System.String'),
+                ('decimal', list_type),
+                ('string', '@external::' + list_name + '<#object,#int>'),
+                ('string', list_type + '[]')):
+            self.assertFalse(prove(source, target))
+        for replacement in (string[:16], entry('class', 'System.Object')[:14],
+                            string[:23] + ({'op_Implicit(string)': '@external::Example.Convertible'},)):
+            altered = dict(metadata, **{'System.String': replacement})
+            self.assertFalse(ReceiverBindings([], external_types=altered).impossible_scalar_external_nominal_conversion(
+                'string', '@external::System.DateTime'))
+        b.types.add('System.DateTime')
+        self.assertFalse(prove('string', '@external::System.DateTime'))
 
     def test_external_vector_incompatibility_requires_complete_operator_scan(self):
         clean = assembly_types(managed_fixture(), {'op_Implicit'})
@@ -737,6 +900,125 @@ class AssemblyTypeTests(unittest.TestCase):
             cache.put('hash', {'Values'}, {dictionary: info}, set())
             self.assertEqual(cache.get('hash', {'Values'}), ({dictionary: info}, set()))
 
+    def test_framework_data_row_signature_cache_preserves_exact_rows_and_rejects_corruption(self):
+        import json
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        from csharp_assembly_types import ExtensionInventory
+        owner = 'System.Data.DataRowExtensions'
+        slots = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None, frozenset(),
+                 None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {}, {})
+        signatures = ((1, '$0', ('System.Data.DataRow', '#string')),
+                      (1, '$0', ('System.Data.DataRow', '#int')))
+        info = ('class', ('System.Object',), frozenset({'Field'}), '') + slots + ({'Field': signatures},)
+        inventory = ExtensionInventory()
+        for _ in signatures:
+            inventory.record('Field', 'System.Data')
+            inventory.exact_shapes['Field'].append('System.Data|' + owner)
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', {'Field'}, {owner: info}, inventory)
+            found, recovered = cache.get('hash', {'Field'})
+            self.assertEqual(found[owner][31]['Field'], signatures)
+            self.assertEqual(recovered.namespace_map(), inventory.namespace_map())
+            self.assertEqual(recovered.exact_shapes, inventory.exact_shapes)
+            # A hash-valid malformed signature must not be reused.
+            key = cache._key('hash', {'Field'})
+            payload = db.execute('SELECT payload FROM assembly_metadata').fetchone()[0]
+            data = json.loads(payload)
+            data[0][owner][31]['Field'][0][0] = True
+            changed = json.dumps(data)
+            db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
+                       (changed, cache._integrity(key, changed), *key))
+            self.assertIsNone(cache.get('hash', {'Field'}))
+
+    def test_grouped_linq_requires_unique_signature_and_exact_element_slot(self):
+        import json
+        from unittest.mock import patch
+        path = Path(__file__).with_name('tests') / 'binding' / 'linq_grouped_coalesced_source_members.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(path.read_text()).items()}
+        bindings = ReceiverBindings(['N.Cookie'], external_types=types)
+        bindings.kinds['N.Cookie'] = 'class'
+        owner = 'N.Cookie'
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        grouping = 'System.Linq.IGrouping' + chr(96) + '2'
+        reference = owner, 'external::' + list_name + '<global::N.Cookie>'
+        grouped = owner, 'external::' + grouping + '<#string,global::N.Cookie>'
+        expected = (2, enumerable + '<' + grouping + '<$1,$0>>',
+                    (enumerable + '<$0>', 'System.Func' + chr(96) + '2<$0,$1>'))
+        self.assertEqual(bindings.grouping_element_reference(grouped), (owner, 'global::N.Cookie'))
+        original = types[grouping]
+        types[grouping] = original[:7] + ((None, ((enumerable, (0,)),)),) + original[8:]
+        self.assertIsNone(bindings.grouping_element_reference(grouped))
+        types[grouping] = original
+        obj = types['System.Object']
+        with patch.object(bindings, 'linq_operation_available', return_value=True), patch.object(
+                bindings, 'grouped_linq_namespaces', return_value={'', 'N', 'System.Linq'}):
+            self.assertTrue(bindings.grouped_linq_signature_proof(None, reference, 'GroupBy', expected, owner, b'', 'utf-8'))
+            signatures = types['System.Linq.Enumerable']
+            proofs = dict(signatures[32]); proofs['GroupBy'] = tuple(r for r in proofs['GroupBy'] if len(r[2]) != 2)
+            types['System.Linq.Enumerable'] = signatures[:32] + (proofs,)
+            self.assertFalse(bindings.grouped_linq_signature_proof(None, reference, 'GroupBy', expected, owner, b'', 'utf-8'))
+            types['System.Linq.Enumerable'] = signatures
+            inventory = dict(obj[29]); inventory['GroupBy'] = tuple(inventory['GroupBy']) + ('System.Linq|Unknown.Extension',)
+            types['System.Object'] = obj[:29] + (inventory,)
+            self.assertFalse(bindings.grouped_linq_signature_proof(None, reference, 'GroupBy', expected, owner, b'', 'utf-8'))
+            types['System.Object'] = obj
+            self.assertFalse(bindings.grouped_linq_signature_proof(None, reference, 'GroupBy',
+                (2, enumerable + '<$0>', expected[2]), owner, b'', 'utf-8'))
+
+    def test_grouped_linq_block_selector_rejects_extra_statement_and_wrong_local(self):
+        from unittest.mock import patch
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        parser = Parser(Language(tree_sitter_c_sharp.language()))
+        bindings = ReceiverBindings(['N.Cookie'])
+        owner = 'N.Cookie'
+        element = owner, 'global::N.Cookie'
+        group = owner, 'external::System.Linq.IGrouping' + chr(96) + '2<#string,global::N.Cookie>'
+        sequence = owner, 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + group[1] + '>'
+
+        def check(body, expected):
+            raw = ('namespace N { class C { void M() { var rows = groups.Select(g => {' + body + '}); } } }').encode()
+            root = parser.parse(raw).root_node
+            def find(node, kind):
+                if node.type == kind:
+                    return node
+                for child in node.named_children:
+                    found = find(child, kind)
+                    if found:
+                        return found
+                return None
+            invocation, method = find(root, 'invocation_expression'), find(root, 'method_declaration')
+            with patch.object(bindings, 'grouped_linq_grouping_sequence', return_value=sequence), patch.object(
+                    bindings, 'framework_select_parameter_reference', return_value=group, create=True), patch.object(
+                    bindings, 'grouping_element_reference', return_value=element), patch.object(
+                    bindings, 'grouped_linq_element_result', return_value=element):
+                self.assertEqual(bool(bindings.prove_grouped_linq_select_result(invocation, method, owner, raw, 'utf-8', {})), expected)
+
+        check('var exact = g.FirstOrDefault(c => c.Name == key); return exact ?? g.First();', True)
+        check('var exact = g.FirstOrDefault(c => c.Name == key); exact = another; return exact ?? g.First();', False)
+        check('var exact = g.FirstOrDefault(c => c.Name == key); return another ?? g.First();', False)
+        check('var exact = g.FirstOrDefault(c => c.Name == key); return exact ?? another.First();', False)
+
+        raw = b'class C { void M() { var map = items.ToDictionary(item => item.Name); } }'
+        root = parser.parse(raw).root_node
+        def find(node, kind):
+            if node.type == kind:
+                return node
+            for child in node.named_children:
+                result = find(child, kind)
+                if result is not None:
+                    return result
+            return None
+        expression, method = find(root, 'lambda_expression'), find(root, 'method_declaration')
+        with patch.object(bindings, 'grouped_linq_parameter_reference', return_value=None), patch.object(
+                bindings, 'linq_operation_available') as legacy:
+            self.assertIsNone(bindings.linq_parameter(expression, method, owner, raw, 'utf-8', {}))
+            legacy.assert_not_called()
+
     def test_linq_scalar_interface_list_requires_exact_unique_cli_overloads(self):
         import json
         from unittest.mock import patch
@@ -987,6 +1269,34 @@ class AssemblyTypeTests(unittest.TestCase):
             else:
                 self.assertIsNone(scoped.namespace_map(), variant)
             self.assertEqual(None in legacy, variant == 'marker')
+
+    def test_local_marker_inventory_proves_only_exact_static_extension_names(self):
+        from csharp_assembly_types import ExtensionInventory
+        for variant, expected in (
+                ('unused', {'VisitLegacy': ('Library',)}),
+                ('static', {'VisitLegacy': ('Library',), 'VisitModern': ('Library',)})):
+            raw = local_extension_marker_fixture(variant)
+            legacy, scoped = set(), ExtensionInventory()
+            assembly_types(raw, {'VisitLegacy','VisitModern'}, legacy)
+            assembly_types(raw, {'VisitLegacy','VisitModern'}, scoped)
+            self.assertEqual(scoped, legacy)
+            self.assertEqual(scoped.namespace_map(), expected)
+        # Exact-shape analyses must treat a marked modern method as
+        # a competitor, never as a legacy signature proof.
+        scoped = ExtensionInventory()
+        assembly_types(local_extension_marker_fixture('linq_name'), {'Cast'}, scoped)
+        self.assertEqual(scoped.namespace_map(), {'VisitLegacy': ('Library',), 'Cast': ('Library',)})
+        self.assertEqual(scoped.exact_shapes['Cast'], [None])
+        # Actual C#14 property/instance/generic forms and malformed local
+        # marker ownership are not assumed to be ordinary static methods.
+        for variant in ('type_target', 'property_target', 'unknown_ctor', 'memberref_ctor',
+                        'bad_payload', 'wrong_marker', 'bad_group', 'bad_nesting',
+                        'duplicate_nesting', 'instance', 'generic', 'no_impl',
+                        'bad_receiver', 'bad_ctor', 'bad_method_list'):
+            scoped = ExtensionInventory()
+            assembly_types(local_extension_marker_fixture(variant), (), scoped)
+            self.assertIn(None, scoped, variant)
+            self.assertIsNone(scoped.namespace_map(), variant)
 
     def test_extension_namespace_uncertainty_is_sticky_only_for_exact_name(self):
         from csharp_assembly_types import ExtensionInventory

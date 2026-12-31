@@ -22,7 +22,8 @@ class ExtensionInventory(set):
         super().__init__()
         self.namespaces = {}
         self.scope_complete = True
-        self.exact_shapes = {'ToList': [], 'Cast': []}
+        self.exact_shapes = {'ToList': [], 'Cast': [], 'AsEnumerable': [], 'Field': [], 'Select': [], 'GroupBy': [], 'First': [],
+                             'FirstOrDefault': [], 'ToDictionary': []}
 
     def record(self, name, namespace):
         self.add(name)
@@ -208,76 +209,6 @@ def assembly_types(data, member_names=(), extension_methods=None):
         table_rows = definitions if tag == 0 else refs if tag == 1 else ()
         return table_rows[row] if row < len(table_rows) else None
 
-    # Method-level ExtensionAttribute is a complete collision inventory for
-    # C# extension lookup, including internal types and duplicate type names.
-    # Scan independently from the public type catalog.
-    exact_extension_rows = []
-    if extension_methods is not None:
-        if 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in refs:
-            extension_methods.add(None)  # Unsupported C# 14 extension metadata.
-        member_ref_width = coded(3, (2, 1, 26, 6, 27))
-        ca_parent_width = coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43))
-        ca_type_width = coded(3, (6, 10))
-        method_starts = [item[3] for item in details[1:]]
-        scoped_inventory = isinstance(extension_methods, ExtensionInventory)
-        nested_owners = set()
-        if scoped_inventory:
-            if (rows[5] or 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in definitions or
-                    rows[6] and (not method_starts or method_starts[0] != 1) or
-                    any(not 1 <= start <= rows[6] + 1 for start in method_starts) or
-                    method_starts != sorted(method_starts)):
-                extension_methods.scope_complete = False
-            for i in range(rows[41]):
-                at = offsets[41] + i * sizes[41]
-                child, outer = integer(at, index(2)), integer(at + index(2), index(2))
-                if not 1 <= child < len(definitions) or not 1 <= outer < len(definitions):
-                    extension_methods.scope_complete = False
-                nested_owners.add(child)
-
-        def extension_attribute(encoded):
-            tag, row = encoded & 7, encoded >> 3
-            if tag == 3 and 1 <= row <= rows[10]:
-                at = offsets[10] + (row - 1) * sizes[10]
-                parent = integer(at, member_ref_width)
-                owner_tag, owner_row = parent & 7, parent >> 3
-                if owner_tag not in (0, 1):
-                    return False
-                owner = type_name((owner_row << 2) | owner_tag)
-                constructor = string(integer(at + member_ref_width, string_size))
-            elif tag == 2 and 1 <= row <= rows[6]:
-                owner_index = bisect_right(method_starts, row)
-                owner = definitions[owner_index] if owner_index else None
-                at = offsets[6] + (row - 1) * sizes[6]
-                constructor = string(integer(at + 8, string_size))
-            else:
-                return False
-            return owner == 'System.Runtime.CompilerServices.ExtensionAttribute' and constructor == '.ctor'
-
-        for i in range(rows[12]):
-            at = offsets[12] + i * sizes[12]
-            parent = integer(at, ca_parent_width)
-            row = parent >> 5
-            if parent & 31 or not 1 <= row <= rows[6]:
-                continue
-            if extension_attribute(integer(at + ca_parent_width, ca_type_width)):
-                method = offsets[6] + (row - 1) * sizes[6]
-                name = string(integer(method + 8, string_size))
-                if not scoped_inventory:
-                    extension_methods.add(name)
-                    continue
-                owner_index = bisect_right(method_starts, row)
-                namespace = None
-                # Include internal and public top-level declaration types.
-                # Nested types and nonstandard owner mapping are unproved.
-                if (extension_methods.scope_complete and 1 <= owner_index < len(details) and
-                        owner_index not in nested_owners and details[owner_index][0] & 7 in (0, 1) and
-                        definition_names[owner_index] != '<Module>'):
-                    at = offsets[2] + (owner_index - 1) * sizes[2]
-                    namespace = string(integer(at + 4 + string_size, string_size))
-                extension_methods.record(name, namespace)
-                if name in extension_methods.exact_shapes:
-                    exact_extension_rows.append((name, owner_index if namespace is not None else None, row))
-
     def compressed(at, end):
         if at >= end:
             raise ValueError('Invalid CLI blob.')
@@ -290,7 +221,270 @@ def assembly_types(data, member_names=(), extension_methods=None):
             value = (value << 8) | number('B', at + i)
         return value, at + width
 
-    def unconstrained_method_slots(method_row, arity):
+    # Method-level ExtensionAttribute is a complete collision inventory for
+    # C# extension lookup, including internal types and duplicate type names.
+    # Scan independently from the public type catalog.
+    exact_extension_rows = []
+    if extension_methods is not None:
+        legacy_attribute = 'System.Runtime.CompilerServices.ExtensionAttribute'
+        block_attribute = 'System.Runtime.CompilerServices.ExtensionMarkerAttribute'
+        if block_attribute in refs:
+            extension_methods.add(None)  # Unsupported C# 14 extension metadata.
+        local_markers = [i for i, name in enumerate(definitions) if name == block_attribute]
+        member_ref_width = coded(3, (2, 1, 26, 6, 27))
+        ca_parents = (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43)
+        ca_parent_width = coded(5, ca_parents)
+        ca_type_width = coded(3, (6, 10))
+        method_starts = [item[3] for item in details[1:]]
+        method_lists_valid = (not rows[5] and
+                              (not rows[6] or method_starts and method_starts[0] == 1) and
+                              all(1 <= start <= rows[6] + 1 for start in method_starts) and
+                              method_starts == sorted(method_starts))
+        scoped_inventory = isinstance(extension_methods, ExtensionInventory)
+        nested_owners, nested_parent, nested_children = set(), {}, {}
+        nested_valid = True
+        if scoped_inventory or local_markers:
+            for i in range(rows[41]):
+                at = offsets[41] + i * sizes[41]
+                child, outer = integer(at, index(2)), integer(at + index(2), index(2))
+                if (not 1 <= child < len(definitions) or not 1 <= outer < len(definitions) or
+                        child == outer or child in nested_parent):
+                    nested_valid = False
+                nested_owners.add(child)
+                nested_parent[child] = outer
+                nested_children.setdefault(outer, []).append(child)
+        if scoped_inventory and (not method_lists_valid or not nested_valid):
+            extension_methods.scope_complete = False
+
+        def method_owner_index(row):
+            if not method_lists_valid or not 1 <= row <= rows[6]:
+                return None
+            owner_index = bisect_right(method_starts, row)
+            return owner_index if 1 <= owner_index < len(definitions) else None
+
+        def method_ctor(row):
+            owner_index = method_owner_index(row)
+            if owner_index is None:
+                return None
+            at = offsets[6] + (row - 1) * sizes[6]
+            constructor = string(integer(at + 8, string_size))
+            owner = definitions[owner_index]
+            return (owner, constructor) if owner and constructor else None
+
+        def attribute_constructor(encoded):
+            """Resolve a CA ctor's exact nominal owner; other shapes remain unknown."""
+            tag, row = encoded & 7, encoded >> 3
+            if tag == 2:
+                return method_ctor(row)
+            if tag != 3 or not 1 <= row <= rows[10]:
+                return None
+            at = offsets[10] + (row - 1) * sizes[10]
+            parent = integer(at, member_ref_width)
+            owner_tag, owner_row = parent & 7, parent >> 3
+            if owner_tag not in (0, 1):
+                return None  # TypeSpec/MethodDef/ModuleRef MemberRef parents are not proved.
+            owner = type_name((owner_row << 2) | owner_tag)
+            constructor = string(integer(at + member_ref_width, string_size))
+            return (owner, constructor) if owner and constructor else None
+
+        def method_rows(owner_index):
+            start = method_starts[owner_index - 1]
+            end = method_starts[owner_index] if owner_index < len(method_starts) else rows[6] + 1
+            return range(start, end)
+
+        def method_blob(row):
+            if not blobs or not 1 <= row <= rows[6]:
+                return None
+            at = offsets[6] + (row - 1) * sizes[6]
+            value = integer(at + 8 + string_size, blob_size)
+            if not 0 < value < blobs_size:
+                return None
+            length, cursor = compressed(blobs + value, blobs + blobs_size)
+            end = cursor + length
+            return (cursor, end) if cursor < end <= blobs + blobs_size else None
+
+        def ordinary_static_signature(row):
+            """Restricted complete default static signature (no VAR/TypeSpec guessing)."""
+            bounds = method_blob(row)
+            if not bounds:
+                return None
+            start, end = bounds
+            if number('B', start) != 0x00:
+                return None
+            count, cursor = compressed(start + 1, end)
+            if count > 64:
+                return None
+            # A nominal class/value type or primitive result/parameter;
+            # match the exact raw CLI signature only after full decoding.
+            for position in range(count + 1):
+                if cursor >= end:
+                    return None
+                kind = number('B', cursor)
+                cursor += 1
+                if kind in (0x11, 0x12):
+                    encoded, cursor = compressed(cursor, end)
+                    nominal = type_name(encoded)
+                    if not nominal or chr(96) in nominal:
+                        return None
+                elif (kind == 0x01 and position != 0 or kind not in (
+                        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+                        0x0c, 0x0d, 0x0e, 0x18, 0x19, 0x1c)):
+                    return None
+            return bytes(data[start:end]) if cursor == end else None
+
+        def method_name_flags(row):
+            at = offsets[6] + (row - 1) * sizes[6]
+            return string(integer(at + 8, string_size)), number('H', at + 6)
+
+        def local_static_extension_name(parent_tag, row, ctor, attr_value):
+            """Exact C#14 static method marker, for collision inventory only.
+
+            The grouping method and its ordinary top-level static implementation
+            have the same verified signature. Use only the declaration name and
+            namespace. No C#14 overload/receiver binding is inferred.
+            """
+            if (parent_tag != 0 or ctor & 7 != 2 or not check_local_marker or
+                    method_owner_index(ctor >> 3) != local_markers[0] or
+                    type_name(details[local_markers[0]][1]) != 'System.Attribute'):
+                return None
+            ctor_row = ctor >> 3
+            ctor_name, flags = method_name_flags(ctor_row)
+            ctor_blob = method_blob(ctor_row)
+            if (ctor_name != '.ctor' or flags & 7 != 6 or flags & 0x1810 != 0x1800 or
+                    not ctor_blob or bytes(data[ctor_blob[0]:ctor_blob[1]]) != b'\x20\x01\x01\x0e'):
+                return None
+
+            # The CA contains one SerString naming the exact marker child
+            # and zero named arguments. Trailing or malformed bytes block.
+            if not blobs or not 0 < attr_value < blobs_size:
+                return None
+            length, cursor = compressed(blobs + attr_value, blobs + blobs_size)
+            end = cursor + length
+            if end > blobs + blobs_size or length != 41:
+                return None
+            payload = bytes(data[cursor:end])
+            if (payload[:3] != b'\x01\x00\x24' or payload[-2:] != b'\x00\x00' or
+                    not re.fullmatch(rb'<M>\$[0-9A-F]{32}', payload[3:-2])):
+                return None
+            marker_name = payload[3:-2].decode('ascii')
+
+            group = method_owner_index(row)
+            outer = nested_parent.get(group)
+            if (not group or not outer or outer in nested_owners or
+                    not re.fullmatch(r'<G>\$[0-9A-F]{32}', definition_names[group]) or
+                    details[group][0] & 7 != 2 or details[group][0] & 0x120 != 0x100 or
+                    type_name(details[group][1]) != 'System.Object' or
+                    not re.fullmatch(r'[A-Za-z_]\w*', definition_names[outer]) or
+                    details[outer][0] & 7 not in (0, 1) or details[outer][0] & 0x1a0 != 0x180 or
+                    type_name(details[outer][1]) != 'System.Object'):
+                return None
+            markers = [child for child in nested_children.get(group, ())
+                       if definition_names[child] == marker_name]
+            if len(markers) != 1:
+                return None
+            marker = markers[0]
+            if (details[marker][0] & 7 != 2 or details[marker][0] & 0x1a0 != 0x180 or
+                    type_name(details[marker][1]) != 'System.Object'):
+                return None
+            receiver_methods = list(method_rows(marker))
+            if len(receiver_methods) != 1:
+                return None
+            receiver_row = receiver_methods[0]
+            receiver_name, receiver_flags = method_name_flags(receiver_row)
+            receiver_sig = ordinary_static_signature(receiver_row)
+            if (receiver_name != '<Extension>$' or receiver_flags & 7 != 6 or
+                    receiver_flags & 0x810 != 0x810 or not receiver_sig or
+                    not receiver_sig.startswith(b'\x00\x01\x01')):
+                return None
+
+            name, target_flags = method_name_flags(row)
+            signature = ordinary_static_signature(row)
+            if (not re.fullmatch(r'[A-Za-z_]\w*', name) or target_flags & 7 != 6 or
+                    target_flags & 0x810 != 0x10 or not signature):
+                return None
+            implementations = []
+            for candidate in method_rows(outer):
+                implementation_name, implementation_flags = method_name_flags(candidate)
+                if (implementation_name == name and implementation_flags & 7 == 6 and
+                        implementation_flags & 0x810 == 0x10 and ordinary_static_signature(candidate) == signature):
+                    implementations.append(candidate)
+            if len(implementations) != 1:
+                return None
+            at = offsets[2] + (outer - 1) * sizes[2]
+            return name, string(integer(at + 4 + string_size, string_size))
+
+        # Some target-framework polyfills declare ExtensionMarkerAttribute
+        # unconditionally. A TypeDef alone does not denote an extension
+        # member. Prove the local marker is unused by inspecting *all* CA
+        # constructor owners (including type/property targets, not just
+        # methods). Proven ordinary static declarations contribute their
+        # exact collision names; other C#14 members and unknown/malformed
+        # ownership still make the global inventory incomplete.
+        check_local_marker = bool(local_markers)
+        if check_local_marker and (len(local_markers) != 1 or not method_lists_valid or not nested_valid or
+                local_markers[0] in nested_owners or details[local_markers[0]][0] & 7 not in (0, 1) or
+                details[local_markers[0]][0] & 0x120 != 0x100 or
+                type_name(details[local_markers[0]][1]) != 'System.Attribute'):
+            extension_methods.add(None)
+            check_local_marker = False
+
+        for i in range(rows[12]):
+            at = offsets[12] + i * sizes[12]
+            parent = integer(at, ca_parent_width)
+            parent_tag, row = parent & 31, parent >> 5
+            constructor = None
+            if check_local_marker:
+                if parent_tag >= len(ca_parents) or not 1 <= row <= rows[ca_parents[parent_tag]]:
+                    extension_methods.add(None)
+                    check_local_marker = False
+                else:
+                    encoded = integer(at + ca_parent_width, ca_type_width)
+                    constructor = attribute_constructor(encoded)
+                    if not constructor or constructor[1] != '.ctor':
+                        extension_methods.add(None)
+                        check_local_marker = False
+                    elif constructor[0] == block_attribute:
+                        attr_value = integer(at + ca_parent_width + ca_type_width, blob_size)
+                        marker = local_static_extension_name(parent_tag, row, encoded, attr_value)
+                        if not marker:
+                            extension_methods.add(None)
+                            check_local_marker = False
+                        elif scoped_inventory:
+                            extension_methods.record(*marker)
+                            if marker[0] in extension_methods.exact_shapes:
+                                # This records a competitor, not an exact legacy overload.
+                                extension_methods.exact_shapes[marker[0]].append(None)
+                        else:
+                            extension_methods.add(marker[0])
+            if parent_tag or not 1 <= row <= rows[6]:
+                continue
+            if constructor is None:
+                encoded = integer(at + ca_parent_width, ca_type_width)
+                constructor = attribute_constructor(encoded)
+                # A MethodDef CA constructor whose owning type cannot be
+                # mapped could be a locally-defined legacy marker.
+                if constructor is None and encoded & 7 == 2:
+                    extension_methods.add(None)
+            if constructor == (legacy_attribute, '.ctor'):
+                method = offsets[6] + (row - 1) * sizes[6]
+                name = string(integer(method + 8, string_size))
+                if not scoped_inventory:
+                    extension_methods.add(name)
+                    continue
+                owner_index = method_owner_index(row)
+                namespace = None
+                # Include internal and public top-level declaration types.
+                # Nested types and nonstandard owner mapping are unproved.
+                if (extension_methods.scope_complete and owner_index is not None and
+                        owner_index not in nested_owners and details[owner_index][0] & 7 in (0, 1) and
+                        definition_names[owner_index] != '<Module>'):
+                    at = offsets[2] + (owner_index - 1) * sizes[2]
+                    namespace = string(integer(at + 4 + string_size, string_size))
+                extension_methods.record(name, namespace)
+                if name in extension_methods.exact_shapes:
+                    exact_extension_rows.append((name, owner_index if namespace is not None else None, row))
+
+    def unconstrained_method_slots(method_row, arity, require_unconstrained=True):
         """Exactly arity unflagged generic method slots with no CLI constraints."""
         owner_width = coded(1, (2, 6))
         slots = {}
@@ -299,13 +493,134 @@ def assembly_types(data, member_names=(), extension_methods=None):
             if integer(at + 4, owner_width) != ((method_row << 1) | 1):
                 continue
             position, flags = number('H', at), number('H', at + 2)
-            if position in slots or flags:
+            if position in slots or (require_unconstrained and flags):
                 return False
             slots[position] = i + 1
         if set(slots) != set(range(arity)):
             return False
-        return not any(integer(offsets[44] + i * sizes[44], index(42)) in slots.values()
-                       for i in range(rows[44]))
+        return not require_unconstrained or not any(
+            integer(offsets[44] + i * sizes[44], index(42)) in slots.values() for i in range(rows[44]))
+
+    def framework_static_signature(at, row, require_unconstrained=True):
+        """Exact ordinary public static CLI signature with unconstrained MVARs."""
+        if not blobs or rows[5] or rows[7]:
+            return None
+        flags = number('H', at + 6)
+        if flags & 7 != 6 or not flags & 0x10 or flags & 0x800:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end:
+            return None
+        convention = number('B', cursor)
+        cursor += 1
+        if convention not in (0, 0x10):
+            return None
+        arity = 0
+        if convention:
+            arity, cursor = compressed(cursor, end)
+            if not 1 <= arity <= 16:
+                return None
+        if not unconstrained_method_slots(row, arity, require_unconstrained):
+            return None
+        count, cursor = compressed(cursor, end)
+        if not 0 <= count <= 16:
+            return None
+        primitives = {1: '#void', 2: '#bool', 3: '#char', 4: '#sbyte', 5: '#byte',
+                      6: '#short', 7: '#ushort', 8: '#int', 9: '#uint', 10: '#long',
+                      11: '#ulong', 12: '#float', 13: '#double', 14: '#string', 28: '#object'}
+
+        def framework_type_name(encoded, depth=0):
+            # Nested generic receiver types retain outer generic slots in
+            # CLI signatures (e.g. ImmutableArray<T>.Builder). Preserve the
+            # exact declaring chain instead of accepting the simple name.
+            if depth > 8:
+                return None
+            tag, row = encoded & 3, encoded >> 2
+            nominal = type_name(encoded)
+            if not nominal:
+                return None
+            if tag == 0:
+                parents = [integer(offsets[41] + i * sizes[41] + index(2), index(2))
+                           for i in range(rows[41])
+                           if integer(offsets[41] + i * sizes[41], index(2)) == row]
+                if not parents:
+                    return nominal
+                if len(parents) != 1:
+                    return None
+                outer = framework_type_name(parents[0] << 2, depth + 1)
+                return outer + '+' + definition_names[row] if outer else None
+            if tag == 1 and 1 <= row <= rows[1]:
+                at = offsets[1] + (row - 1) * sizes[1]
+                scope = integer(at, scope_size)
+                if scope & 3 == 3:
+                    outer = framework_type_name(((scope >> 2) << 2) | 1, depth + 1)
+                    child = string(integer(at + scope_size, string_size))
+                    return outer + '+' + child if outer and child else None
+            return nominal
+
+        def decode(depth=0):
+            nonlocal cursor
+            if cursor >= end or depth > 12:
+                return None
+            tag = number('B', cursor)
+            cursor += 1
+            if tag in primitives:
+                return primitives[tag]
+            if tag == 0x1e:
+                slot, cursor = compressed(cursor, end)
+                return '$' + str(slot) if slot < arity else None
+            if tag in (0x11, 0x12):
+                encoded, cursor = compressed(cursor, end)
+                return framework_type_name(encoded)
+            if tag == 0x1d:
+                element = decode(depth + 1)
+                return element + '[]' if element and element != '#void' else None
+            if tag != 0x15 or cursor >= end or number('B', cursor) not in (0x11, 0x12):
+                return None
+            encoded, cursor = compressed(cursor + 1, end)
+            target = framework_type_name(encoded)
+            size, cursor = compressed(cursor, end)
+            if not target or not 1 <= size <= 16:
+                return None
+            # This nested competitor is a class in the actual CLI table,
+            # not an interface that an arbitrary collection could implement.
+            if target == 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1+Builder':
+                row = encoded >> 2
+                if (encoded & 3 or not 1 <= row < len(details) or details[row][0] & 0x20 or
+                        type_name(details[row][1]) != 'System.Object'):
+                    return None
+            arities = [part.rpartition(chr(96))[2] for part in target.split('+') if chr(96) in part]
+            if any(not count.isascii() or not count.isdecimal() for count in arities) or sum(map(int, arities)) != size:
+                return None
+            slots = [decode(depth + 1) for _ in range(size)]
+            if any(not slot or slot == '#void' for slot in slots):
+                return None
+            return target + '<' + ','.join(slots) + '>'
+
+        result = decode()
+        formals = tuple(decode() for _ in range(count))
+        if not result or any(not formal or formal == '#void' for formal in formals) or cursor != end:
+            return None
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        if not 1 <= start <= limit <= rows[8] + 1:
+            return None
+        flags = {}
+        for param in range(start, limit):
+            entry = offsets[8] + (param - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            if sequence > count or sequence in flags:
+                return None
+            flags[sequence] = number('H', entry)
+        if (set(flags) - {0} != set(range(1, count + 1)) or
+                any(flags[i] & (1 | 2 | 0x10) for i in range(1, count + 1))):
+            return None
+        return arity, result, formals
 
     def exact_tolist_shape(owner_index, row):
         """Known CLR generic extension's exact List<MVAR0> result and formal."""
@@ -360,9 +675,37 @@ def assembly_types(data, member_names=(), extension_methods=None):
             flags[sequence] = number('H', entry)
         return owner if 1 in flags and not flags[1] & (1 | 2 | 0x10) else None
 
+    datarow_signatures, grouped_signatures = {}, {}
     for name, owner_index, row in exact_extension_rows:
-        shape = (exact_tolist_shape(owner_index, row) if name == 'ToList' else
-                 definitions[owner_index] if owner_index else None)
+        if name in ('AsEnumerable', 'Field', 'Select'):
+            shape = None
+            if owner_index:
+                definition = definitions[owner_index]
+                namespace = string(integer(offsets[2] + (owner_index - 1) * sizes[2] + 4 + string_size, string_size))
+                if valid_extension_namespace(namespace) and '|' not in definition:
+                    # Preserve exact namespace and owner for every competitor,
+                    # even when its signature is unsupported. Scoped selection
+                    # may only ignore an owner outside the visible namespaces.
+                    shape = namespace + '|' + definition
+                    at = offsets[6] + (row - 1) * sizes[6]
+                    datarow_signatures.setdefault(definition, {}).setdefault(name, []).append(
+                        framework_static_signature(at, row, require_unconstrained=(
+                            definition != "System.Data.TypedTableBaseExtensions")))
+        elif name in ('GroupBy', 'First', 'FirstOrDefault', 'ToDictionary'):
+            shape = None
+            if owner_index:
+                at = offsets[2] + (owner_index - 1) * sizes[2]
+                namespace = string(integer(at + 4 + string_size, string_size))
+                declaring = definitions[owner_index]
+                if valid_extension_namespace(namespace) and '|' not in declaring:
+                    shape = namespace + '|' + declaring
+                    if name in member_names:
+                        method = offsets[6] + (row - 1) * sizes[6]
+                        proof = framework_static_signature(method, row)
+                        grouped_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
+        else:
+            shape = (exact_tolist_shape(owner_index, row) if name == 'ToList' else
+                     definitions[owner_index] if owner_index else None)
         extension_methods.exact_shapes[name].append(shape)
 
     def generic_ancestry(encoded):
@@ -760,6 +1103,29 @@ def assembly_types(data, member_names=(), extension_methods=None):
         name = type_name(encoded)
         return (count, '@external::System.Type') if name == 'System.Type' else None
 
+    def string_span_implicit_signature(at):
+        """Exact static String -> ReadOnlySpan<char> conversion signature."""
+        if not blobs:
+            return False
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return False
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x00:
+            return False
+        count, cursor = compressed(cursor + 1, end)
+        if (count != 1 or cursor + 2 > end or
+                (number('B', cursor), number('B', cursor + 1)) != (0x15, 0x11)):
+            return False
+        encoded, cursor = compressed(cursor + 2, end)
+        if type_name(encoded) != 'System.ReadOnlySpan' + chr(96) + '1':
+            return False
+        arity, cursor = compressed(cursor, end)
+        # Generic value-type return with exactly one CHAR slot, then STRING.
+        return (arity == 1 and cursor + 2 == end and
+                (number('B', cursor), number('B', cursor + 1)) == (0x03, 0x0e))
+
     def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
@@ -956,6 +1322,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_cast_methods = []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
+        string_implicit_operators = []
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -987,6 +1354,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
                                                  if method_flags & 7 == 6 and not method_flags & 0x10 else None))
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
+                if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
+                        name in ('op_Implicit', 'op_CheckedImplicit')):
+                    string_implicit_operators.append(name == 'op_Implicit' and method_flags & 7 == 6 and
+                                                     method_flags & 0x810 == 0x810 and string_span_implicit_signature(at))
                 checked_subtraction |= name == 'op_CheckedSubtraction'
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
                     subtraction_signatures.append(method_signature(at, static=True)
@@ -1202,6 +1573,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
+        if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64') and
+                'op_Implicit' in member_names):
+            # The method lists were fully scanned even when no other
+            # metadata slot was needed for these intrinsic value types.
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (
+                implicit_operator, frozenset(nested_names.get(i, ())))
         if kind == 'class' and 'op_Implicit' in member_names:
             # Complete method-list scan, including unrequested operator names.
             # Distinguish absence from older/partial metadata.
@@ -1238,6 +1617,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_nominal_members,)
         static_results = {}
+        if string_implicit_operators == [True]:
+            # Every conversion operator on System.String was scanned. A
+            # single known span conversion excludes other user-defined
+            # string conversions, without treating every non-scalar target
+            # or every framework String version as operator-free.
+            static_results['op_Implicit(string)'] = '@external::System.ReadOnlySpan' + chr(96) + '1<#char>'
         if (static_nominal_methods == [('@external::System.Guid', ())] and
                 'NewGuid' not in non_method_names and 'NewGuid' not in nested_names.get(i, ())):
             static_results['NewGuid'] = '@external::System.Guid'
@@ -1311,6 +1696,30 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'Cast': static_cast_methods[0]},)
+    # Exact signatures of known CLI extension declarations are independent
+    # of name-filtered instance metadata. Keep multiplicity and omit entire
+    # operation proof for an unsupported overload; the aggregate inventory
+    # still contains its owner so the binder cannot infer its absence.
+    for definition, methods in datarow_signatures.items():
+        entry = result.get(definition)
+        if not entry or entry[0] != 'class':
+            continue
+        verified = {name: tuple(signatures) for name, signatures in methods.items() if all(
+            signatures)}
+        if verified:
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {},
+                        None, {}, {}, {}, {})
+            result[definition] = entry + defaults[len(entry) - 4:] + (verified,)
+    for declaring, operations in grouped_signatures.items():
+        entry = result.get(declaring)
+        if not entry or entry[0] != 'class':
+            continue
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None,
+                    frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        proof = {name: tuple(signatures) for name, signatures in operations.items()}
+        result[declaring] = padded[:32] + (proof,) + padded[33:]
     return result
 
 

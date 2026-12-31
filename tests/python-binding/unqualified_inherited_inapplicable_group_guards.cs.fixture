@@ -1,0 +1,28 @@
+namespace N {
+    class Parent {
+        protected void Request(string url = "", string body = "") {} // target:base
+    }
+    class UnknownSignature : Parent {
+        public void Request(dynamic url, string body) {}
+        void Run() { Request("url", "body"); } // skip
+    }
+    class Converted {
+        public static implicit operator Converted(string input) => new Converted();
+    }
+    class Conversion : Parent {
+        public void Request(Converted url, string body) {}
+        void Run() { Request("url", "body"); } // skip
+    }
+    class StaticContext : Parent {
+        public void Request(int url, int body) {}
+        static void Run() { Request("url", "body"); } // skip
+    }
+    class GenericParent<T> : Parent {
+        public void Request(int url, int body) {}
+        void Run() { Request("url", "body"); } // skip
+    }
+    class Good : Parent {
+        public void Request(int value) {}
+        void Run() { Request("url", "body"); } // call:base
+    }
+}

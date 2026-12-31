@@ -856,6 +856,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         bindings.add_generic_source_method(owner, spelling, node, projected, codec, aliases,
                                                            'public' in modifiers, bounds)
 
+                        sequence_row = None
+                        if (supported and bounds and bounds[0] == bounds[1] and
+                                returns.type in ('generic_name', 'qualified_name') and 'static' not in modifiers):
+                            sequence = bindings.value_type(returns, projected, codec, owner, node, aliases)
+                            signature = scalar_signature(node, projected, codec, bindings=bindings,
+                                                         owner=owner, aliases=aliases) if sequence and sequence.startswith(
+                                '@external::System.Collections.Generic.List' + chr(96) + '1<') else None
+                            if signature is not None and not signature.params and not any(signature.optional) and not any(signature.modes):
+                                sequence_row = signature, sequence
+                        if sequence_row is not None:
+                            bindings.grouped_source_returns.setdefault((owner, spelling), []).append(sequence_row)
+
                         if (supported and bounds == (0, 0) and returns.type in ('generic_name', 'qualified_name') and
                                 bindings.method_returns.get((owner, spelling))):
                             value = bindings.value_type(returns, projected, codec, owner, node, aliases)
@@ -1374,6 +1386,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
+                if (is_call and receiver and receiver.type in ('this', 'identifier') and name and name.type == 'identifier' and
+                        (spelling := projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')) in delegate_value_names):
+                    # Invoking a delegate property/field reads the value.
+                    # The same spelling on an ordinary method is still an
+                    # invocation only. The existing receiver and exact CLR
+                    # delegate proofs must both succeed.
+                    context = member_context(node, types, projected, codec, bindings, aliases)
+                    if context:
+                        parent, owner, member = context
+                        target = bindings.qualified_source_delegate_value_receiver(receiver, spelling, parent, owner,
+                                                                                   projected, codec, aliases)
+                        if target:
+                            at = source_position(raw, name, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            accesses.append((target, spelling, owner, file, at['line'], at['column'],
+                                             enclosing['line'], enclosing['column'], 1))
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression',
                         'invocation_expression', 'parenthesized_expression', 'cast_expression', 'member_binding_expression',
                         'alias_qualified_name', 'object_creation_expression') and name and name.type == 'identifier' and access and not is_call:
@@ -2172,10 +2200,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                            extension_context=(extensions, namespaces))
                     if (extension_arguments is None and target_owner[0] == 'type' and
                             receiver.type in ('identifier', 'member_access_expression')):
-                        from csharp_extension_binding import external_class_for_offset_arguments
-                        extension_arguments = external_class_for_offset_arguments(
+                        from csharp_extension_binding import (external_class_for_offset_arguments,
+                                                              external_class_datarow_object_arguments)
+                        extension_arguments = (external_class_for_offset_arguments(
                             node, parent, owner, projected, codec, bindings, aliases,
-                            extensions, namespaces, target_owner[1])
+                            extensions, namespaces, target_owner[1]) or
+                            external_class_datarow_object_arguments(
+                                node, parent, owner, projected, codec, bindings, aliases,
+                                extensions, namespaces, target_owner[1]))
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
                                               namespaces, extension_arguments))
@@ -2332,6 +2364,52 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 return declaring
             return None
 
+        def inapplicable_source_groups_destination(caller, name, arguments, count, static_context):
+            # A nearer method group hides deeper overloads only if applicable.
+            # Cross it only when every ordinary declaration is ruled out by
+            # exact positional count or a proved string conversion mismatch.
+            if (static_context or not arguments or len(arguments) != count or
+                    any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                    getattr(arguments, 'type_arguments', ())):
+                return None
+            current, visited = caller, set()
+            while current:
+                if (current in visited or current not in bindings.classes or
+                        current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                        (current, name) in nonmethods or (current, name.removeprefix('.')) in bindings.nested_names):
+                    return None
+                visited.add(current)
+                candidates = {}
+                for target in methods.get((current, name), ()):
+                    row = rows_by_owner[current][target]
+                    key = current, row[2], row[3], row[4]
+                    info = method_info.get(key, {})
+                    bounds, signature = info.get('parameter_range'), all_signatures.get(key)
+                    if (not bounds or not info.get('supported') or info.get('static') or info.get('arity') or
+                            (current != caller and not info.get('inherited')) or signature is None or
+                            signature.params or any(signature.modes) or
+                            any('!' in t or '~' in t or t.startswith('?') for t in signature)):
+                        return None
+                    if not bounds[0] <= count <= bounds[1]:
+                        continue
+                    if any(actual == 'string' and (formal in PRIMITIVES - {'string', 'object'} or
+                           bindings.impossible_scalar_external_nominal_conversion(actual, formal))
+                           for actual, formal in zip(arguments, signature)):
+                        continue
+                    candidates[target] = signature
+                if candidates:
+                    if current == caller:
+                        return None  # Existing own-group lookup handles this case.
+                    chosen = select_overload(arguments, list(candidates), candidates,
+                                             require_scalar=True, bindings=bindings)
+                    if chosen is not None and list(candidates[chosen][:count]) == list(arguments):
+                        return current
+                    return None  # Unknown conversion or no exact winner must not hide this group.
+                if current not in bindings.base_types:
+                    return None
+                current = bindings.resolve(bindings.bases.get(current), base=True)
+            return None
+
         edges = []
         same_name_call_sites = {(file, receiver[1][2][2], receiver[1][2][3], owner)
                                 for receiver, name, owner, file, *_ in accesses
@@ -2460,6 +2538,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     target_owner = bindings.method_owner(owner_key, target, lookup_methods, lookup_nonmethods, lookup_mode)
                     if not target_owner and lookup_mode in ('unqualified', 'this') and arity is None and count is not None:
                         target_owner = nearest_exact_inherited_destination(owner_key, target, arguments, count, static_context)
+                        if not target_owner and not (imports and imports[0]):
+                            target_owner = inapplicable_source_groups_destination(
+                                owner_key, target, arguments, count, static_context)
                     if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
                             owner_key not in bindings.base_types and (owner_key, target) not in methods and
                             (owner_key, target) not in nonmethods and owner_key + '+' + target[1:] not in bindings.types):

@@ -1,0 +1,43 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    enum Verb { Default }
+    class Options {}
+    class Parent {
+        protected void Request(string url = "", string body = "", string mode = "", bool save = true, // target:parent
+            bool send = true, bool retry = true, Dictionary<string,string> headers = null, List<string> urls = null,
+            List<string> bodies = null, Uri uri = null, Verb verb = Verb.Default, Options options = null,
+            bool keep = true, bool redirect = true, bool encode = true, bool read = true,
+            bool one = false, bool two = true, bool three = false, bool four = true) {}
+    }
+    class ByCount : Parent {
+        public void Request(string id, string hotel = "") {} // target:own_count
+        void Run() {
+            Request("path","content","type"); // call:parent
+            Request("id", "hotel"); // call:own_count
+        }
+    }
+    class ByType : Parent {
+        public void Request(string id = "", int page = 0, bool all = false) { // target:own_type
+            Request("path", "content", "type"); // call:parent
+        }
+        void Run() {
+            Request("id", 1, false); // call:own_type
+        }
+    }
+    class ByDate : Parent {
+        public void Request(DateTime from = default, DateTime to = default, string id = "") {}
+        void Run() { Request("path", "body"); } // call:parent
+    }
+    class Intermediate : Parent {
+        protected void Request(int n = 0) {}
+    }
+    class Deep : Intermediate {
+        public void Request(int n, string value) {}
+        void Run() { Request("path", "data"); } // call:parent
+    }
+    class NearApplicable : Parent {
+        public void Request(object url, object body) {} // target:near
+        void Run() { Request("path", "data"); } // call:near
+    }
+}

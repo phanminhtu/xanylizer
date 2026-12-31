@@ -1,0 +1,20 @@
+namespace N {
+    class Filter { }
+    class Table {
+        public string PrimaryName { get; } = "ID";
+        public object Read(object key, string output = "Name", string criterion = "ID") => key; // target:read
+        public object Read(string output, Filter filter) => null;
+    }
+    class Reader {
+        decimal Price(Table table, string id, string currency) {
+            return table.Read(id, currency == "USD" ? "Dollar" : "Euro", table.PrimaryName).ConvertValue(); // call:read,object
+        }
+        decimal OtherPrice(Table table, string id, string currency, string fallback) {
+            return table.Read(id, currency != fallback ? "Dollar" : "Euro", table.PrimaryName).ConvertValue(); // call:read,object
+        }
+    }
+    static class Ext {
+        public static decimal ConvertValue(this object value) => 0; // target:object
+        public static decimal ConvertValue(this string value) => 1;
+    }
+}

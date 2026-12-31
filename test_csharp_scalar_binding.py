@@ -283,6 +283,44 @@ class ScalarBindingTests(unittest.TestCase):
         b.scalar_members[left, 'Items'] = None
         self.assertIsNone(b.scalar_member(left, 'Items', left, False))
 
+    def test_qualified_delegate_read_requires_exact_receiver_and_readable_delegate(self):
+        raw = b"""class C {
+            void Run(Holder holder, Other other, Number number, object unknown) {
+                holder.Apply(1, 2);
+                other.Apply(1, 2);
+                number.Apply(1, 2);
+                unknown.Apply(1, 2);
+                this.Apply(1, 2);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        action = 'System.Action' + chr(96) + '2'
+        metadata = {action: ('class', ('System.MulticastDelegate',), frozenset(), '')}
+        bindings = ReceiverBindings(['C','Holder','Other','Number'], external_types=metadata)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name:'class' for name in bindings.types})
+        aliases = bindings.aliases(tree, raw, codec)
+        value = '@external::' + action + '<#object,#object>'
+        def row(kind=value, static=False, readable=True, public=True):
+            return kind, static, readable, public, False, False
+        bindings.scalar_members['C','Apply'] = row(public=False)
+        bindings.scalar_members['Holder','Apply'] = row()
+        bindings.scalar_members['Other','Apply'] = None  # ordinary method
+        bindings.scalar_members['Number','Apply'] = row(kind='int')
+        nodes = [statement.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for statement in method.child_by_field_name('body').named_children]
+        def targets():
+            return [bindings.resolve_receiver(bindings.qualified_source_delegate_value_receiver(
+                            node, 'Apply', method, 'C', raw, codec, aliases)) for node in nodes]
+        self.assertEqual(targets(), ['Holder', None, None, None, 'C'])
+        for unavailable in (row(static=True), row(readable=False), row(public=False), None):
+            bindings.scalar_members['Holder','Apply'] = unavailable
+            self.assertEqual(targets(), [None, None, None, None, 'C'])
+        bindings.scalar_members['Holder','Apply'] = row()
+        del metadata[action]
+        self.assertEqual(targets(), [None] * 5)
+
     def test_unqualified_delegate_read_requires_exact_visible_delegate_value(self):
         owner = 'N.Owner'
         action, other = 'System.Action`1', 'System.Other'

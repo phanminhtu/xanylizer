@@ -1,0 +1,60 @@
+{
+  "System.Action`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    ""
+  ],
+  "System.Action`2": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object",
+      "System.ICloneable",
+      "System.Runtime.Serialization.ISerializable"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

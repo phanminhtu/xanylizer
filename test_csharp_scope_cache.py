@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from csharp_extension_binding import primitive_receiver
-from csharp_receiver_binding import (ReceiverBindings, clear_scope_caches, enclosing_shadows,
+from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows)
 from csharp_scalar_binding import scalar_arguments
 from csharp_syntax import analyze, parse_source
@@ -40,6 +40,75 @@ class ScopeCacheTests(unittest.TestCase):
                 result.add('modified')
                 self.assertEqual(function(scope, raw, 'utf-8'), expected)
             self.assertEqual(analyze(raw), analyze(raw, ('utf-8', tree)))
+        finally:
+            clear_scope_caches()
+
+    def test_anonymous_parent_paths_match_original_walk(self):
+        raw = b"""class C {
+            System.Func<int,int> Field = fieldValue => fieldValue;
+            int Property => Call(propValue => propValue);
+            void Run((int,int)[] pairs) {
+                Call(outer => {
+                    int local = outer;
+                    Call(inner => local + inner);
+                    Call(delegate(int parameter) { return parameter + local; });
+                    int Local(int input) => Call(nested => nested + input + local);
+                    var query = from row in pairs where row.Item1 > 0 select Call(item => item + local);
+                    return local;
+                });
+                Call(opaque => {
+                    foreach(var (one, two) in pairs) Call(x => x + one + two);
+                    return opaque;
+                });
+                Call(ordinary => ordinary);
+                var outside = 1;
+            }
+            void Other() { Call(x => x); }
+        }"""
+        codec, tree = parse_source(raw)
+        def original(node, method, data=raw):
+            names, current = set(), node.parent
+            while current and current != method:
+                if current.type in ('lambda_expression', 'anonymous_method_expression'):
+                    scoped = local_names(current, data, codec)
+                    if scoped is None:
+                        return None
+                    names.update(scoped)
+                current = current.parent
+            return names
+
+        scopes, pending, all_nodes = [], [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            all_nodes.append(node)
+            if node.type in ('method_declaration', 'property_declaration', 'variable_declarator',
+                             'lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+                scopes.append(node)
+            pending.extend(reversed(node.named_children))
+        try:
+            # Include nonancestor contexts and context equal to the node: the
+            # original walk uses actual ancestry, not merely syntax spans.
+            comparisons = [(node, scope) for node in all_nodes for scope in scopes]
+            expected = [original(node, scope) for node, scope in comparisons]
+            self.assertIn(None, expected)
+            self.assertTrue(any(value for value in expected))
+            for _ in range(2):
+                self.assertEqual([anonymous_shadows(node, scope, raw, codec) for node, scope in comparisons], expected)
+            for (node, scope), wanted in zip(comparisons, expected):
+                found = anonymous_shadows(node, scope, raw, codec)
+                if found is not None:
+                    found.add('not_a_declaration')
+                    self.assertEqual(anonymous_shadows(node, scope, raw, codec), wanted)
+            # The key preserves raw and syntax identity even when offsets
+            # stay unchanged; no result crosses a file/tree reset.
+            renamed = raw.replace(b'ordinary', b'changed_')
+            changed = [original(node, scope, renamed) for node, scope in comparisons]
+            self.assertNotEqual(changed, expected)
+            self.assertEqual([anonymous_shadows(node, scope, renamed, codec) for node, scope in comparisons], changed)
+            _, other_tree = parse_source(renamed)
+            bindings = ReceiverBindings([])
+            bindings.aliases(other_tree, renamed, codec)
+            self.assertEqual([anonymous_shadows(node, scope, raw, codec) for node, scope in comparisons], expected)
         finally:
             clear_scope_caches()
 

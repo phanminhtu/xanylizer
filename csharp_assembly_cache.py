@@ -12,7 +12,7 @@ SCHEMA = (
     (list,), (dict,), (list, type(None)), (list, type(None)), (dict,), (list,),
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
-    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,),
+    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -103,7 +103,7 @@ def _valid_slots(row):
         if i == 28 and any(name != 'CreateInstance' or item != '@external::System.Type'
                            for name, item in value.items()):
             return False
-        if i == 29 and any(name not in ('ToList', 'Cast') or not _array(item,
+        if i == 29 and any(name not in ('ToList', 'Cast', 'AsEnumerable', 'Field', 'Select', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary') or not _array(item,
                             lambda owner: type(owner) in (str, type(None)))
                            for name, item in value.items()):
             return False
@@ -113,6 +113,20 @@ def _valid_slots(row):
                 ('System.Linq.ParallelQuery', 'System.Linq.ParallelQuery' + chr(96) + '1'),
                 ('System.Data.EnumerableRowCollection', 'System.Data.EnumerableRowCollection' + chr(96) + '1'))
                 for name, item in value.items()):
+            return False
+        if i == 31 and any(name not in ('AsEnumerable', 'Field', 'Select') or
+                           not isinstance(rows, list) or not rows or
+                           any(not isinstance(row, list) or len(row) != 3 or
+                               type(row[0]) is not int or not 0 <= row[0] <= 16 or
+                               not isinstance(row[1], str) or not _strings(row[2]) for row in rows)
+                           for name, rows in value.items()):
+            return False
+        if i == 32 and any(name not in ('GroupBy', 'First', 'FirstOrDefault', 'ToDictionary') or
+                           not _array(rows_, lambda signature: signature is None or (
+                               isinstance(signature, list) and len(signature) == 3 and
+                               type(signature[0]) is int and 0 <= signature[0] <= 16 and
+                               type(signature[1]) is str and _strings(signature[2])))
+                           for name, rows_ in value.items()):
             return False
     return True
 
@@ -218,7 +232,7 @@ class AssemblyMetadataCache:
             from csharp_assembly_types import ExtensionInventory
             namespaces = inventory.namespace_map() if isinstance(inventory, ExtensionInventory) else None
             exact_shapes = (inventory.exact_shapes if isinstance(inventory, ExtensionInventory) else
-                            {name: [None] if name in inventory else [] for name in ('ToList', 'Cast')}
+                            {name: [None] if name in inventory else [] for name in ExtensionInventory().exact_shapes}
                             if inventory is not None else None)
             payload = json.dumps([found, names, namespaces, exact_shapes], default=_json_default, ensure_ascii=False, separators=(',', ':'))
             if len(payload) > MAX_PAYLOAD:

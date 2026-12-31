@@ -1,0 +1,27 @@
+using System.Data;
+using E;
+namespace N {
+    class Registry {
+        public static Registry Tables { get; } = new Registry();
+        public Entry this[string key] => new Entry();
+    }
+    class Entry {
+        public DataTable Table { get; } = new DataTable();
+    }
+    class Reader {
+        void Read(DataTable start, DataTable destination, DataRow supplied) {
+            if (start != null)
+                for (int i = 0; i < start.Rows.Count; ++i) {
+                    _ = Registry.Tables["Currency"].Table.Lookup(start.Rows[i]["Currency"]); // call:object
+                    _ = destination.Lookup(start.Rows[i]["Currency"]); // call:object
+                    _ = destination.Lookup(supplied["Currency"]); // call:object
+                }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string Lookup(this DataTable table, object id) => ""; // target:object
+        public static string Lookup(this DataTable table, string id) => ""; // target:text
+    }
+}

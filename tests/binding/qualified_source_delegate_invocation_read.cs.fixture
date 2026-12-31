@@ -1,0 +1,42 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace Demo
+{
+    public class Reader
+    {
+        private sealed class Mapping
+        {
+            public int Ordinal { get; set; } // target:ordinal
+            public Action<object, object> Apply { get; set; } // target:apply
+        }
+        private Action<object, object> Apply = (first, second) => { }; // target:field
+        private Mapping[] mappings = new Mapping[0]; // target:mappings
+        public void Run(object value)
+        {
+            mappings.Visit(mapping => { // call:visit
+                _ = mapping.Ordinal; // read:ordinal
+                mapping.Apply(value, value); // read:apply
+            });
+            this.Apply(value, value); // read:field
+        }
+        public void MethodOnly(Other other, Different different)
+        {
+            other.Apply(null, null); // call:method
+            _ = different.Apply; // read:nondelegate
+        }
+    }
+    public class Different { public int Apply { get; set; } } // target:nondelegate
+    public class Other
+    {
+        public void Apply(object first, object second) { } // target:method
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) { } // target:visit
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) { }
+    }
+}
