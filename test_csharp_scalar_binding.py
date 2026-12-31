@@ -2168,6 +2168,38 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertEqual(results(), [None] * 9)
 
+    def test_linq_foreach_element_requires_verified_enumerator_and_ordered_slot(self):
+        raw = b"""using System.Linq; class Item {} class C {
+            void Run(Item[] values) {
+                values.Where(x=>true).OrderBy(x=>x);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        call = method.child_by_field_name('body').named_children[0].named_children[0]
+        sequence = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        iterator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
+        external = {
+            'System.Linq.Enumerable': ('class', (), frozenset({'Where', 'OrderBy'}), ''),
+            'System.Array': ('class', ('System.Object',), frozenset(), ''),
+            sequence: ('interface', (), frozenset({'GetEnumerator'}), '', {}, {}, (), (None, ()),
+                       {}, None, None, {}, frozenset(), (iterator,(0,))),
+            iterator: ('interface', (), frozenset({'Current'}), '', {}, {}, (), (None,()), {'Current':0}),
+            ordered: ('interface', (None,), frozenset(), '', {}, {}, (), (None, ((sequence,(0,)),))),
+        }
+        bindings = ReceiverBindings(['Item', 'C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def result():
+            return bindings.linq_foreach_source_element(call, method, 'C', raw, codec, aliases)
+        self.assertEqual(result(), ('C','Item'))
+        original = external[ordered]
+        external[ordered] = original[:7] + ((None, ((sequence, (1,)),)),)
+        self.assertIsNone(result())
+        external[ordered] = original
+        external[iterator] = external[iterator][:8]
+        self.assertIsNone(result())
+
     def test_linq_source_element_result_requires_verified_predicate(self):
         raw = b"""using System.Linq; class Item {} class C {
             void Run(Item[] values) {

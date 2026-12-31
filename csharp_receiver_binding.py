@@ -2608,6 +2608,10 @@ class ReceiverBindings:
                     collection = current.child_by_field_name('right')
                     if not collection:
                         return None
+                    if collection.type == 'invocation_expression':
+                        materialized = self.linq_foreach_source_element(collection, method, owner, raw, codec, aliases)
+                        if materialized:
+                            return 'type', materialized
                     if collection.type in ('member_access_expression', 'identifier'):
                         nominal = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
                         element = self.nominal_sequence_element(nominal) if collection.type == 'member_access_expression' else None
@@ -2728,6 +2732,81 @@ class ReceiverBindings:
         return (imported and not static_import and operation not in self.linq_methods and
                 'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
                 operation in enumerable[2])
+
+    def linq_foreach_source_element(self, node, method, owner, raw, codec, aliases):
+        """Infer a foreach element from a verified source Where/OrderBy pipeline."""
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        sequence_info, iterator_info = (self.external_types.get(n) for n in (enumerable, enumerator))
+        evidence = sequence_info[13] if sequence_info and len(sequence_info) > 13 else None
+        if (not sequence_info or sequence_info[0] != 'interface' or not evidence or
+                'GetEnumerator' not in sequence_info[2] or evidence[0] != enumerator or tuple(evidence[1]) != (0,) or
+                not iterator_info or iterator_info[0] != 'interface' or len(iterator_info) < 9 or
+                iterator_info[8].get('Current') != 0 or enumerable in self.types or enumerator in self.types):
+            return None
+
+        def ordered_available():
+            info = self.external_types.get(ordered)
+            if (not info or info[0] != 'interface' or ordered in self.types or 'GetEnumerator' in info[2] or len(info) < 8):
+                return False
+            generic = info[7][1]
+            return (len(generic) == 1 and generic[0][0] == enumerable and tuple(generic[0][1]) == (0,) and
+                    sum(base is None for base in info[1]) == 1 and
+                    all(base is None or base == 'System.Collections.IEnumerable' for base in info[1]))
+
+        def prove(call, depth=0):
+            if depth > 12 or call.type != 'invocation_expression':
+                return None
+            function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+            if not function or function.type != 'member_access_expression' or not args:
+                return None
+            name, source = function.child_by_field_name('name'), function.child_by_field_name('expression')
+            if not name or name.type != 'identifier' or not source:
+                return None
+            operation = raw[name.start_byte:name.end_byte].decode(codec)
+            if operation not in LINQ_ORDERING | {'Where'} or not self.linq_operation_available(call, operation):
+                return None
+            rows = [c for c in args.named_children if c.type != 'comment']
+            if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+                return None
+            values = [c for c in rows[0].children if c.type != 'comment']
+            if len(values) != 1 or values[0].type != 'lambda_expression':
+                return None
+            parameter, body = values[0].child_by_field_name('parameters'), values[0].child_by_field_name('body')
+            if not parameter or parameter.type != 'implicit_parameter' or not body:
+                return None
+            previous = prove(source, depth + 1) if source.type == 'invocation_expression' else None
+            if previous:
+                reference, interface = previous
+                if not self.external_extension_safe((owner, 'external::' + interface), operation):
+                    return None
+            else:
+                root = self.declared_linq_collection(source, method, owner, raw, codec, aliases, operation, depth + 1)
+                sequence = self.receiver_reference(root, owner) if root else None
+                reference = (sequence[0], sequence[1][:-2]) if sequence and sequence[1].endswith('[]') else None
+            target = self.resolve(reference)
+            if not target:
+                return None
+            if operation == 'Where':
+                if body.type == 'member_access_expression':
+                    receiver, prop = body.child_by_field_name('expression'), body.child_by_field_name('name')
+                    if (not receiver or receiver.type != 'identifier' or not prop or prop.type != 'identifier' or
+                            raw[receiver.start_byte:receiver.end_byte] != raw[parameter.start_byte:parameter.end_byte] or
+                            self.scalar_member(target, raw[prop.start_byte:prop.end_byte].decode(codec).removeprefix('@'),
+                                               owner, False, reference) != 'bool'):
+                        return None
+                elif body.type == 'binary_expression':
+                    op = body.child_by_field_name('operator')
+                    if not op or op.type not in ('==', '!=', '<', '>', '<=', '>='):
+                        return None
+                elif body.type not in ('boolean_literal', 'is_pattern_expression'):
+                    return None
+                return reference, enumerable
+            return (reference, ordered) if ordered_available() else None
+
+        result = prove(node)
+        return result[0] if result else None
 
     def materialized_where_array(self, node, method, owner, raw, codec, aliases, depth=0):
         """Prove the element type of framework Where(predicate).ToArray()."""
