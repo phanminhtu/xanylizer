@@ -21,7 +21,8 @@ namespace N
         public Table Table { get; } = new Table();
         void Run()
         {
-            foreach (var column in Table.ListColumns.Where(c=>c.Active).OrderBy(c=>c.Name))
+            foreach (var column in Table.ListColumns.Where(c=>c.Active)
+                         .OrderBy(c=>c.Name)) // read:name
             {
                 _ = column.Name; // read:name
                 column.Touch(); // call:touch

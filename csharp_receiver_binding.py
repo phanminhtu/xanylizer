@@ -3171,7 +3171,20 @@ class ReceiverBindings:
         if operation in LINQ_PREDICATES | LINQ_ORDERING:
             if not self.linq_operation_available(expression, operation) or argument.child_by_field_name('name'):
                 return None
-            root = self.declared_linq_collection(collection, method, owner, raw, codec, aliases, operation)
+            root = None
+            if collection.type == 'invocation_expression':
+                function = collection.child_by_field_name('function')
+                name = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+                enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+                # The preceding verified Where returns IEnumerable<T>, not
+                # an array. Use its element only for the next lambda context.
+                if (name and name.type == 'identifier' and raw[name.start_byte:name.end_byte].decode(codec) == 'Where' and
+                        self.external_extension_safe((owner, 'external::' + enumerable), operation)):
+                    element = self.linq_foreach_source_element(collection, method, owner, raw, codec, aliases)
+                    if element:
+                        root = 'type', (element[0], element[1] + '[]')
+            if not root:
+                root = self.declared_linq_collection(collection, method, owner, raw, codec, aliases, operation)
         else:
             if collection.type != 'identifier':
                 return None
