@@ -1448,3 +1448,14 @@ only after lexical shadow checks; an inferred List encoding is not evidence.
 Action expression lambdas are limited to valid statement-expression forms
 and no nested/async scope. Exact supported outer overload proof still gates
 contextual extensions.
+
+Ordinary positional non-generic overloads with exact closed external nominal
+argument types now use identity conversions before requiring evidence about
+unrelated external user conversions. The proof needs an exact match for
+every supplied argument and a unique exact candidate (or explicit arity
+winner over omitted optional parameters), with all other signatures known
+and no generic, params, ref, named, null or target-typed expression
+complications. This recovers source overload families such as
+SetInfo(DataRow, bool=false), SetInfo(DataTable, bool=false),
+SetInfo(UltraGridRow), SetInfo(object) without assuming external conversion
+operators are absent.

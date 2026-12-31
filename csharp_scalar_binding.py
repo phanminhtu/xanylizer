@@ -575,6 +575,42 @@ def incompatible_leading_argument(arguments, formal, bindings):
     return owner in bindings.classes and bindings.source_hierarchy(owner) is not None
 
 
+def exact_external_identity_winner(arguments, targets, signatures):
+    """Identity is better than every nonidentity conversion for each argument.
+
+    This narrow proof does not need to decide whether an unrelated external
+    class has a user-defined conversion. Require ordinary positional closed
+    signatures, at least one exact external nominal argument, and no
+    target-typed expressions/generic/params/ref complications.
+    """
+    if (not arguments or any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+            getattr(arguments, 'type_arguments', ())):
+        return None
+    def external(value):
+        return value.startswith('@external::') and not any(c in value for c in ('<', '`', '!', '?'))
+    if not any(external(a) for a in arguments) or any(
+            not external(a) and a not in (SCALAR_TYPES - {'string'}) | {'object'} for a in arguments):
+        return None
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if signature is None or any('!' in t or '~' in t or t.startswith('?') for t in signature):
+            return None
+        if isinstance(signature, ScalarSignature):
+            if signature.generic_arity or signature.params or any(signature.modes) or signature.constraints:
+                return None
+            if len(arguments) > len(signature) or not all(signature.optional[len(arguments):]):
+                continue
+        elif len(arguments) != len(signature):
+            continue
+        if list(signature[:len(arguments)]) == list(arguments):
+            exact.append((target, len(signature) - len(arguments)))
+    if len(exact) == 1:
+        return exact[0][0]
+    winners = [target for target, omitted in exact if omitted == 0]
+    return winners[0] if len(winners) == 1 else None
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
@@ -588,6 +624,9 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     convert = bindings.implicit_conversion if bindings else lambda a, b: a == b or b in WIDENING.get(a, ())
     if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
         return None
+    identity = exact_external_identity_winner(arguments, targets, signatures)
+    if identity is not None:
+        return identity
     def external_conversions_known(types):
         # An impossible argument rules out the overload even if another
         # argument has an unknown external conversion.

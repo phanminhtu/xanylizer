@@ -1,0 +1,19 @@
+using System.Data;
+using System.Text;
+namespace Demo
+{
+    class Record
+    {
+        public void SetInfo(DataRow row, bool child = false) {} // target:row
+        public void SetInfo(DataTable table, bool child = false) {} // target:table
+        public void SetInfo(StringBuilder buffer) {} // target:buffer
+        public void SetInfo(object value) {} // target:object
+        public void Run(DataRow row, DataTable table, StringBuilder buffer)
+        {
+            SetInfo(row); // call:row
+            SetInfo(row, true); // call:row
+            SetInfo(table); // call:table
+            SetInfo(buffer); // call:buffer
+        }
+    }
+}

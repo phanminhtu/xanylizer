@@ -26,6 +26,25 @@ class ScalarBindingTests(unittest.TestCase):
                   primitive_receiver(node, local, 'C', raw, codec, bindings) for node in receivers}
         self.assertEqual(values, {'own': 'int', 'outer': None})
 
+    def test_exact_external_identity_winner_ordinary_optional_only(self):
+        from csharp_scalar_binding import exact_external_identity_winner
+        row, table = '@external::System.Data.DataRow', '@external::System.Data.DataTable'
+        sigs = {0: ScalarSignature([row, 'bool'], ['row', 'child'], [False, True]),
+                1: ScalarSignature([table, 'bool'], ['table', 'child'], [False, True]),
+                2: ScalarSignature(['object'], ['value'], [False])}
+        self.assertEqual(exact_external_identity_winner([row], list(sigs), sigs), 0)
+        self.assertEqual(exact_external_identity_winner([row, 'bool'], list(sigs), sigs), 0)
+        self.assertIsNone(exact_external_identity_winner(ScalarArguments([row], ['row']), list(sigs), sigs))
+        sigs[3] = ScalarSignature([row, 'int'], ['value', 'other'], [False, True])
+        self.assertIsNone(exact_external_identity_winner([row], list(sigs), sigs))
+        sigs[4] = ScalarSignature([row], ['value'], [False])
+        self.assertEqual(exact_external_identity_winner([row], list(sigs), sigs), 4)
+        sigs[5] = ScalarSignature(['~0'], ['value'], [False], generic_arity=1)
+        self.assertIsNone(exact_external_identity_winner([row], list(sigs), sigs))
+        del sigs[5]
+        sigs[5] = None
+        self.assertIsNone(exact_external_identity_winner([row], list(sigs), sigs))
+
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
         codec, tree = parse_source(raw)
