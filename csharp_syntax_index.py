@@ -786,6 +786,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 not any(result_signature.modes)):
                             result_row = result_signature, primitive, assembly_accessible(modifiers)
                         bindings.scalar_result_methods.setdefault((owner, spelling), []).append(result_row)
+                        nominal_target = (bindings.resolve(reference) if supported and not primitive and
+                                          'static' not in modifiers and reference and '<' not in reference[1] else None)
+                        nominal = '@global::' + nominal_target.replace('+', '.') if nominal_target else None
+                        nominal_signature = (scalar_signature(node, projected, codec, bindings=bindings,
+                                                              owner=owner, aliases=aliases) if nominal else None)
+                        nominal_row = None
+                        if (nominal_signature is not None and not nominal_signature.params and
+                                not any(nominal_signature.modes)):
+                            nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
+                            bindings.nominal_result_names.add(spelling)
+                        bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
                         static_signature = (scalar_signature(node, projected, codec, allow_static=True, bindings=bindings,
                                                              owner=owner, aliases=aliases)
                                             if primitive and supported and 'static' in modifiers else None)
@@ -1218,17 +1229,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         at = source_position(raw, name, codec, file)
                         location = owner, file, at['line'], at['column']
                         signature = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
-                        # Preserve optional signatures for direct base overload
-                        # selection, while the legacy this() proof stays exact.
+                        # Preserve optional signatures for direct base and
+                        # same-owner initializer overload selection.
                         base_signature = signature if signature is not None and not (
                             signature.params or any(signature.modes)) else None
                         derived_accessible = bool(modifiers & {'public', 'protected', 'internal'}) and (
                             'private' not in modifiers or 'protected' in modifiers)
                         base_constructors.setdefault(owner, []).append(
                             (location, base_signature, derived_accessible, parameter_range(node, allow_params=True)))
-                        if signature is not None and (signature.params or any(signature.optional) or any(signature.modes)):
-                            signature = None
-                        constructors.setdefault(owner, []).append((location, signature))
+                        constructors.setdefault(owner, []).append(
+                            (location, base_signature, parameter_range(node, allow_params=True)))
                         initializer = next((c for c in node.named_children if c.type == 'constructor_initializer'), None)
                         this = next((c for c in initializer.children if c.type == 'this'), None) if initializer else None
                         base = next((c for c in initializer.children if c.type == 'base'), None) if initializer else None
@@ -1769,7 +1779,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             expression = next(c for c in row.named_children if c.type == 'lambda_expression')
                             parameter = expression.child_by_field_name('parameters')
                             param_name = projected[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-                            if element.startswith('@global::'):
+                            if element.startswith('@global::') or element == '@external::System.Type':
                                 bindings.contextual_parameters[expression.id] = (param_name, (owner, element[1:]))
                             # Persist arguments only after the containing
                             # array Action overload has actually been selected.
@@ -2498,15 +2508,32 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 targets = [i for i in targets if not incompatible_leading_argument(
                     arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
                         'first_parameter'), bindings)]
+            typed_internal_exact = False
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]
                     return target_owner, row[2], row[3], row[4]
 
                 infos = [method_info.get(info_key(i), {}) for i in targets]
+                if lookup_mode == 'typed' and any(not info.get('public') for info in infos):
+                    # The indexed source declarations share an evaluated
+                    # compilation. A nonpublic assembly-accessible method
+                    # with one fully proved nominal positional argument can
+                    # bind exactly; do not infer protected/private or unknown
+                    # overload applicability from arity alone.
+                    typed_internal_exact = bool(arity is None and arguments and len(arguments) == 1 and
+                        arguments[0].startswith('@global::') and not any(c in arguments[0] for c in ('<', '!', '~', '?', chr(96))) and
+                        bindings.resolve(('', arguments[0][1:])) in bindings.classes and
+                        not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
+                        not getattr(arguments, 'type_arguments', ()) and all(
+                            info.get('public') or info.get('assembly_accessible') and
+                            (signature := all_signatures.get(info_key(i))) is not None and
+                            not signature.generic_arity and not signature.params and not any(signature.modes) and
+                            list(signature) == list(arguments)
+                            for i, info in zip(targets, infos)))
                 if any((arity is None and not info.get('supported')) or
                        target_owner != owner and not info.get('inherited') or
-                       lookup_mode == 'typed' and not info.get('public') or
+                       lookup_mode == 'typed' and not info.get('public') and not typed_internal_exact or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
                            target_owner != owner and not info.get('assembly_accessible')) or
@@ -2520,7 +2547,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(typed_internal_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:
@@ -2711,15 +2738,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 reference = receiver_ref(result, owner)
                 if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES:
                     arguments = [reference[1][1:]]
+                elif reference:
+                    target = bindings.resolve(reference)
+                    if target in bindings.classes and not bindings.type_parameters.get(target):
+                        arguments = ['@global::' + target.replace('+', '.')]
             if (arguments is None or 'null' in arguments or any(getattr(arguments, 'names', ())) or
                     any(getattr(arguments, 'modes', ())) or '\x60' in owner):
                 continue
-            rows = constructors.get(owner, ())
+            rows = [(location, signature) for location, signature, bounds in constructors.get(owner, ())
+                    if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
             if not rows or any(signature is None for _, signature in rows):
                 continue
-            matches = [location for location, signature in rows if list(signature) == list(arguments)]
-            if len(matches) == 1 and matches[0] != enclosing_location:
-                target_id = ids.get(matches[0])
+            locations = [location for location, _ in rows]
+            signatures = {location: signature for location, signature in rows}
+            chosen = select_overload(arguments, locations, signatures, require_scalar=True,
+                                     bindings=bindings, declaring=owner)
+            # A recursive constructor never proves a different overload.
+            if chosen is not None and chosen != enclosing_location:
+                target_id = ids.get(chosen)
                 enclosing = ids.get(enclosing_location)
                 if target_id is not None and enclosing is not None:
                     edges.append((owner, target_id, owner, enclosing, file, line, column, 0))

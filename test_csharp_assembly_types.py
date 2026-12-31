@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False, callback_ctor=False, static_nominal=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False, callback_ctor=False, static_nominal=False, static_callback=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -18,11 +18,14 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         return offset
 
     system, example = string('System'), string('Example')
-    obj, value_type = string('Object'), string('ValueType')
+    obj, value_type = string('Object'), string('Type' if static_callback else 'ValueType')
     module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
     find, mixed, static = map(string, ('Find', 'Mixed', 'op_Implicit' if implicit_operator else 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
+    if static_callback:
+        static_nominal = True
+        base = string('Activator')
     if static_nominal:
         assert not generic and not nested_table
         valid |= 1 << 4
@@ -178,7 +181,7 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         if numeric_getters:
             tables.extend(struct.pack('<HHH', 0, string('Decimal'), system))
     for flags, name, namespace, parent, method in (
-            (0, module, 0, 0, 1), (1, base, example, 5, 1), (1, derived, example, 8, 10),
+            (0, module, 0, 0, 1), (1, base, system if static_callback else example, 5, 1), (1, derived, example, 8, 10),
             (0x21, interface, example, 0, 10), (1, point, example, 9, 10), (1, obj, system, 0, 10)):
         tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 4 if static_nominal and method == 10 else 1,
                                   method + (3 if static_nominal and method == 10 else 0)))
@@ -208,7 +211,19 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     for flags, name, sig in ((6, find, no_args), (6, find, with_string), (6, mixed, no_args),
                               (6, mixed, object_result), (0x16, static, no_args)):
         tables.extend(struct.pack('<IHHHHH', 0, 0, flags, name, sig, 1))
-    if static_nominal:
+    if static_callback:
+        one = b'\x00\x01\x1c\x12\x09'
+        other = b'\x00\x02\x1c\x12\x09\x1d\x1c'
+        if static_callback == 'object':
+            other = b'\x00\x02\x1c\x1c\x1d\x1c'
+        elif static_callback == 'duplicate':
+            other = one
+        elif static_callback == 'generic':
+            other = b'\x10\x01\x01\x1e\x00\x1e\x00'
+        for flags, data in ((1 if static_callback == 'private' else 0x16, one),
+                            (0x16, other), (0x16, b'\x10\x01\x00\x1e\x00')):
+            tables.extend(struct.pack('<IHHHHH', 0, 0, flags, string('CreateInstance'), signature(data), 1))
+    elif static_nominal:
         for flags, name, data in ((0x816, 'get_Choice', b'\x00\x00\x12\x08'),
                                   (0x806, 'get_InstanceChoice', b'\x20\x00\x12\x08'),
                                   (0x811, 'get_PrivateChoice', b'\x00\x00\x12\x08')):
@@ -534,6 +549,15 @@ class AssemblyTypeTests(unittest.TestCase):
         bindings.external_types[dictionary] = info[:9]
         self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#int'))
 
+    def test_activator_callback_metadata_excludes_unknown_or_object_overloads(self):
+        names = {'CreateInstance', 'op_Implicit'}
+        actual = assembly_types(managed_fixture(static_callback=True), names)['System.Activator']
+        self.assertEqual(actual[28], {'CreateInstance': '@external::System.Type'})
+        self.assertIsNone(actual[26])
+        for variant in ('object', 'duplicate', 'generic', 'private'):
+            actual = assembly_types(managed_fixture(static_callback=variant), names)['System.Activator']
+            self.assertLess(len(actual), 29, variant)
+
     def test_external_static_nominal_member_metadata(self):
         names = {'Field', 'Choice', 'InstanceField', 'PrivateField', 'InstanceChoice', 'PrivateChoice'}
         info = assembly_types(managed_fixture(static_nominal=True), names)['Example.Base']
@@ -604,6 +628,98 @@ class AssemblyTypeTests(unittest.TestCase):
         types['Example.Base'] = ('class', ('System.Object',), frozenset(), 'object')
         self.assertIsNone(bindings.external_indexer(reference, 'int'))
         self.assertEqual(bindings.external_indexer(reference), 'object')
+
+    def test_nested_concurrent_dictionary_projection_requires_exact_closed_slots_and_cli_proof(self):
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        dictionary = 'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2'
+        collection = 'System.Collections.Generic.ICollection' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        proof = {'Values': (collection, (1,)), 'Keys': (collection, (0,)),
+                 'GetEnumerator': (enumerator, ((pair, (0, 1)),))}
+        info = ('class', ('System.Object',), frozenset({'Values', 'Keys', 'GetEnumerator'}), '',
+                {}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, False, frozenset(),
+                None, None, {}, None, {}, {}, None, {}, {}, {}, None, proof)
+        types = {dictionary: info,
+                 collection: ('interface', (None,), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),))),
+                 enumerable: ('interface', (), frozenset(), ''),
+                 enumerator: ('interface', (), frozenset({'Current'}), '', {}, {}, (), (None, ()), {'Current': 0}),
+                 pair: ('struct', (), frozenset({'Key', 'Value'}), '', {}, {}, (), (None, ()), {'Key': 0, 'Value': 1})}
+        bindings = ReceiverBindings(['N.Store+Entry'], external_types=types)
+        nested = 'external::' + dictionary + '<#string,global::N.Store.Entry>'
+        reference = ('N.Store', 'external::' + dictionary + '<#string,' + nested + '>')
+        values = bindings.concurrent_dictionary_projection_reference(reference, 'Values')
+        self.assertEqual(values, ('N.Store', 'external::' + collection + '<' + nested + '>'))
+        self.assertEqual(bindings.external_interface_sequence_element(values, None), nested)
+        self.assertEqual(bindings.concurrent_dictionary_projection_reference(reference, 'Keys'),
+                         ('N.Store', 'external::' + collection + '<#string>'))
+        self.assertEqual(bindings.concurrent_dictionary_foreach_reference(reference),
+                         ('N.Store', 'external::' + pair + '<#string,' + nested + '>'))
+        self.assertEqual(bindings.key_value_pair_getter_reference(
+            bindings.concurrent_dictionary_foreach_reference(reference), 'Value'), ('N.Store', nested))
+        self.assertIsNone(bindings.concurrent_dictionary_projection_reference(
+            ('N.Store', 'external::' + dictionary + '<#string,!T>'), 'Values'))
+        self.assertIsNone(bindings.concurrent_dictionary_projection_reference(
+            ('N.Store', 'external::' + dictionary + '<#string,external::Missing`1<#int>>'), 'Values'))
+        types[dictionary] = info[:27] + ({'Values': (collection, (0,))},)
+        self.assertIsNone(bindings.concurrent_dictionary_projection_reference(reference, 'Values'))
+        self.assertIsNone(bindings.concurrent_dictionary_foreach_reference(reference))
+        types[dictionary] = info
+        types[enumerator] = types[enumerator][:8]
+        self.assertIsNone(bindings.concurrent_dictionary_foreach_reference(reference))
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', {'Values'}, {dictionary: info}, set())
+            self.assertEqual(cache.get('hash', {'Values'}), ({dictionary: info}, set()))
+
+    def test_nested_concurrent_dictionary_call_proof_requires_exact_key_and_out(self):
+        from unittest.mock import patch
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        dictionary = 'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2'
+        proof = {'TryGetValue': (0, 1), 'GetOrAdd': (0, 1)}
+        info = ('class', ('System.Object',), frozenset(proof), '',
+                {}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, False, frozenset(),
+                None, None, {}, None, {}, {}, None, {}, {}, {}, None, proof)
+        bindings = ReceiverBindings(['N.Entry'], external_types={dictionary: info})
+        owner = 'N.Entry'
+        ref = (owner, 'external::' + dictionary + '<#string,global::N.Entry>')
+        parser = Parser(Language(tree_sitter_c_sharp.language()))
+
+        def call_nodes(source):
+            tree = parser.parse(source)
+            def find(node, kind):
+                if node.type == kind:
+                    return node
+                for child in node.named_children:
+                    found = find(child, kind)
+                    if found:
+                        return found
+                return None
+            return find(tree.root_node, 'invocation_expression'), find(tree.root_node, 'declaration_expression')
+
+        raw = b'class C { void M() { map.TryGetValue("key", out var entry); } }'
+        invocation, declaration = call_nodes(raw)
+        with patch.object(bindings, 'external_expression_reference', return_value=ref), patch(
+                'csharp_extension_binding.dictionary_key_reference', return_value='#string'):
+            self.assertEqual(bindings.concurrent_dictionary_out_value(
+                invocation, declaration, None, owner, raw, 'utf-8', {}), '@global::N.Entry')
+            self.assertIsNone(bindings.concurrent_dictionary_out_value(
+                invocation, invocation, None, owner, raw, 'utf-8', {}))
+            bindings.external_types[dictionary] = info[:27] + ({'TryGetValue': (1, 0)},)
+            self.assertIsNone(bindings.concurrent_dictionary_out_value(
+                invocation, declaration, None, owner, raw, 'utf-8', {}))
+            bindings.external_types[dictionary] = info
+        with patch.object(bindings, 'external_expression_reference', return_value=ref), patch(
+                'csharp_extension_binding.dictionary_key_reference', return_value='#int'):
+            self.assertIsNone(bindings.concurrent_dictionary_out_value(
+                invocation, declaration, None, owner, raw, 'utf-8', {}))
+        with patch.object(bindings, 'external_expression_reference', return_value=ref), patch(
+                'csharp_extension_binding.dictionary_key_reference', return_value='#string'):
+            self.assertIsNone(bindings.concurrent_dictionary_factory_reference(
+                invocation, None, owner, raw, 'utf-8', {}))
 
     def test_inherited_interface_indexer_requires_unique_complete_declaration(self):
         info = ('interface', (), frozenset(), 'object', {}, {}, (('int',), ('string',)))

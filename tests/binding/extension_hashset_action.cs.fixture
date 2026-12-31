@@ -1,0 +1,35 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Helpers;
+
+namespace Sample
+{
+    class Item
+    {
+        public int X { get; set; }
+    }
+    class Consumer
+    {
+        HashSet<Item> items = new HashSet<Item>();
+        void Run(HashSet<Item> input, IEnumerable<Item> sequence)
+        {
+            items.Visit(item => item.X++); // call:hashset
+            input.Visit(item => item.X++); // call:hashset
+            this.items.Visit(item => Take(item)); // call:hashset,take
+            sequence.Visit(item => item.X++); // call:enumerable
+        }
+        void Take(Item item) {} // target:take
+    }
+}
+namespace Helpers
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this HashSet<T> values, Action<T> action) {} // target:hashset
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:enumerable
+        public static void Visit<T>(this List<T> values, Action<T> action) {}
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

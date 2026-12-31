@@ -1,0 +1,38 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Helpers;
+namespace Sample
+{
+    enum Mode { Print }
+    class Entry
+    {
+        public string Render(bool flag) => ""; // target:render
+        public string Format(Mode mode) => ""; // target:format
+    }
+    static class Consumer
+    {
+        public static void Forward<T>(IEnumerable<T> input, Action<T> sink)
+        {
+            input.Visit(item => sink(item)); // call:enumerable
+        }
+        public static void FormatAll<T>(IEnumerable<T> input, Mode mode) where T : Entry
+        {
+            input.Visit(item => Console.WriteLine(item.Format(mode))); // call:enumerable,format
+        }
+        public static void RenderAll<T>(IEnumerable<T> input) where T : Entry
+        {
+            input.Visit(item => Console.WriteLine(item.Render(true))); // call:enumerable,render
+        }
+    }
+}
+namespace Helpers
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+        public static void Visit<T>(this List<T> values, Action<T> action) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:enumerable
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

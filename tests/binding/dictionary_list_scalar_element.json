@@ -1,0 +1,65 @@
+{
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    [
+      1,
+      0
+    ]
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    0
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.ComponentModel.Component": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}

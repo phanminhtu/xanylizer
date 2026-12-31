@@ -1,0 +1,17 @@
+using System;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(DateTime start, DateTime end, string label) {
+            var data = new {
+                Count = 5,
+                Skip = 0,
+                Label = label,
+                Category = "x",
+                Start = new { Month = start.Month, Day = start.Day, Year = start.Year, Stamp = 4294967296 },
+                End = new { Month = end.Month, Day = end.Day, Year = end.Year, Stamp = 9223372036854775807 }
+            };
+            Probe(); // call:probe
+        }
+    }
+}

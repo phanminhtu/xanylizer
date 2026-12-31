@@ -364,7 +364,7 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
             return homogeneous_implicit_array(node, literal)
         if invocation_value and node.type == 'invocation_expression':
             return invocation_value(node)
-        if scoped_value and (node.type in ('identifier', 'member_access_expression') or
+        if scoped_value and (node.type in ('identifier', 'member_access_expression', 'this') or
                              allow_element and node.type == 'element_access_expression'):
             return scoped_value(node)
         if typed_value and node.type in ('object_creation_expression', 'cast_expression', 'array_creation_expression'):
@@ -402,7 +402,7 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
                 children[1].type == 'identifier'):
             kind = ref_identifier(children[1])
             modes.append('ref')
-        elif len(children) == 1 and children[0].is_named:
+        elif len(children) == 1 and (children[0].is_named or children[0].type == 'this'):
             kind = literal(children[0])
             modes.append('')
         else:
@@ -443,7 +443,11 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
     return None
 
 
-def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None):
+def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and contextual_pair is None and inferred_out is None:
+        proved = bindings.proven_nominal_arguments.get(invocation.id)
+        if proved is not None:
+            return list(proved)
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
@@ -704,8 +708,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
 
         def scoped_source_value(node):
+            if node.type == 'this' and not static_scope(method, raw, codec) and chr(96) not in owner:
+                return exact_source('@global::' + owner.replace('+', '.'))
             value = scoped_out_identifier(node) if node.type == 'identifier' else bindings.linq_source_member_value(
                 node, method, owner, raw, codec, aliases or {})
+            if nominal_context and value in SCALAR_TYPES | {'object'}:
+                return value
             source = exact_source(value)
             if source:
                 return source
@@ -746,7 +754,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                            scoped_source_creation if source_single else None,
                                            allow_named=named,
                                            allow_coalesce_throw=coalesce_call,
-                                           invocation_value=scalar_extension_result if extension_context else None,
+                                           invocation_value=(lambda node: bindings.source_instance_nominal_result(
+                                               node, method, owner, raw, codec, aliases or {}) or scalar_extension_result(node))
+                                           if source_single else scalar_extension_result if extension_context else None,
                                            out_identifier=scoped_out_identifier if has_out else None,
                                            ref_identifier=scoped_ref_identifier if has_ref else None,
                                            allow_tuple=has_out and any(c.type == 'argument' and
@@ -849,6 +859,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             # into child expressions.
             return (bindings.static_source_scalar_result(node, method, owner, raw, codec, aliases or {}) or
                     bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}) or
+                    bindings.source_instance_nominal_result(node, method, owner, raw, codec, aliases or {}) or
                     scalar_extension_result(node))
         if node.type == 'element_access_expression':
             from csharp_extension_binding import string_indexer_type
@@ -870,7 +881,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases or {}, None)
         if node.type == 'null_literal':
             return 'null'
-        if node.type == 'this' and owner and chr(96) not in owner:
+        if node.type == 'this' and owner and chr(96) not in owner and not static_scope(method, raw, codec):
             return '@global::' + owner.replace('+', '.')
         if node.type == 'interpolated_string_expression':
             return 'string'
@@ -889,12 +900,15 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 a, b = (condition.child_by_field_name(field) for field in ('left', 'right'))
                 if not operator or not a or not b:
                     return None
+                left_type, right_type = expression(a), expression(b)
                 exact_int_comparison = (operator.type in ('<', '>', '<=', '>=', '==', '!=') and
-                                        expression(a) == expression(b) == 'int')
+                                        left_type == right_type == 'int')
+                exact_enum_comparison = (operator.type in ('==', '!=') and
+                    left_type == right_type and known_enum(left_type, bindings))
                 exact_null_comparison = (operator.type in ('==', '!=') and (
                         a.type == 'null_literal' and expression(b) in ('string', 'object') or
                         b.type == 'null_literal' and expression(a) in ('string', 'object')))
-                if not (exact_int_comparison or exact_null_comparison):
+                if not (exact_int_comparison or exact_enum_comparison or exact_null_comparison):
                     return None
             a, b = expression(left), expression(right)
             # Exact scalar reference branch and null, or identical branch
@@ -929,6 +943,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not contextual_pair:
                 value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
                 if value in SCALAR_TYPES | {'object'}:
+                    return value
+                # The same lexical and access proof can expose an exact
+                # closed source-class member (including a nested caller's
+                # readable member on its declaring outer class).
+                if (value and value.startswith('@global::') and not any(c in value for c in ('!', '~', '<', '?')) and
+                        bindings.resolve(('', value[1:])) in bindings.classes):
                     return value
             receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not receiver or not name or name.type != 'identifier':
@@ -1034,7 +1054,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         mode = next((c.type for c in argument.children if c.type in ('ref', 'out', 'in')), '')
         modes.append(mode)
         name = argument.child_by_field_name('name')
-        children = [c for c in argument.named_children if c != name and c.type != 'comment']
+        children = [c for c in argument.children if (c.is_named or c.type == 'this') and
+                    c != name and c.type != 'comment']
         if len(children) != 1:
             return None
         operand = children[0]
@@ -1320,7 +1341,7 @@ def exact_external_identity_winner(arguments, targets, signatures, bindings=None
             external(value) and bindings.external_types.get(value[11:], (None,))[0] == 'struct'
             for signature in signatures.values() if signature for value in signature))
     if not (nominal_argument or scalar_struct_competitor) or any(
-            not external(a) and a not in (SCALAR_TYPES - {'string'}) | {'object'} for a in arguments):
+            not external(a) and a not in SCALAR_TYPES | {'object'} for a in arguments):
         return None
     exact = []
     for target in targets:

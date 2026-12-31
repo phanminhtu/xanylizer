@@ -1,0 +1,52 @@
+#nullable enable
+using System.Collections.Generic;
+using Demo.Extensions;
+namespace Demo
+{
+    public class Reader
+    {
+        public sealed class Packet
+        {
+            public Layer Section { get; set; } = new Layer(); // target:section
+        }
+        public sealed class Layer
+        {
+            public List<Entry>? Entries { get; set; } // target:entries
+        }
+        public sealed class Entry
+        {
+            public string Name { get; set; } = ""; // target:name
+            public int Number { get; set; } // target:number
+        }
+        public sealed class Response
+        {
+            public string Body { get; set; } = ""; // target:body
+        }
+        public void Run(List<Response> responses, Packet direct)
+        {
+            foreach (var response in responses)
+            {
+                if (response.Body // read:body
+                    .TryDecode<Packet>(out var packet)) // call:decode
+                {
+                    if (packet.Section.Entries != null) // read:section,entries
+                        foreach (var item in packet.Section.Entries) // read:section,entries
+                        {
+                            _ = item.Name; // read:name
+                            item.Number = 1; // write:number
+                        }
+                }
+            }
+            if (direct.Section.Entries != null) // read:section,entries
+                foreach(var item in direct.Section.Entries) // read:section,entries
+                    _ = item.Name; // read:name
+        }
+    }
+}
+namespace Demo.Extensions
+{
+    public static class Decode
+    {
+        public static bool TryDecode<T>(this string value, out T result) { result = default!; return true; } // target:decode
+    }
+}

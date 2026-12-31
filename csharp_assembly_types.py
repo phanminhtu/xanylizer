@@ -392,6 +392,178 @@ def assembly_types(data, member_names=(), extension_methods=None):
             slots.append(slot)
         return (name, tuple(slots)) if cursor == end else None
 
+    def generic_dictionary_projection(at, name):
+        """Exact standard ConcurrentDictionary projection return, including nested pair slots."""
+        collection = 'System.Collections.Generic.ICollection' + chr(96) + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        if name in ('Values', 'Keys'):
+            expected = collection, (1 if name == 'Values' else 0,)
+            return expected if generic_zero_return(at, 2) == expected else None
+        if name != 'GetEnumerator' or not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count or cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+            return None
+        encoded, cursor = compressed(cursor + 2, end)
+        count, cursor = compressed(cursor, end)
+        if type_name(encoded) != enumerator or count != 1 or cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x11:
+            return None
+        encoded, cursor = compressed(cursor + 2, end)
+        count, cursor = compressed(cursor, end)
+        if type_name(encoded) != pair or count != 2:
+            return None
+        for expected in (0, 1):
+            if cursor >= end or number('B', cursor) != 0x13:
+                return None
+            slot, cursor = compressed(cursor + 1, end)
+            if slot != expected:
+                return None
+        return (enumerator, ((pair, (0, 1)),)) if cursor == end else None
+
+    def generic_dictionary_call_signature(at, name):
+        """Exact standard dictionary TryGetValue(out VAR1) / GetOrAdd overload forms."""
+        if not blobs or rows[7]:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end:
+            return None
+        convention = number('B', cursor)
+        if convention not in (0x20, 0x30):
+            return None
+        cursor += 1
+        generic = 0
+        if convention == 0x30:
+            generic, cursor = compressed(cursor, end)
+        count, cursor = compressed(cursor, end)
+        if cursor >= end:
+            return None
+
+        def slot(kind, expected):
+            nonlocal cursor
+            if cursor >= end or number('B', cursor) != kind:
+                return False
+            value, cursor = compressed(cursor + 1, end)
+            return value == expected
+
+        def delegate(arity, slots):
+            nonlocal cursor
+            if cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+                return False
+            encoded, cursor = compressed(cursor + 2, end)
+            size, cursor = compressed(cursor, end)
+            return (type_name(encoded) == 'System.Func' + chr(96) + str(arity) and size == arity and
+                    all(slot(kind, index_) for kind, index_ in slots))
+
+        if name == 'TryGetValue':
+            if generic or count != 2 or number('B', cursor) != 0x02:
+                return None
+            cursor += 1
+            if not slot(0x13, 0) or cursor >= end or number('B', cursor) != 0x10:
+                return None
+            cursor += 1
+            if not slot(0x13, 1):
+                return None
+            result = (0, 1)
+        elif name == 'GetOrAdd':
+            if not slot(0x13, 1) or not slot(0x13, 0):
+                return None
+            if generic == 0 and count == 2 and cursor < end:
+                if number('B', cursor) == 0x13:
+                    if not slot(0x13, 1):
+                        return None
+                    result = 'value'
+                else:
+                    if not delegate(2, ((0x13, 0), (0x13, 1))):
+                        return None
+                    result = 'factory'
+            elif generic == 1 and count == 3:
+                if not delegate(3, ((0x13, 0), (0x1e, 0), (0x13, 1))) or not slot(0x1e, 0):
+                    return None
+                result = 'factory_arg'
+            else:
+                return None
+        else:
+            return None
+        if cursor != end:
+            return None
+        # ByRef encodes ref/out alike. Parameter flags prove the actual out
+        # slot, and exclude optional/in parameters on every overload.
+        row = (at - offsets[6]) // sizes[6] + 1
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        if not 1 <= start <= limit <= rows[8] + 1:
+            return None
+        flags = {}
+        for parameter in range(start, limit):
+            entry = offsets[8] + (parameter - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            if sequence and (sequence in flags or sequence > count):
+                return None
+            if sequence:
+                flags[sequence] = number('H', entry)
+        if set(flags) != set(range(1, count + 1)):
+            return None
+        if any(flags[i] & (1 | 2 | 0x10) != (2 if name == 'TryGetValue' and i == 2 else 0)
+               for i in flags):
+            return None
+        return result
+
+    def static_callback_first_argument(at):
+        """One target argument can only match a known static first formal."""
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end:
+            return None
+        convention = number('B', cursor)
+        cursor += 1
+        if convention == 0x10:
+            # Generic zero-argument overloads cannot accept this argument.
+            _, cursor = compressed(cursor, end)
+            count, cursor = compressed(cursor, end)
+            return (0, '') if count == 0 else None
+        if convention != 0:
+            return None
+        count, cursor = compressed(cursor, end)
+        if not count:
+            return 0, ''
+        if cursor >= end:
+            return None
+        kind = number('B', cursor)
+        cursor += 1
+        if kind in (0x11, 0x12):
+            _, cursor = compressed(cursor, end)
+        elif kind not in (0x01, 0x1c, 0x0e):
+            return None
+        if cursor >= end:
+            return None
+        first = number('B', cursor)
+        cursor += 1
+        if first == 0x0e:
+            return count, 'string'
+        if first != 0x12:
+            return None
+        encoded, cursor = compressed(cursor, end)
+        name = type_name(encoded)
+        return (count, '@external::System.Type') if name == 'System.Type' else None
+
     def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
@@ -570,6 +742,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 not (definitions[i] == 'System.Enum' and parent == 'System.ValueType' and flags & 0x80) else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
+        dictionary_projections = {}
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         zero_arity, non_method_names = {}, set()
         generic_enumerators = []
@@ -582,6 +755,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         event_types = {}
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
+        path_root_signatures = []
+        static_callback_methods = []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
@@ -619,10 +794,22 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
                     subtraction_signatures.append(method_signature(at, static=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
+                if name == 'CreateInstance' and definitions[i] == 'System.Activator' and name in member_names:
+                    # Inspect every same-name static overload, including
+                    # multi-argument/params rows whose first formal still
+                    # rejects an Action<object> callback.
+                    first = (static_callback_first_argument(at)
+                             if method_flags & 0x10 and not method_flags & 0x800 else None)
+                    exact = (method_signature(at, static=True)
+                             if first and first[0] == 1 and method_flags & 7 == 6 else None)
+                    static_callback_methods.append((first, exact))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
                                                   not method_flags & 0x800 else None)
+                if name == 'GetPathRoot' and definitions[i] == 'System.IO.Path' and name in member_names:
+                    if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800:
+                        path_root_signatures.append(method_signature(at, static=True))
                 if name == 'Invoke' and parent == 'System.MulticastDelegate' and not arity:
                     delegate_invokes.append(method_signature(at, allow_void=True)
                                             if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
@@ -636,6 +823,15 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 prefix, _, member = name.partition('_')
                 if prefix in ('get', 'set', 'add', 'remove') and member in member_names:
                     non_method_names.add(member)
+                if definitions[i] == 'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2':
+                    projection = name[4:] if name in ('get_Values', 'get_Keys') else name
+                    if projection in ('Values', 'Keys', 'GetEnumerator', 'TryGetValue', 'GetOrAdd') and projection in member_names:
+                        getter = projection in ('Values', 'Keys')
+                        proof = None
+                        if method_flags & 7 == 6 and not method_flags & 0x10 and bool(method_flags & 0x800) == getter:
+                            proof = (generic_dictionary_call_signature(at, projection) if projection in ('TryGetValue', 'GetOrAdd')
+                                     else generic_dictionary_projection(at, projection))
+                        dictionary_projections.setdefault(projection, []).append((row, proof))
                 if name.startswith('get_') and name[4:] in member_names:
                     getter_counts[name[4:]] = getter_counts.get(name[4:], 0) + 1
                     if not arity and kind == 'class':
@@ -839,15 +1035,25 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_nominal_members,)
+        static_results = {}
         if (static_nominal_methods == [('@external::System.Guid', ())] and
                 'NewGuid' not in non_method_names and 'NewGuid' not in nested_names.get(i, ())):
+            static_results['NewGuid'] = '@external::System.Guid'
+        # The exact string argument selects the identity overload over the
+        # framework span conversion. Do not derive the signature from name
+        # presence alone, or from the separate span-returning overload.
+        if (sum(signature == ('string', ('string',)) for signature in path_root_signatures) == 1 and
+                sum(bool(signature and signature[1] == ('string',)) for signature in path_root_signatures) == 1 and
+                'GetPathRoot' not in non_method_names and 'GetPathRoot' not in nested_names.get(i, ())):
+            static_results['GetPathRoot(string)'] = 'string'
+        if static_results:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None)
             # Slot 22 is reserved for the aggregate external extension
             # inventory; the per-type static method proof belongs to slot 23.
-            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'NewGuid': '@external::System.Guid'},)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_results,)
         if nominal_properties:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
@@ -861,6 +1067,41 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({name: proof},)
+        verified_dictionary_projections = {}
+        for name, candidates in dictionary_projections.items():
+            if name == 'GetOrAdd':
+                forms = [proof for _, proof in candidates]
+                if (name not in non_method_names and len(forms) == len(set(forms)) and
+                        set(forms) in ({'factory', 'value'}, {'factory', 'value', 'factory_arg'})):
+                    verified_dictionary_projections[name] = (0, 1)
+                continue
+            if len(candidates) != 1 or candidates[0][1] is None:
+                continue
+            row, proof = candidates[0]
+            if name in ('GetEnumerator', 'TryGetValue'):
+                if name in non_method_names:
+                    continue
+            else:
+                properties = properties_by_owner.get(i, {}).get(name, ())
+                if (name in direct_names or getter_counts.get(name) != 1 or len(properties) != 1 or
+                        property_accessors.get(properties[0][0], {}).get(2, ()) != [row]):
+                    continue
+            verified_dictionary_projections[name] = proof
+        if verified_dictionary_projections:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (verified_dictionary_projections,)
+        if (static_callback_methods and all(first for first, _ in static_callback_methods) and
+                [exact for first, exact in static_callback_methods if first[0] == 1] ==
+                [('object', ('@external::System.Type',))] and
+                'CreateInstance' not in non_method_names and 'CreateInstance' not in nested_names.get(i, ())):
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'CreateInstance': '@external::System.Type'},)
     return result
 
 

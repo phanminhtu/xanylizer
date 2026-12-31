@@ -1,0 +1,39 @@
+using System;
+namespace N {
+    class OtherRecord {}
+    class Record {
+        public Record CreateRecord(object key = null) => new Record(); // target:create
+        public OtherRecord CreateRecord(int key) => new OtherRecord(); // target:othercreate
+        void Show() {
+            using var dialog = new Dialog();
+            dialog.FormDialog(this); // call:dialog
+        }
+    }
+    class Table {
+        public Record CreateRecord(object key = null, string column = null) => new Record(); // target:tablecreate
+    }
+    class Catalog {
+        public static Catalog Tables { get; } = new Catalog();
+        public Table this[string key] => new Table();
+    }
+    class Dialog : IDisposable {
+        public object FormDialog() => null;
+        public object FormDialog(Record row) => null; // target:dialog
+        public object FormDialog(OtherRecord row) => null; // target:other
+        public void Dispose() {}
+    }
+    class Reader {
+        Record DDE = new Record();
+        object Value { get; set; }
+        void Run(object key) {
+            using var dialog = new Dialog();
+            dialog.FormDialog(DDE.CreateRecord()); // call:dialog,create
+            dialog.FormDialog(DDE.CreateRecord(1)); // call:other,othercreate
+            using (var dialog2 = new Dialog()) {
+                dialog2.FormDialog(new Record()); // call:dialog
+                dialog2.FormDialog(DDE.CreateRecord(key)); // call:dialog,create
+                dialog2.FormDialog(Catalog.Tables["row"].CreateRecord(Value)); // call:dialog,tablecreate
+            }
+        }
+    }
+}

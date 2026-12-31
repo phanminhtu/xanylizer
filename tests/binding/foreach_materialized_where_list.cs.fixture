@@ -1,0 +1,29 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo
+{
+    public class Item
+    {
+        public string Category { get; set; } = ""; // target:category
+        public string Label { get; set; } = ""; // target:label
+    }
+    public class Different
+    {
+        public bool Active { get; set; } // target:active
+    }
+    public class Reader
+    {
+        public void Run(System.Collections.Generic.List<Item> items)
+        {
+            var subset = items.Where(item => item.Category == "a" || item.Category == "b").ToList(); // read:category
+            foreach (var item in subset)
+                _ = item.Label; // read:label
+        }
+        public void Shadow(System.Collections.Generic.List<Different> items)
+        {
+            var subset = items.Where(item => item.Active).ToList(); // read:active
+            foreach (var item in subset)
+                _ = item.Active; // read:active
+        }
+    }
+}

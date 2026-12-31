@@ -1,0 +1,18 @@
+using System.Collections.Generic;
+namespace N {
+    class Combo : System.ComponentModel.Component {
+        public List<object> Values { get; } // target:values
+    }
+    class Parent {
+        public Dictionary<string, Combo> dict = new Dictionary<string, Combo>(); // target:dict
+    }
+    class Reader : Parent {
+        void Read() {
+            _ = dict["key"].Values[0].Check(); // call:check
+            _ = dict["key"].Values; // read:dict,values
+        }
+    }
+    static class Ext {
+        public static int Check(this object value) => 0; // target:check
+    }
+}

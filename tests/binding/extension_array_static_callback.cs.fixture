@@ -1,0 +1,28 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N
+{
+    class Item
+    {
+        public void Render() {} // target:render
+    }
+    class Reader
+    {
+        Type[] types => new[] { typeof(Item) };
+        void Run()
+        {
+            types.Visit(type => ((Item)Activator.CreateInstance(type)).Render()); // call:array,render
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

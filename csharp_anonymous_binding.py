@@ -150,6 +150,14 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
         value = primitive_receiver(expression, method, owner, raw, codec, bindings, aliases, extension_context)
         if value in PRIMITIVES:
             return value
+        if expression.type == 'integer_literal':
+            # An unsuffixed positive decimal greater than UInt32.MaxValue
+            # and at most Int64.MaxValue has exact static type long. This
+            # shape proof needs no constant-to-parameter conversion rules.
+            spelling = raw[expression.start_byte:expression.end_byte].decode(codec)
+            if len(spelling) <= 19 and spelling.isascii() and spelling.isdecimal() and (
+                    4294967295 < int(spelling) <= 9223372036854775807):
+                return 'long'
         if expression.type in ('object_creation_expression', 'array_creation_expression', 'cast_expression'):
             explicit = expression.child_by_field_name('type')
             value = bindings.value_type(explicit, raw, codec, owner, method, aliases)

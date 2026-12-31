@@ -106,6 +106,30 @@ class SyntaxIndexTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'found')
                 self.assertEqual([item['kind'] for item in result['items']], ['SyntaxWrite'] * count)
 
+    def test_anonymous_shape_proves_only_unambiguous_unsuffixed_long_decimal(self):
+        from csharp_anonymous_binding import anonymous_shape
+        raw = b"""class A {
+            void Run() {
+                var below = new { Value = 2147483648 };
+                var maximumUnsigned = new { Value = 4294967295 };
+                var firstLong = new { Value = 4294967296 };
+                var maximumSigned = new { Value = 9223372036854775807 };
+                var overflow = new { Value = 9223372036854775808 };
+                var suffixedUnsigned = new { Value = 4294967296UL };
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['A'])
+        pending, shapes = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'anonymous_object_creation_expression':
+                shapes.append(anonymous_shape(node, method, 'A', raw, codec, bindings, {}, {}))
+            pending.extend(reversed(node.named_children))
+        self.assertEqual([shape[0] if shape else None for shape in shapes],
+                         [None, None, '<anonymous type: long Value>', '<anonymous type: long Value>', None, None])
+
     def test_anonymous_explicit_named_collection_types_do_not_merge_different_slots(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2032,11 +2056,11 @@ class Derived : A {
             index = Index(build_index(project, export))
             calls = [c for c in index.query('calls', 'N.A.Run', detail=True, limit=0)[0]['items']
                      if c['kind'] == 'SyntaxInvocation']
-            self.assertEqual(len(calls), 7, calls)
+            self.assertEqual(len(calls), 8, calls)
             derived = [c for c in index.query('calls', 'N.Derived.Test', detail=True, limit=0)[0]['items']
                        if c['kind'] == 'SyntaxInvocation']
             self.assertEqual(len(derived), 6, derived)
-            self.assertEqual(index.query('stats')['references'], 18)
+            self.assertEqual(index.query('stats')['references'], 19)
 
     def test_query_and_freshness_without_roslyn(self):
         with tempfile.TemporaryDirectory() as directory:

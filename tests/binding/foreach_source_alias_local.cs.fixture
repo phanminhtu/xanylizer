@@ -1,0 +1,34 @@
+using System.Collections.Concurrent;
+namespace Demo
+{
+    class Holder<T>
+    {
+        public ConcurrentBag<T> Items { get; } = new ConcurrentBag<T>(); // target:items
+    }
+    class Record : Holder<Record>
+    {
+        public string Label { get; set; } = ""; // target:label
+    }
+    class Alternate
+    {
+        public string Label { get; set; } = ""; // target:alternate
+    }
+    class Reader
+    {
+        public void Run(Record input, Alternate alternate)
+        {
+            var alias = input;
+            foreach (var item in alias.Items) // read:items
+                _ = item.Label; // read:label
+            Record source = new Record();
+            var second = source;
+            foreach (var item in second.Items) // read:items
+                _ = item.Label; // read:label
+            if (true)
+            {
+                var other = alternate;
+                _ = other.Label; // read:alternate
+            }
+        }
+    }
+}

@@ -1,0 +1,27 @@
+using System.Collections.Concurrent;
+namespace N {
+    class Store {
+        public class Entry {
+            public Cookie Cookie { get; set; } // target:cookie
+            public bool Dirty { get; set; } // target:dirty
+        }
+        readonly ConcurrentDictionary<string,ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>> map = new();
+        void Run() {
+            foreach (var domain in map.Values)
+            foreach (var path in domain.Values) {
+                foreach (var entry in path.Values) {
+                    var cookie = entry.Cookie; // read:cookie
+                    _ = cookie.Name; // read:name
+                    entry.Dirty = false; // write:dirty
+                }
+                foreach (var pair in path) {
+                    var cookie = pair.Value.Cookie; // read:cookie
+                    _ = cookie.Name; // read:name
+                }
+            }
+        }
+    }
+    class Cookie {
+        public string Name { get; set; } // target:name
+    }
+}

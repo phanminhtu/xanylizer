@@ -12,7 +12,7 @@ SCHEMA = (
     (list,), (dict,), (list, type(None)), (list, type(None)), (dict,), (list,),
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
-    (type(None),), (dict,), (dict,), (dict,),
+    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,),
 )
 
 
@@ -95,6 +95,13 @@ def _valid_slots(row):
                                          isinstance(sig[0], str) and _strings(sig[1])) for item in value.values()):
             return False
         if i == 25 and any(not (_slot(item) or _array(item, _slot)) for item in value.values()):
+            return False
+        if i == 27 and any((not _generic(item) if name in ('Values', 'Keys', 'GetEnumerator') else
+                            name not in ('TryGetValue', 'GetOrAdd') or item != [0, 1])
+                           for name, item in value.items()):
+            return False
+        if i == 28 and any(name != 'CreateInstance' or item != '@external::System.Type'
+                           for name, item in value.items()):
             return False
     return True
 

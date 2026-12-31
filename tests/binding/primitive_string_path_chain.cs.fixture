@@ -1,0 +1,19 @@
+using System.IO;
+namespace N {
+    class Parent { public string Text { get; } }
+    class Reader : Parent {
+        void Read(string path, string text, char separator, int offset) {
+            _ = Text.Split('-')[0].Check(); // call:text
+            _ = Text.Split('-')[1].Check(); // call:text
+            _ = text.Split(separator)[offset].Check(); // call:text
+            _ = (Path.GetPathRoot(path)?.Trim('a', 'b')).Check(); // call:text
+            _ = (path?.Trim('a', 'b')).Check(); // call:text
+            _ = text.Trim('a', 'b').Check(); // call:text
+        }
+    }
+    static class Extensions {
+        public static bool Check(this string value) => true; // target:text
+        public static bool Check(this char value) => false; // target:character
+        public static bool Check(this object value) => false; // target:object
+    }
+}

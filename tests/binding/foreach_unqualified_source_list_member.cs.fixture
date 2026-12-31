@@ -1,0 +1,38 @@
+using System.Collections.Generic;
+namespace Demo
+{
+    public class Item
+    {
+        public string Text { get; set; } = ""; // target:text
+    }
+    public class Alternate
+    {
+        public string Text { get; set; } = ""; // target:other
+    }
+    public class Reader
+    {
+        private readonly System.Collections.Generic.List<Item> entries; // target:entries
+        private static readonly System.Collections.Generic.List<Item> shared = new System.Collections.Generic.List<Item>(); // target:shared
+        public Reader(System.Collections.Generic.List<Item> values)
+        {
+            entries = values; // write:entries
+            foreach (var item in entries) // read:entries
+                _ = item.Text; // read:text
+        }
+        public void Run()
+        {
+            foreach (var item in entries) // read:entries
+                _ = item.Text; // read:text
+        }
+        public static void StaticRun()
+        {
+            foreach (var item in shared) // read:shared
+                _ = item.Text; // read:text
+        }
+        public void Shadow(Alternate[] entries)
+        {
+            foreach (var item in entries) // skip
+                _ = item.Text; // read:other
+        }
+    }
+}

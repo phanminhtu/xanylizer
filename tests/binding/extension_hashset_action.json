@@ -1,0 +1,8 @@
+{
+  "System.Action`1": ["class", ["System.MulticastDelegate"], [], ""],
+  "System.Object": ["class", [], [], ""],
+  "System.Collections.IEnumerable": ["interface", [], [], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", ["System.Collections.IEnumerable"], [], ""],
+  "System.Collections.Generic.List`1": ["class", ["System.Object"], [], ""],
+  "System.Collections.Generic.HashSet`1": ["class", ["System.Object", null], [], "", {}, {}, [], [null, [["System.Collections.Generic.IEnumerable`1", [0]]]]]
+}

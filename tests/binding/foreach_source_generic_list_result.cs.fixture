@@ -1,0 +1,25 @@
+using System.Collections.Generic;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Filter {}
+    class Base {
+        public List<T> Read<T>(Filter filter = null) where T : class => new List<T>(); // target:read
+    }
+    class Child : Base {}
+    class Reader {
+        void Run() {
+            var rows = new Child().Read<Item>(new Filter()); // call:read
+            foreach (var row in rows) {
+                row.Name = "local"; // write:name
+                row.Touch(); // call:touch
+            }
+            foreach (var row in new Child().Read<Item>()) { // call:read
+                row.Name = "direct"; // write:name
+                row.Touch(); // call:touch
+            }
+        }
+    }
+}

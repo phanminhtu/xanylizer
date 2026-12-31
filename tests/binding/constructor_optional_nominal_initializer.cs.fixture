@@ -1,0 +1,39 @@
+using System;
+using System.Runtime.Serialization;
+namespace Shapes
+{
+    class Problem : Exception
+    {
+        public Problem() : this("default") {} // call:message
+        public Problem(string message, Exception error = null) : base(message, error) {} // target:message
+        protected Problem(SerializationInfo info, StreamingContext context) : base(info, context) {} // target:serialization
+    }
+    sealed class Child : Problem
+    {
+        public Child(string message, Exception inner = null) : base(message, inner) {} // call:message
+        private Child(SerializationInfo info, StreamingContext context) : base(info, context) {} // call:serialization
+    }
+    class Table {}
+    class Tables
+    {
+        public Table this[string name] => null; // target:tableIndex
+    }
+    static class Registry
+    {
+        public static Tables All => new Tables(); // target:tables
+    }
+    enum State { Parent, Child }
+    class Record
+    {
+        public Record(Table table, object? value = null, string? column = null) {} // target:table
+        public Table Table { get; }
+        public State Status { get; }
+        public object Value { get; }
+        public string Column { get; }
+        public Record(Record record, object? value = null, string? column = null) // target:record
+            : this(record.Table, record.Status == State.Child ? record.Value : value, record.Column ?? column) {} // call:table
+        public Record(string name) : this( // call:table
+            Registry.All[name]) {} // read:tables,tableIndex
+        public Record(Record record, int value) : this(record, (object)value) {} // call:record
+    }
+}

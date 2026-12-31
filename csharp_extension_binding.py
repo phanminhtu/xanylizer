@@ -203,6 +203,7 @@ class ExtensionBindings:
         self.methods = {}
         self.array_shapes = {}
         self.enumerable_actions = set()
+        self.hashset_actions = set()
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
@@ -336,6 +337,9 @@ class ExtensionBindings:
             self.array_shapes[location] = shape
             if shape == ('interface', 1) and generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
                 self.enumerable_actions.add(location)
+            elif shape == ('concrete_collection', 1) and generic_enumerable_action_shape(
+                    method, rows, raw, codec, bindings, owner, receiver_kind='HashSet'):
+                self.hashset_actions.add(location)
         if (base_simple and nominal and bindings.external_types[nominal[11:]][0] == 'class' and
                 generic and not params and not by_reference and not any(optional)):
             shape = generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal)
@@ -496,7 +500,7 @@ class ExtensionBindings:
         """Match exact IEnumerable<T> or proved source keyed collection with Action<T>."""
         from csharp_receiver_binding import generic_parts
 
-        if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error):
+        if (not (self.enumerable_actions or self.hashset_actions) or self.static_import or not namespaces or invocation.has_error):
             return None
         function = invocation.child_by_field_name('function')
         if not function or function.type != 'member_access_expression':
@@ -508,17 +512,56 @@ class ExtensionBindings:
         if spelling in OBJECT_MEMBERS:
             return None
         rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
-        if not any(row[1] in self.enumerable_actions for row in rows):
+        if not any(row[1] in self.enumerable_actions or row[1] in self.hashset_actions for row in rows):
             return None
         definition = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        if (method.type == 'method_declaration' and receiver.type == 'identifier' and
+                bindings.external_types.get(definition, (None,))[0] == 'interface' and
+                definition not in bindings.types and bindings.external_extension_safe(
+                    (owner, 'external::' + definition), spelling)):
+            opened = open_enumerable_action(invocation, receiver, method, owner, raw, codec, bindings, aliases)
+            if opened:
+                # The same open method slot T was proved on the receiver
+                # and callback. Never substitute its constraint as actual T.
+                candidates = []
+                for row in rows:
+                    if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                        continue
+                    shape = self.array_shapes.get(row[1])
+                    if not shape or shape[1] != 1:
+                        return None
+                    if shape[0] in ('array', 'concrete_collection', 'object_sequence'):
+                        continue
+                    if row[1] not in self.enumerable_actions:
+                        return None
+                    candidates.append(row)
+                if len(candidates) != 1:
+                    return None
+                expression, parameter, effective = opened
+                if effective:
+                    bindings.contextual_parameters[expression.id] = parameter, effective
+                return [(invocation, name, candidates[0][1])]
         interfaces = frozenset('System.Collections.Generic.' + name + chr(96) + '1' for name in
                                ('IEnumerable', 'IList', 'ICollection', 'IReadOnlyList', 'IReadOnlyCollection'))
+        hashset = 'System.Collections.Generic.HashSet' + chr(96) + '1'
         reference = (bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
-                                                                     aliases, interfaces, allow_nominal=True) or
+                                                                     aliases, interfaces | {hashset}, allow_nominal=True) or
                      bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
+        if not reference and receiver.type in ('identifier', 'member_access_expression'):
+            value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            value_parts = generic_parts(value) if value else None
+            if value_parts and value_parts[0] == '@external::' + hashset:
+                reference = owner, value[1:]
         parts = generic_parts(reference[1]) if reference else None
+        hashset_slot = (bindings.nominal_sequence_element('@' + reference[1], spelling)
+                        if parts and parts[0] == 'external::' + hashset else None)
+        if parts and parts[0] == 'external::' + hashset and (
+                not hashset_slot or not bindings.exact_pair_slot(owner, hashset_slot)):
+            return None
         interface_slot = bindings.external_interface_sequence_element(reference, spelling)
-        if interface_slot:
+        if hashset_slot:
+            slot = hashset_slot
+        elif interface_slot:
             slot = interface_slot
         elif parts and parts[0] == 'external::' + definition and len(parts[1]) == 1:
             slot = parts[1][0]
@@ -541,16 +584,16 @@ class ExtensionBindings:
             return None
         element = slot[1:] if slot.startswith('#') else '@' + slot
         if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot)) or
-                interface_slot and slot.startswith('external::') and bindings.external_types.get(slot[10:], (None,))[0] == 'class'):
+                (interface_slot or hashset_slot) and slot.startswith('external::') and bindings.external_types.get(slot[10:], (None,))[0] == 'class'):
             return None
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
         if not shape or shape[0] != 1:
             return None
-        pattern_only = (not shape[2] and interface_slot and
+        pattern_only = (not shape[2] and (interface_slot or hashset_slot) and
                         pattern_only_action_parameter(invocation, element, method, owner, raw, codec, bindings, aliases))
         if not shape[2] and not pattern_only:
             return None
-        candidates, possible_namespaces = [], set()
+        candidates, possible_namespaces, exact = [], set(), []
         for row in rows:
             if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
                 continue
@@ -558,6 +601,9 @@ class ExtensionBindings:
             if not candidate or candidate[1] != 1:
                 return None
             if candidate[0] in ('array', 'concrete_collection'):
+                if hashset_slot and row[1] in self.hashset_actions:
+                    exact.append(row)
+                    possible_namespaces.add(row[0])
                 # Neither this interface nor the verified KeyedCollection
                 # ancestry has a reference conversion to these concrete types.
                 continue
@@ -571,6 +617,9 @@ class ExtensionBindings:
                 return None
             candidates.append(row)
             possible_namespaces.add(row[0])
+        if hashset_slot and exact:
+            # Identity conversion beats IEnumerable<T> and IEnumerable.
+            candidates = exact
         if len(candidates) != 1 or len(possible_namespaces) != 1:
             return None
         if slot.startswith('global::'):
@@ -1598,12 +1647,15 @@ class ExtensionBindings:
         if require_applicable:
             # Contextual argument binding must prove applicability even for
             # a single candidate; do not use the legacy arity-only fallback.
-            from csharp_scalar_binding import external_enum, select_overload
+            from csharp_scalar_binding import external_enum, known_enum, select_overload
             if (not actual_receiver or arguments is None or named or explicit or by_reference or special or
                     len({row[0] for row in matches}) != 1 or not all(
                         row[10] and row[2] in (receiver, 'object') and
-                        all(t in PRIMITIVES or bindings and (external_enum(t, bindings) or t == STRING_SEQUENCE)
-                            for t in row[10]) for row in matches)):
+                        all(t in PRIMITIVES or bindings and (external_enum(t, bindings) or t == STRING_SEQUENCE or
+                            # An omitted optional source enum needs no argument
+                            # conversion; still require exact declaration identity.
+                            position > len(arguments) and row[10].optional[position] and
+                            known_enum(t, bindings)) for position, t in enumerate(row[10])) for row in matches)):
                 return None
             signatures = {i: row[10] for i, row in enumerate(matches)}
             winner = select_overload([actual_receiver, *arguments], list(signatures), signatures,
@@ -1808,7 +1860,138 @@ def exact_generic_slot(node, slot, definition, method, owner, raw, codec, bindin
             bindings.scoped_type(prefix, owner, method, 1, external=True) == definition and definition not in bindings.types)
 
 
-def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
+def open_formal_parameter(node, method, owner, raw, codec, bindings, aliases, slot, definition, lambda_scope=None):
+    """An exact declared generic method parameter, not a captured value guess."""
+    from csharp_receiver_binding import anonymous_shadows, SCOPED_EXPRESSIONS, scope_shadows
+
+    if not node or node.type != 'identifier':
+        return False
+    spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+    arguments = method.child_by_field_name('parameters')
+    items = [p for p in arguments.named_children if p.type == 'parameter' and
+             (n := p.child_by_field_name('name')) and
+             raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == spelling] if arguments else []
+    if (len(items) != 1 or any(c.type == 'modifier' and
+            raw[c.start_byte:c.end_byte].decode(codec) not in ('this',) for c in items[0].named_children) or
+            not exact_generic_slot(items[0].child_by_field_name('type'), slot, definition,
+                                   method, owner, raw, codec, bindings)):
+        return False
+    scoped = anonymous_shadows(node, method, raw, codec)
+    if scoped is None or spelling in scoped:
+        return False
+    current = node.parent
+    while current and current != method:
+        if current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
+                return False
+        elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
+            if scope_shadows(current, spelling, raw, codec) is not False:
+                return False
+        elif current.type in SCOPED_EXPRESSIONS and current != lambda_scope:
+            return False
+        if current.type == 'block' and spelling in bindings.local_declarations(current, raw, codec):
+            return False
+        current = current.parent
+    return current == method
+
+
+def constrained_action_member_call(node, name, effective, parameter, method, owner, raw, codec, bindings, aliases):
+    """Literal arguments on one complete effective source class member group."""
+    from csharp_scalar_binding import known_enum, positional_literal_arguments, select_overload
+
+    target = bindings.resolve(effective)
+    key = target, name
+    rows = bindings.scalar_result_methods.get(key)
+    if (target not in bindings.classes or target in bindings.incomplete_type_bases or
+            bindings.type_parameters.get(target) or key in bindings.members or key in bindings.nested_names or
+            not rows or any(row is None or not row[2] and target != owner for row in rows) or
+            not bindings.callback_group_safe(target, name, method)):
+        return False
+    def capture(part):
+        if part.type != 'identifier' or raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') == parameter:
+            return None
+        root = bindings.receiver(part, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference:
+            return None
+        resolved = bindings.resolve(reference)
+        if resolved in bindings.enum_members:
+            return '@global::' + resolved.replace('+', '.')
+        value = reference[1][1:] if reference[1].startswith('#') else '@' + reference[1]
+        return value if value in PRIMITIVES or known_enum(value, bindings) else None
+
+    values = positional_literal_arguments(node, raw, codec, capture)
+    if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return False
+    signatures = {i: row[0] for i, row in enumerate(rows)}
+    return select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings) is not None
+
+
+def open_enumerable_action(invocation, receiver, method, owner, raw, codec, bindings, aliases):
+    """Prove an open IEnumerable<T> receiver and callback without closing T."""
+    generics = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    names = [p.child_by_field_name('name') for p in generics.named_children
+             if p.type == 'type_parameter'] if generics else []
+    if len(names) != 1 or not names[0]:
+        return None
+    slot = raw[names[0].start_byte:names[0].end_byte].decode(codec).removeprefix('@')
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    action = 'System.Action' + chr(96) + '1'
+    info = bindings.external_types.get(action)
+    if (not info or info[0] != 'class' or info[1][:1] != ('System.MulticastDelegate',) or action in bindings.types or
+            not open_formal_parameter(receiver, method, owner, raw, codec, bindings, aliases, slot, enumerable)):
+        return None
+    bound = single_source_class_constraint(method, owner, raw, codec, bindings, aliases)
+    element = bound[1] if bound else '~0'
+    shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+    if not shape or shape[0] != 1:
+        return None
+    arguments = invocation.child_by_field_name('arguments')
+    argument = next(c for c in arguments.named_children if c.type == 'argument')
+    expression = next(c for c in argument.named_children if c.type == 'lambda_expression')
+    parameter_node = expression.child_by_field_name('parameters')
+    parameter = raw[parameter_node.start_byte:parameter_node.end_byte].decode(codec).removeprefix('@')
+    body = expression.child_by_field_name('body')
+    # Every contextual T usage must be proved before installing a constraint
+    # as an effective source receiver for the callback's inner references.
+    # A forwarded Action<T> proves applicability without a closed type.
+    forwarded = False
+    proved_receivers, parameter_uses = set(), set()
+    effective = (owner, element[1:]) if bound else None
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter:
+            parameter_uses.add(node.id)
+        if node.type == 'invocation_expression':
+            function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+            if function and args:
+                rows = [c for c in args.named_children if c.type != 'comment']
+                values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' and not rows[0].child_by_field_name('name') else []
+                if (len(values) == 1 and values[0].type == 'identifier' and
+                        raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') == parameter and
+                        open_formal_parameter(function, method, owner, raw, codec, bindings, aliases, slot, action, expression)):
+                    forwarded = True
+                elif effective and function.type == 'member_access_expression':
+                    target, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+                    if (target and target.type == 'identifier' and member and member.type == 'identifier' and
+                            raw[target.start_byte:target.end_byte].decode(codec).removeprefix('@') == parameter):
+                        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                        if (no_extension_alternative(name, bindings) and
+                                bindings.external_extension_safe((owner,'external::System.Object'), name) and
+                                constrained_action_member_call(node, name, effective, parameter, method, owner, raw, codec, bindings, aliases)):
+                            proved_receivers.add(target.id)
+        if effective and node.type == 'member_access_expression' and array_lambda_member(
+                node, parameter, element, owner, raw, codec, bindings):
+            proved_receivers.add(node.child_by_field_name('expression').id)
+        pending.extend(node.named_children)
+    if not forwarded and not proved_receivers:
+        return None
+    return expression, parameter, effective if parameter_uses == proved_receivers else None
+
+
+def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner, receiver_kind='IEnumerable'):
     """Recognize the exact IEnumerable<T>, Action<T> family, not every generic interface."""
     node = rows[0].child_by_field_name('type')
     generic = node if node and node.type == 'generic_name' else node.child_by_field_name('name') if node else None
@@ -1818,7 +2001,7 @@ def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
     if not identifier:
         return False
     prefix = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
-    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    enumerable = 'System.Collections.Generic.' + receiver_kind + chr(96) + '1'
     action = 'System.Action' + chr(96) + '1'
     info = bindings.external_types.get(action)
     return (not bindings.scoped_type(prefix, owner, method, 1) and
@@ -2367,6 +2550,41 @@ def no_extension_alternative(name, bindings):
                 name not in obj[22] and name not in bindings.source_extension_names)
 
 
+def static_callback_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """An unshadowed static type qualifier with a proved one-argument signature."""
+    from csharp_receiver_binding import anonymous_shadows, local_names
+
+    if node.type != 'invocation_expression' or node.has_error or element != '@external::System.Type':
+        return False
+    function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'member_access_expression' or not args:
+        return False
+    qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'CreateInstance'):
+        return False
+    rows = [c for c in args.named_children if c.type != 'comment']
+    values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' and not rows[0].child_by_field_name('name') else []
+    if (len(values) != 1 or values[0].type != 'identifier' or
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    if (lexical is None or scoped is None or name in lexical or name in scoped or
+            method.type not in ('method_declaration', 'constructor_declaration') or
+            bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False)):
+        return False
+    value = bindings.value_type(qualifier, raw, codec, owner, method, aliases)
+    info = bindings.external_types.get('System.Activator')
+    return bool(value == '@external::System.Activator' and 'System.Activator' not in bindings.types and
+                'System.Type' not in bindings.types and bindings.external_types.get('System.Type', (None,))[0] == 'class' and
+                info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                len(info) > 28 and isinstance(info[28], dict) and info[28].get('CreateInstance') == element and
+                bindings.external_extension_safe((owner, 'external::System.Object'), 'CreateInstance') and
+                callback_conversion_excluded('object', element, bindings))
+
+
 def qualified_callback_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
     """Prove an exact direct argument on a captured source/external receiver."""
     if node.type != 'invocation_expression' or node.has_error or element == 'object':
@@ -2604,6 +2822,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
                 callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 qualified_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
+                static_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
@@ -2729,6 +2948,75 @@ def string_indexer_type(node, infer):
     return None
 
 
+def positional_primitive_arguments(invocation, infer):
+    """Read only ordinary positional arguments with exact primitive types."""
+    arguments = invocation.child_by_field_name('arguments')
+    if not arguments:
+        return None
+    result = []
+    for argument in arguments.named_children:
+        if argument.type == 'comment':
+            continue
+        if argument.type != 'argument' or argument.child_by_field_name('name'):
+            return None
+        children = [c for c in argument.children if c.type != 'comment']
+        if len(children) != 1 or not children[0].is_named:
+            return None
+        value = infer(children[0])
+        if value is None:
+            return None
+        result.append(value)
+    return result
+
+
+def string_split_indexer_type(node, infer, raw, codec):
+    """A sealed string.Split(char) result is a string vector, not string.[int]."""
+    shape = indexer_key_expression(node)
+    if not shape or shape[0].type != 'invocation_expression' or infer(shape[1]) != 'int':
+        return None
+    call = shape[0]
+    function = call.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (receiver and member and member.type == 'identifier' and
+            raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') == 'Split' and
+            infer(receiver) == 'string' and positional_primitive_arguments(call, infer) == ['char']):
+        # The single-character separator selects either the public char
+        # overload or (on older framework targets) the char params overload.
+        # Both built-in signatures return string[].
+        return 'string'
+    return None
+
+
+def path_root_result(node, method, owner, raw, codec, bindings, aliases, infer):
+    """Exact System.IO.Path.GetPathRoot(string) on an unshadowed type name."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+
+    function = node.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'GetPathRoot'):
+        return None
+    name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    if (locals_ is None or scoped is None or name in locals_ or name in scoped or
+            method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+            method.type == 'property_declaration' and name == 'value' or bindings.static_imports(method) or
+            bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False)):
+        return None
+    value = bindings.value_type(qualifier, raw, codec, owner, method, aliases)
+    info = bindings.external_types.get('System.IO.Path')
+    if (value != '@external::System.IO.Path' or 'System.IO.Path' in bindings.types or
+            not info or info[0] != 'class' or 'GetPathRoot' not in info[2] or len(info) <= 23 or
+            not info[23] or info[23].get('GetPathRoot(string)') != 'string'):
+        return None
+    return 'string' if positional_primitive_arguments(node, infer) == ['string'] else None
+
+
 def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases, extension_context):
     """Prove scalar or nominal source enum key identity."""
     while node.type == 'parenthesized_expression':
@@ -2781,11 +3069,21 @@ def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliase
     if not condition or len(children) != 1 or children[0].type != 'invocation_expression':
         return None
     function, args = children[0].child_by_field_name('function'), children[0].child_by_field_name('arguments')
-    if not function or function.type != 'member_binding_expression' or not args or any(
-            c.type != 'comment' for c in args.named_children):
+    if not function or function.type != 'member_binding_expression' or not args:
         return None
     name = function.child_by_field_name('name')
-    if not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ToString':
+    if not name or name.type != 'identifier':
+        return None
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if spelling == 'Trim':
+        def infer(operand):
+            return primitive_receiver(operand, method, owner, raw, codec, bindings, aliases, extension_context)
+        if infer(condition) != 'string':
+            return None
+        values = positional_primitive_arguments(children[0], infer)
+        # Exact zero-argument or char params form on the sealed string type.
+        return 'string' if values is not None and all(value == 'char' for value in values) else None
+    if spelling != 'ToString' or any(c.type != 'comment' for c in args.named_children):
         return None
     reference = None
     if condition.type in ('identifier', 'member_access_expression'):
@@ -2965,9 +3263,20 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             if (nullable and nullable[1].startswith('#') and nullable[1].endswith('?') and
                     not any(c.type == 'argument' for c in arguments.named_children)):
                 return nullable[1][1:-1]
+            if receiver and name(function.child_by_field_name('name')) == 'GetPathRoot':
+                result = path_root_result(node, method, owner, raw, codec, bindings, aliases or {},
+                                          lambda operand: primitive_receiver(
+                                              operand, method, owner, raw, codec, bindings, aliases, extension_context))
+                if result:
+                    return result
             if shapes and receiver and primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases, extension_context) == 'string':
                 if () in shapes and not any(c.type == 'argument' for c in arguments.named_children):
                     return 'string'
+                if name(function.child_by_field_name('name')) == 'Trim':
+                    values = positional_primitive_arguments(node, lambda operand: primitive_receiver(
+                        operand, method, owner, raw, codec, bindings, aliases, extension_context))
+                    if values is not None and all(value == 'char' for value in values):
+                        return 'string'
                 from csharp_scalar_binding import scalar_arguments
                 values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
                 if values is None:
@@ -3056,8 +3365,17 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             operand, method, owner, raw, codec, bindings, aliases, extension_context))
         if character:
             return character
+        split = string_split_indexer_type(node, lambda operand: primitive_receiver(
+            operand, method, owner, raw, codec, bindings, aliases, extension_context), raw, codec)
+        if split:
+            return split
         ref = source_collection_element(node, dictionary_only=True) or reference(node)
         expression = node.child_by_field_name('expression')
+        instance = expression.child_by_field_name('expression') if expression and expression.type == 'member_access_expression' else None
+        if not ref and instance and instance.type == 'element_access_expression':
+            # Exact closed Dictionary<K,Source>.Getter List<T>[int]:
+            # both indexers and the source getter must be proved.
+            ref = bindings.generic_integer_indexer_reference(node, method, owner, raw, codec, aliases or {})
         if (not ref and expression and expression.type in ('cast_expression', 'parenthesized_expression')):
             # A reference cast supplies a nominal indexer receiver, but the
             # argument must still match an exact CLI indexer signature.

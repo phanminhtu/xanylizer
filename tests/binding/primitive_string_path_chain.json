@@ -1,0 +1,43 @@
+{
+  "System.IO.Path": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "GetPathRoot"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {
+      "GetPathRoot(string)": "string"
+    }
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

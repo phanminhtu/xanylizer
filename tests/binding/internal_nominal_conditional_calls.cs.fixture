@@ -1,0 +1,20 @@
+namespace N {
+    class Grid {
+        Engine dde;
+        void Reset() { dde?.UnbindGrid(this); } // call:unbind
+    }
+    class Engine {
+        private Grid grid;
+        private Engine ChildRecords;
+        internal void UnbindGrid(Grid target) {} // target:unbind
+        void Reset() { ChildRecords?.UnbindGrid(grid); } // call:unbind
+        class RecordList {
+            private Engine owner;
+            void Clear(Engine previous, Engine[] items) {
+                previous.UnbindGrid(owner.grid); // call:unbind
+                foreach (Engine item in items)
+                    item.UnbindGrid(owner.grid); // call:unbind
+            }
+        }
+    }
+}

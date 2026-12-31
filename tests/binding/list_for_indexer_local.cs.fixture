@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+namespace N {
+    class Model {
+        public int Id { get; } // target:id
+        public string Label { get; } // target:text
+    }
+    class Reader {
+        void Read() {
+            List<Model> models = new List<Model>();
+            for (int i=0; i<models.Count; i++) {
+                var item = models[i];
+                _ = item.Id; // read:id
+                _ = item.Label.Check(); // call:check
+                _ = models[i].Label.Check(); // call:check
+            }
+        }
+    }
+    static class Extensions {
+        public static bool Check(this string value) => true; // target:check
+    }
+}

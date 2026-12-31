@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using E;
+namespace N {
+    class Store {
+        public class Entry {
+            public Cookie Cookie { get; set; } // target:cookie
+            public bool Dirty { get; set; } // target:dirty
+        }
+        readonly ConcurrentDictionary<string,ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>> map = new();
+        void Add(string domain, string path, string name, Cookie cookie) {
+            var paths = map.GetOrAdd(domain, _ => new ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>());
+            var names = paths.GetOrAdd(path, _ => new ConcurrentDictionary<string,Entry>());
+            if (names.TryGetValue(name, out var entry)) {
+                entry.Cookie = cookie; // write:cookie
+                entry.Dirty = true; // write:dirty
+            }
+        }
+        void Find(string domain, string name) {
+            if (!map.TryGetValue(domain, out var paths)) return;
+            foreach (var path in paths.Values) {
+                if (path.TryGetValue(name, out var entry)) {
+                    var cookie = entry.Cookie; // read:cookie
+                    _ = cookie.Name; // read:name
+                }
+            }
+        }
+        void Filter(string domain, string key) {
+            if (!map.TryGetValue(domain, out var paths)) return;
+            foreach (var pathKey in paths.Keys) {
+                if (!paths.TryGetValue(pathKey, out var names)) continue;
+                names.Values.Each(entry => { // call:each
+                    var cookie = entry.Cookie; // read:cookie
+                    _ = cookie.Name; // read:name
+                });
+            }
+        }
+    }
+    class Cookie {
+        public string Name { get; set; } // target:name
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Each<T>(this IEnumerable<T> values, Action<T> action) {} // target:each
+    }
+}

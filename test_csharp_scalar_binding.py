@@ -484,6 +484,48 @@ class ScalarBindingTests(unittest.TestCase):
         binding.incomplete_type_bases.add('N.Filters')
         self.assertIsNone(exact_source_identity_winner(args, [0, 1], rows, binding))
 
+    def test_source_nominal_call_result_requires_exact_accessible_group(self):
+        raw = b'class C { void Run(Table table) { table.CreateRecord(); } }'
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        call = method.child_by_field_name('body').named_children[0].named_children[0]
+        binding = ReceiverBindings(['C', 'Table', 'Record', 'Base'])
+        binding.classes.update(('C', 'Table', 'Record', 'Base'))
+        binding.kinds.update({name: 'class' for name in binding.classes})
+        binding.nominal_result_names.add('CreateRecord')
+        signature = ScalarSignature(['object'], ['key'], [True])
+        row = (signature, '@global::Record', True)
+        key = ('Table', 'CreateRecord')
+        aliases = binding.aliases(tree, raw, codec)
+        def actual():
+            return binding.source_instance_nominal_result(call, method, 'C', raw, codec, aliases)
+        binding.nominal_result_methods[key] = [row]
+        self.assertEqual(actual(), '@global::Record')
+        binding.nominal_result_methods[key] = [row, None]
+        self.assertIsNone(actual())
+        binding.nominal_result_methods[key] = [(signature, '@global::Record', False)]
+        self.assertIsNone(actual())
+        binding.nominal_result_methods[key] = [row]
+        binding.base_types.add('Table')
+        binding.bases['Table'] = ('Table', 'Base')
+        binding.method_returns[('Base', 'CreateRecord')] = None
+        self.assertIsNone(actual())
+
+    def test_using_declaration_resource_only_exact_new_or_declared_type(self):
+        raw = b'class C { void Run() { using var x = new Dialog(); using var y = Factory(); using Dialog z = Factory(); x.Open(); y.Open(); z.Open(); } }'
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        binding = ReceiverBindings(['C', 'Dialog'])
+        binding.classes.update(('C', 'Dialog'))
+        binding.kinds.update({'C': 'class', 'Dialog': 'class'})
+        aliases = binding.aliases(tree, raw, codec)
+        calls = [n.named_children[0] for n in method.child_by_field_name('body').named_children if n.type == 'expression_statement']
+        receivers = [call.child_by_field_name('function').child_by_field_name('expression') for call in calls]
+        values = [binding.receiver(n, method, 'C', raw, codec, aliases) for n in receivers]
+        self.assertEqual(binding.resolve_receiver(values[0]), 'Dialog')
+        self.assertIsNone(values[1])
+        self.assertEqual(binding.resolve_receiver(values[2]), 'Dialog')
+
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
         codec, tree = parse_source(raw)
@@ -2193,6 +2235,31 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, method, 'Reader', raw, codec, bindings) for receiver, method in calls]
         self.assertEqual(kinds, ['string', None, None, 'string'])
 
+    def test_nullable_closed_list_value_preserves_only_verified_cli_reference(self):
+        raw = b"""using System.Collections.Generic;
+            class Item { }
+            class C {
+                List<Item>? Rows { get; set; }
+                int? Number { get; set; }
+            }"""
+        codec, tree = parse_source(raw)
+        fields = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        info = ('class', ('System.Object',), frozenset(), '')
+        def types(source, metadata):
+            bindings = ReceiverBindings(source, external_types=metadata)
+            bindings.classes.add('Item')
+            bindings.kinds['Item'] = 'class'
+            aliases = bindings.aliases(tree, raw, codec)
+            return [bindings.value_type(field.child_by_field_name('type'), raw, codec, 'C', field, aliases)
+                    for field in fields]
+        self.assertEqual(types(['Item', 'C'], {list_type: info}),
+                         ['@external::' + list_type + '<global::Item>', 'int?'])
+        self.assertNotEqual(types(['Item', 'C', 'List' + chr(96) + '1'], {list_type: info})[0],
+                            '@external::' + list_type + '<global::Item>')
+        self.assertIsNone(types(['Item', 'C'], {})[0])
+        self.assertIsNone(types(['Item', 'C'], {list_type: ('struct', ('System.ValueType',), frozenset(), '')})[0])
+
     def test_nullable_receiver_is_not_underlying_type_without_value_access(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'class Reader { void Run(int? value) { value.Flag(); value.Value.Flag(); value.GetValueOrDefault().Flag(); } }'
@@ -2571,6 +2638,38 @@ class ScalarBindingTests(unittest.TestCase):
         external[keyed] = external[keyed][:2] + (frozenset({'GetEnumerator'}),) + external[keyed][3:]
         self.assertIsNone(actual())
 
+    def test_unqualified_nominal_list_foreach_requires_readable_unshadowed_member(self):
+        import json
+        from pathlib import Path
+        raw = b"""class C {
+            void Run() { foreach(var item in entries) item.Touch(); }
+            void Shadow(Other[] entries) { foreach(var item in entries) item.Touch(); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        external = json.loads((Path(__file__).parent / 'tests/binding/foreach_unqualified_source_list_member.json').read_text())
+        external = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                    for name, (kind, bases, members, indexer, *rest) in external.items()}
+        bindings = ReceiverBindings(['C', 'Item', 'Other'], external_types=external)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        aliases = bindings.aliases(tree, raw, codec)
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        value = '@external::' + list_type + '<global::Item>'
+        key = ('C', 'entries')
+        bindings.scalar_members[key] = (value, False, True, False, False, False)
+        def targets():
+            nodes = [method.child_by_field_name('body').named_children[0].child_by_field_name('body').named_children[0]
+                     .child_by_field_name('function').child_by_field_name('expression') for method in methods]
+            return [bindings.resolve_receiver(bindings.receiver(node, method, 'C', raw, codec, aliases))
+                    for node, method in zip(nodes, methods)]
+        self.assertEqual(targets(), ['Item', 'Other'])
+        bindings.scalar_members[key] = (value, False, False, False, False, False)
+        self.assertEqual(targets(), [None, 'Other'])
+        bindings.scalar_members[key] = (value, False, True, False, False, False)
+        del external[list_type]
+        self.assertEqual(targets(), [None, 'Other'])
+
     def test_var_source_member_receiver_requires_exact_readable_instance(self):
         raw = b"""class C {
             void Run() { var a = Table; a.Touch(); var b = this.Table; b.Touch(); }
@@ -2592,13 +2691,41 @@ class ScalarBindingTests(unittest.TestCase):
 
         self.assertEqual(receiver(methods[0], 1), ('type', ('C', 'global::Item')))
         self.assertEqual(receiver(methods[0], 3), ('type', ('C', 'global::Item')))
-        self.assertIsNone(receiver(methods[1], 1))
+        # The typed parameter shadows the member, but the alias can retain
+        # the parameter's separately proved source type.
+        self.assertEqual(bindings.resolve_receiver(receiver(methods[1], 1)), 'Item')
         bindings.scalar_members[('C', 'Table')] = ('@global::Item', False, False, False, False, False)
         self.assertIsNone(receiver(methods[0], 1))
         self.assertIsNone(receiver(methods[0], 3))
         bindings.scalar_members[('C', 'Table')] = value
         bindings.global_var_alias = True
         self.assertIsNone(receiver(methods[0], 1))
+
+    def test_var_identifier_alias_rejects_unproved_source_and_forward_scope(self):
+        raw = b"""class C {
+            void Run(Item value, object opaque, dynamic unknown) {
+                var valid = value; valid.Touch();
+                var bad = opaque; bad.Touch();
+                var dyn = unknown; dyn.Touch();
+                var early = later; early.Touch();
+                Item later = new Item();
+                var cyclic = cyclic; cyclic.Touch();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['C', 'Item'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        aliases = bindings.aliases(tree, raw, codec)
+        nodes = [statement.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for statement in method.child_by_field_name('body').named_children
+                 if statement.type == 'expression_statement']
+        def targets():
+            return [bindings.resolve_receiver(bindings.receiver(n, method, 'C', raw, codec, aliases)) for n in nodes]
+        self.assertEqual(targets(), ['Item', None, None, None, None])
+        bindings.global_var_alias = True
+        self.assertEqual(targets(), [None] * 5)
 
     def test_list_string_sequence_requires_nominal_declaration_and_no_member_collision(self):
         raw = b"""using System.Collections.Generic;
@@ -3158,6 +3285,136 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.static_sequence_returns[key] = source, True
         bindings.add_method_return(*key, ('Network', '#string[]'), True, True, (0, 1))
         self.assertEqual(actual(method), [None] * 4)
+
+    def test_static_callback_requires_exact_type_qualifier_and_signature(self):
+        from csharp_extension_binding import static_callback_requires_element
+        raw = b"""using System; class C {
+            void Run(Type type) { Activator.CreateInstance(type); }
+            void Shadow(Type type, Local Activator) { Activator.CreateInstance(type); }
+            void Wrong(Type type) { Fake.CreateInstance(type); }
+        }"""
+        codec, tree = parse_source(raw)
+        cls = tree.root_node.named_children[-1]
+        methods = cls.child_by_field_name('body').named_children
+        record = ('class', ('System.Object',), frozenset({'CreateInstance'}), '') + (None,) * 24 + (
+            {'CreateInstance': '@external::System.Type'},)
+        external = {
+            'System.Object': ('class', (), frozenset(), ''),
+            'System.Type': ('class', ('System.Object',), frozenset(), ''),
+            'System.Activator': record,
+        }
+        bindings = ReceiverBindings(['C','Local','Fake'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def result(element='@external::System.Type'):
+            return [static_callback_requires_element(
+                method.child_by_field_name('body').named_children[0].named_children[0],
+                'type',element,method,'C',raw,codec,bindings,aliases) for method in methods]
+        self.assertEqual(result(), [True,False,False])
+        self.assertEqual(result('object'), [False,False,False])
+        external['System.Activator'] = record[:28]
+        self.assertEqual(result(), [False,False,False])
+        external['System.Activator'] = record
+        bindings.types.add('System.Activator')
+        self.assertEqual(result(), [False,False,False])
+
+    def test_open_enumerable_action_requires_same_method_slot_or_proved_constraint(self):
+        from csharp_extension_binding import open_enumerable_action
+        raw = b"""using System; using System.Collections.Generic;
+            class Entry {} class C {
+                void Forward<T>(IEnumerable<T> values, Action<T> sink) { values.Visit(x => sink(x)); }
+                void ObjectSink<T>(IEnumerable<T> values, Action<object> sink) { values.Visit(x => sink(x)); }
+                void WrongFamily<T>(IList<T> values, Action<T> sink) { values.Visit(x => sink(x)); }
+                void Constrained<T>(IEnumerable<T> values) where T : Entry { values.Visit(x => x.Render(true)); }
+                void Opaque<T>(IEnumerable<T> values) { values.Visit(x => x.Render(true)); }
+                void Nested<T>(IEnumerable<T> values, Action<T> sink) { values.Visit(x => Other(() => sink(x))); }
+            }"""
+        codec, tree = parse_source(raw)
+        cls = tree.root_node.named_children[-1]
+        methods = cls.child_by_field_name('body').named_children
+        prefix = 'System.Collections.Generic.'
+        enumerable, ilist = [prefix + name + chr(96) + '1' for name in ('IEnumerable','IList')]
+        action = 'System.Action' + chr(96) + '1'
+        external = {
+            enumerable: ('interface', (), frozenset(), ''),
+            ilist: ('interface', (), frozenset(), ''),
+            action: ('class', ('System.MulticastDelegate',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '') + (None,) * 18 + ((),),
+        }
+        bindings = ReceiverBindings(['C','Entry'], external_types=external)
+        bindings.classes.update({'C','Entry'})
+        bindings.scalar_result_methods['Entry','Render'] = [(ScalarSignature(['bool'],['flag'],[False]),'string',True)]
+        aliases = bindings.aliases(tree, raw, codec)
+        def result():
+            rows = []
+            for method in methods:
+                call = method.child_by_field_name('body').named_children[0].named_children[0]
+                receiver = call.child_by_field_name('function').child_by_field_name('expression')
+                resolved = open_enumerable_action(call,receiver,method,'C',raw,codec,bindings,aliases)
+                rows.append(None if resolved is None else resolved[2] or True)
+            return rows
+        self.assertEqual(result(), [True,None,None,('C','global::Entry'),None,None])
+        original = external['System.Object']
+        external['System.Object'] = original[:22] + (('Render',),)
+        self.assertEqual(result(), [True,None,None,None,None,None])
+        external['System.Object'] = original
+        bindings.scalar_result_methods['Entry','Render'].append(None)
+        self.assertEqual(result(), [True,None,None,None,None,None])
+        del external[action]
+        self.assertEqual(result(), [None]*6)
+
+    def test_hashset_action_requires_nominal_ancestry_and_single_namespace(self):
+        from csharp_extension_binding import ExtensionBindings
+        raw = b"""using System; using System.Collections.Generic;
+            class Item {} class C { void Run(HashSet<Item> input) {
+                input.Visit(item => item.X++);
+            }}
+            static class E { public static void Visit<T>(this HashSet<T> values, Action<T> action) {} }
+            static class F { public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} }"""
+        codec, tree = parse_source(raw)
+        item, cls, ext, fallback = [node for node in tree.root_node.named_children if node.type == 'class_declaration']
+        method = cls.child_by_field_name('body').named_children[0]
+        call = method.child_by_field_name('body').named_children[0].named_children[0]
+        prefix = 'System.Collections.Generic.'
+        hashset, enumerable = [prefix + name + chr(96) + '1' for name in ('HashSet','IEnumerable')]
+        nominal = ('class', ('System.Object', None), frozenset(), '', {}, {}, (), (None, ((enumerable,(0,)),)))
+        external = {
+            hashset: nominal,
+            enumerable: ('interface', (), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+            'System.Action' + chr(96) + '1': ('class', ('System.MulticastDelegate',), frozenset(), ''),
+        }
+        bindings = ReceiverBindings(['C','Item','E','F'], external_types=external)
+        bindings.classes.update({'Item','C'})
+        bindings.scalar_members['Item','X'] = ('int', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for owner, decl in [('E',ext), ('F',fallback)]:
+            extension = decl.child_by_field_name('body').named_children[0]
+            extensions.add_method(owner,'Visit',(owner,'fixture',1,1),extension,raw,codec,bindings,aliases)
+        def result(namespaces={''}):
+            rows = extensions.enumerable_action_call(call,method,'C',raw,codec,bindings,aliases,namespaces)
+            return rows[0][2][0] if rows else None
+        self.assertEqual(result(), 'E')
+        row = extensions.methods['Visit'][1]
+        extensions.methods['Visit'][1] = ('Other', *row[1:])
+        self.assertIsNone(result({'', 'Other'}))
+        extensions.methods['Visit'][1] = row
+        external[hashset] = nominal[:7]
+        self.assertIsNone(result())
+        external[hashset] = ('class', nominal[1], frozenset({'Visit'}), *nominal[3:])
+        self.assertIsNone(result())
+        external[hashset] = nominal
+        bindings.types.add(hashset)
+        self.assertIsNone(result())
+        bindings.types.remove(hashset)
+        extension = fallback.child_by_field_name('body').named_children[0]
+        extensions.add_method('G','Visit',('G','fixture',1,1),extension,raw,codec,bindings,aliases)
+        # Duplicate applicable IEnumerable declarations do not beat a proved
+        # exact HashSet identity; a competing exact HashSet does.
+        self.assertEqual(result(), 'E')
+        extension = ext.child_by_field_name('body').named_children[0]
+        extensions.add_method('H','Visit',('H','fixture',1,1),extension,raw,codec,bindings,aliases)
+        self.assertIsNone(result())
 
     def test_loop_string_collection_arguments_require_source_member_and_complete_ancestry(self):
         raw = b"""class C {
@@ -3724,6 +3981,41 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(result(), [('C','Item'), None])
         external[lookup] = external[lookup][:25]
         self.assertEqual(result(), [None, None])
+
+    def test_where_to_list_reference_requires_exact_framework_and_predicate(self):
+        import json
+        from pathlib import Path
+        raw = b"""using System.Collections.Generic; using System.Linq;
+        class C {
+            void Run(List<Item> items) {
+                items.Where(x => x.Active).ToList();
+                items.Where(x => x.Active).ToList(1);
+                items.Where(x => x.Name).ToList();
+                items.Select(x => x).ToList();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
+        external = json.loads((Path(__file__).parent / 'tests/binding/foreach_materialized_where_list.json').read_text())
+        external = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                    for name, (kind, bases, members, indexer, *rest) in external.items()}
+        bindings = ReceiverBindings(['C','Item'], external_types=external)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name:'class' for name in bindings.types})
+        bindings.scalar_members['Item','Active'] = ('bool', False, True, True, True, False)
+        bindings.scalar_members['Item','Name'] = ('string', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        canonical = ('C', 'external::System.Collections.Generic.List' + chr(96) + '1<global::Item>')
+        def result():
+            return [bindings.materialized_where_list_reference(call, method, 'C', raw, codec, aliases)
+                    for call in calls]
+        self.assertEqual(result(), [canonical, None, None, None])
+        bindings.linq_methods.add('ToList')
+        self.assertEqual(result(), [None] * 4)
+        bindings.linq_methods.remove('ToList')
+        del external['System.Collections.Generic.List' + chr(96) + '1']
+        self.assertEqual(result(), [None] * 4)
 
     def test_linq_foreach_element_requires_verified_enumerator_and_ordered_slot(self):
         raw = b"""using System.Linq; class Item {} class C {

@@ -1,0 +1,79 @@
+{
+  "System.Exception": [
+    "class",
+    [
+      "System.Object",
+      "System.Runtime.Serialization.ISerializable"
+    ],
+    [
+      "InnerException",
+      "Message"
+    ],
+    "",
+    {
+      "InnerException": "@external::System.Exception",
+      "Message": "string"
+    },
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {},
+    {
+      "InnerException": "@external::System.Exception"
+    }
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Runtime.Serialization.ISerializable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Runtime.Serialization.SerializationInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Runtime.Serialization.StreamingContext": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ]
+}

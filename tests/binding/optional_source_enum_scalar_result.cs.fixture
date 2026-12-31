@@ -1,0 +1,10 @@
+namespace N {
+    enum Unit { Day }
+    static class Ext {
+        public static bool Equal(this object first, object second, Unit unit = Unit.Day) => true; // target:eq
+        public static int Check(this object value) => 0; // target:num
+        public static int Compare(this object first, object second, Unit unit = Unit.Day) {
+            return (!first.Equal(second)).Check(); // call:eq,num
+        }
+    }
+}
