@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, type_position_only_shadow)
@@ -1439,6 +1439,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
                         'override': 'override' in modifiers,
+                        'lexical_protected_virtual': 'protected' in modifiers and 'virtual' in modifiers and 'private' not in modifiers,
                         'lexical_private': (owner in bindings.classes and
                                             not modifiers.intersection(('public', 'protected', 'internal'))),
                         'assembly_accessible': ('public' in modifiers or
@@ -2369,6 +2370,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('verified_array_callback', owner)
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if (ordinary_arguments is None and arity is None and receiver is not None and
+                    isinstance(target_owner, tuple) and target_owner[0] == 'type' and
+                    bindings.resolve(target_owner[1]) == owner):
+                ordinary_arguments = own_params_capture_argument(
+                    node, parent, projected, codec, bindings, owner, aliases)
             if (ordinary_arguments is None and isinstance(target_owner, tuple) and
                     target_owner[0] == 'constrained_type' and parent.type == 'local_function_statement'):
                 ordinary_arguments = bindings.constrained_local_function_arguments(
@@ -2963,6 +2969,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         'first_parameter'), bindings)]
             typed_internal_exact = False
             typed_private_exact = False
+            typed_own_params_exact = False
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]
@@ -3021,9 +3028,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         (signature := all_signatures.get(info_key(targets[0]))) is not None and
                         not signature.generic_arity and not signature.params and not any(signature.modes) and
                         list(signature) == list(arguments))
+                if getattr(arguments, 'own_params_capture', False):
+                    typed_own_params_exact = bool(
+                        lookup_mode == 'typed' and owner == target_owner and not is_base and arity is None and
+                        receiver_reference and bindings.resolve(receiver_reference) == owner and
+                        not bindings.type_parameters.get(owner) and len(targets) == 1 and
+                        len(methods.get((owner, target), ())) == 1 and infos[0].get('lexical_protected_virtual') and
+                        not infos[0].get('static') and not infos[0].get('override') and
+                        (signature := all_signatures.get(info_key(targets[0]))) is not None and
+                        signature.params and not signature.generic_arity and not any(signature.modes) and
+                        not signature.constraints and list(signature) == ['object[]'])
+                    if not typed_own_params_exact:
+                        arguments = None  # Preserve the pre-existing behavior outside this exact group.
                 if any((arity is None and not info.get('supported')) or
                        target_owner != owner and not info.get('inherited') and not typed_private_exact or
-                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact) or
+                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact or typed_own_params_exact) or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
                            target_owner != owner and not info.get('assembly_accessible')) or
@@ -3037,7 +3056,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or typed_own_params_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if source_tuple_item and target_id is not None:

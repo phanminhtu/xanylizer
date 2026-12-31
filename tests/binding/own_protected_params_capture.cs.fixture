@@ -1,0 +1,34 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using E;
+namespace N {
+    class Parent {
+        protected virtual int Update(params object[] input) => 0; // target:update
+        Type[] types => new[] { typeof(Parent) };
+        public void Run(int mode, params object[] input) {
+            foreach (Type type in types) {
+                object instance = Activator.CreateInstance(type);
+                Parent Parent = (Parent)instance;
+                switch (mode) {
+                    case 0: Parent.Update(input); break; // call:update
+                }
+            }
+        }
+        public void Next(params object[] input) {
+            types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input)); // call:array,update
+            Parallel.ForEach(types, item => {
+                var instance = (Parent)Activator.CreateInstance(item);
+                instance.Update(input); // call:update
+            }); // ignored
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

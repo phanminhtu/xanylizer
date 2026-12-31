@@ -940,6 +940,54 @@ def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owne
     return values
 
 
+def own_params_capture_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """An unchanged static object[] type, even inside a lexical callback."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+    if (invocation.has_error or method.has_error or method.type != 'method_declaration' or
+            owner not in bindings.classes or bindings.type_parameters.get(owner)):
+        return None
+    parameters, body = method.child_by_field_name('parameters'), method.child_by_field_name('body')
+    if not parameters or not body:
+        return None
+    # The grammar emits either a parameter with a params modifier or a
+    # final direct params declaration on the parameter list itself.
+    direct = any(c.type == 'params' for c in parameters.children)
+    kind = parameters.child_by_field_name('type') if direct else None
+    name = parameters.child_by_field_name('name') if direct else None
+    if not direct:
+        rows = [c for c in parameters.named_children if c.type == 'parameter']
+        param = rows[-1] if rows else None
+        if param and any(c.type == 'modifier' and text(c, raw, codec) == 'params' for c in param.named_children):
+            kind, name = param.child_by_field_name('type'), param.child_by_field_name('name')
+    if not name or not kind or value_type(kind, raw, codec, bindings, owner, method, aliases) != 'object[]':
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(parts) != 1 or parts[0].type != 'identifier':
+        return None
+    operand = parts[0]
+    spelling = text(name, raw, codec).removeprefix('@')
+    if text(operand, raw, codec).removeprefix('@') != spelling:
+        return None
+    shadows, scoped = local_names(body, raw, codec), anonymous_shadows(operand, method, raw, codec)
+    if shadows is None or scoped is None or spelling in shadows or spelling in scoped:
+        return None
+    current = operand.parent
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression', 'labeled_statement'):
+            return None
+        if current.type == 'lambda_expression' and any(
+                c.type == 'modifier' and text(c, raw, codec) == 'static' for c in current.named_children):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    values = ScalarArguments(['object[]'], [None])
+    values.own_params_capture = True
+    return values
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and contextual_pair is None and inferred_out is None:
         proved = bindings.proven_nominal_arguments.get(invocation.id)
