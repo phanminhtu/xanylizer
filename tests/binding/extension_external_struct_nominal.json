@@ -1,0 +1,6 @@
+{
+ "System.DateTime":["struct",["System.ValueType"],[],""],
+ "System.TimeSpan":["struct",["System.ValueType"],[],""],
+ "System.ValueType":["class",["System.Object"],[],""],
+ "System.Object":["class",[],[],""]
+}

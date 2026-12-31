@@ -136,7 +136,7 @@ class ExtensionBindings:
         # Record a signature for restricted external class receivers without
         # changing their classification in the legacy boxed/scalar resolver.
         nominal = (receiver_type if bindings and receiver_type and receiver_type.startswith('@external::') and
-                   bindings.external_types.get(receiver_type[11:], (None,))[0] in ('class', 'interface') else None)
+                   bindings.external_types.get(receiver_type[11:], (None,))[0] in ('class', 'interface', 'struct') else None)
         sequence = (receiver_type if bindings and receiver_type == STRING_SEQUENCE and
                     bindings.external_types.get('System.Collections.Generic.IEnumerable' + chr(96) + '1', (None,))[0] == 'interface'
                     else None)
@@ -534,9 +534,62 @@ class ExtensionBindings:
         return candidates[winner][1] if winner is not None else None
 
     def resolve_external_nominal(self, name, actual, count, namespaces, arguments, bindings):
-        resolver = (self.resolve_external_interface if bindings.external_types.get(actual[11:], (None,))[0] == 'interface'
-                    else self.resolve_external_class)
+        kind = bindings.external_types.get(actual[11:], (None,))[0]
+        resolver = (self.resolve_external_interface if kind == 'interface' else
+                    self.resolve_external_struct if kind == 'struct' else self.resolve_external_class)
         return resolver(name, actual, count, namespaces, arguments, bindings)
+
+    def resolve_external_struct(self, name, actual, count, namespaces, arguments, bindings):
+        """Select exact external struct identity or verified boxing to its class base."""
+        from csharp_scalar_binding import ScalarArguments, select_overload
+
+        if (self.static_import or name in OBJECT_MEMBERS or not namespaces or arguments is None or
+                any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+            return None
+        chain, current = set(), actual
+        while current not in chain:
+            info = bindings.external_types.get(current[11:])
+            if (not info or info[0] != ('struct' if current == actual else 'class') or
+                    current[11:] in bindings.types or bindings.external_member_blocks(info, name, count)):
+                return None
+            chain.add(current)
+            if current == '@external::System.Object':
+                break
+            if not info[1] or not info[1][0]:
+                return None
+            if current == actual and info[1][0] not in ('System.ValueType', 'System.Enum'):
+                return None
+            current = '@external::' + info[1][0]
+        else:
+            return None
+        candidates = []
+        for row in self.methods.get(name, ()):
+            if row[0] not in namespaces:
+                continue
+            if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            kind, formal = row[2], row[7]
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_value_type(formal, bindings):
+                continue
+            if kind != 'object':
+                if not formal or not formal.startswith('@external::'):
+                    return None
+                info = bindings.external_types.get(formal[11:])
+                if not info or info[0] not in ('struct', 'class'):
+                    return None  # Unproved interface boxing may compete.
+                if formal not in chain:
+                    continue
+            signature = row[10]
+            if not signature or signature.params or signature.generic_arity or any(signature.modes):
+                return None
+            candidates.append(row)
+        if len({row[0] for row in candidates}) != 1:
+            return None
+        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        values = (ScalarArguments([actual, *arguments], [None, *arguments.names], modes=['', *arguments.modes])
+                  if isinstance(arguments, ScalarArguments) else [actual, *arguments])
+        winner = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
+        return candidates[winner][1] if winner is not None else None
 
     def resolve_external_interface(self, name, actual, count, namespaces, arguments, bindings):
         """Select exact/base-interface or object extensions, including named optional arguments."""
@@ -658,6 +711,10 @@ class ExtensionBindings:
                             row[0] in namespaces and row[7] and row[7].startswith('@external::') and
                             bindings.external_types.get(row[7][11:], (None,))[0] == 'interface'
                             for row in self.methods.get(name, ())):
+                        return selected
+                if bindings.external_types.get(actual[11:], (None,))[0] == 'struct':
+                    selected = self.resolve_external_struct(name, actual, count, namespaces, arguments, bindings)
+                    if selected or exact or named:
                         return selected
                 if exact:
                     return self.resolve_external_class(name, actual, count, namespaces, arguments, bindings)

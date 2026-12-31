@@ -1147,6 +1147,42 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.types.add(collection)
         self.assertFalse(bindings.implicit_conversion(source, target))
 
+    def test_external_struct_extension_identity_or_verified_boxing(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System;
+        static class Ext {
+            public static int Display(this DateTime value, string pattern = "") => 0;
+            public static int Display(this TimeSpan value, string pattern = "") => 1;
+            public static int Display(this object value, string pattern = "") => 2;
+        }"""
+        codec, tree = parse_source(raw)
+        declarations = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        date, duration, value_type, obj = ('System.' + t for t in ('DateTime','TimeSpan','ValueType','Object'))
+        info = ('struct', (value_type,), frozenset(), '')
+        external = {date: info, duration: info, value_type: ('class',(obj,),frozenset(),''), obj: ('class',(),frozenset(),'')}
+        bindings = ReceiverBindings(['Ext'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(declarations):
+            extensions.add_method('Ext', 'Display', ('Ext','fixture',i,1), declaration, raw, codec, bindings, aliases)
+
+        def actual(typ, arguments):
+            return extensions.resolve_external_struct('Display','@external::'+typ,len(arguments),{''},arguments,bindings)
+
+        self.assertEqual(actual(date, []), ('Ext','fixture',0,1))
+        self.assertEqual(actual(duration, ScalarArguments(['string'],['pattern'])), ('Ext','fixture',1,1))
+        self.assertIsNone(actual(date, ['int']))
+        self.assertIsNone(actual(date, ScalarArguments(['string'],['unknown'])))
+        external[date] = ('struct',(value_type,),frozenset({'Display'}),'')
+        self.assertIsNone(actual(date, []))
+        external[date] = info
+        extensions.methods['Display'].append(extensions.methods['Display'][0])
+        self.assertIsNone(actual(date, []))
+        extensions.methods['Display'].pop()
+        del external[value_type]
+        self.assertIsNone(actual(date, []))
+
     def test_external_nullable_struct_requires_framework_nullable_and_exact_value_type(self):
         from csharp_extension_binding import ExtensionBindings, nullable_receiver
 

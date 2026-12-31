@@ -1,0 +1,26 @@
+using System;
+using E;
+namespace N {
+    class Item {
+        public DateTime Date { get; set; } // target:dateProperty
+    }
+    class C {
+        void Run(DateTime date, TimeSpan duration, Item item, object value) {
+            date.Display(); // call:date
+            duration.Display(); // call:duration
+            item.Date // read:dateProperty
+                .Display(); // call:date
+            date.Format(pattern: "x"); // call:format
+            value.Display(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Display(this DateTime value) => 0; // target:date
+        public static int Display(this TimeSpan value) => 1; // target:duration
+        public static int Display(this object value) => 2; // target:object
+        public static int Format(this DateTime value, string pattern = "") => 0; // target:format
+        public static int Format(this object value, string pattern = "") => 1;
+    }
+}

@@ -934,7 +934,11 @@ types and unsupported argument shapes block the nullable binding. A nullable
 external struct such as DateTime? additionally requires exact CLI metadata
 for the framework Nullable<T> struct and its underlying value type. It
 retains the closed nominal identity (including an underlying type alias)
-and uses the same strict identity/boxing rule.
+and uses the same strict identity/boxing rule. Nonnullable external
+struct receivers can select an exact nominal struct overload or verified
+boxing to its class base/Object, including named optional arguments.
+Complete ValueType/Enum-to-Object ancestry and member collision evidence
+are required; unproved competing interface boxing remains excluded.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited
