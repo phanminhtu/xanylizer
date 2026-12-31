@@ -1,0 +1,29 @@
+namespace N {
+    static class MathTools {
+        private static float Bound(this float value, float min, float max) => value; // target:private
+        public static double Bound(double value, double min, double max) => value; // target:double
+        public static int Bound(int value, int min, int max) => value; // target:int
+        private static float Vector(float value, params float[] rest) => value;
+        public static double Vector(double value, double min, double max) => value; // target:vector
+        private static float Changed<T>(float value, T min, T max) => value;
+        public static double Changed(double value, double min, double max) => value; // target:generic
+        private static float Same(double value, float min, float max) => 0;
+        public static double Same(double value, double min, double max) => value; // target:same
+        public static float Inside(float value) => MathTools.Bound(value, 0, 1); // call:private
+    }
+    static class Reader {
+        public static double Adjust(double value) {
+            double adjusted = value;
+            adjusted = MathTools.Bound(adjusted, 0, 1); // call:double
+            double x = MathTools.Bound(adjusted * value, 0, 1); // call:double
+            double y = MathTools.Bound(adjusted + value, 0, 1); // call:double
+            double z = MathTools.Bound(1.0, 0, 1); // call:double
+            MathTools.Bound(1.0f, 0, 1); // call:double
+            MathTools.Bound(value: adjusted, min: 0, max: 1); // call:double
+            MathTools.Vector(1.0f, 0, 1); // call:vector
+            MathTools.Changed(1.0f, 0, 1); // call:generic
+            MathTools.Same(adjusted, 0, 1); // call:same
+            return x + y + z;
+        }
+    }
+}

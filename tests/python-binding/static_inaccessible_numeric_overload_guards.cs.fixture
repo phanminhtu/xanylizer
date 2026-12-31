@@ -1,0 +1,16 @@
+namespace N {
+    static class MathTools {
+        private static float Bound(float value, float min, float max) => value; // target:private
+        public static double Bound(double value, double min, double max) => value; // target:public
+        private static T Unknown<T>(T value) where T : unmanaged => value; // target:unknown
+        public static double Unknown(double value) => value;
+        class Nested {
+            public static double Run(float f) => MathTools.Bound(f, 0, 1); // skip
+        }
+    }
+    static class Reader {
+        public static void Run(double d) {
+            MathTools.Unknown(d); // skip
+        }
+    }
+}

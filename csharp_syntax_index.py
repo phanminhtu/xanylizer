@@ -2961,6 +2961,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 targets = [i for i in targets if not incompatible_leading_argument(
                     arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
                         'first_parameter'), bindings)]
+            # A private static method is not an accessible candidate
+            # from a different, unrelated top-level type declaration.
+            # Keep lexical family access (nested/containing) and unknown
+            # declarations conservative. If filtering changes the group,
+            # require full argument applicability rather than arity alone.
+            static_access_filtered = False
+            if (lookup_mode == 'static_type' and target_owner != owner and arguments is not None and
+                    owner in bindings.classes and target_owner in bindings.classes and
+                    '+' not in owner and '+' not in target_owner and
+                    not owner.startswith('file:') and not target_owner.startswith('file:') and
+                    not bindings.type_parameters.get(target_owner)):
+                def inaccessible_private_static(i):
+                    key = target_owner, *rows_by_owner[target_owner][i][2:5]
+                    info, signature = method_info.get(key, {}), all_signatures.get(key)
+                    return (info.get('static') and info.get('lexical_private') and
+                            not info.get('assembly_accessible') and info.get('supported') and signature is not None)
+                accessible = [i for i in targets if not inaccessible_private_static(i)]
+                static_access_filtered = len(accessible) != len(targets)
+                targets = accessible
             typed_internal_exact = False
             typed_private_exact = False
             if lookup_mode and targets:
@@ -3037,7 +3056,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or static_access_filtered or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if source_tuple_item and target_id is not None:
