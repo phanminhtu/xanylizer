@@ -252,6 +252,25 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def enum_attribute_context(node, types):
+    """Find the direct declared member owning a constant attribute argument."""
+    parent = node.parent
+    while parent and parent.type in ('binary_expression', 'parenthesized_expression',
+                                     'prefix_unary_expression', 'cast_expression', 'conditional_expression'):
+        parent = parent.parent
+    for kind in ('attribute_argument', 'attribute_argument_list', 'attribute', 'attribute_list'):
+        if not parent or parent.type != kind:
+            return None
+        if kind == 'attribute_list' and any(c.type == 'attribute_target_specifier' for c in parent.named_children):
+            return None
+        parent = parent.parent
+    if not parent or parent.type not in ('property_declaration', 'method_declaration', 'constructor_declaration'):
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = member_name_node(parent)
+    return (parent, min(owners)[1], member) if owners and member else None
+
+
 def dictionary_nameof_member_context(node, types, raw, codec, bindings, aliases):
     """A source member name used as the verified delegate dictionary key."""
     current = node
@@ -930,11 +949,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression', 'invocation_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    enum_candidate = (access == 1 and receiver.type == 'identifier' and
+                                      projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
+                    attribute = not context and enum_candidate
+                    if attribute:
+                        context = enum_attribute_context(node, types)
                     if context:
                         parent, owner, member = context
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
-                                if access == 1 and receiver.type == 'identifier' and
-                                projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names else None)
+                                if enum_candidate else None)
+                        if attribute and not enum:
+                            # Do not reinterpret an unproved attribute constant
+                            # as an ordinary value/member access in the body.
+                            continue
                         if enum:
                             spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                             target = ('static_qualifier', (owner, spelling, (owner, enum), None, None, ()))

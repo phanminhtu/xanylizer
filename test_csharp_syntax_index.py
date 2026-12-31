@@ -18,6 +18,28 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_enum_attribute_context_only_direct_member_arguments(self):
+        from csharp_syntax_index import enum_attribute_context
+        source = b"""[A(E.V)] class C {
+            [A(E.V)] int P { get; set; }
+            [field:A(E.V)] int Q { get; set; }
+            [A(E.V)] C() {}
+            void M([A(E.V)] int x) {}
+            [A(E.V)] void N() {}
+            [A(nameof(E.V))] void O() {}
+        }"""
+        _, tree = parse_source(source)
+        pending = [tree.root_node]
+        matches = []
+        while pending:
+            node = pending.pop()
+            if node.type == 'member_access_expression':
+                context = enum_attribute_context(node, [(0, len(source), 'C')])
+                if context:
+                    matches.append(source[context[2].start_byte:context[2].end_byte].decode())
+            pending.extend(node.named_children)
+        self.assertCountEqual(matches, ['P', 'C', 'N'])
+
     def test_file_syntax_cache_is_bounded_and_projection_specific(self):
         raw = b'class C {}'
         parsed = parse_source(raw)

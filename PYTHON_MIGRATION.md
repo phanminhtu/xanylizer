@@ -1362,3 +1362,10 @@ context or corrupt individual rows are rebuilt. New file order and row IDs
 match a clean build; the old DB is never modified. Final source/index status
 is checked before marking the new snapshot complete. Candidate rows and
 target IDs are still Python inferred, not a proof of full semantic coverage.
+
+A simple source enum constant in a direct property, constructor or method
+attribute argument now uses the declared member as context and the existing
+unshadowed enum type/member proof. Constant expression operands (such as
+bitwise OR) keep their exact token coordinates. Explicit attribute targets,
+type/parameter attributes and unproved ambiguous qualifiers remain outside
+this first proof.

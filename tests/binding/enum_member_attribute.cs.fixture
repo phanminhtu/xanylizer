@@ -1,0 +1,23 @@
+using System.ComponentModel;
+namespace Demo
+{
+    public enum Flag
+    {
+        Primary, // target:primary
+        Secondary // target:secondary
+    }
+    public class Model
+    {
+        [DefaultValue(Flag.Primary)] // read:primary
+        public int Id { get; set; }
+
+        [DefaultValue(Flag.Secondary)] // read:secondary
+        public int Value { get; set; }
+
+        [DefaultValue(Flag.Primary | Flag.Secondary)] // read:primary,secondary
+        public int Both { get; set; }
+
+        [DefaultValue(Flag.Secondary)] // read:secondary
+        public void Run() { }
+    }
+}
