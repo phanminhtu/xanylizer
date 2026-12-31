@@ -494,6 +494,130 @@ class ExtensionBindings:
     def cli_extension_absent(name, bindings, namespaces=None):
         return cli_extension_absent(name, bindings, namespaces)
 
+    def contextual_byte_vector_call(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
+        """A byte[] source extension on a captured CLI getter, with a proved callback member argument."""
+        if (not self.byte_vector_returns or not namespaces or self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or node.has_error):
+            return None
+        function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'member_access_expression' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if (not any(row[0] in namespaces and row[1] in self.byte_vector_returns for row in self.methods.get(spelling, ())) or
+                not self.cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        operands = [c for c in rows[0].children if c.type != 'comment']
+        if len(operands) != 1 or operands[0].type != 'member_access_expression':
+            return None
+        qualifier, member = operands[0].child_by_field_name('expression'), operands[0].child_by_field_name('name')
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        current = node.parent
+        while current and current != method and current.type not in (
+                'lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            current = current.parent
+        context = bindings.contextual_parameters.get(current.id) if current and current.type == 'lambda_expression' else None
+        if (not context or current.has_error or any(c.type in ('async', 'static') for c in current.children) or
+                raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@') != context[0]):
+            return None
+        parameter = current.child_by_field_name('parameters')
+        if (not parameter or parameter.type != 'implicit_parameter' or
+                raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@') != context[0]):
+            return None
+        scope = qualifier.parent
+        while scope and scope != current:
+            if (scope.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause',
+                               'switch_statement', 'switch_expression', 'query_expression') or
+                    scope.type == 'block' and context[0] in bindings.local_declarations(scope, raw, codec)):
+                return None
+            scope = scope.parent
+        if scope != current:
+            return None
+        root = bindings.receiver(qualifier, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        target = bindings.resolve(reference)
+        if (reference != context[1] or target not in bindings.classes or
+                bindings.scalar_member(target, raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@'),
+                                       owner, False, reference) != 'string'):
+            return None
+        captured, getter = receiver.child_by_field_name('expression'), receiver.child_by_field_name('name')
+        if not captured or captured.type != 'identifier' or not getter or getter.type != 'identifier':
+            return None
+        from csharp_receiver_binding import anonymous_shadows
+        shadows = anonymous_shadows(captured, method, raw, codec)
+        captured_name = raw[captured.start_byte:captured.end_byte].decode(codec).removeprefix('@')
+        if shadows is None or captured_name in shadows:
+            return None
+        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        if (not reference or not reference[1].startswith('external::') or
+                reference[1][10:] in bindings.types or bindings.external_types.get(reference[1][10:], (None,))[0] != 'class'):
+            return None
+        location = self.resolve_external_class(spelling, '@' + reference[1], 1, namespaces, ['string'], bindings)
+        return location if location in self.byte_vector_returns else None
+
+    def contextual_byte_nominal_local_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Bind a zero-arg object extension through a proved byte[]->nominal local in that same callback."""
+        if (not self.byte_vector_returns or not self.nominal_returns or not namespaces or self.static_import or
+                invocation.has_error or not self.global_scope_complete or not bindings.source_extension_inventory_complete):
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if (not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(name, ())) or
+                not self.cli_extension_absent(name, bindings, namespaces)):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+        current, entry = receiver.parent, None
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+                break
+            if current.type == 'block':
+                found = bindings.local_declarations(current, raw, codec).get(spelling)
+                if found:
+                    if entry is not None:
+                        return None
+                    entry = found
+            current = current.parent
+        context = bindings.contextual_parameters.get(current.id) if current and current.type == 'lambda_expression' else None
+        from csharp_receiver_binding import local_names
+        outer_names = local_names(method, raw, codec)
+        if (not context or not entry or spelling == context[0] or current.has_error or
+                outer_names is None or spelling in outer_names):
+            return None
+        statement, declaration, variables, variable = entry
+        kind = declaration.child_by_field_name('type')
+        if (statement.end_byte > receiver.start_byte or not kind or kind.type != 'implicit_type' or
+                len(variables) != 1 or bindings.global_var_alias or 'var' in bindings.simple_type_names or
+                any('var' in scope for scope in aliases.values()) or
+                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+            return None
+        initializer = next((c for c in variable.named_children if c.type not in ('identifier', 'comment')), None)
+        if not initializer or initializer.type != 'invocation_expression':
+            return None
+        producer = initializer.child_by_field_name('function')
+        vector = producer.child_by_field_name('expression') if producer and producer.type == 'member_access_expression' else None
+        if not vector or vector.type != 'invocation_expression' or not self.contextual_byte_vector_call(
+                vector, method, owner, raw, codec, bindings, aliases, namespaces):
+            return None
+        result = self.nominal_returns.get(self.exact_byte_vector_zero_call(
+            initializer, vector, method, owner, raw, codec, bindings, aliases, namespaces))
+        if (not result or not result.startswith('@external::') or result[11:] in bindings.types or
+                bindings.external_types.get(result[11:], (None,))[0] != 'class'):
+            return None
+        location = self.resolve_external_class(name, result, 0, namespaces, [], bindings)
+        return location if any(row[1] == location and row[2] == 'object' and row[10] and
+                               list(row[10]) == ['object'] for row in self.methods.get(name, ())) else None
+
     def exact_byte_vector(self, node, method, owner, raw, codec, bindings, aliases, namespaces, depth=0):
         """A concrete byte[] cast, source getter, declaration or verified extension return."""
         if not node or node.has_error or depth > 10:
@@ -513,6 +637,8 @@ class ExtensionBindings:
                 node, method, owner, raw, codec, aliases) == 'byte[]':
             return True
         if node.type == 'invocation_expression':
+            if self.contextual_byte_vector_call(node, method, owner, raw, codec, bindings, aliases, namespaces):
+                return True
             from csharp_scalar_binding import scalar_arguments
             function = node.child_by_field_name('function')
             if function and function.type == 'member_access_expression':
