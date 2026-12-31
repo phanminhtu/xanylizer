@@ -1,0 +1,27 @@
+using System.Text.RegularExpressions;
+using E;
+namespace Reader
+{
+    using MatchAlias = System.Text.RegularExpressions.Match;
+
+    public class Caller
+    {
+        private string pattern = "a";
+
+        public void Run(string input)
+        {
+            input.RegexStr(pattern).Clean(); // call:regex,clean
+            input.RegexStr("b", RegexOptions.Singleline | RegexOptions.Multiline); // call:regex
+            input.Clean(); // call:clean
+            input.Trim(); // skip
+        }
+    }
+}
+namespace E
+{
+    public static class TextExtensions
+    {
+        public static string RegexStr(this string input, string pattern, RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.Multiline) => input; // target:regex
+        public static string Clean(this string input) => input; // target:clean
+    }
+}

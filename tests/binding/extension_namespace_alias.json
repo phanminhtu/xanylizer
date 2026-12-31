@@ -1,0 +1,5 @@
+{
+  "System.Text.RegularExpressions.RegexOptions": ["struct", ["System.Enum"], ["IgnoreCase", "Singleline", "Multiline"], ""],
+  "System.Text.RegularExpressions.Match": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""]
+}

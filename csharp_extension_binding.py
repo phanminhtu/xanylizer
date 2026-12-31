@@ -81,6 +81,11 @@ def visible_namespaces(owner, root, raw, codec, global_imports):
         if node.type in ('namespace_declaration', 'declaration_list'):
             pending.extend(node.named_children)
         if node.type == 'using_directive':
+            # A using alias introduces a type/namespace alias, not an
+            # extension import. Its lexical type resolution is handled
+            # separately; do not reject otherwise visible extension scopes.
+            if node.child_by_field_name('name') is not None:
+                continue
             spelling = raw[node.start_byte:node.end_byte].decode(codec)
             if (node.parent != root or file_namespace is not None and node.start_byte > file_namespace or
                     re.match(r'(?:global\s+)?using\s+static\b', spelling)):

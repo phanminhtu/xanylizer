@@ -1236,3 +1236,10 @@ a semantic binding cache. The cache-disabled and enabled builds publish
 identical shard digests. A 1,296-source-call/4,536-external-call synthetic
 comparison against the candidate-prefilter baseline (5 alternating builds)
 measured 1.314 s → 0.999 s median (23.94% less time), identical shards.
+
+Namespace-scoped using aliases no longer disable otherwise visible source
+extension lookup: a type/namespace alias does not import extension methods.
+Alias type resolution remains separate. Namespace-local ordinary and static
+using imports still defer; do not add an alias target as a visible namespace.
+The isolated alias case covers a string extension with optional external
+enum flags, a chained source extension return, and normal external calls.

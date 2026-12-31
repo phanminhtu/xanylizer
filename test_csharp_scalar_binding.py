@@ -679,6 +679,19 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_namespace_alias_does_not_import_extensions_or_block_outer_import(self):
+        from csharp_extension_binding import visible_namespaces
+        for source in (
+                b'using E; namespace N { using Alias = Unrelated.Type; class C {} }',
+                b'using E; namespace N; using Alias = Unrelated.Type; class C {}'):
+            codec, tree = parse_source(source)
+            self.assertEqual(visible_namespaces('N.C', tree.root_node, source, codec, set()), {'', 'N', 'E'})
+        for source in (
+                b'using E; namespace N { using Other; class C {} }',
+                b'using E; namespace N { using static Other.C; class C {} }'):
+            codec, tree = parse_source(source)
+            self.assertIsNone(visible_namespaces('N.C', tree.root_node, source, codec, set()))
+
     def test_keyed_foreach_proves_pattern_and_rejects_hiding(self):
         tick = chr(96)
         keyed = 'System.Collections.ObjectModel.KeyedCollection' + tick + '2'
