@@ -18,6 +18,32 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_explicit_external_base_getter_requires_exact_class_chain(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/extension_explicit_external_base_getter.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('extension_explicit_external_base_getter.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:boxed', '// skip'))
+            key = 'System.Data.DataColumn'
+            for row in (['interface', [], ['DefaultValue'], '', {'DefaultValue': 'object'}],
+                        ['class', ['Unresolved.Base'], [], ''],
+                        ['class', ['System.ComponentModel.MarshalByValueComponent'], ['DefaultValue'], '', {}]):
+                companion.write_text(json.dumps(dict(metadata, **{key: row})))
+                self.assertEqual(run_case(case), 4)
+            # Exact inherited getter on the metadata-proved class, rather than
+            # silently assuming the getter belongs to the immediate class.
+            metadata[key] = ['class', ['System.ComponentModel.MarshalByValueComponent'], [], '']
+            metadata['System.ComponentModel.MarshalByValueComponent'] = [
+                'class', ['System.Object'], ['DefaultValue'], '', {'DefaultValue': 'object'}]
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 4)
+
     def test_dictionary_projection_copy_constructor_abstains_on_competitors(self):
         import runpy
         root = Path(__file__).resolve().parent

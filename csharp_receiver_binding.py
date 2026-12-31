@@ -3721,7 +3721,7 @@ class ReceiverBindings:
                              self.kinds.get(declared) in ('class', 'interface', 'record', 'struct')) else None
 
     def inherited_external_getter_reference(self, node, method, owner, raw, codec):
-        """Read an implicit/this public external getter through a complete source class chain."""
+        """Read an implicit/this or explicit base public external getter."""
         if (not node or owner not in self.base_types or method.type not in (
                 'method_declaration', 'constructor_declaration', 'property_declaration') or static_scope(method, raw, codec)):
             return None
@@ -3732,7 +3732,40 @@ class ReceiverBindings:
             member = node
         elif node.type == 'member_access_expression':
             expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
-            if not expression or expression.type != 'this' or not member or member.type != 'identifier':
+            if not expression or expression.type not in ('this', 'base') or not member or member.type != 'identifier':
+                return None
+            if expression.type == 'base':
+                # Explicit base lookup skips members declared by the current
+                # class. Only a verified direct CLI class base is admitted;
+                # unknown, generic and source bases use the ordinary resolver.
+                if owner not in self.classes or owner in self.incomplete_type_bases:
+                    return None
+                current = node
+                while current and current != method:
+                    if current.type in ('lambda_expression', 'anonymous_method_expression') and any(
+                            c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                            for c in current.named_children):
+                        return None
+                    current = current.parent
+                if current != method:
+                    return None
+                base = self.bases.get(owner)
+                if not base or not base[1].startswith('external::'):
+                    return None
+                name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                current, seen = base[1][10:], set()
+                while current and current not in seen:
+                    if current in self.types:
+                        return None
+                    seen.add(current)
+                    info = self.external_types.get(current)
+                    if not info or info[0] != 'class':
+                        return None
+                    if name in info[2]:
+                        from csharp_method_candidates import SCALAR_TYPES
+                        value = info[4].get(name) if len(info) > 4 else None
+                        return (owner, '#' + value) if value in SCALAR_TYPES | {'object'} else None
+                    current = info[1][0] if info[1] else None
                 return None
         else:
             return None
