@@ -1,0 +1,37 @@
+using E;
+namespace N
+{
+    class Entry
+    {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Reader
+    {
+        void Run(int option, object[] values)
+        {
+            switch(option)
+            {
+                case 0:
+                    foreach (object value in values)
+                    {
+                        Entry Entry = new Entry();
+                        _ = Entry.Name; // read:name
+                        Entry.Name.Flag(); // call:text
+                        Entry.Touch(); // call:touch
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

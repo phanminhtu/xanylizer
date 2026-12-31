@@ -2742,7 +2742,12 @@ class ReceiverBindings:
                     return ('type', reference) if reference else None
             elif current.type == 'switch_statement':
                 names = local_names(current, raw, codec)
-                if names is None or name in names:
+                if names is None:
+                    return None
+                # A declaration in a collected inner block dominates the
+                # switch-wide scope. Let the ordinary block lookup validate
+                # its declaration order/type instead of discarding it.
+                if name in names and not any(name in self.local_declarations(block, raw, codec) for block in blocks):
                     return None
             elif current.type in SCOPED_EXPRESSIONS:
                 return None
