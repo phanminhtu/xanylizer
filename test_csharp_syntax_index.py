@@ -68,6 +68,36 @@ class SyntaxIndexTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'found')
                 self.assertEqual([item['kind'] for item in result['items']], ['SyntaxWrite'] * count)
 
+    def test_anonymous_explicit_named_collection_types_do_not_merge_different_slots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/anonymous_named_shape.cs.fixture'
+            (root / 'A.cs').write_text(fixture.read_text(encoding='utf-8'), encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *getters)
+                        for name, (kind, bases, members, indexer, *getters) in
+                        json.loads(fixture.with_name('anonymous_named_shape.json').read_text()).items()}
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, evidence))
+            owners = {row[0]: row for row in index.data['Types'] if row[0].startswith('<anonymous')}
+            first = '<anonymous type: int Id, System.Collections.Generic.List<int> Flags, N.Entry Model>'
+            second = '<anonymous type: int Id, System.Collections.Generic.List<string> Flags, N.Entry Model>'
+            nested = '<anonymous type: string Name, System.Collections.Generic.List<int> Ids>'
+            self.assertEqual(set(owners), {first, second, nested, '<anonymous type: ' + nested + '[] Items>'})
+            for owner, count in ((first, 2), (second, 1)):
+                entry = owners[owner]
+                shard = index.verified_shard((index.path.parent / entry[1]).resolve(), entry[5])
+                i = next(i for i, member in enumerate(shard['Members']) if member[0] == '.Flags')
+                self.assertEqual(len(shard['Members'][i][2]), count)
+                self.assertEqual(len(index.findusage(owner + '#' + str(i))['items']), count)
+
     def test_inferred_out_var_rejects_ambiguous_output_and_unknown_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

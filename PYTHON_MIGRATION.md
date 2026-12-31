@@ -1338,8 +1338,8 @@ scope, type, visibility and static checks. The constructed object's
 assignment left-hand side remains separate, including nested member
 initializers; it never falls back to an implicit enclosing member.
 Explicit anonymous-object member labels are indexed separately when the
-complete ordered shape is proved from exact scalar, nested anonymous or
-homogeneous implicit-array value types. Equal shapes share a synthesized
+complete ordered shape is proved from exact scalar, nested anonymous,
+homogeneous implicit-array or explicitly constructed/cast named value types. Equal shapes share a synthesized
 property and its declaration/write locations; unknown shapes, projected
 (unlabelled) members and with-expression labels remain outside this pass.
 

@@ -1,5 +1,44 @@
-"""Exact anonymous type shapes for explicitly named, proved scalar/nested values."""
+"""Exact anonymous type shapes for explicitly named, proved scalar/nested/constructed values."""
 from csharp_extension_binding import primitive_receiver, PRIMITIVES
+from csharp_receiver_binding import generic_parts
+
+
+def named_display_type(value, owner, bindings, depth=0):
+    """Format exact explicit type identity, never the lossy collection receiver."""
+    if not value or depth > 12 or '!' in value:
+        return None
+    if value.endswith('[]'):
+        element = named_display_type(value[:-2], owner, bindings, depth + 1)
+        return element + '[]' if element else None
+    value = value.removeprefix('@').removeprefix('#')
+    if value in PRIMITIVES:
+        return value
+    if value.startswith('global::'):
+        if generic_parts(value):
+            return None
+        target = bindings.resolve((owner, value))
+        return (target.replace('+', '.') if target and not target.startswith('file:') and
+                not bindings.type_parameters.get(target) else None)
+    if not value.startswith('external::'):
+        return None
+    value = value[10:]
+    parts = generic_parts(value)
+    definition = parts[0] if parts else value
+    if definition in bindings.types or bindings.external_types.get(definition, (None,))[0] not in (
+            'class', 'struct', 'interface'):
+        return None
+    if not parts:
+        aliases = {'System.Boolean': 'bool', 'System.Char': 'char', 'System.Byte': 'byte',
+                   'System.SByte': 'sbyte', 'System.Int16': 'short', 'System.UInt16': 'ushort',
+                   'System.Int32': 'int', 'System.UInt32': 'uint', 'System.Int64': 'long',
+                   'System.UInt64': 'ulong', 'System.Single': 'float', 'System.Double': 'double',
+                   'System.Decimal': 'decimal', 'System.String': 'string', 'System.Object': 'object'}
+        return aliases.get(definition, definition.replace('+', '.')) if chr(96) not in definition else None
+    base, separator, arity = definition.rpartition(chr(96))
+    if (not separator or chr(96) in base or not arity.isdecimal() or int(arity) != len(parts[1])):
+        return None
+    args = [named_display_type(t, owner, bindings, depth + 1) for t in parts[1]]
+    return base.replace('+', '.') + '<' + ', '.join(args) + '>' if all(args) else None
 
 
 def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, extension_context=None, depth=0):
@@ -32,7 +71,13 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
             children = [c for c in expression.named_children if c.type != 'comment']
             return expression_type(children[0], nesting + 1) if len(children) == 1 else None
         value = primitive_receiver(expression, method, owner, raw, codec, bindings, aliases, extension_context)
-        return value if value in PRIMITIVES else None
+        if value in PRIMITIVES:
+            return value
+        if expression.type in ('object_creation_expression', 'array_creation_expression', 'cast_expression'):
+            explicit = expression.child_by_field_name('type')
+            value = bindings.value_type(explicit, raw, codec, owner, method, aliases)
+            return named_display_type(value, owner, bindings)
+        return None
 
     children = [c for c in node.children if c.type != 'comment']
     if len(children) < 3 or [c.type for c in children[:2]] != ['new', '{'] or children[-1].type != '}':

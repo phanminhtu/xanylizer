@@ -1,0 +1,14 @@
+using System.Collections.Generic;
+namespace N {
+    class Entry {}
+    class Reader {
+        void Probe() {} // target:probe
+        void Run() {
+            var first = new { Id = 1, Flags = new List<int> { 2 }, Model = new Entry() };
+            var second = new { Id = 2, Flags = new List<int> { 3 }, Model = new Entry() };
+            var other = new { Id = 3, Flags = new List<string> { "x" }, Model = new Entry() };
+            var array = new { Items = new[] { new { Name = "x", Ids = new List<int> { 4 } } } };
+            Probe(); // call:probe
+        }
+    }
+}
