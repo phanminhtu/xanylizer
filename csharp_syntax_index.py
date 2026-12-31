@@ -1910,7 +1910,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
                 if arity is None and not field_initializer:
-                    selected = (extensions.typed_lambda_local_call(node, parent, owner, projected, codec, bindings, aliases,
+                    selected = (extensions.data_row_where_object_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                       extension_scope(owner, node)) or
+                                extensions.typed_lambda_local_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
                                 extensions.anonymous_object_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or

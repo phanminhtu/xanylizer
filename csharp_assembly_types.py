@@ -22,7 +22,7 @@ class ExtensionInventory(set):
         super().__init__()
         self.namespaces = {}
         self.scope_complete = True
-        self.exact_shapes = {'ToList': [], 'Cast': [], 'OfType': [], 'AsEnumerable': [], 'Field': [], 'Select': [], 'GroupBy': [], 'First': [],
+        self.exact_shapes = {'ToList': [], 'Cast': [], 'OfType': [], 'AsEnumerable': [], 'Field': [], 'Select': [], 'Where': [], 'GroupBy': [], 'First': [],
                              'FirstOrDefault': [], 'ToDictionary': [], 'Count': [], 'OrderBy': []}
 
     def record(self, name, namespace):
@@ -681,7 +681,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     datarow_signatures, grouped_signatures, anonymous_pipeline_signatures = {}, {}, {}
     for name, owner_index, row in exact_extension_rows:
-        if name in ('AsEnumerable', 'Field', 'Select'):
+        if name in ('AsEnumerable', 'Field', 'Select', 'Where'):
             shape = None
             if owner_index:
                 definition = definitions[owner_index]

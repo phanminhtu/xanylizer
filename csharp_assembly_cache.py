@@ -113,7 +113,7 @@ def _valid_slots(row):
                            item != sorted(set(item)) or value.get('CreateInstance') != '@external::System.Type')
                            for name, item in value.items()):
             return False
-        if i == 29 and any(name not in ('ToList', 'Cast', 'OfType', 'AsEnumerable', 'Field', 'Select', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary', 'Count', 'OrderBy') or not _array(item,
+        if i == 29 and any(name not in ('ToList', 'Cast', 'OfType', 'AsEnumerable', 'Field', 'Select', 'Where', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary', 'Count', 'OrderBy') or not _array(item,
                             lambda owner: type(owner) in (str, type(None)))
                            for name, item in value.items()):
             return False
@@ -124,7 +124,7 @@ def _valid_slots(row):
                 ('System.Data.EnumerableRowCollection', 'System.Data.EnumerableRowCollection' + chr(96) + '1'))
                 for name, item in value.items()):
             return False
-        if i == 31 and any(name not in ('AsEnumerable', 'Field', 'Select') or
+        if i == 31 and any(name not in ('AsEnumerable', 'Field', 'Select', 'Where') or
                            not isinstance(rows, list) or not rows or
                            any(not isinstance(row, list) or len(row) != 3 or
                                type(row[0]) is not int or not 0 <= row[0] <= 16 or

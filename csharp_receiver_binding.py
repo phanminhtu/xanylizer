@@ -6695,6 +6695,49 @@ class ReceiverBindings:
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
 
+    def framework_data_row_where_parameter(self, node, method, owner, raw, codec, aliases, namespaces):
+        """One implicit DataRow predicate parameter after exact DataTable.AsEnumerable."""
+        call = self.grouped_linq_call(node, 'Where', 1, raw, codec)
+        if not call:
+            return None
+        source, (selector,) = call
+        shape = self.grouped_linq_lambda(selector)
+        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces)
+        if not shape or not reference:
+            return None
+        tick = chr(96)
+        row_collection = 'System.Data.EnumerableRowCollection' + tick + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        typed = 'System.Data.TypedTableBase' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+        ancestry = self.framework_receiver_definitions(reference, 'Where')
+        info = self.external_types.get(row_collection, ())
+        if (reference[1] != 'external::' + row_collection + '<external::System.Data.DataRow>' or
+                not ancestry or enumerable not in ancestry or
+                any(definition in ancestry for definition in (typed, parallel, queryable, immutable)) or
+                len(info) < 8 or not any(p[0] == enumerable and tuple(p[1]) == (0,) for p in info[7][1])):
+            return None
+        fn2 = 'System.Func' + tick + '2<$0,#bool>'
+        fn3 = 'System.Func' + tick + '3<$0,#int,#bool>'
+        expr = 'System.Linq.Expressions.Expression' + tick + '1'
+        def sig(source, result, fn):
+            return 1, result + '<$0>', (source + '<$0>', fn)
+        expected = {
+            'System.Data.EnumerableRowCollectionExtensions': (sig(row_collection, row_collection, fn2),),
+            'System.Data.TypedTableBaseExtensions': (sig(typed, row_collection, fn2),),
+            'System.Linq.Enumerable': (sig(enumerable, enumerable, fn2), sig(enumerable, enumerable, fn3)),
+            'System.Linq.ParallelEnumerable': (sig(parallel, parallel, fn2), sig(parallel, parallel, fn3)),
+            'System.Linq.Queryable': (sig(queryable, queryable, expr + '<' + fn2 + '>'),
+                                      sig(queryable, queryable, expr + '<' + fn3 + '>')),
+            'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
+        }
+        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        if not candidates or not candidates.intersection(('System.Linq.Enumerable', 'System.Data.EnumerableRowCollectionExtensions')):
+            return None
+        return owner, 'external::System.Data.DataRow'
+
     def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces,
                                              allow_exact_list=False, require_enumerable_result=False):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""

@@ -494,6 +494,44 @@ class ExtensionBindings:
     def cli_extension_absent(name, bindings, namespaces=None):
         return cli_extension_absent(name, bindings, namespaces)
 
+    def data_row_where_object_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact object extension predicate on a DataRow string-key source getter chain."""
+        if not namespaces or self.static_import or invocation.has_error:
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+        if (not receiver or receiver.type != 'element_access_expression' or not name or name.type != 'identifier' or
+                not args or any(c.type != 'comment' for c in args.named_children)):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if (not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(spelling, ())) or
+                not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        selector = invocation.parent
+        argument = selector.parent if selector and selector.type == 'lambda_expression' and selector.child_by_field_name('body') == invocation else None
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        outer = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        if not outer or outer.type != 'invocation_expression':
+            return None
+        parameter = selector.child_by_field_name('parameters')
+        shape = indexer_key_expression(receiver)
+        if not parameter or parameter.type != 'implicit_parameter' or not shape:
+            return None
+        row, key = shape
+        if (row.type != 'identifier' or raw[row.start_byte:row.end_byte] != raw[parameter.start_byte:parameter.end_byte] or
+                key.type != 'member_access_expression' or
+                bindings.linq_source_member_value(key, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        reference = bindings.framework_data_row_where_parameter(outer, method, owner, raw, codec, aliases, namespaces)
+        if not reference or bindings.external_indexer(reference, 'string') != 'object':
+            return None
+        # DataRow.Item[string] returns a statically typed object; no cast or
+        # dynamic inference is needed. The selected predicate must return bool.
+        target = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
+        if self.scalar_returns.get(target) != 'bool':
+            return None
+        return [(invocation, name, target)]
+
     def contextual_byte_vector_call(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
         """A byte[] source extension on a captured CLI getter, with a proved callback member argument."""
         if (not self.byte_vector_returns or not namespaces or self.static_import or not self.global_scope_complete or
