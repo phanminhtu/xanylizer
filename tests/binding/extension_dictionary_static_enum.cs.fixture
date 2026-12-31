@@ -1,0 +1,31 @@
+using System.Collections.Generic;
+using E;
+using R = N.Registry;
+namespace N {
+    enum Status {
+        Ready, // target:ready
+        Busy
+    }
+    class Item { public string Name { get; set; } } // target:name
+    static class Registry {
+        public static Dictionary<Status,Item> Map = new Dictionary<Status,Item>(); // target:map
+        public static Dictionary<int,Item> Items { get; } = new Dictionary<int,Item>();
+        public static Dictionary<Status,string> Names = new Dictionary<Status,string>();
+    }
+    class Model {
+        void Run(int id) {
+            var color = Registry.Map[Status.Ready].Name; // read:map,ready,name
+            Registry.Map[Status.Ready].Name.Parse(); // call:text
+            Registry.Map[Status.Busy].Name.Parse(); // call:text
+            R.Map[Status.Ready].Name.Parse(); // call:text
+            Registry.Items[id].Name.Parse(); // call:text
+            Registry.Names[Status.Ready].Parse(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Parse(this string value) => 1; // target:text
+        public static int Parse(this object value) => 0;
+    }
+}

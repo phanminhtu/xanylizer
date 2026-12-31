@@ -762,6 +762,32 @@ def primitive_type(node, raw, codec):
     return spelling if node.type == 'predefined_type' and spelling in PRIMITIVES else None
 
 
+def indexer_key_expression(node):
+    """Return the receiver and exact one positional index expression."""
+    if node.type != 'element_access_expression':
+        return None
+    expression, subscript = node.child_by_field_name('expression'), node.child_by_field_name('subscript')
+    arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if not expression or len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+        return None
+    values = [c for c in arguments[0].children if c.type != 'comment']
+    return (expression, values[0]) if len(values) == 1 and values[0].is_named else None
+
+
+def dictionary_element_reference(node, method, owner, raw, codec, bindings, aliases, extension_context=None):
+    """Share the nominal Dictionary indexer proof between receiver and access binding."""
+    shape = indexer_key_expression(node)
+    if not shape:
+        return None
+    expression, key_node = shape
+    dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases)
+    if not dictionary:
+        return None
+    key = primitive_receiver(key_node, method, owner, raw, codec, bindings, aliases, extension_context)
+    reference = '#' + key if key else bindings.source_enum_key_reference(key_node, method, owner, raw, codec, aliases)
+    return bindings.dictionary_indexer_reference(dictionary, reference) if reference else None
+
+
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
     from csharp_receiver_binding import local_names, possible_shadows, scalar_tuple_item, scope_shadows, static_scope
 
@@ -800,24 +826,14 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         return bindings.scalar_member(target, name(member), owner, False, ref) if target else None
 
     def source_collection_element(n, dictionary_only=False):
-        if n.type != 'element_access_expression':
+        dictionary = dictionary_element_reference(n, method, owner, raw, codec, bindings, aliases or {}, extension_context)
+        if dictionary or dictionary_only:
+            return dictionary
+        shape = indexer_key_expression(n)
+        if not shape:
             return None
-        expression, subscript = n.child_by_field_name('expression'), n.child_by_field_name('subscript')
-        arguments = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
-        if not expression or len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
-            return None
-        values = [c for c in arguments[0].named_children if c.type != 'comment']
-        if len(values) != 1 or len([c for c in arguments[0].children if c.type != 'comment']) != 1:
-            return None
-        dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases or {})
-        if dictionary_only and not dictionary:
-            return None
-        key = primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context)
-        if dictionary:
-            reference = '#' + key if key else bindings.source_enum_key_reference(
-                values[0], method, owner, raw, codec, aliases or {})
-            return bindings.dictionary_indexer_reference(dictionary, reference) if reference else None
-        if key != 'int':
+        expression, key = shape
+        if primitive_receiver(key, method, owner, raw, codec, bindings, aliases, extension_context) != 'int':
             return None
         collection = source_member_value(expression)
         if not collection:

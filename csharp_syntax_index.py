@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -548,6 +548,9 @@ def build_index(project, evaluated, replace=False):
             return names
 
         def element_target(receiver, parent, owner):
+            dictionary = dictionary_element_reference(receiver, parent, owner, projected, codec, bindings, aliases)
+            if dictionary:
+                return 'type', dictionary
             key = parent.id, 'receivers'
             if key not in shadows:
                 shadows[key] = receiver_shadows(parent, owner)

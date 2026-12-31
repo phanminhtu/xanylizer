@@ -899,8 +899,11 @@ getter chains or scalar results then bind without treating the legacy
 key if the declaration prepass verifies the member and its nominal enum type.
 Enum constants also emit their verified source static read references, including
 the existing same-name value/type resolution case. Unknown or shadowed names, other enum types, and numeric/unknown keys do not
-establish that conversion. Static collection members and other key expressions
-remain outside this rule. For an array extension lambda,
+establish that conversion. Accessible readable source static Dictionary fields and properties rooted
+in an unshadowed simple type qualifier (including a proven alias) use the
+same indexer proof. Source getter read references share that proof with
+extension receiver binding. Inaccessible, write-only, instance or shadowed
+qualifiers and other key expressions remain unresolved. For an array extension lambda,
 a captured explicitly typed int/string parameter, local or instance member (or a verified
 getter on it) can serve as the index key only when that one-argument signature
 is known. This proves the competing Action<object> cannot index the parameter.

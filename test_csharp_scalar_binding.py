@@ -858,6 +858,55 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
 
+    def test_static_dictionary_indexer_requires_readable_unshadowed_source_type(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""using System.Collections.Generic;
+        class C {
+            void Run() {
+                Registry.Map[Status.Ready].Name.Use();
+                Registry.Hidden[Status.Ready].Name.Use();
+                Registry.WriteOnly[Status.Ready].Name.Use();
+                Registry.Instance[Status.Ready].Name.Use();
+                Registry.Map[Other.Ready].Name.Use();
+                Registry.Map[0].Name.Use();
+            }
+            void Shadow(Registry Registry) {
+                Registry.Map[Status.Ready].Name.Use();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        methods = declaration.child_by_field_name('body').named_children
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        info = ('class', ('System.Object',), frozenset({'Item'}), None, {}, {}, (), (None, ()), {}, (1, 0))
+        bindings = ReceiverBindings(['C', 'Item', 'Status', 'Other', 'Registry'], external_types={dictionary: info})
+        bindings.classes.update(('C', 'Item', 'Registry'))
+        bindings.enum_members.update({'Status': frozenset({'Ready'}), 'Other': frozenset({'Ready'})})
+        value = '@external::' + dictionary + '<global::Status,global::Item>'
+        bindings.scalar_members.update({
+            ('Item', 'Name'): ('string', False, True, True, False, False),
+            ('Registry', 'Map'): (value, True, True, True, False, False),
+            ('Registry', 'Hidden'): (value, True, True, False, False, False),
+            ('Registry', 'WriteOnly'): (value, True, False, True, False, False),
+            ('Registry', 'Instance'): (value, False, True, True, False, False),
+        })
+        aliases = bindings.aliases(tree, raw, codec)
+        def kinds(method):
+            pending, values = [method], []
+            while pending:
+                node = pending.pop()
+                if node.type == 'invocation_expression':
+                    values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+                pending.extend(reversed(node.named_children))
+            return [primitive_receiver(node, method, 'C', raw, codec, bindings, aliases) for node in values]
+        self.assertEqual(kinds(methods[0]), ['string'] + [None] * 5)
+        self.assertEqual(kinds(methods[1]), [None])
+        bindings.scalar_members[('C', 'Registry')] = None
+        self.assertEqual(kinds(methods[0]), [None] * 6)
+        del bindings.scalar_members[('C', 'Registry')]
+        bindings.external_types[dictionary] = info[:9]
+        self.assertEqual(kinds(methods[0]), [None] * 6)
+
     def test_dictionary_enum_key_requires_declared_constant_and_unshadowed_qualifier(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""using System.Collections.Generic;

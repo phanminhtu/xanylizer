@@ -1040,13 +1040,10 @@ class ReceiverBindings:
         candidate = reference[0], value
         return candidate if value.startswith('global::') and self.resolve(candidate) else None
 
-    def source_enum_key_reference(self, node, method, owner, raw, codec, aliases):
-        """Prove a source enum constant from an unshadowed simple qualifier."""
-        if (node.type != 'member_access_expression' or '+' in owner or
+    def source_type_qualifier_reference(self, qualifier, method, owner, raw, codec, aliases):
+        """Resolve a simple source type name only when value shadows are excluded."""
+        if (not qualifier or qualifier.type != 'identifier' or '+' in owner or
                 method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
-            return None
-        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
-        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
             return None
         spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
         locals_, anonymous = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
@@ -1055,13 +1052,35 @@ class ReceiverBindings:
                 not self.unshadowed_qualifier(owner, spelling)):
             return None
         reference = self.reference(qualifier, owner, method, raw, codec, aliases)
+        return reference if self.resolve(reference) else None
+
+    def source_enum_key_reference(self, node, method, owner, raw, codec, aliases):
+        """Prove a source enum constant from an unshadowed simple qualifier."""
+        if node.type != 'member_access_expression':
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not member or member.type != 'identifier':
+            return None
+        reference = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
         target = self.resolve(reference)
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         return 'global::' + target if target in self.enum_members and name in self.enum_members[target] else None
 
     def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
         """Keep the nominal Dictionary declaration without changing legacy [key] references."""
-        if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        prefix = '@external::System.Collections.Generic.Dictionary' + chr(96) + '2<'
+        if node.type == 'member_access_expression':
+            qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not member or member.type != 'identifier':
+                return None
+            reference = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
+            target = self.resolve(reference)
+            name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+            value = self.scalar_member(target, name, owner, True, reference) if target else None
+            return (owner, value[1:]) if value and value.startswith(prefix) else None
+        if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
         current, kind = node.parent, None
@@ -1088,8 +1107,10 @@ class ReceiverBindings:
             if len(matches) != 1:
                 return None
             kind = matches[0].child_by_field_name('type')
+        if not kind or kind.type not in ('generic_name', 'qualified_name'):
+            return None
         value = self.value_type(kind, raw, codec, owner, method, aliases)
-        if not value or not value.startswith('@external::System.Collections.Generic.Dictionary' + chr(96) + '2<'):
+        if not value or not value.startswith(prefix):
             return None
         root = self.receiver(node, method, owner, raw, codec, aliases)
         return (owner, value[1:]) if root and root[0] == 'type' and root[1] == self.reference(
