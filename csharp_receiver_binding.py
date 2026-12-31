@@ -729,9 +729,10 @@ class ReceiverBindings:
             current = current.parent
         if alias is not None:
             return (owner, alias[0] + ('.' + qualified[2] if qualified else '')) if alias[0] else None
-        if SIMPLE_TYPE.fullmatch(spelling) and not owner.startswith('file:'):
+        simple = SIMPLE_TYPE.fullmatch(spelling)
+        if (simple or qualified and '::' not in spelling) and not owner.startswith('file:'):
             direct = self.resolve((owner, spelling))
-            if direct and '+' in direct:
+            if simple and direct and '+' in direct:
                 return owner, spelling
             resolved = self.scoped_type(spelling, owner, context)
             if resolved and resolved != direct:
@@ -2614,6 +2615,35 @@ class ReceiverBindings:
                 return found[0] if len(found) == 1 else None
             pending = next_level
         return None
+
+    def static_source_member_value(self, node, method, owner, raw, codec, aliases):
+        """Read a static source scalar via a proven unshadowed type qualifier."""
+        if node.type != 'member_access_expression':
+            return None
+        expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not expression or not member or member.type != 'identifier':
+            return None
+        root = expression
+        while root and root.type == 'member_access_expression':
+            part = root.child_by_field_name('name')
+            if not part or part.type != 'identifier':
+                return None
+            root = root.child_by_field_name('expression')
+        if not root or root.type != 'identifier':
+            return None
+        name = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
+        locals_ = local_names(method, raw, codec)
+        scoped = anonymous_shadows(root, method, raw, codec)
+        outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
+        if (locals_ is None or scoped is None or outer is None or name in scoped or name in outer or
+                name in locals_ and not disjoint_local_shadow(method, root, name, raw, codec) or
+                method.type in ('property_declaration', 'indexer_declaration') and name == 'value' or
+                not self.unshadowed_qualifier(owner, name, require_type_name=False)):
+            return None
+        reference = self.reference(expression, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        return self.scalar_member(target, spelling, owner, True, reference) if target else None
 
     def static_chain_reference(self, reference, names, caller):
         target = self.resolve(reference)

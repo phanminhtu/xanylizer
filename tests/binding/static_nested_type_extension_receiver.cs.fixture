@@ -1,0 +1,28 @@
+using Demo.Util;
+namespace Demo.Util
+{
+    public static class setting
+    {
+        public static class Path
+        {
+            public static string Error = "error"; // target:error
+        }
+    }
+    public static class Files
+    {
+        public static string FileRead(this string filename) => filename; // target:read
+        public static void FileWrite(this string filename, string value) { } // target:write
+    }
+}
+namespace Demo.Connection
+{
+    public class Server
+    {
+        public void Run()
+        {
+            string Error = setting.Path.Error; // read:error
+            string data = setting.Path.Error.FileRead(); // call:read
+            setting.Path.Error.FileWrite(Error); // call:write
+        }
+    }
+}

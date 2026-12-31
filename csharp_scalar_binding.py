@@ -426,8 +426,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     source_enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
                     return '@' + source_enum if source_enum else None
                 return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
-            return bindings.scalar_member(target, spelling, owner, False, reference,
-                                          base_access=receiver.type == 'base') if target else None
+            if target:
+                return bindings.scalar_member(target, spelling, owner, False, reference,
+                                              base_access=receiver.type == 'base')
+            return bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
         if node.type == 'identifier':
             return identifier_type(spelling.removeprefix('@'))
         if node.type == 'prefix_unary_expression':

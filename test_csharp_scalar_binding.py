@@ -724,6 +724,39 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(bindings.resolve_receiver(results[0]), 'Item')
         self.assertIsNone(results[1])
 
+    def test_imported_nested_static_scalar_type_is_lexical_and_unshadowed(self):
+        raw = b'''using N.Util;
+        namespace N { class Reader {
+            void Run() { Setting.Path.Error.Use(); }
+            void Shadow(Other Setting) { Setting.Path.Error.Use(); }
+        }}'''
+        codec, tree = parse_source(raw)
+        reader = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        methods = reader.child_by_field_name('body').named_children
+        owner, nested = 'N.Reader', 'N.Util.Setting+Path'
+        bindings = ReceiverBindings([owner, 'N.Other', 'N.Util.Setting', nested])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        bindings.accessible_nested.add(nested)
+        bindings.scalar_members[(nested, 'Error')] = ('string', True, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+
+        def receiver(method):
+            call = method.child_by_field_name('body').named_children[0].named_children[0]
+            return call.child_by_field_name('function').child_by_field_name('expression')
+
+        def actual(method):
+            return bindings.static_source_member_value(receiver(method), method, owner, raw, codec, aliases)
+
+        self.assertEqual(actual(methods[0]), 'string')
+        self.assertIsNone(actual(methods[1]))
+        bindings.scalar_members[(owner, 'Setting')] = None
+        self.assertIsNone(actual(methods[0]))
+        del bindings.scalar_members[(owner, 'Setting')]
+        bindings.accessible_nested.clear()
+        bindings.scoped_types.clear()
+        self.assertIsNone(actual(methods[0]))
+
     def test_namespace_alias_does_not_import_extensions_or_block_outer_import(self):
         from csharp_extension_binding import visible_namespaces
         for source in (

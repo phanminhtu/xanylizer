@@ -1280,3 +1280,10 @@ intervening nested scope when resolving its body. Stop at that exact
 local-function node before applying the nested-function blocker, allowing
 its typed receivers and scalar arguments to bind ordinary members and
 overloads. Unknown outer captures remain conservative.
+
+Qualified source types now use lexical namespace imports, including accessible
+nested types. A static source scalar accessed through such a type qualifier
+can prove an extension receiver or scalar argument. Require no local,
+parameter, anonymous/outer capture or source member shadow of the root, a
+resolved accessible qualifier and the existing static readable member proof;
+do not guess instance-member chains as type qualifiers.

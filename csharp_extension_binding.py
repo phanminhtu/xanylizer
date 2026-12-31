@@ -1589,6 +1589,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         if not kind and receiver.type == 'identifier' and root and root[0] == 'member':
             kind = source_member_value(node)
         if not kind:
+            kind = bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
+        if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None
     if node.type == 'identifier' and method.type == 'variable_declarator':
