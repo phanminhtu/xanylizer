@@ -8,6 +8,32 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_foreach_body_scalar_local_requires_preceding_direct_declaration(self):
+        from csharp_extension_binding import primitive_receiver
+        cases = (
+            ('foreach (var tag in values) { string value = ""; _ = value.Substring(1); }', 'string'),
+            ('foreach (var tag in values) { int value = 1; _ = value; }', 'int'),
+            ('string value = ""; foreach (var tag in values) { _ = value; }', None),
+            ('foreach (var tag in values) { _ = value; string value = ""; }', None),
+            ('foreach (var tag in values) { { string value = ""; } _ = value; }', None),
+            ('foreach (var tag in values) { var value = ""; _ = value; }', None),
+            ('foreach (var tag in values) { string value = ""; foreach (var item in values) { _ = value; } }', None),
+        )
+        for body, expected in cases:
+            with self.subTest(body=body):
+                raw = ('class C { void Run(string[] values) {' + body + '} }').encode()
+                codec, tree = parse_source(raw)
+                pending, method, expression = [tree.root_node], None, None
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'method_declaration':
+                        method = node
+                    elif node.type == 'assignment_expression':
+                        expression = node.child_by_field_name('right')
+                    pending.extend(node.named_children)
+                self.assertIsNotNone(expression)
+                self.assertEqual(primitive_receiver(expression, method, 'C', raw, codec, ReceiverBindings(['C'])), expected)
+
     def test_source_external_getter_rejects_hidden_source_method(self):
         data = ('class', ('System.Object',), frozenset({'Value'}), '', {'Value': 'int'})
         bindings = ReceiverBindings(['N.Widget'], external_types={

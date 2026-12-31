@@ -1,0 +1,32 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Model {
+        readonly Dictionary<string, Action<Model>> Flags = new();
+        void Run(string[] values) {
+            foreach (string tag in values) {
+                string value = tag.Trim();
+                if (Flags.TryGetValue(value, out Action<Model> applyFlag))
+                    applyFlag(this);
+                else if (value.StartsWith("g", StringComparison.OrdinalIgnoreCase))
+                    value.Substring(1).ToInt(); // call:boxed
+            }
+        }
+        void Own(string[] values) {
+            foreach (string tag in values) {
+                string value = tag;
+                value.Substring(1, 2).ToInt(); // call:boxed
+            }
+        }
+    }
+}
+
+namespace E {
+    static class Ext {
+        public static int ToInt(this object value) => 1; // target:boxed
+        public static int ToInt(this object value, object fallback = null) => 0;
+        public static int ToInt(this DateTime value) => 2;
+        public static DateTime Substring(this string value, int index) => default;
+    }
+}

@@ -4441,6 +4441,14 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                         return None
                     return primitive_type(kind, raw, codec)
                 return None
+            body = current.child_by_field_name('body')
+            # A preceding explicit local in this foreach body has its
+            # declared type regardless of the collection's element type.
+            # Do not infer an outer local or a declaration in another block.
+            if (body and body.type == 'block' and blocks and blocks[0] == body and
+                    not current.has_error and scope_shadows(current, spelling, raw, codec) is False):
+                return inner_explicit_local()
+            return None
         if current.type == 'switch_statement':
             names = local_names(current, raw, codec)
             if names is None:
