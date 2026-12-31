@@ -1,0 +1,22 @@
+using System.Collections.Generic;
+using System.IO;
+namespace N
+{
+    class Reader
+    {
+        Dictionary<string, FileInfo> files = new Dictionary<string, FileInfo>();
+        void Toggle(string[] keys, bool visible) {} // target:array
+        void Toggle(string key, bool visible) {}
+        void Run(string name)
+        {
+            Toggle( // call:array
+                new[] {"hello", "world"}, !files[name].Exists);
+            files[name].Directory.Exists.Flag(); // call:flag
+        }
+    }
+    static class Ext
+    {
+        public static bool Flag(this bool value) => value; // target:flag
+        public static bool Flag(this object value) => false;
+    }
+}

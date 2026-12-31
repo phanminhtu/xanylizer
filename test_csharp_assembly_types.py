@@ -395,6 +395,21 @@ class AssemblyTypeTests(unittest.TestCase):
         for member in rejected:
             self.assertIsNone(bindings.external_member(reference, member))
 
+    def test_dictionary_nominal_external_value_requires_known_type(self):
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        metadata = {dictionary: ('class', ('System.Object',), frozenset({'Item'}), None,
+                                  {}, {}, (), (None, ()), {}, (1, 0)),
+                    'Lib.Value': ('class', ('System.Object',), frozenset(), '')}
+        reference = ('N.Caller', 'external::' + dictionary + '<#string,external::Lib.Value>')
+        bindings = ReceiverBindings([], external_types=metadata)
+        self.assertEqual(bindings.dictionary_indexer_reference(reference, '#string'),
+                         ('N.Caller', 'external::Lib.Value'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(reference, '#int'))
+        self.assertIsNone(ReceiverBindings(['Lib.Value'], external_types=metadata).dictionary_indexer_reference(
+            reference, '#string'))
+        metadata.pop('Lib.Value')
+        self.assertIsNone(bindings.dictionary_indexer_reference(reference, '#string'))
+
     def test_concurrent_dictionary_indexer_requires_nominal_exact_metadata(self):
         tick = chr(96)
         info = assembly_types(managed_fixture(generic=True, generic_indexer=True), {'Item'})['Example.Generic' + tick + '2']

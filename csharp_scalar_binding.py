@@ -461,6 +461,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return '@global::' + owner.replace('+', '.')
         if node.type == 'interpolated_string_expression':
             return 'string'
+        if node.type == 'prefix_unary_expression' and node.children[0].type == '!':
+            values = [c for c in node.named_children if c.type != 'comment']
+            return 'bool' if len(values) == 1 and expression(values[0]) == 'bool' else None
         if node.type == 'binary_expression':
             operator = node.child_by_field_name('operator')
             if not operator:
@@ -525,7 +528,15 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if target:
                 return bindings.scalar_member(target, spelling, owner, False, reference,
                                               base_access=receiver.type == 'base')
-            return bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
+            static_value = bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
+            if static_value:
+                return static_value
+            # A fully verified external getter chain can also start at a
+            # nominal dictionary value or a source indexer result.
+            chain = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+            if chain and chain[1].startswith('#') and chain[1][1:] in SCALAR_TYPES | {'object'}:
+                return chain[1][1:]
+            return None
         if node.type == 'identifier':
             declared_kind = bindings.positive_pattern_kind(node, method, raw, codec) or bindings.explicit_out_kind(node, method, raw, codec)
             if declared_kind:

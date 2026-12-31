@@ -1807,6 +1807,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
             kind = bindings.static_source_member_value(node, method, owner, raw, codec, aliases or {})
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
+        if not kind:
+            chain = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+            kind = chain[1][1:] if chain and chain[1].startswith('#') else None
         return kind if kind in PRIMITIVES else None
     if node.type == 'identifier' and method.type == 'variable_declarator':
         root = bindings.receiver(node, method, owner, raw, codec, aliases or {})

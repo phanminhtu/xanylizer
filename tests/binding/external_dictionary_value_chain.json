@@ -1,0 +1,7 @@
+{
+ "System.Collections.Generic.Dictionary`2":["class",["System.Object"],["Item"],null,{}, {}, [], [null,[]], {}, [1,0]],
+ "System.IO.FileInfo":["class",["System.IO.FileSystemInfo"],["Exists","Directory"],"",{"Exists":"bool","Directory":"@external::System.IO.DirectoryInfo"}],
+ "System.IO.DirectoryInfo":["class",["System.IO.FileSystemInfo"],["Exists"],"",{"Exists":"bool"}],
+ "System.IO.FileSystemInfo":["class",["System.Object"],["Exists"],"",{"Exists":"bool"}],
+ "System.Object":["class",[],[],""]
+}

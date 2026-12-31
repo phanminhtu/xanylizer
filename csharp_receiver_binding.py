@@ -1310,6 +1310,8 @@ class ReceiverBindings:
         if value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}:
             return reference[0], value
         candidate = reference[0], value
+        if value.startswith('external::') and self.external_types.get(value[10:], (None,))[0] in ('class', 'interface', 'struct') and value[10:] not in self.types:
+            return candidate
         return candidate if value.startswith('global::') and self.resolve(candidate) else None
 
     def source_type_qualifier_reference(self, qualifier, method, owner, raw, codec, aliases):
@@ -1340,8 +1342,18 @@ class ReceiverBindings:
 
     def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
-        return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
-                                                          DICTIONARY_INDEXER_TYPES)
+        reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
+                                                                DICTIONARY_INDEXER_TYPES)
+        if reference:
+            return reference
+        # A source field/property may preserve its closed external Dictionary
+        # type even when the legacy receiver encoding does not. Lexical
+        # member lookup must already have ruled out local/parameter shadows.
+        value = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        if parts and parts[0].startswith('@external::') and parts[0][11:] in DICTIONARY_INDEXER_TYPES:
+            return owner, value[1:]
+        return None
 
     def explicit_external_cast_reference(self, node, method, owner, raw, codec, aliases):
         """Prove the nominal static type of a simple explicit external reference cast."""
@@ -2079,6 +2091,11 @@ class ReceiverBindings:
             return receiver[1] if receiver and receiver[0] == 'type' else None
         if node.type not in ('member_access_expression', 'element_access_expression'):
             return None
+        if root is None and node.type == 'element_access_expression':
+            from csharp_extension_binding import dictionary_element_reference
+            nominal = dictionary_element_reference(node, method, owner, raw, codec, self, aliases)
+            if nominal and nominal[1].startswith('external::'):
+                return nominal
         expression = node.child_by_field_name('expression')
         if (root is None and node.type == 'member_access_expression' and expression and
                 expression.type == 'element_access_expression'):
