@@ -1345,6 +1345,60 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, methods[0], 'A', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, [None, 'string', None, 'object', None])
 
+    def test_substring_requires_scoped_instance_conversion_and_overload_proof(self):
+        import json
+        from pathlib import Path
+        from csharp_extension_binding import ExtensionBindings
+        from csharp_receiver_binding import ReceiverBindings
+        from csharp_scalar_binding import ScalarSignature, InterpolatedStringValue
+        metadata = Path(__file__).with_name('tests') / 'binding' / 'string_substring_extension_instance_exclusion.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(metadata.read_text()).items()}
+        bindings = ReceiverBindings([], external_types=types)
+        extensions = bindings.extension_bindings = ExtensionBindings()
+        enum = '@external::System.StringComparison'
+        pair = ('N.Text', 'Case.cs', 1, 1)
+        left = ('N.Text', 'Case.cs', 2, 1)
+        comparison = ('N.Text', 'Case.cs', 3, 1)
+        def row(location, formals, required):
+            signature = ScalarSignature(['string', *formals], ['s', *[str(i) for i in range(len(formals))]],
+                                        [False, *[i >= required for i in range(len(formals))]])
+            return ('N', location, 'string', len(formals), True, formals, False, None, True, required, signature)
+        extensions.methods['Substring'] = [row(pair, ['string', 'string', enum], 2),
+                                           row(left, ['string', 'int', enum], 2),
+                                           row(comparison, ['string', enum], 1)]
+        scope = {'', 'N'}
+        def resolve(values, verified=True):
+            return extensions.resolve('Substring', 'string', len(values), scope, values,
+                                      bindings=bindings, scoped_verified=verified)
+        self.assertEqual(resolve(['string', 'string']), pair)
+        self.assertIsNone(resolve(['int', 'int']))
+        self.assertIsNone(resolve(['string', 'string'], False))
+        self.assertIsNone(resolve([InterpolatedStringValue('string'), 'string']))
+        self.assertIsNone(resolve(['string', 'int']))  # possible zero-to-enum competitor
+        string = types['System.String']
+        types['System.String'] = string[:23]  # known implicit operator without sole exact proof
+        self.assertIsNone(resolve(['string', 'string']))
+        self.assertEqual(resolve(['string', 'int', enum]), left)  # native max arity already excluded
+        types['System.String'] = string
+        integer = types['System.Int32']
+        types['System.Int32'] = integer[:14] + (True,) + integer[15:]
+        self.assertIsNone(resolve(['string', 'string']))
+        types['System.Int32'] = integer
+        types['System.String'] = string[:11] + ({'Substring': ('string', (('int',), ('int', 'int'), ('string',)))},) + string[12:]
+        self.assertIsNone(resolve(['string', 'string']))
+        types['System.String'] = string
+        obj = list(types['System.Object'])
+        obj[22], obj[26] = frozenset({'Substring'}), {'Substring': ('N',)}
+        types['System.Object'] = tuple(obj)
+        self.assertIsNone(resolve(['string', 'string']))
+        obj[26] = {'Substring': ('Other',)}
+        types['System.Object'] = tuple(obj)
+        self.assertEqual(resolve(['string', 'string']), pair)
+        extensions.methods['Substring'].append(('N', ('N.Unknown', 'Case.cs', 4, 1), 'string', 2, False,
+                                                  None, False, None, False, 0, None))
+        self.assertIsNone(resolve(['string', 'string']))
+
     def test_extension_string_results_require_applicable_framework_signature(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class Reader {

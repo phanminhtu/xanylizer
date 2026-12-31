@@ -1966,6 +1966,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     mode = 'strict_scalar_extension'
                                     values = contextual_scalar_arguments(node, parent, owner, projected, codec,
                                                                          bindings, aliases)
+                        # Only extension_scope() supplies the exact lexical
+                        # namespace proof needed by the special instance exclusion.
+                        if spelling == 'Substring' and primitive == 'string' and arity is None:
+                            mode = 'scoped_substring_extension'
                         calls.append(((mode, (spelling, primitive, count, namespaces, values)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
@@ -2557,7 +2561,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
-                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension', 'nullable_extension'):
+                                                                     'strict_scalar_extension', 'scoped_substring_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension', 'nullable_extension'):
                 if target_owner[0] == 'verified_selector_extension':
                     location = target_owner[1]
                 elif target_owner[0] == 'nullable_extension':
@@ -2575,7 +2579,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 else:
                     location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
                                 else extensions.resolve(*target_owner[1], bindings=bindings,
-                                                        require_applicable=target_owner[0] == 'strict_scalar_extension'))
+                                                        require_applicable=target_owner[0] in ('strict_scalar_extension', 'scoped_substring_extension'),
+                                                        scoped_verified=target_owner[0] == 'scoped_substring_extension'))
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))
