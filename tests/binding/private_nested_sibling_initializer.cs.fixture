@@ -1,0 +1,25 @@
+using System.IO;
+namespace N
+{
+    static class Outer
+    {
+        private class Replacement
+        {
+            public int Offset { get; set; } // target:offset
+            public string NewText { get; set; } // target:text
+        }
+        private class Visitor : MemoryStream
+        {
+            public void Run()
+            {
+                var replacement = new Replacement
+                {
+                    Offset = 1, // write:offset
+                    NewText = "new" // write:text
+                };
+                _ = replacement.Offset; // read:offset
+                _ = replacement.NewText; // read:text
+            }
+        }
+    }
+}

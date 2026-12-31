@@ -83,7 +83,15 @@ def assembly_types(data, member_names=()):
              index(2) + index(20), index(20), 2 + string_size + type_size,
              index(2) + index(23), index(23), 2 + string_size + blob_size,
              2 + index(6) + coded(1, (20, 23)), index(2) + 2 * coded(1, (6, 10)),
-             string_size, blob_size)  # TypeSpec
+             string_size, blob_size,  # TypeSpec
+             2 + coded(1, (4, 6)) + string_size + index(26),  # ImplMap
+             4 + index(4), 8, 4,  # FieldRVA, ENCLog, ENCMap
+             16 + blob_size + 2 * string_size, 4, 12,  # Assembly, AssemblyProcessor, AssemblyOS
+             12 + 2 * blob_size + 2 * string_size, 4 + index(35), 12 + index(35),  # AssemblyRef tables
+             4 + string_size + blob_size,  # File
+             8 + 2 * string_size + coded(2, (38, 35, 39)),  # ExportedType
+             8 + string_size + coded(2, (38, 35, 39)),  # ManifestResource
+             2 * index(2))  # NestedClass
     offsets = []
     for i, width in enumerate(sizes):
         offsets.append(cursor)
@@ -111,17 +119,31 @@ def assembly_types(data, member_names=()):
         return (namespace + '.' if namespace else '') + name
 
     refs = [None] + [qualified(offsets[1] + i * sizes[1], scope_size) for i in range(rows[1])]
-    definitions, details = [None], [None]
+    definitions, definition_names, details = [None], [None], [None]
     for i in range(rows[2]):
         at = offsets[2] + i * sizes[2]
         flags = number('I', at)
         name = qualified(at, 4)
         base = integer(at + 4 + 2 * string_size, type_size)
         definitions.append(name)
+        definition_names.append(string(integer(at + 4, string_size)))
         lists = at + 4 + 2 * string_size + type_size
         fields = integer(lists, index(4))
         methods = integer(lists + index(4), index(6))
         details.append((flags, base, fields, methods))
+
+    nested_names = {}
+    if 'op_Implicit' in member_names:
+        # Preserve the full declared nested-name inventory, including
+        # inaccessible names: absence proves that an external base cannot
+        # hide an enclosing source type during lexical lookup.
+        for i in range(rows[41]):
+            at = offsets[41] + i * sizes[41]
+            child = integer(at, index(2))
+            parent = integer(at + index(2), index(2))
+            if not (1 <= child < len(definitions) and 1 <= parent < len(definitions)):
+                raise ValueError('Invalid CLI nested class row.')
+            nested_names.setdefault(parent, set()).add(definition_names[child].split(chr(96))[0])
 
     def type_name(encoded):
         tag, row = encoded & 3, encoded >> 2
@@ -490,7 +512,8 @@ def assembly_types(data, member_names=()):
             # Distinguish absence from older/partial metadata.
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None)
-            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (implicit_operator,)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (
+                implicit_operator, frozenset(nested_names.get(i, ())))
     return result
 
 

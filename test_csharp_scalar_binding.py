@@ -730,6 +730,28 @@ class ScalarBindingTests(unittest.TestCase):
                                     method, 'C', raw, codec, {}) for c in calls]
         self.assertEqual(values, [('type', ('C', 'global::Item')), None, None])
 
+    def test_private_sibling_nested_lookup_requires_external_base_absence(self):
+        outer = 'N.Outer'
+        sibling, caller = outer + '+Replacement', outer + '+Visitor'
+        external = {
+            'Lib.Base': ('class', ('System.Object',), frozenset(), '', {}, {}, (), (None,()),
+                         {}, None, None, {}, frozenset(), None, False, frozenset()),
+            'System.Object': ('class', (), frozenset(), '', {}, {}, (), (None,()),
+                              {}, None, None, {}, frozenset(), None, False, frozenset()),
+        }
+        bindings = ReceiverBindings([outer, sibling, caller, 'N.Other'], external_types=external)
+        bindings.classes.update((outer, sibling, caller))
+        bindings.base_types.add(caller)
+        bindings.bases[caller] = (caller, 'external::Lib.Base')
+        bindings.nested_names.add((outer, 'Replacement'))
+        self.assertEqual(bindings.resolve((caller,'Replacement')), sibling)
+        self.assertEqual(bindings.resolve((caller,'global::N.Outer.Replacement')), sibling)
+        self.assertIsNone(bindings.resolve(('N.Other','global::N.Outer.Replacement')))
+        external['Lib.Base'] = external['Lib.Base'][:-1] + (frozenset({'Replacement'}),)
+        self.assertIsNone(bindings.resolve((caller,'Replacement')))
+        external['Lib.Base'] = external['Lib.Base'][:-1]
+        self.assertIsNone(bindings.resolve((caller,'Replacement')))
+
     def test_switch_nested_block_receiver_obeys_local_lifetime(self):
         raw = b"""class Item {} class C { void Run(int flag, object[] values) {
             switch (flag) { case 0:

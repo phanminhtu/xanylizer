@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -23,6 +23,8 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
     find, mixed, static = map(string, ('Find', 'Mixed', 'op_Implicit' if implicit_operator else 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
+    if nested_table:
+        valid |= 1 << 41
     if generic:
         valid |= 1 << 27
         collection, enumerable, generic_type, closed_type = map(
@@ -129,9 +131,11 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
                 (0x806, 'get_PropertyCollision', b'\x20\x00\x08'),
             ])
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
-                                       4 + bool(nested_ancestry) + bool(numeric_getters), 8, 9 + len(getters), 2, 3))
+                                       4 + bool(nested_ancestry) + bool(numeric_getters), 8 + bool(nested_table), 9 + len(getters), 2, 3))
     else:
-        tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
+        tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6 + bool(nested_table), 9, 1))
+    if nested_table:
+        tables.extend(struct.pack('<I',1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
     if generic:
@@ -148,6 +152,8 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     if generic:
         tables.extend(struct.pack('<IHHHHH', 1, generic_type, example, 6, 1, 10))
         tables.extend(struct.pack('<IHHHHH', 1, closed_type, example, 14, 1, 10 + len(getters)))
+    if nested_table:
+        tables.extend(struct.pack('<IHHHHH', 3, string('Hidden'), 0, 5, 1, 10 + (len(getters) if generic else 0)))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
@@ -178,6 +184,8 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         iface_sig = signature(iface_data)
         closed_sig = signature(b'\x15\x12\x0d\x01\x08')
         tables.extend(struct.pack('<HHH', base_sig, iface_sig, closed_sig))
+    if nested_table:
+        tables.extend(struct.pack('<HH',9 if generic else 7,2))
     version = b'v4.0.30319\0\0'
     header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
     header.extend(struct.pack('<HH', 0, 3))
@@ -203,6 +211,19 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_external_nested_name_absence_requires_complete_cli_inventory(self):
+        metadata = assembly_types(managed_fixture(nested_table=True), {'op_Implicit'})
+        self.assertEqual(metadata['Example.Base'][15], frozenset({'Hidden'}))
+        self.assertEqual(metadata['Example.Derived'][15], frozenset())
+        bindings = ReceiverBindings([], external_types=metadata)
+        ref = ('C', 'external::Example.Derived')
+        self.assertFalse(bindings.external_nested_type_absent(ref, 'Hidden'))
+        self.assertTrue(bindings.external_nested_type_absent(ref, 'Other'))
+        legacy = assembly_types(managed_fixture(nested_table=True), {'Reserved'})
+        self.assertFalse(ReceiverBindings([], external_types=legacy).external_nested_type_absent(ref, 'Other'))
+        self.assertEqual(assembly_types(managed_fixture(generic=True, nested_table=True), {'op_Implicit'})['Example.Base'][15],
+                         frozenset({'Hidden'}))
+
     def test_external_vector_incompatibility_requires_complete_operator_scan(self):
         clean = assembly_types(managed_fixture(), {'op_Implicit'})
         dirty = assembly_types(managed_fixture(implicit_operator=True), {'op_Implicit'})

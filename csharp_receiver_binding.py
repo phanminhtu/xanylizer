@@ -595,7 +595,7 @@ class ReceiverBindings:
         while namespace:
             direct = matches(namespace)
             if direct:
-                return self.visible_type(direct)
+                return self.visible_type(direct, owner)
             found = set()
             for imported in imports.get(namespace, ()):
                 prefix = namespace
@@ -604,15 +604,15 @@ class ReceiverBindings:
                 resolved = (prefix + '.' if prefix else '') + imported
                 found.update(matches(resolved))
             if found:
-                return self.visible_type(found)
+                return self.visible_type(found, owner)
             namespace = namespace.rpartition('.')[0]
         direct = matches('')
         if direct:
-            return self.visible_type(direct)
+            return self.visible_type(direct, owner)
         found = set()
         for imported in imports.get('', ()):
             found.update(matches(imported))
-        return self.visible_type(found)
+        return self.visible_type(found, owner)
 
     def constructed_reference(self, node, owner, context, raw, codec, aliases):
         name = node if node.type == 'generic_name' else node.child_by_field_name('name')
@@ -833,11 +833,11 @@ class ReceiverBindings:
                     for prefix in ((namespace + '.') if namespace else '', ''):
                         matches = self.qualified_types.get(prefix + spelling, set())
                         if matches:
-                            return self.visible_type(matches)
+                            return self.visible_type(matches, owner)
                     return None
                 for part in qualified[2].split('.'):
                     target = target + '+' + part if target else None
-                    if target not in self.accessible_nested:
+                    if target not in self.types or not self.nested_type_visible(target, owner):
                         return None
                 return target
             spelling = alias + '.' + qualified[2]
@@ -848,7 +848,7 @@ class ReceiverBindings:
                 return None
             absolute = GLOBAL_TYPE.fullmatch(spelling)
         if absolute:
-            return self.visible_type(self.qualified_types.get(absolute.group(1), set()))
+            return self.visible_type(self.qualified_types.get(absolute.group(1), set()), owner)
         else:
             scope = owner
             while scope:
@@ -861,8 +861,11 @@ class ReceiverBindings:
                         if current in seen or (current, spelling) in self.nested_names:
                             return None
                         seen.add(current)
-                        parent = self.resolve(self.bases.get(current), base=True)
+                        reference = self.bases.get(current)
+                        parent = self.resolve(reference, base=True)
                         if not parent:
+                            if self.external_nested_type_absent(reference, spelling):
+                                break
                             return None
                         current = parent
                         if self.kinds.get(current) == 'interface':
@@ -878,13 +881,34 @@ class ReceiverBindings:
             target = (namespace + '.' if namespace else '') + spelling
         return target if target in self.types and '\x60' not in target and '+' not in target and not target.startswith('file:') else None
 
-    def visible_type(self, matches):
+    def external_nested_type_absent(self, reference, name):
+        """A complete external class path has no nested type with this name."""
+        if not reference or not reference[1].startswith('external::'):
+            return False
+        current, seen = reference[1][10:], set()
+        while current and current not in seen:
+            info = self.external_types.get(current)
+            if not info or info[0] != 'class' or len(info) <= 15 or name in info[15]:
+                return False
+            seen.add(current)
+            if current == 'System.Object':
+                return True
+            current = info[1][0] if info[1] else None
+        return False
+
+    def nested_type_visible(self, target, caller=None):
+        if target in self.accessible_nested:
+            return True
+        parent = target.rsplit('+', 1)[0]
+        return bool(caller and (caller == parent or caller.startswith(parent + '+')))
+
+    def visible_type(self, matches, caller=None):
         if len(matches) != 1:
             return None
         target = next(iter(matches))
         current = target
         while '+' in current:
-            if current not in self.accessible_nested:
+            if not self.nested_type_visible(current, caller):
                 return None
             current = current.rsplit('+', 1)[0]
         return target
