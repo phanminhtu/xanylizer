@@ -1267,3 +1267,10 @@ ancestor block, parameters, pattern, query, foreach and other opaque
 declarations remain blockers. The old whole-body name set is derived from
 the same cached model for unchanged callers. Ordinary member visibility,
 anonymous/outer capture and constructor/static checks remain in force.
+
+Indexer getter, setter and expression bodies are now source member contexts.
+The containing member is anchored at its declaration's exact this token,
+so overload bodies retain separate IDs even when their compact names match.
+Indexer parameters enter the ordinary scope/argument resolver; setter value
+remains a shadow rather than being mistaken for a source field. Ordinary
+source member reads/writes and method invocations in these bodies now bind.

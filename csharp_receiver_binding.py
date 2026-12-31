@@ -286,12 +286,12 @@ def enclosing_shadows(method, raw, codec):
                     continue
                 pending.extend(node.named_children)
         if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
-                            'property_declaration'):
+                            'property_declaration', 'indexer_declaration'):
             scoped = local_names(current, raw, codec)
             if scoped is None:
                 return None
             names.update(scoped)
-            if current.type == 'property_declaration':
+            if current.type in ('property_declaration', 'indexer_declaration'):
                 names.add('value')
         current = current.parent
     return names
@@ -311,7 +311,7 @@ def static_scope(method, raw, codec):
     while current and current.type not in ('class_declaration', 'struct_declaration',
                                            'record_declaration', 'interface_declaration'):
         if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
-                            'property_declaration') and any(
+                            'property_declaration', 'indexer_declaration') and any(
                 c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                 for c in current.named_children):
             return True

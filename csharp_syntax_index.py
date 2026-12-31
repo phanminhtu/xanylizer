@@ -115,7 +115,7 @@ def static_result_candidate(node, method, owner, raw, codec, bindings, aliases):
     scoped = anonymous_shadows(qualifier, method, raw, codec)
     outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
     if (names is None or scoped is None or outer is None or spelling in names | scoped | outer or
-            method.type == 'property_declaration' and spelling == 'value'):
+            method.type in ('property_declaration', 'indexer_declaration') and spelling == 'value'):
         return None
     reference = bindings.reference(qualifier, owner, method, raw, codec, aliases)
     if reference:
@@ -145,7 +145,7 @@ def source_indexer_receiver(node, method, owner, raw, codec, bindings, aliases):
     scoped = anonymous_shadows(qualifier, method, raw, codec)
     outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
     if (locals_ is None or scoped is None or outer is None or spelling in locals_ | scoped | outer or
-            method.type == 'property_declaration' and spelling == 'value'):
+            method.type in ('property_declaration', 'indexer_declaration') and spelling == 'value'):
         return None
     reference = bindings.reference(qualifier, owner, method, raw, codec, aliases)
     name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
@@ -184,11 +184,19 @@ def source_indexer_choice(rows, arguments, access, same_type):
     return match[0] if match else None
 
 
+def member_name_node(node):
+    if node is None:
+        return None
+    if node.type == 'indexer_declaration':
+        return next((child for child in node.children if child.type == 'this'), None)
+    return node.child_by_field_name('name')
+
+
 def member_context(node, types, raw, codec, bindings=None, aliases=None):
     parent, property_body = node.parent, False
     complex_initializer = False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-            'local_function_statement', 'property_declaration'):
+            'local_function_statement', 'property_declaration', 'indexer_declaration'):
         if parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and (
                 parent.parent.parent.type == 'field_declaration'):
             # The exact variable (not the whole field declaration) owns its
@@ -219,15 +227,17 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
                 return None
         parent = parent.parent
     if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
-                                         'local_function_statement', 'property_declaration',
+                                         'local_function_statement', 'property_declaration', 'indexer_declaration',
                                          'variable_declarator'):
+        return None
+    if parent.type == 'indexer_declaration' and not property_body:
         return None
     if parent.type == 'property_declaration' and not property_body:
         value = parent.child_by_field_name('value')
         if not value or complex_initializer or not value.start_byte <= node.start_byte < value.end_byte:
             return None
     owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
-    member = parent.child_by_field_name('name')
+    member = member_name_node(parent)
     return (parent, min(owners)[1], member) if owners and member else None
 
 
@@ -638,7 +648,7 @@ def build_index(project, evaluated, replace=False):
                 if outer is None:
                     return possible_shadows(parent, projected, codec, ignore_receivers=False)
                 names.update(outer)
-            if parent.type == 'property_declaration':
+            if parent.type in ('property_declaration', 'indexer_declaration'):
                 names.add('value')
             return names
 
@@ -907,7 +917,7 @@ def build_index(project, evaluated, replace=False):
                             key = parent.id, 'member_chain'
                             if key not in shadows:
                                 names = receiver_shadows(parent, owner)
-                                if parent.type == 'property_declaration':
+                                if parent.type in ('property_declaration', 'indexer_declaration'):
                                     names.add('value')
                                 if parent.type == 'local_function_statement':
                                     outer = enclosing_shadows(parent, projected, codec)
@@ -942,7 +952,7 @@ def build_index(project, evaluated, replace=False):
                                 key = parent.id, 'member_chain'
                                 if key not in shadows:
                                     names = receiver_shadows(parent, owner)
-                                    if parent.type == 'property_declaration':
+                                    if parent.type in ('property_declaration', 'indexer_declaration'):
                                         names.add('value')
                                     if parent.type == 'local_function_statement':
                                         outer = enclosing_shadows(parent, projected, codec)
@@ -1030,14 +1040,14 @@ def build_index(project, evaluated, replace=False):
                             if names is not None and parent.type == 'local_function_statement':
                                 outer = enclosing_shadows(parent, projected, codec)
                                 names = names | outer if outer is not None else None
-                            if names is not None and parent.type == 'property_declaration' and not static_scope(parent, projected, codec):
+                            if names is not None and parent.type in ('property_declaration', 'indexer_declaration') and not static_scope(parent, projected, codec):
                                 names.add('value')
                             locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]
                         scoped = anonymous_shadows(node, parent, projected, codec)
                         if (names is not None and scoped is not None and spelling not in scoped and
                                 (spelling not in names or parent.type != 'local_function_statement' and
-                                 not (parent.type == 'property_declaration' and spelling == 'value') and
+                                 not (parent.type in ('property_declaration', 'indexer_declaration') and spelling == 'value') and
                                  disjoint_local_shadow(parent, node, spelling, projected, codec)) and
                                 owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
@@ -1087,12 +1097,12 @@ def build_index(project, evaluated, replace=False):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-                    'local_function_statement', 'property_declaration', 'accessor_declaration', 'global_statement'):
+                    'local_function_statement', 'property_declaration', 'indexer_declaration', 'accessor_declaration', 'global_statement'):
                 if (parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and
                         parent.parent.parent.type == 'field_declaration'):
                     break
                 parent = parent.parent
-            if parent and parent.type in ('property_declaration', 'accessor_declaration', 'variable_declarator'):
+            if parent and parent.type in ('property_declaration', 'indexer_declaration', 'accessor_declaration', 'variable_declarator'):
                 context = member_context(node, types, projected, codec, bindings, aliases)
                 if not context:
                     continue
@@ -1102,10 +1112,10 @@ def build_index(project, evaluated, replace=False):
                     continue
                 member = None
             else:
-                member = parent.child_by_field_name('name') if parent else None
+                member = member_name_node(parent)
             field_initializer = bool(parent and parent.type == 'variable_declarator')
             if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
-                                                 'local_function_statement', 'property_declaration', 'variable_declarator'):
+                                                 'local_function_statement', 'property_declaration', 'indexer_declaration', 'variable_declarator'):
                 if not (parent and parent.type == 'global_statement' and top_level(parent) and entry):
                     continue
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -1354,7 +1364,7 @@ def build_index(project, evaluated, replace=False):
                         shadows[key] = names
                     spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                     if (spelling not in shadows[key] or parent.type != 'local_function_statement' and
-                            not (parent.type == 'property_declaration' and spelling == 'value') and
+                            not (parent.type in ('property_declaration', 'indexer_declaration') and spelling == 'value') and
                             disjoint_local_shadow(parent, receiver, spelling, projected, codec)):
                         implicit = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
                         reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)

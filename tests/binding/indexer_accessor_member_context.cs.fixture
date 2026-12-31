@@ -1,0 +1,37 @@
+namespace Demo
+{
+    public class Item
+    {
+        public int Count { get; set; } // target:count
+        public void Touch() { } // target:itemtouch
+    }
+    public class Owner
+    {
+        private int stored; // target:stored
+        public int value; // target:fieldvalue
+        void Touch() { } // target:touch
+        public int this[int index]
+        {
+            get
+            {
+                Touch(); // call:touch
+                return stored + index; // read:stored
+            }
+            set
+            {
+                stored = value; // write:stored
+                Touch(); // call:touch
+            }
+        }
+        public int this[string text] => stored; // read:stored
+        public int this[Item item]
+        {
+            get
+            {
+                item.Touch(); // call:itemtouch
+                return item.Count; // read:count
+            }
+        }
+        int Outside() => value; // read:fieldvalue
+    }
+}

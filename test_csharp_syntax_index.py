@@ -306,6 +306,37 @@ class Case {
             self.assertEqual(index.query('refs', 'N.Widget.Show', detail=True, limit=0)[0]['items'], [])
             self.assertEqual(index.query('refs', 'N.Widget.Size', detail=True, limit=0)[0]['items'], [])
 
+    def test_indexer_accessor_uses_exact_containing_indexer_and_value_shadow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = '''namespace N;
+class Owner {
+    int first, second;
+    int value;
+    public int this[int index] { get => first; set { first = value; } }
+    public int this[string key] => second;
+}
+'''
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            indexers = index.query('symbol', 'N.Owner.this', limit=0)
+            self.assertEqual(len(indexers), 2)
+            by_line = {row['declarations'][0][1]: row['id'] for row in indexers}
+            first = index.query('calls', by_line[5], detail=True, limit=0)[0]['items']
+            second = index.query('calls', by_line[6], detail=True, limit=0)[0]['items']
+            self.assertCountEqual([(r['member'], r['kind']) for r in first],
+                                  [('N.Owner.first', 'SyntaxRead'), ('N.Owner.first', 'SyntaxWrite')])
+            self.assertEqual([(r['member'], r['kind']) for r in second], [('N.Owner.second', 'SyntaxRead')])
+            self.assertEqual(index.findusage('N.Owner.value')['total'], 0)
+
     def test_explicit_interface_member_does_not_collide_with_ordinary_member(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

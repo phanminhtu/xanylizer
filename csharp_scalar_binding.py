@@ -290,7 +290,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
                 'catch_clause'):
             return None
-        if (method.type == 'property_declaration' and current.type == 'accessor_declaration' and
+        if (method.type in ('property_declaration', 'indexer_declaration') and current.type == 'accessor_declaration' and
                 any(c.type in ('set', 'init') for c in current.children)):
             setter_value = True
         if current.type == 'switch_statement':
@@ -329,7 +329,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return parameter_types.get(spelling)
         if spelling == 'value' and setter_value:
             return value_type(method.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
-        if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        if not owner or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration'):
             return None
         return bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
 
