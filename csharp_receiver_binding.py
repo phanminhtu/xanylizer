@@ -263,45 +263,17 @@ def disjoint_local_shadow(method, node, spelling, raw, codec):
     return bool(ranges and all(not (begin <= node.start_byte < end) for begin, end in ranges))
 
 
-_ANONYMOUS_PATH_MISS = object()
-
-
-@lru_cache(maxsize=32)
-def _anonymous_parent_paths(method, raw, codec):
-    # Node keys retain real syntax identity (not just a reused byte offset or
-    # integer address). Raw and codec remain part of the scope cache key.
-    return {}
-
-
 def anonymous_shadows(node, method, raw, codec):
-    """Collect the same enclosing anonymous scopes, memoizing parent paths."""
-    current = node.parent
-    if not current or current == method:
-        return set()
-    cache = _anonymous_parent_paths(method, raw, codec)
-    names = cache.get(current, _ANONYMOUS_PATH_MISS)
-    if names is not _ANONYMOUS_PATH_MISS:
-        return set(names) if names is not None else None
-    path = [current]
-    current = current.parent
+    """Collect declarations in the anonymous functions enclosing this expression."""
+    names, current = set(), node.parent
     while current and current != method:
-        names = cache.get(current, _ANONYMOUS_PATH_MISS)
-        if names is not _ANONYMOUS_PATH_MISS:
-            break
-        path.append(current)
-        current = current.parent
-    else:
-        names = frozenset()
-    if len(cache) + len(path) > 16384:
-        cache.clear()
-    # Populate ancestors before descendants, retaining only immutable results.
-    # An opaque anonymous scope blocks every nested path just as before.
-    for current in reversed(path):
-        if names is not None and current.type in ('lambda_expression', 'anonymous_method_expression'):
+        if current.type in ('lambda_expression', 'anonymous_method_expression'):
             scoped = local_names(current, raw, codec)
-            names = names.union(scoped) if scoped is not None else None
-        cache[current] = names
-    return set(names) if names is not None else None
+            if scoped is None:
+                return None
+            names.update(scoped)
+        current = current.parent
+    return names
 
 
 @scope_cache
@@ -387,7 +359,7 @@ def scope_shadows(scope, name, raw, codec):
 
 
 def clear_scope_caches():
-    for function in (possible_shadows, local_names, local_scope_ranges, enclosing_shadows, _anonymous_parent_paths):
+    for function in (possible_shadows, local_names, local_scope_ranges, enclosing_shadows):
         function.cache_clear()
 
 
@@ -586,7 +558,6 @@ class ReceiverBindings:
         self.file_type_references = {}
 
     def aliases(self, tree, raw, codec):
-        _anonymous_parent_paths.cache_clear()
         aliases, pending = {}, [tree.root_node]
         if self.file_type_references is not None:
             self.file_type_references.clear()

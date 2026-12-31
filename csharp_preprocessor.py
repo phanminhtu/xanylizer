@@ -10,8 +10,6 @@ import unicodedata
 
 IDENTIFIER = re.compile(r'[^\W\d]\w*', re.UNICODE)
 TOKEN = re.compile(r'\s*(&&|\|\||==|!=|[!()]|[^\W\d]\w*)', re.UNICODE)
-MULTI_DOLLAR_RAW = re.compile(r'\$\$+"{3,}')
-LEXICAL_BOUNDARY = re.compile(r"[/'\"@$]")
 
 
 def symbol_names(value):
@@ -211,7 +209,7 @@ def scan_line(line, state):
         elif line.startswith(('$@"', '@$"'), pos):
             token = True
             pos, state = scan_interpolated_verbatim(line, pos + 3)
-        elif line[pos] == '$' and MULTI_DOLLAR_RAW.match(line, pos):
+        elif re.match(r'\$\$+"{3,}', line[pos:]):
             raise ValueError('Multi-dollar raw literals are unsupported in configured projection.')
         elif line.startswith('$"""', pos):
             end = pos + 1
@@ -244,12 +242,7 @@ def scan_line(line, state):
         elif line[pos] == '$' and pos + 1 < len(line) and line[pos + 1] == '"':
             token, pos = True, scan_interpolated(line, pos + 2)
         else:
-            # We have already seen an ordinary non-whitespace token. Until
-            # the next possible comment or literal opener, no character can
-            # change state or make this result false.
-            token = True
-            boundary = LEXICAL_BOUNDARY.search(line, pos + 1)
-            pos = boundary.start() if boundary else len(line)
+            token, pos = True, pos + 1
     return state, token
 
 
