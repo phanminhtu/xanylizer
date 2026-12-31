@@ -447,7 +447,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     member_names = set(extension_names)
     if evidence['items'].get('ReferencePath'):
         # Foreach binds GetEnumerator/Current without explicit calls in source.
-        member_names.update(('GetEnumerator', 'Current', 'op_Implicit'))
+        member_names.update(('GetEnumerator', 'Current', 'op_Implicit', 'op_Subtraction'))
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             source = projected.decode(codec)

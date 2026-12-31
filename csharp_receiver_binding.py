@@ -2181,6 +2181,28 @@ class ReceiverBindings:
 
         if not node:
             return None
+        if node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            return self.external_expression_reference(children[0], method, owner, raw, codec, aliases, root) if len(children) == 1 else None
+        if root is None and node.type == 'binary_expression':
+            operator = node.child_by_field_name('operator')
+            if not operator or operator.type != '-' or node.has_error:
+                return None
+            left = self.external_expression_reference(node.child_by_field_name('left'), method, owner, raw, codec, aliases)
+            right = self.external_expression_reference(node.child_by_field_name('right'), method, owner, raw, codec, aliases)
+            if not left or not right or left[1] != right[1] or not left[1].startswith('external::'):
+                return None
+            typename = left[1][10:]
+            info = self.external_types.get(typename)
+            if not info or info[0] != 'struct' or typename in self.types or len(info) <= 20:
+                return None
+            actual = '@' + left[1]
+            matches = [result for result, args in info[20].get('op_Subtraction', ()) if tuple(args) == (actual, actual)]
+            if len(matches) == 1:
+                value = matches[0]
+                if value.startswith('@external::') and value[11:] in self.external_types and value[11:] not in self.types:
+                    return owner, value[1:]
+            return None
         if root is None:
             inherited = self.inherited_external_getter_reference(node, method, owner, raw, codec)
             if inherited:

@@ -302,7 +302,7 @@ def assembly_types(data, member_names=()):
             slots.append(slot)
         return (name, tuple(slots)) if cursor == end else None
 
-    def method_signature(at, vector=False, zero_only=False, allow_void=False):
+    def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
             return None
@@ -314,7 +314,7 @@ def assembly_types(data, member_names=()):
         if end > blobs + blobs_size or cursor >= end:
             raise ValueError('Invalid CLI method signature.')
         # Default instance convention; reject generic, vararg, explicit-this, etc.
-        if number('B', cursor) != 0x20:
+        if number('B', cursor) != (0x00 if static else 0x20):
             return None
         count, cursor = compressed(cursor + 1, end)
         if count > 32 or zero_only and count or cursor >= end:
@@ -420,6 +420,8 @@ def assembly_types(data, member_names=()):
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
+        subtraction_signatures = []
+        checked_subtraction = False
         event_types = {}
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
@@ -444,6 +446,10 @@ def assembly_types(data, member_names=()):
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
+                checked_subtraction |= name == 'op_CheckedSubtraction'
+                if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
+                    subtraction_signatures.append(method_signature(at, static=True)
+                                                  if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
                 if name == 'Invoke' and parent == 'System.MulticastDelegate' and not arity:
                     delegate_invokes.append(method_signature(at, allow_void=True)
                                             if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
@@ -611,6 +617,12 @@ def assembly_types(data, member_names=()):
             if (len(delegate_invokes) == 1 and delegate_invokes[0] and delegate_invokes[0][0] == 'void'):
                 entry = result[definitions[i]]
                 result[definitions[i]] = entry + (None, None, {})[len(entry) - 16:] + (delegate_invokes[0][1],)
+        if (subtraction_signatures and all(subtraction_signatures) and not checked_subtraction and
+                'op_Implicit' in member_names):
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator, frozenset(nested_names.get(i, ())), None, None, {}, None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'op_Subtraction': tuple(subtraction_signatures)},)
     return result
 
 

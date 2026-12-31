@@ -1,0 +1,17 @@
+using System;
+using E;
+namespace N {
+    class Reader {
+        void Emit(double number) {} // target:double
+        void Emit(string text) {}
+        void Run(DateTime start, DateTime end) {
+            Emit((end - start).TotalDays); // call:double
+            var value = new { Days = (end - start).TotalDays.ToNumber(), Flag = true }; // call:number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ToNumber(this object value) => 0; // target:number
+    }
+}

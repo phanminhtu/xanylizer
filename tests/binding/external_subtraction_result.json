@@ -1,0 +1,74 @@
+{
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {
+      "op_Subtraction": [
+        [
+          "@external::System.TimeSpan",
+          [
+            "@external::System.DateTime",
+            "@external::System.DateTime"
+          ]
+        ],
+        [
+          "@external::System.DateTime",
+          [
+            "@external::System.DateTime",
+            "@external::System.TimeSpan"
+          ]
+        ]
+      ]
+    }
+  ],
+  "System.TimeSpan": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "TotalDays"
+    ],
+    "",
+    {
+      "TotalDays": "double"
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}
