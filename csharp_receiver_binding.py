@@ -348,6 +348,7 @@ class ReceiverBindings:
         self.external_types = external_types or {}
         self.block_locals = {}
         self.block_out_locals = {}
+        self.inferred_out_values = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.qualified_types = {}
@@ -367,6 +368,7 @@ class ReceiverBindings:
         self.scalar_result_methods = {}
         self.callback_parameters = {}
         self.source_action_methods = {}
+        self.source_out_methods = {}
         self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
@@ -501,6 +503,7 @@ class ReceiverBindings:
         aliases, pending = {}, [tree.root_node]
         self.block_locals = {}
         self.block_out_locals = {}
+        self.inferred_out_values = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.collection_scopes = set()
@@ -2249,6 +2252,85 @@ class ReceiverBindings:
                 row = parts[1][0], accessible
         self.source_action_methods[key] = row if key not in self.source_action_methods else None
 
+    def add_source_out_method(self, owner, name, node, raw, codec, aliases, accessible):
+        """Retain every competing source declaration, including unsupported blockers."""
+        from csharp_scalar_binding import scalar_signature
+        modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in node.named_children if c.type == 'modifier'}
+        parameters = node.child_by_field_name('parameters')
+        items = [c for c in parameters.named_children if c.type == 'parameter'] if parameters else []
+        row = None
+        if ('static' not in modifiers and not any(c.type in ('type_parameter_list', 'explicit_interface_specifier')
+                for c in node.named_children) and any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'out'
+                for item in items for c in item.named_children)):
+            signature = scalar_signature(node, raw, codec, bindings=self, owner=owner, aliases=aliases)
+            if signature and not signature.params and not any(signature.optional) and signature.modes.count('out') == 1:
+                row = signature, accessible
+        self.source_out_methods.setdefault((owner, name), []).append(row)
+
+    def inferred_out_value(self, invocation, declaration, method, owner, raw, codec, aliases):
+        key = invocation.id, declaration.id
+        if key not in self.inferred_out_values:
+            # Guard recursion and reuse one proof for all subsequent reads.
+            self.inferred_out_values[key] = None
+            self.inferred_out_values[key] = self.prove_inferred_out_value(
+                invocation, declaration, method, owner, raw, codec, aliases)
+        return self.inferred_out_values[key]
+
+    def prove_inferred_out_value(self, invocation, declaration, method, owner, raw, codec, aliases):
+        """Infer out var only from a complete compatible own source instance group."""
+        from csharp_scalar_binding import scalar_arguments, select_overload
+        function = invocation.child_by_field_name('function')
+        args = invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args or invocation.has_error:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier' or receiver.type not in ('identifier', 'member_access_expression'):
+            return None
+        arguments = [c for c in args.named_children if c.type != 'comment']
+        if not arguments or any(c.type != 'argument' or c.child_by_field_name('name') for c in arguments):
+            return None
+        output = [i for i, arg in enumerate(arguments) if declaration.parent == arg]
+        if len(output) != 1:
+            return None
+        position = output[0]
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        target = self.resolve(reference)
+        if not target:
+            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, nominal[1:]) if nominal and nominal.startswith('@global::') else None
+            target = self.resolve(reference)
+        if target not in self.classes or target in self.incomplete_type_bases:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        key = target, spelling
+        group = self.source_out_methods.get(key)
+        if not group or key in self.members or key in self.nested_names or any(row is None for row in group):
+            return None
+        signatures, closed = {}, set()
+        for i, (signature, accessible) in enumerate(group):
+            if len(signature) != len(arguments):
+                continue
+            if (target != owner and not accessible or signature.modes[position] != 'out' or
+                    any(mode for j, mode in enumerate(signature.modes) if j != position)):
+                return None
+            value = signature[position]
+            if value.startswith('!'):
+                value = self.bound_value(reference, target, value)
+            if not value or not value.startswith('@global::') or not self.resolve((owner, value[1:])):
+                return None
+            closed.add(value)
+            signatures[i] = signature
+        if len(closed) != 1:
+            return None
+        value = next(iter(closed))
+        actual = scalar_arguments(invocation, method, raw, codec, self, owner, aliases,
+                                  inferred_out=(declaration.id, value))
+        chosen = select_overload(actual, list(signatures), signatures, require_scalar=True,
+                                 bindings=self, receiver=reference, declaring=target)
+        return value if chosen is not None else None
+
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
         from csharp_extension_binding import lambda_action_shape
@@ -2436,7 +2518,7 @@ class ReceiverBindings:
         return None
 
     def explicit_out_declarations(self, block, raw, codec):
-        """Index explicit out declarations in direct block statement scopes."""
+        """Index out declarations in direct block statement scopes."""
         if block in self.block_out_locals:
             return self.block_out_locals[block]
         result = {}
@@ -2457,7 +2539,7 @@ class ReceiverBindings:
                     args = arg.parent if arg and arg.type == 'argument' else None
                     call = args.parent if args and args.type == 'argument_list' else None
                     kind, name = node.child_by_field_name('type'), node.child_by_field_name('name')
-                    if (call and call.type == 'invocation_expression' and kind and kind.type != 'implicit_type' and
+                    if (call and call.type == 'invocation_expression' and kind and
                             name and name.type == 'identifier' and any(c.type == 'out' for c in arg.children)):
                         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         result[spelling] = (kind, node, call, statement) if spelling not in result else None
@@ -2467,7 +2549,11 @@ class ReceiverBindings:
         return result
 
     def explicit_out_kind(self, node, method, raw, codec):
-        """A lexically visible typed out local, never an inferred out var."""
+        entry = self.visible_out_declaration(node, method, raw, codec)
+        return entry[0] if entry and entry[0].type != 'implicit_type' else None
+
+    def visible_out_declaration(self, node, method, raw, codec):
+        """A lexically visible out local with a dominating declaration."""
         if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
@@ -2491,12 +2577,12 @@ class ReceiverBindings:
                     if node.start_byte <= declaration.end_byte:
                         return None
                     if node.start_byte >= statement.end_byte:
-                        return kind
+                        return entry
                     if statement.type == 'if_statement':
                         for branch in ('consequence', 'alternative'):
                             body = statement.child_by_field_name(branch)
                             if body and body.start_byte <= node.start_byte < body.end_byte:
-                                return kind
+                                return entry
                     ancestor = node.parent
                     while ancestor and ancestor != statement:
                         if ancestor.type == 'binary_expression':
@@ -2504,7 +2590,7 @@ class ReceiverBindings:
                             if (op and op.type in ('&&', '||') and left and right and
                                     left.start_byte <= call.start_byte < left.end_byte and
                                     right.start_byte <= node.start_byte < right.end_byte):
-                                return kind
+                                return entry
                         ancestor = ancestor.parent
                     return None
             if current.type == 'foreach_statement':
@@ -2682,10 +2768,17 @@ class ReceiverBindings:
             return None
 
         name = text(node)
-        declared_kind = self.positive_pattern_kind(node, method, raw, codec) or self.explicit_out_kind(node, method, raw, codec)
+        declared_kind = self.positive_pattern_kind(node, method, raw, codec)
+        entry = self.visible_out_declaration(node, method, raw, codec) if not declared_kind else None
+        if entry and entry[0].type != 'implicit_type':
+            declared_kind = entry[0]
         if declared_kind:
             reference = self.reference(declared_kind, owner, method, raw, codec, aliases)
             return ('type', reference) if reference else None
+        if entry and entry[0].type == 'implicit_type':
+            value = self.inferred_out_value(entry[2], entry[1], method, owner, raw, codec, aliases)
+            if value:
+                return 'type', (owner, value[1:])
         if method.type == 'variable_declarator':
             parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
             reference = parameters.get(name) if parameters is not None else None

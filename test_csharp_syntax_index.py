@@ -35,6 +35,39 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertEqual(direct.count((b'.P', 'identifier')), 1)
         self.assertEqual(direct.count((b'.Run', 'identifier')), 1)
 
+    def test_inferred_out_var_rejects_ambiguous_output_and_unknown_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = """
+class A { public void Touch() {} }
+class B { public void Touch() {} }
+class C {
+    public bool Get(string key, out A value) { value = null; return true; }
+    public bool Get(string key, out B value) { value = null; return true; }
+    public bool Other(string key, out A value) { value = null; return true; }
+    public bool Other(long key, out A value) { value = null; return true; }
+}
+class Reader {
+    void Run(C c, dynamic unknown) {
+        c.Get("x", out var ambiguous);
+        ambiguous.Touch();
+        c.Other(unknown, out var unproved);
+        unproved.Touch();
+    }
+}
+"""
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            self.assertEqual(index.data['ReferenceCount'], 0)
+
     def test_base_constructor_never_selects_alternative_to_inaccessible_exact_match(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

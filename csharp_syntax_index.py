@@ -627,6 +627,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             callback if callback_key not in bindings.callback_parameters else None)
                         bindings.add_source_action_method(owner, spelling, node, projected, codec, aliases,
                                                           bounds, assembly_accessible(modifiers))
+                        bindings.add_source_out_method(owner, spelling, node, projected, codec, aliases,
+                                                       assembly_accessible(modifiers))
 
                         if (supported and bounds == (0, 0) and 'static' in modifiers and
                                 returns.type in ('generic_name', 'qualified_name') and

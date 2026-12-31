@@ -332,7 +332,7 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
     return result
 
 
-def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None):
+def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
@@ -587,10 +587,15 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             declaration = operand.child_by_field_name('type')
             variable = operand.child_by_field_name('name')
             # A typed out declaration is the argument's exact type, not
-            # a read of the newly declared variable. Never infer out var here.
-            kind = (value_type(declaration, raw, codec, bindings, owner, method, aliases)
-                    if mode == 'out' and declaration and declaration.type != 'implicit_type' and
-                    variable and variable.type == 'identifier' else None)
+            # a read of the newly declared variable. Infer var only with a proved source group.
+            kind = None
+            if mode == 'out' and declaration and variable and variable.type == 'identifier':
+                if declaration.type != 'implicit_type':
+                    kind = value_type(declaration, raw, codec, bindings, owner, method, aliases)
+                elif inferred_out and inferred_out[0] == operand.id:
+                    kind = inferred_out[1]
+                elif inferred_out is None and owner:
+                    kind = bindings.inferred_out_value(invocation, operand, method, owner, raw, codec, aliases)
         else:
             kind = expression(operand)
         if kind is None:
