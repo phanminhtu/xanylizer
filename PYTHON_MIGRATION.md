@@ -947,6 +947,9 @@ local/parameter or an unshadowed accessible source static property can also
 return the source receiver for this method selection. Indexer declarations
 are collected in the same prepass for order-independent extension inference
 and ordinary indexer reads/writes, rather than using a value-only encoding.
+The selected source indexer result can expose an exact readable instance
+property of known external type for a nominal extension receiver, and
+continue through that extension's verified nominal return.
 Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char

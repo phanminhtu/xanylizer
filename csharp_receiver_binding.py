@@ -1642,6 +1642,21 @@ class ReceiverBindings:
             return receiver[1] if receiver and receiver[0] == 'type' else None
         if node.type not in ('member_access_expression', 'element_access_expression'):
             return None
+        expression = node.child_by_field_name('expression')
+        if (root is None and node.type == 'member_access_expression' and expression and
+                expression.type == 'element_access_expression'):
+            # Source indexer selection and property access must both be
+            # proved before exposing an external class to extension binding.
+            reference = self.source_indexer_result_reference(expression, method, owner, raw, codec, aliases)
+            target = self.resolve(reference)
+            name = node.child_by_field_name('name')
+            if (target in self.classes and target not in self.incomplete_type_bases and
+                    name and name.type == 'identifier'):
+                spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                if (target, spelling) in self.scalar_members:
+                    value = self.scalar_member(target, spelling, owner, False, reference)
+                    if value and value.startswith('@external::') and value[11:] in self.external_types:
+                        return owner, value[1:]
         base = self.external_expression_reference(node.child_by_field_name('expression'),
                                                   method, owner, raw, codec, aliases, root)
         if not base or not base[1].startswith('external::'):

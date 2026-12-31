@@ -1,0 +1,32 @@
+using System.Data;
+using E;
+namespace N {
+    class Item {
+        public DataTable Data { get; } = new(); // target:data
+    }
+    class Catalog {
+        public Item this[string key] => new(); // target:item
+        public int this[int key] => 0;
+    }
+    static class Registry {
+        public static Catalog Tables => new(); // target:tables
+    }
+    class C {
+        void Run(Catalog catalog) {
+            Registry.Tables["key"] // read:tables,item
+                .Data // read:data
+                .Filter("x").Visit("y"); // call:filter,visit
+            var result = catalog["key"] // read:item
+                .Data // read:data
+                .Filter("x"); // call:filter
+            result.Visit("y"); // call:visit
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DataTable Filter(this DataTable value, string condition) => value; // target:filter
+        public static int Visit(this DataTable value, string condition) => 0; // target:visit
+        public static int Visit(this object value, string condition) => 1;
+    }
+}

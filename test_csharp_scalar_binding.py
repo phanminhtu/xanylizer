@@ -724,6 +724,47 @@ class ScalarBindingTests(unittest.TestCase):
         del external[obj]
         self.assertEqual(actual(), [None] * 4)
 
+    def test_source_indexer_external_getter_requires_both_proven_declarations(self):
+        raw = b"""class T { } class Catalog { } class Registry { }
+        class C {
+            void Run(Catalog catalog) {
+                _ = catalog["x"].Data;
+                _ = Registry.Tables["x"].Data;
+                _ = catalog[1].Data;
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        external = {'System.Data.DataTable': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['T', 'Catalog', 'Registry', 'C'], external_types=external)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        bindings.scalar_members[('Registry', 'Tables')] = ('@global::Catalog', True, True, True, True, False)
+        value = '@external::System.Data.DataTable'
+        member = value, False, True, True, True, False
+        bindings.scalar_members[('T', 'Data')] = member
+        row = ('location', ScalarSignature(['string'], ['key'], [False]), (True, False), (True, False),
+               ('Catalog', 'global::T'))
+        bindings.source_indexers['Catalog'] = [row]
+        aliases = bindings.aliases(tree, raw, codec)
+        nodes = [s.named_children[0].child_by_field_name('right') for s in method.child_by_field_name('body').named_children]
+
+        def actual():
+            return [bindings.external_expression_reference(node, method, 'C', raw, codec, aliases) for node in nodes]
+
+        reference = 'C', value[1:]
+        self.assertEqual(actual(), [reference, reference, None])
+        bindings.scalar_members[('T', 'Data')] = (value, False, False, False, False, False)
+        self.assertEqual(actual(), [None] * 3)
+        bindings.scalar_members[('T', 'Data')] = (value, True, True, True, True, False)
+        self.assertEqual(actual(), [None] * 3)
+        bindings.scalar_members[('T', 'Data')] = member
+        bindings.source_indexers['Catalog'] = [row[:3] + ((False, False), row[4])]
+        self.assertEqual(actual(), [None] * 3)
+        bindings.source_indexers['Catalog'] = [row]
+        del external['System.Data.DataTable']
+        self.assertEqual(actual(), [None] * 3)
+
     def test_source_indexer_result_requires_exact_readable_source_declaration(self):
         raw = b"""class T { } class Catalog { } class Registry { }
         class C {
