@@ -1172,3 +1172,14 @@ scope and declared/implicit type distinctions, but structural matching alone
 must never claim semantic identity. Cache compact structural position evidence,
 not duplicate complete ASTs. Use the resulting groups for isolated regression
 fixtures and future declaration/type binding caches.
+
+The initial structural sidecar is now implemented as an opt-in
+`compare-csharp-syntax-index.py --structure-output PATH` and Python
+`structural-query` command. It records one position/operation rather than
+duplicating rows per target. Verified file hashes and Roslyn preprocessor
+symbols preserve source coordinates, and unsupported or ambiguous anchors remain
+visible without a fabricated type. Argument ranges, receiver forms, identifier
+regex, statement scope/count and declared type/mode/category are queryable.
+Grouping uses shape and lexical evidence, so each group has a representative
+location for an isolated binding fixture. This is a comparison diagnostic model,
+not yet a persistent semantic/incremental binder.

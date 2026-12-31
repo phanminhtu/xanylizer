@@ -96,9 +96,11 @@ def summarize_targets(missed, targets, static_flag, limit):
     return {'kinds': dict(kinds), 'names': names.most_common(limit or None)}
 
 
-def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False, member_accesses=False):
+def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False,
+                    member_accesses=False, structural_output=None):
     if limit < 0:
         raise ValueError('Limit must be non-negative.')
+    member_accesses = member_accesses or structural_output is not None
     syntax, roslyn = Index(syntax_path), Index(roslyn_path)
     if syntax.data.get('Engine') != 'PythonTreeSitter' or roslyn.data.get('Engine') != 'Roslyn':
         raise ValueError('Expected PythonTreeSitter and Roslyn indexes.')
@@ -239,6 +241,12 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
             result['member_accesses']['missed_forms'] = classify_access_misses(syntax, access_missed)
             result['member_accesses']['missed_examples'] = [list(key) for key in sorted(access_missed)[:limit or None]]
             result['member_accesses']['missed_targets'] = summarize_targets(access_missed, access_targets, static_flag, 20)
+    if structural_output is not None:
+        from csharp_structural_index import build_structural_index, write_structural_index
+        structure = build_structural_index(syntax, roslyn, missed, invocation_targets, access_missed, access_targets)
+        write_structural_index(structural_output, structure)
+        result['structural_index'] = {'path': str(structural_output), 'positions': len(structure['records']),
+                                      'anchors': dict(Counter(row['anchor'] for row in structure['records']))}
     return result
 
 
@@ -250,10 +258,11 @@ if __name__ == '__main__':
     parser.add_argument('--classify-misses', action='store_true', help='Classify missed positions from verified source')
     parser.add_argument('--member-reads', action='store_true', help='Compare explicit field and property reads')
     parser.add_argument('--member-accesses', action='store_true', help='Compare explicit field and property accesses')
+    parser.add_argument('--structure-output', type=Path, help='Write a new compact structural index of all missed positions')
     args = parser.parse_args()
     try:
         result = compare_indexes(args.syntax, args.roslyn, args.limit, args.classify_misses, args.member_reads,
-                                 args.member_accesses)
+                                 args.member_accesses, args.structure_output)
     except (OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Comparison failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

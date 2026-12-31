@@ -126,6 +126,17 @@ class CompareSyntaxIndexTests(unittest.TestCase):
             result = compare('syntax', 'roslyn', limit=1, classify=True, member_accesses=True)['member_accesses']
         self.assertEqual(result['missed_examples'], [['a.cs', 6, 4, 'Read']])
         self.assertEqual(result['matched_positions'], 1)
+        # Structural output is opt-in and includes member-access misses even
+        # when callers do not explicitly ask for the access summary.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'structure.json'
+            with patch.dict(compare.__globals__, {'Index': FakeIndex}), \
+                    patch('csharp_structural_index.build_structural_index') as build:
+                build.return_value = {'records': [{'anchor': 'matched'}]}
+                structured = compare('syntax', 'roslyn', structural_output=path)
+                self.assertEqual(build.call_args.args[4], {('a.cs', 6, 4, 'Read')})
+                self.assertEqual(structured['structural_index']['positions'], 1)
+                self.assertTrue(path.is_file())
 
 
 if __name__ == '__main__':

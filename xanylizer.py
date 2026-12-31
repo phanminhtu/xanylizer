@@ -59,6 +59,7 @@ commands = {
     'index-all': 'index_all.py',
     'query': 'query_index.py',
     'findusage': 'query_index.py',
+    'structural-query': 'csharp_structural_index.py',
     'context': 'context_index.py',
     'capabilities': 'context_index.py',
     'replace': 'replace_pattern.py',

@@ -418,6 +418,29 @@ the index digest, commit, analysis level and unverified source freshness. Python
 inferred references may still be incomplete; check `status` before trusting the
 current source, and reopen the session after rebuilding the index.
 
+### Structural evidence for missing C# references
+
+After producing fresh Python and Roslyn indexes for the same project and
+compiler inputs, use the comparison tool to save an optional compact sidecar:
+
+```sh
+python tools/compare-csharp-syntax-index.py analysis-out/python-syntax/index.json analysis-out/index.json --structure-output missing-structure.json
+python xanylizer.py structural-query missing-structure.json --argument-min 0 --argument-max 5 --expression member --identifier '^Name$'
+python xanylizer.py structural-query missing-structure.json --statement foreach_statement --type-mode implicit --limit 5
+```
+
+The sidecar contains one row per distinct missed position/operation, with exact
+Roslyn target(s) and five syntax facets: Argument, Expression, Identifier,
+Statement and Type. It includes unmatched and unsupported anchors rather than
+guessing. Queries return groups and representative positions; `--group-limit`
+and `--limit` bound the output (zero returns all). Filter by argument/statement
+count, receiver form/kind, name regex, scope, declared type/mode/category or
+exact Roslyn target owner. Candidate declaration types are lexical evidence only;
+no inferred subtype, overload or semantic identity is asserted by this sidecar.
+Generation verifies source hashes and parses only files containing misses;
+queries only read the sidecar. Generation is opt-in and does not affect normal
+index time or existing index files. The output must be a new file.
+
 Roslyn remains the semantic engine. From the repository root:
 
     python ./query_index.py status
