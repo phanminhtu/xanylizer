@@ -1,0 +1,24 @@
+namespace N
+{
+    public interface IItem
+    {
+        long ID { get; }
+        void Reset();
+    }
+    public class Item : IItem
+    {
+        public int ID { get; set; } // target:id
+        long IItem.ID => ID; // read:id
+        public void Reset() { } // target:reset
+        void IItem.Reset() { Reset(); } // call:reset
+    }
+    public class Reader
+    {
+        public void Run(Item item)
+        {
+            item.ID = 4; // write:id
+            int value = item.ID; // read:id
+            item.Reset(); // call:reset
+        }
+    }
+}

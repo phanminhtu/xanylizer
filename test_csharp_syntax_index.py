@@ -306,6 +306,36 @@ class Case {
             self.assertEqual(index.query('refs', 'N.Widget.Show', detail=True, limit=0)[0]['items'], [])
             self.assertEqual(index.query('refs', 'N.Widget.Size', detail=True, limit=0)[0]['items'], [])
 
+    def test_explicit_interface_member_does_not_collide_with_ordinary_member(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = '''namespace N;
+interface IItem { long ID { get; } }
+class Item : IItem {
+    public int ID { get; set; }
+    long IItem.ID => ID;
+    void Run(Item other) { other.ID = 1; }
+}
+'''
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            direct = index.findusage('N.Item.ID', limit=0)
+            self.assertEqual(direct['status'], 'found')
+            self.assertCountEqual([row['operation'] for row in direct['items']], ['Read', 'Write'])
+            implementation = index.findusage('N.Item.N.IItem.ID', limit=0)
+            self.assertEqual(implementation['status'], 'found')
+            self.assertNotEqual(implementation['symbol']['id'], direct['symbol']['id'])
+            self.assertEqual(implementation['total'], 0)
+            self.assertIn('N.Item.N.IItem.ID', {row['member'] for row in direct['items']})
+
     def test_constructor_only_writes_require_declaring_direct_constructor(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

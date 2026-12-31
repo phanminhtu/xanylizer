@@ -195,6 +195,9 @@ def analyze(raw, parsed=None):
                     name = modifier + ' operator ' + type_name
             modifiers = [text(child) for child in node.named_children if child.type == 'modifier']
             extra = {}
+            specifier = next((child for child in node.named_children if child.type == 'explicit_interface_specifier'), None)
+            if specifier is not None:
+                extra['explicit_interface'] = text(specifier).removesuffix('.')
             if kind in TYPE_KINDS:
                 parameters = next((c for c in node.named_children if c.type == 'type_parameter_list'), None)
                 extra['arity'] = sum(c.type == 'type_parameter' for c in parameters.named_children) if parameters else 0

@@ -461,6 +461,10 @@ def build_index(project, evaluated, replace=False):
                 bindings.user_conversions.add(owner)
                 continue
             if node.type in ('method_declaration', 'event_declaration'):
+                # Explicit implementations are not ordinary members of the
+                # class's simple-name lookup/overload set.
+                if any(c.type == 'explicit_interface_specifier' for c in node.named_children):
+                    continue
                 name = node.child_by_field_name('name')
                 if name:
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -598,11 +602,18 @@ def build_index(project, evaluated, replace=False):
             if not owners:
                 continue
             owner = min(owners)[1]
+            explicit = d.get('explicit_interface')
             name = '.' + d['name'].removeprefix('@')
+            if explicit:
+                # Keep explicit implementations distinct from ordinary
+                # members sharing the same name. Use the exact catalog
+                # interface name when known; otherwise retain syntax spelling.
+                qualifier = bindings.resolve((owner, explicit)) or explicit
+                name = '.' + qualifier + name
             groups[owner].append((name, MEMBER_KINDS[d['kind']], file, *position(raw, codec, d['name_span'])))
             if d['kind'] == 'local_function':
                 local_declarations.add((owner, file, *position(raw, codec, d['name_span'])))
-            if d['kind'] in ('field', 'property'):
+            if d['kind'] in ('field', 'property') and not explicit:
                 member_names.add(name[1:])
 
         _, tree = parsed
@@ -712,7 +723,8 @@ def build_index(project, evaluated, replace=False):
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                             member_names.add(spelling)
                             positional.append((owner, spelling, reference, file, at['line'], at['column']))
-            if node.type in ('field_declaration', 'property_declaration'):
+            if (node.type in ('field_declaration', 'property_declaration') and
+                    not any(c.type == 'explicit_interface_specifier' for c in node.named_children)):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if owners:
                     owner = min(owners)[1]

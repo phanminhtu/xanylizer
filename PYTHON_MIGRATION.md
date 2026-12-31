@@ -1250,3 +1250,12 @@ constructor, unqualified or explicit this, with matching instance/static
 context. No ordinary setter is invented, no derived/other-instance write,
 and no nested lambda/local function assignment is accepted. Computed,
 abstract and extern properties remain outside this exception.
+
+Explicit interface implementations retain their interface qualifier in the
+source symbol index instead of merging with an ordinary same-name member.
+For a source interface whose catalog type resolves, use its qualified
+interface name; otherwise retain explicit syntax spelling (not a semantic
+identity claim). Do not register explicit method/property implementations
+in ordinary member/overload/receiver lookup. Direct ordinary references
+and reads inside an explicit accessor can now bind to their correct
+ordinary declaration; interface dispatch/implementation mapping is deferred.
