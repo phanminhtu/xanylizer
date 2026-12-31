@@ -416,11 +416,21 @@ def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
 
 
 def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bindings, aliases):
-    """Accept a literal or a verified scoped scalar key on the element."""
+    """Accept a direct indexer or exact external chain rooted in the element."""
     if node.type != 'element_access_expression':
         return None
     receiver = node.child_by_field_name('expression')
-    if not receiver or receiver.type != 'identifier' or raw[receiver.start_byte:receiver.end_byte].decode(codec) != parameter:
+    if not receiver:
+        return None
+    if receiver.type != 'identifier':
+        # A longer chain must start at this lambda parameter and prove every
+        # getter and indexer from reference metadata, including literal keys.
+        if not element.startswith('@external::'):
+            return None
+        reference = bindings.external_expression_reference(
+            node, method, owner, raw, codec, aliases, root=(parameter, (owner, element[1:])))
+        return reference[1][1:] if reference and reference[1].startswith('#') and reference[1][1:] in PRIMITIVES else None
+    if raw[receiver.start_byte:receiver.end_byte].decode(codec) != parameter:
         return None
     subscript = node.child_by_field_name('subscript')
     args = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
@@ -556,7 +566,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
             return None  # Nested scopes require their own contextual analysis.
         if array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases):
-            # Indexing the parameter rules out Action<object>; object has no indexer.
+            # An exact indexer chain rooted in the parameter rules out Action<object>.
             non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':
             return None

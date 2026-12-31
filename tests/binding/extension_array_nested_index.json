@@ -1,0 +1,105 @@
+{
+  "System.Data.DataTable": [
+    "class",
+    [],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "int"
+      ],
+      [
+        "string"
+      ],
+      [
+        "@external::System.Data.DataColumn"
+      ],
+      [
+        "int",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "string",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "@external::System.Data.DataColumn",
+        "@external::System.Data.DataRowVersion"
+      ]
+    ]
+  ],
+  "System.Action`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Queue`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Stack`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.HashSet`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ]
+}

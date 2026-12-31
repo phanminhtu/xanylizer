@@ -829,6 +829,10 @@ An ordinary lambda-local int/string declaration in an enclosing block can
 also provide the key after the declaration, including when it shadows an
 instance member. Unknown, implicit, out-of-scope and lambda-parameter keys
 remain excluded; no fallback to a shadowed outer declaration.
+Nested external getter/indexer chains on the contextual array parameter
+also require every getter and exact indexer signature to be known, even for
+literal keys. Only a chain rooted in that parameter can exclude the competing
+Action<object>; a captured receiver cannot provide that proof.
 An implicit local initialized by a verified external indexer chain can retain
 its known nominal or primitive result type (for example DataTable.Rows[int]
 and DataRow[string]). Each external getter and indexer in the chain must be

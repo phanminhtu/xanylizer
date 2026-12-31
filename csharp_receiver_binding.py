@@ -1152,20 +1152,22 @@ class ReceiverBindings:
             self.block_locals[block] = names
         return self.block_locals[block]
 
-    def external_expression_reference(self, node, method, owner, raw, codec, aliases):
-        """Infer a known external value through public getters and exact indexers."""
+    def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
+        """Infer a known external value, optionally rooted in a contextual parameter."""
         from csharp_extension_binding import PRIMITIVES, captured_index_type
         from csharp_scalar_binding import numeric_literal_type
 
         if not node:
             return None
         if node.type == 'identifier':
+            if root:
+                return root[1] if raw[node.start_byte:node.end_byte].decode(codec) == root[0] else None
             receiver = self.receiver(node, method, owner, raw, codec, aliases)
             return receiver[1] if receiver and receiver[0] == 'type' else None
         if node.type not in ('member_access_expression', 'element_access_expression'):
             return None
         base = self.external_expression_reference(node.child_by_field_name('expression'),
-                                                  method, owner, raw, codec, aliases)
+                                                  method, owner, raw, codec, aliases, root)
         if not base or not base[1].startswith('external::'):
             return None
         if node.type == 'member_access_expression':

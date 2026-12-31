@@ -119,6 +119,47 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(array_lambda_indexer(indexes[0], 'row', '@external::Example.Row', method, 'C',
                                                 raw, codec, bindings, {}))
 
+    def test_nested_lambda_indexer_requires_parameter_root_and_exact_chain(self):
+        from csharp_extension_binding import array_lambda_indexer
+        raw = b'''class C {
+            void Run(Lib.Table other, int index, string key, object unknown) {
+                Call(table => { table.Rows[index][key].Use(); });
+                Call(table => { table.Rows[0]["key"].Use(); });
+                Call(table => { other.Rows[index][key].Use(); });
+                Call(table => { table.Rows[key][key].Use(); });
+                Call(table => { table.Rows[index][unknown].Use(); });
+                Call(table => { table.Rows[1L][key].Use(); });
+                Call(table => { table.Rows[index][key, index].Use(); });
+                Call(table => { table.Unknown[index][key].Use(); });
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function.type == 'member_access_expression':
+                    values.append(function.child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        external = {
+            'Lib.Table': ('class', (), frozenset({'Rows'}), '', {'Rows': '@external::Lib.Rows'}),
+            'Lib.Rows': ('class', (), frozenset(), '@external::Lib.Row', {}, {}, (('int',),)),
+            'Lib.Row': ('class', (), frozenset(), 'object', {}, {}, (('string',),)),
+        }
+        bindings = ReceiverBindings(['C'], external_types=external)
+        def results():
+            return [array_lambda_indexer(node, 'table', '@external::Lib.Table', method, 'C',
+                                        raw, codec, bindings, {}) for node in values]
+        self.assertEqual(results(), ['object', 'object', None, None, None, None, None, None])
+        rows = external['Lib.Rows']
+        external['Lib.Rows'] = rows[:4]   # Common return alone is insufficient.
+        self.assertEqual(results(), [None] * 8)
+        external['Lib.Rows'] = rows
+        external['Lib.Table'] = ('class', (), frozenset({'Rows'}), '')
+        self.assertEqual(results(), [None] * 8)
+
     def test_external_indexer_local_requires_exact_metadata(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {
