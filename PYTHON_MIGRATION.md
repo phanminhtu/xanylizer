@@ -678,8 +678,11 @@ bind the metadata getter. Other LINQ result shapes and ordinary dictionary
 foreach remain unresolved. A closed source class with a single fully known
 source base/interface chain ending at that verified IDictionary can use the
 same predicate and element-result rules. Source generic parameters are
-substituted through the chain; missing base-list entries, competing bases,
-cycles and member collisions prevent inference.
+substituted through the chain, including proven unnamed scalar tuple type
+arguments. Readable source instance fields and properties, including
+accessible inherited members, can root this collection proof. Missing base-list
+entries, competing bases, cycles, member collisions, inaccessible getters
+and local/anonymous shadows prevent inference.
 Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
 can infer the element type when LINQ is imported. Source methods with either
 name disable that inference for the corresponding operation.

@@ -693,6 +693,51 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.type_bases[source] = [(source, 'global::' + derived + '<!V,!K>')]
         self.assertIsNone(bindings.source_dictionary_linq_element(reference, 'Any'))
 
+    def test_source_dictionary_tuple_member_requires_readable_unshadowed_root(self):
+        raw = b"""class Child {
+            void Run() { Use(Values); Use(this.Values); Use(Hidden); Use(WriteOnly); }
+            void Shadow(object Values) { Use(Values); Use(this.Values); }
+            static void StaticRun() { Use(Values); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        tick = chr(96)
+        prefix = 'System.Collections.Generic.'
+        dictionary, enumerable, pair = (prefix + name + tick + arity for name, arity in
+            (('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        external = {
+            dictionary: ('interface', (None,), frozenset(), '', {}, {}, (),
+                         (None, ((enumerable, ((pair, (0, 1)),)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            pair: ('struct', ('System.ValueType',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        }
+        source = 'Map' + tick + '2'
+        bindings = ReceiverBindings([source, 'Parent', 'Child'], external_types=external)
+        bindings.classes.update((source, 'Parent', 'Child'))
+        bindings.type_parameters[source] = ('K', 'V')
+        bindings.type_bases[source] = [(source, 'external::' + dictionary + '<!K,!V>')]
+        bindings.base_types.add('Child')
+        bindings.bases['Child'] = ('Child', 'global::Parent')
+        arguments = '<tuple::<#string,#string>,tuple::<#int,#int>>'
+        value = '@global::' + source + arguments
+        bindings.scalar_members.update({
+            ('Parent', 'Values'): (value, False, True, False, False, True),
+            ('Parent', 'Hidden'): (value, False, True, False, False, False),
+            ('Parent', 'WriteOnly'): (value, False, False, True, False, False),
+        })
+        def roots(method):
+            return [bindings.source_collection_member_root(
+                statement.named_children[0].child_by_field_name('arguments').named_children[0].named_children[0],
+                method, 'Child', raw, codec, {}, 'FirstOrDefault')
+                    for statement in method.child_by_field_name('body').named_children]
+        expected = ('type', ('Child', 'external::' + pair + arguments + '[]'))
+        self.assertEqual(roots(methods[0]), [expected, expected, None, None])
+        self.assertEqual(roots(methods[1]), [None, expected])
+        self.assertEqual(roots(methods[2]), [None])
+        bindings.incomplete_type_bases.add(source)
+        self.assertEqual(roots(methods[0]), [None] * 4)
+
     def test_key_value_pair_linq_result_requires_verified_element_predicate(self):
         raw = b"""using System.Collections.Generic;
         using System.Linq;

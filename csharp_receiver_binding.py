@@ -519,7 +519,8 @@ class ReceiverBindings:
             if not reference:
                 return None
             value = reference[1]
-            if value.startswith(('!', 'global::', 'external::')):
+            if value.startswith(('!', 'global::', 'external::')) or (
+                    value.startswith('tuple::<') and scalar_or_tuple_slot(value)):
                 values.append(value)
             else:
                 resolved = self.resolve(reference)
@@ -1671,11 +1672,13 @@ class ReceiverBindings:
         target = self.resolve(reference)
         return self.scalar_member(target, spelling, owner, False, reference) if target else None
 
-    def keyed_member_root(self, node, method, owner, raw, codec, aliases, operation):
+    def source_collection_member_root(self, node, method, owner, raw, codec, aliases, operation):
         value = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
         if not value or not value.startswith('@global::'):
             return None
-        element = self.keyed_collection_element((owner, value[1:]), operation)
+        reference = owner, value[1:]
+        element = (self.keyed_collection_element(reference, operation) or
+                   self.source_dictionary_linq_element(reference, operation))
         return ('type', (owner, element + '[]')) if element else None
 
     def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth=0):
@@ -1685,7 +1688,7 @@ class ReceiverBindings:
         if node.type == 'invocation_expression':
             return self.ordered_linq_collection(node, method, owner, raw, codec, aliases, operation, depth)
         if node.type == 'member_access_expression':
-            return self.keyed_member_root(node, method, owner, raw, codec, aliases, operation)
+            return self.source_collection_member_root(node, method, owner, raw, codec, aliases, operation)
         if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
@@ -1716,7 +1719,7 @@ class ReceiverBindings:
                        (name := p.child_by_field_name('name')) and
                        raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
             if not matches:
-                return self.keyed_member_root(node, method, owner, raw, codec, aliases, operation)
+                return self.source_collection_member_root(node, method, owner, raw, codec, aliases, operation)
             if len(matches) != 1:
                 return None
             kind = matches[0].child_by_field_name('type')

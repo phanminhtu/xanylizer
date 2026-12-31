@@ -1,0 +1,47 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    abstract class Map<K,V> : IDictionary<K,V> {
+        public abstract V this[K key] { get; set; }
+        public abstract ICollection<K> Keys { get; }
+        public abstract ICollection<V> Values { get; }
+        public abstract int Count { get; }
+        public abstract bool IsReadOnly { get; }
+        public abstract void Add(K key, V value);
+        public abstract bool ContainsKey(K key);
+        public abstract bool Remove(K key);
+        public abstract bool TryGetValue(K key, out V value);
+        public abstract void Add(KeyValuePair<K,V> item);
+        public abstract void Clear();
+        public abstract bool Contains(KeyValuePair<K,V> item);
+        public abstract void CopyTo(KeyValuePair<K,V>[] array, int arrayIndex);
+        public abstract bool Remove(KeyValuePair<K,V> item);
+        public abstract IEnumerator<KeyValuePair<K,V>> GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => throw new System.NotImplementedException();
+    }
+    class Parent {
+        protected Map<(string,string),(int,int)> Values; // target:values
+    }
+    class Model : Parent {
+        void Run(Map<(string,string),(int,int)> map) {
+            var direct = map.FirstOrDefault(x => x.Value == (1,2)).Key;
+            direct.Item2.Check(); // call:boxed
+            map.FirstOrDefault(x => x.Value == (1,2)).Value.Item1.Flag(); // call:number
+            var inherited = Values.FirstOrDefault(x => x.Value == (1,2)).Key; // read:values
+            inherited.Item2.Check(); // call:boxed
+            var explicitThis = this.Values.FirstOrDefault(x => x.Value == (1,2)).Key; // read:values
+            explicitThis.Item1.Flag(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this object value, object fallback = null) => true; // target:boxed
+        public static bool Check(this string value, string format) => false;
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}
