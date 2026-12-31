@@ -1284,7 +1284,13 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
         matches = [p for p in parameters.named_children if p.type == 'parameter' and
                    (n := p.child_by_field_name('name')) and
                    raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == name] if parameters else []
-        if len(matches) != 1:
+        # Tree-sitter may put the trailing params declaration directly
+        # on parameter_list (not a parameter node), just as receiver lookup.
+        params_name = parameters.child_by_field_name('name') if parameters else None
+        if (not matches and params_name and any(c.type == 'params' for c in parameters.children) and
+                raw[params_name.start_byte:params_name.end_byte].decode(codec).removeprefix('@') == name):
+            kind = parameters.child_by_field_name('type')
+        elif len(matches) != 1:
             if matches or local:
                 return None
             # A declared source member's nominal array type is stronger
@@ -1299,7 +1305,8 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             if value and value.endswith('[]') and not value[:-2].endswith('[]'):
                 return value[:-2]
             return None
-        kind = matches[0].child_by_field_name('type')
+        else:
+            kind = matches[0].child_by_field_name('type')
     if local and kind and kind.type == 'implicit_type':
         statement, _, variables, variable = local
         scope = anonymous_shadows(receiver, method, raw, codec)

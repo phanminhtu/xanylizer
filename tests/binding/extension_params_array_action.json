@@ -1,0 +1,7 @@
+{
+  "System.Data.DataRow": ["class", [], [], "object"],
+  "System.Action`1": ["class", [], [], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", [], [], ""],
+  "System.Collections.Generic.List`1": ["class", [], [], ""],
+  "System.Collections.Generic.Stack`1": ["class", [], [], ""]
+}

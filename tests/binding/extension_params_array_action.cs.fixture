@@ -1,0 +1,19 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(params DataRow[] rows) {
+            rows.Visit(row => { Console.WriteLine(row[0]); }); // call:array
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:sequence
+        public static void Visit<T>(this List<T> values, Action<T> action) {} // target:list
+        public static void Visit<T>(this Stack<T> values, Action<T> action) {}
+    }
+}
