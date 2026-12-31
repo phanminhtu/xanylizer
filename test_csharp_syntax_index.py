@@ -18,6 +18,42 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_ordered_group_foreach_requires_exact_comparer_overload_and_slots(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        fixture = root / 'tests/binding/linq_ordered_group_foreach_comparer.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace(
+            'schema.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) // read:name',
+            'schema.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) // skip')
+        metadata_path = fixture.with_name('linq_ordered_group_foreach_comparer.json')
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            case.write_text(source, encoding='utf-8')
+            for bad in ('groupby', 'orderby', 'key', 'element', 'current'):
+                metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+                if bad == 'groupby':
+                    proofs = metadata['System.Linq.Enumerable'][32]['GroupBy']
+                    metadata['System.Linq.Enumerable'][32]['GroupBy'] = [
+                        row for row in proofs if not (row[0] == 2 and len(row[2]) == 3)]
+                elif bad == 'orderby':
+                    metadata['System.Linq.Enumerable'][34]['OrderBy'] = []
+                elif bad == 'key':
+                    metadata['System.Linq.IGrouping' + chr(96) + '2'][8]['Key'] = 1
+                elif bad == 'element':
+                    metadata['System.Linq.IGrouping' + chr(96) + '2'][7][1][0][1] = [0]
+                else:
+                    metadata['System.Collections.Generic.IEnumerator' + chr(96) + '1'][8]['Current'] = 1
+                info.write_text(json.dumps(metadata), encoding='utf-8')
+                with self.subTest(bad=bad):
+                    self.assertEqual(run_case(case), 4)
+            # A nonmatching foreach source identifier must not borrow an
+            # unrelated enclosing group's element type.
+            info.write_text(metadata_path.read_text(encoding='utf-8'), encoding='utf-8')
+            case.write_text(source.replace('in schema.OrderBy', 'in unrelated.OrderBy'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+
     def test_source_string_constant_contexts_abstain_on_unproved_qualifiers_and_nonconst_values(self):
         import runpy
         root = Path(__file__).resolve().parent
