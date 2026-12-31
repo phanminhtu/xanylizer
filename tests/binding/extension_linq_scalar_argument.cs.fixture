@@ -1,0 +1,35 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using E;
+namespace N {
+    static class Keys { public const string Name = "Name"; }
+    class Item { public string Name { get; set; } }
+    class Items<T> : KeyedCollection<long, T> {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    class Model {
+        public Items<Item> Values { get; set; }
+        public string TableName { get; set; }
+        void Run(string key) {
+            var sorted = Values.OrderBy(x => x.Name).ToList();
+            sorted.FirstOrDefault(x => x.Name.Check("name")); // call:text
+            sorted.FirstOrDefault(x => x.Name.Check(key)); // call:text
+            sorted.FirstOrDefault(x => x.Name.Check(TableName + Keys.Name)); // call:text
+            Values.Any(x => x.Name.Check((key + "a") + "b")); // call:text
+            Values.Any(x => x.Name.Number(7)); // call:number
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Check(this string value, string key, StringComparison mode = StringComparison.Ordinal) => true; // target:text
+        public static bool Check(this object value, object key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Number(this string value, int key) => true; // target:number
+        public static bool Number(this object value, object key) => false;
+        public static bool Check(this IEnumerable<string> value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, string key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this string value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => false;
+    }
+}

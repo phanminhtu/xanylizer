@@ -709,7 +709,7 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
 
 
 def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings, aliases):
-    """Only positional literals, explicit primitive casts and proven int/string captures."""
+    """Only positional literals, primitive casts, proven captures and string concatenation."""
     from csharp_scalar_binding import numeric_literal_type
 
     def value(node):
@@ -718,6 +718,13 @@ def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings,
             return value(children[0]) if len(children) == 1 else None
         if node.type == 'cast_expression':
             return primitive_type(node.child_by_field_name('type'), raw, codec)
+        if node.type == 'binary_expression':
+            operator = node.child_by_field_name('operator')
+            left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+            if operator and operator.type == '+' and left and right:
+                if value(left) == value(right) == 'string':
+                    return 'string'
+            return None
         if node.type in ('identifier', 'member_access_expression'):
             return captured_index_type(node, method, owner, raw, codec, bindings, aliases)
         if node.type == 'null_literal':

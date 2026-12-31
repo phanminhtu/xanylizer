@@ -700,8 +700,13 @@ can also root the LINQ chain, including implicit or explicit this, typed
 source instances and readable source member chains. Declaration-prepass
 member accessibility, local/anonymous shadowing and static context must be
 known; this does not infer arbitrary collection-returning methods.
-Implicit anonymous parameter types and
-overload selection inside anonymous functions remain limited.
+For a proven LINQ predicate or ordering lambda, a known primitive extension
+receiver can bind positional scalar literals, casts, captured int/string
+arguments and string concatenation whose operands are both proven strings.
+The resolver checks applicability even for a single candidate, including
+optional external enum parameters and competing string/object overloads.
+Unknown, named and by-reference arguments do not use the arity-only fallback.
+Other anonymous parameter types and overload inference remain limited.
 
 Top-level local functions are grouped under the synthesized `Program` type
 for navigation. Calls between these functions and their nested local functions

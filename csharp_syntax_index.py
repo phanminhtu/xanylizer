@@ -14,7 +14,7 @@ from csharp_assembly_types import reference_types
 from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
-from csharp_receiver_binding import (LINQ_OPERATIONS, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
+from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
@@ -961,8 +961,25 @@ def build_index(project, evaluated, replace=False):
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                        calls.append((('extension', (spelling, primitive, argument_count(node), namespaces,
-                                                     scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))),
+                        count = argument_count(node)
+                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                        mode = 'extension'
+                        if values is None and count and arity is None:
+                            context = node.parent
+                            while context and context != parent and context.type not in (
+                                    'lambda_expression', 'anonymous_method_expression',
+                                    'local_function_statement', 'query_expression'):
+                                context = context.parent
+                            if context and context.type == 'lambda_expression':
+                                iteration = bindings.linq_parameter(context, parent, owner, projected, codec, aliases)
+                                if (iteration and iteration[1][2] in LINQ_PREDICATES | LINQ_ORDERING and
+                                        iteration[1][2] not in bindings.linq_methods):
+                                    # Receiver and LINQ scope are known; do not infer a target
+                                    # from arity when an argument cannot be proved.
+                                    mode = 'contextual_scalar_extension'
+                                    values = contextual_scalar_arguments(node, parent, owner, projected, codec,
+                                                                         bindings, aliases)
+                        calls.append(((mode, (spelling, primitive, count, namespaces, values)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
@@ -1232,7 +1249,8 @@ def build_index(project, evaluated, replace=False):
                                 and receiver[1][2] and receiver[1][2][1]}
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
-            if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension'):
+            if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
+                                                                     'contextual_scalar_extension'):
                 if target_owner[0] == 'array_lambda_extension':
                     outer, count, namespaces, safe, name, kind, values = target_owner[1]
                     location = (extensions.resolve(name, kind, len(values), namespaces, values, bindings=bindings,
@@ -1240,7 +1258,8 @@ def build_index(project, evaluated, replace=False):
                                 if extensions.resolve_array(outer, count, namespaces, safe) else None)
                 else:
                     location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
-                                else extensions.resolve(*target_owner[1], bindings=bindings))
+                                else extensions.resolve(*target_owner[1], bindings=bindings,
+                                                        require_applicable=target_owner[0] == 'contextual_scalar_extension'))
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))

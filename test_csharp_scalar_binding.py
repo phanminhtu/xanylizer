@@ -787,7 +787,7 @@ class ScalarBindingTests(unittest.TestCase):
             pending.extend(reversed(node.named_children))
         bindings = ReceiverBindings(['C'])
         values = [contextual_scalar_arguments(node, method, 'C', raw, codec, bindings, {}) for node in calls]
-        self.assertEqual(values, [['int'], ['int'], ['string'], ['int'], ['long'], ['null']] + [None] * 8)
+        self.assertEqual(values, [['int'], ['int'], ['string'], ['int'], ['long'], ['null']] + [None] * 5 + [['string']] + [None] * 2)
         raw = b'namespace E { static class Ext { public static int Use(this object value, string text) => 0; } }'
         codec, tree = parse_source(raw)
         pending = [tree.root_node]

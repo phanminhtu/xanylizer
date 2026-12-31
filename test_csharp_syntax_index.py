@@ -18,6 +18,46 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_linq_contextual_scalar_extension_requires_proven_applicability(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            source = """using System.Linq;
+using E;
+namespace N {
+    class Item { public string Name { get; set; } }
+    class Model {
+        void Run(Item[] items, string key, object unknown, int number) {
+            items.Any(x => x.Name.Only(key + "x"));
+            items.Any(x => x.Name.Only(unknown));
+            items.Any(x => x.Name.Only(number));
+            items.Any(x => x.Name.Only(x));
+            items.Any(x => x.Name.Only(key: key));
+            items.Any(x => x.Name.Only("x"u8));
+            items.Any(x => x.Name.Only(number + 1));
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Only(this string value, string key) => true;
+    }
+}
+"""
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {'System.Linq.Enumerable': ('class', (), frozenset({'Any'}), '')}
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Model.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.Only'])
+
     def test_external_property_and_indexer_chains_as_extension_receivers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
