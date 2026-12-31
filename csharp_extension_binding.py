@@ -243,6 +243,7 @@ class ExtensionBindings:
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
+        self.private_byte_vector_zero = set()
         self.func_selector_shapes = {}
         self.zero_input_func_shapes = {}
         self.zero_input_func_result_shapes = {}
@@ -329,6 +330,20 @@ class ExtensionBindings:
             if return_only or (not params_opaque and any(not item for item in optional)):
                 self.implicit_zero_inapplicable.add(location)
         supported = simple and not any(optional)
+        # Keep private declarations out of every namespace-wide resolver.
+        # Their exact zero-argument byte[] signature is usable only when
+        # the caller belongs to the very same source declaring type.
+        declaring = method.parent.parent if method.parent else None
+        if (bindings and receiver_type == 'byte[]' and modifiers == {'private', 'static'} and
+                len(rows) == 1 and not generic and not params and not by_reference and
+                not method.has_error and '+' not in owner and chr(96) not in owner and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and
+                not any(c.type == '=' for c in rows[0].children) and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            self.private_byte_vector_zero.add(location)
         namespace = owner.rpartition('.')[0]
         signature = []
         for parameter in rows[1:]:
@@ -679,6 +694,10 @@ class ExtensionBindings:
             if row[2] in PRIMITIVES - {'object'}:
                 continue
             signature = row[10]
+            if (not signature and row[1] in self.private_byte_vector_zero and
+                    row[1][0] == owner and bindings.source_extension_inventory_complete):
+                from csharp_scalar_binding import ScalarSignature
+                signature = ScalarSignature(['byte[]'], ['receiver'], [False])
             if (not signature or signature.params or signature.generic_arity or any(signature.modes) or
                     len(signature) != 1 or signature[0] not in ('byte[]', 'object')):
                 return None

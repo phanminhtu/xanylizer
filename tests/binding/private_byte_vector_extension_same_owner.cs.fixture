@@ -1,0 +1,24 @@
+using System;
+namespace N {
+    static class Utility {
+        private static bool HasHeader(this byte[] data) => data.Length > 1; // target:header
+        private static bool Clone(this byte[] data) => true;
+        public static object Native(byte[] bytes) => bytes.Clone(); // skip
+        public static bool Read(object value) {
+            byte[] bytes;
+            if (value is string) bytes = new byte[2];
+            else if (value is byte[]) { bytes = (byte[])value; return false; }
+            else throw new ArgumentException();
+            return bytes.HasHeader(); // call:header
+        }
+        public static bool Read2(object value) {
+            byte[] bytes = (byte[])value;
+            return bytes.HasHeader(); // call:header
+        }
+        public static bool Read3(object value, bool b) {
+            byte[] data = (byte[])value;
+            if (!b && data.HasHeader()) return true; // call:header
+            return false;
+        }
+    }
+}

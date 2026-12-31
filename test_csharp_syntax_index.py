@@ -24,6 +24,34 @@ class SyntaxIndexTests(unittest.TestCase):
         run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
         self.assertEqual(run_case(root / 'tests/python-binding/source_string_constant_context_guards.cs.fixture'), 11)
 
+    def test_private_byte_vector_extension_requires_same_declaring_class(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/private_byte_vector_extension_same_owner.cs.fixture'
+        metadata = json.loads(original.with_name('private_byte_vector_extension_same_owner.json').read_text())
+        source = original.read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            # Same namespace is not enough to access another class's private extension.
+            case.write_text(source.replace('        public static bool Read(object value)',
+                '    }\n    static class Other {\n        public static bool Read(object value)').replace(
+                    '// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
+            # A potentially competing source extension is not silently ignored.
+            case.write_text(source.replace('        public static bool Read(object value)',
+                '        public static bool HasHeader(this byte[] value, int extra = 0) => false;\n'
+                '        public static bool Read(object value)').replace('// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
+            # Exact CLI absence is required, even for a known private declaration.
+            metadata['System.Object'][22] = ['HasHeader']
+            metadata['System.Object'][26] = {'HasHeader': None}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
+
     def test_explicit_external_base_getter_requires_exact_class_chain(self):
         import runpy
         root = Path(__file__).resolve().parent
