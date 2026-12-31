@@ -937,7 +937,12 @@ from a selected instance method overload. The declaration prepass records
 the competing scalar-return signatures, and the resolver requires a complete
 accessible, non-generic positional scalar overload set, no unresolved class
 base and a unique applicable winner; both direct and var extension receivers
-use the selected return type. Public external
+use the selected return type. An exact readable source indexer on a typed
+local/parameter or an unshadowed accessible source static property can also
+return the source receiver for this method selection. Indexer declarations
+are collected in the same prepass for order-independent extension inference
+and ordinary indexer reads/writes, rather than using a value-only encoding.
+Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char
 getters also require a unique exact public instance zero-argument signature

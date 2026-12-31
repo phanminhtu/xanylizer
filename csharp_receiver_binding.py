@@ -23,6 +23,23 @@ SCOPED_EXPRESSIONS = {
 }
 
 
+def source_indexer_match(rows, arguments, access, same_type):
+    # One exact parameter identity beats other single-parameter conversions.
+    # Unknown signatures, params/optional, inheritance and named/ref arguments
+    # require more complete overload analysis.
+    if (arguments is None or len(arguments) != 1 or arguments[0] == 'null' or
+            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+            not rows or any(row[1] is None for row in rows)):
+        return None
+    matches = [row for row in rows if row[1][0] == arguments[0]]
+    if len(matches) != 1:
+        return None
+    _, _, own, assembly = matches[0][:4]
+    read, write = own if same_type else assembly
+    return matches[0] if (access == 1 and read or access == 2 and write or access == 3 and read and write) else None
+
+
+
 def generic_parts(spelling):
     """Split a constructed type, preserving nested type arguments."""
     opening = spelling.find('<')
@@ -311,6 +328,7 @@ class ReceiverBindings:
         self.method_returns = {}
         self.static_sequence_returns = {}
         self.scalar_result_methods = {}
+        self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
         self.writable_members = set()
@@ -1134,6 +1152,42 @@ class ReceiverBindings:
         return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                           DICTIONARY_INDEXER_TYPES)
 
+    def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
+        """Return the selected readable source indexer result using prepass declarations."""
+        from csharp_scalar_binding import scalar_arguments
+
+        if node.type != 'element_access_expression' or node.has_error:
+            return None
+        receiver = node.child_by_field_name('expression')
+        if not receiver:
+            return None
+        target = None
+        if receiver.type == 'identifier':
+            root = self.receiver(receiver, method, owner, raw, codec, aliases)
+            if root and root[0] == 'type':
+                target = self.resolve_receiver(root)
+        elif receiver.type == 'member_access_expression':
+            qualifier, name = receiver.child_by_field_name('expression'), receiver.child_by_field_name('name')
+            if not name or name.type != 'identifier':
+                return None
+            ref = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
+            declaring = self.resolve(ref)
+            if (declaring not in self.classes or '+' in declaring or declaring.startswith('file:') or
+                    declaring in self.base_types or declaring in self.incomplete_type_bases):
+                return None
+            spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+            if (declaring, spelling) not in self.scalar_members:
+                return None
+            result = self.scalar_member(declaring, spelling, owner, True, ref)
+            if result and result.startswith('@global::'):
+                target = self.resolve((owner, result[1:]))
+        if (target not in self.classes or '+' in target or target.startswith('file:') or target in self.base_types or
+                target in self.incomplete_type_bases or self.type_parameters.get(target)):
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        match = source_indexer_match(self.source_indexers.get(target), values, 1, target == owner)
+        return match[4] if match else None
+
     def source_instance_scalar_result(self, node, method, owner, raw, codec, aliases):
         """Resolve a scalar return from applicable overloads on an exact source receiver."""
         from csharp_scalar_binding import scalar_arguments, select_overload
@@ -1145,10 +1199,14 @@ class ReceiverBindings:
         if not function or function.type != 'member_access_expression' or node.has_error:
             return None
         receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
-        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+        if not receiver or not member or member.type != 'identifier':
             return None
-        root = self.receiver(receiver, method, owner, raw, codec, aliases)
-        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        reference = None
+        if receiver.type == 'identifier':
+            root = self.receiver(receiver, method, owner, raw, codec, aliases)
+            reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        elif receiver.type == 'element_access_expression':
+            reference = self.source_indexer_result_reference(receiver, method, owner, raw, codec, aliases)
         target = self.resolve(reference)
         if (target not in self.classes or '+' in target or target.startswith('file:') or
                 target in self.base_types or target in self.incomplete_type_bases or self.type_parameters.get(target)):

@@ -15,7 +15,7 @@ from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
-                                     local_names, possible_shadows, static_scope)
+                                     local_names, possible_shadows, source_indexer_match, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -163,22 +163,6 @@ def source_indexer_declaration(node, owner, file, raw, projected, codec, binding
         read = own_read and assembly_accessible(modifiers)
     result = bindings.reference(kind, owner, node, projected, codec, aliases) if signature else None
     return location, signature, (own_read, own_write), (read, write), result
-
-
-def source_indexer_match(rows, arguments, access, same_type):
-    # One exact parameter identity beats other single-parameter conversions.
-    # Unknown signatures, params/optional, inheritance and named/ref arguments
-    # require more complete overload analysis.
-    if (arguments is None or len(arguments) != 1 or arguments[0] == 'null' or
-            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
-            not rows or any(row[1] is None for row in rows)):
-        return None
-    matches = [row for row in rows if row[1][0] == arguments[0]]
-    if len(matches) != 1:
-        return None
-    _, _, own, assembly = matches[0][:4]
-    read, write = own if same_type else assembly
-    return matches[0] if (access == 1 and read or access == 2 and write or access == 3 and read and write) else None
 
 
 def source_indexer_choice(rows, arguments, access, same_type):
@@ -342,6 +326,7 @@ def build_index(project, evaluated, replace=False):
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
+    bindings.source_indexers = indexer_declarations
     extensions = ExtensionBindings()
     # Global imports apply to files that precede their declaration in the Compile list.
     for entry in catalog['files']:
@@ -378,6 +363,7 @@ def build_index(project, evaluated, replace=False):
         projected = projections[file]
         codec, tree = parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
+        indexer_raw = None
         pending = [(tree.root_node, None)]
         while pending:
             node, owner = pending.pop()
@@ -441,6 +427,15 @@ def build_index(project, evaluated, replace=False):
                 pending.extend((child, owner) for child in node.named_children if child.type == 'declaration_list')
                 continue
             if not owner:
+                continue
+            if node.type == 'indexer_declaration':
+                if indexer_raw is None:
+                    indexer_raw = (root / file).read_bytes()
+                    if hashlib.sha256(indexer_raw).hexdigest() != entry['sha256']:
+                        raise ValueError('Source changed: ' + file)
+                row = source_indexer_declaration(node, owner, file, indexer_raw, projected, codec, bindings, aliases)
+                if row:
+                    indexer_declarations.setdefault(owner, []).append(row)
                 continue
             if node.type == 'conversion_operator_declaration' and any(c.type == 'implicit' for c in node.children):
                 bindings.user_conversions.add(owner)
@@ -737,13 +732,6 @@ def build_index(project, evaluated, replace=False):
                                                 readable=readable, writable=writable, assembly_readable=assembly_readable,
                                                 assembly_writable=assembly_writable, protected_readable=protected_readable,
                                                 protected_writable=protected_writable)
-            if node.type == 'indexer_declaration':
-                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
-                if owners:
-                    owner = min(owners)[1]
-                    row = source_indexer_declaration(node, owner, file, raw, projected, codec, bindings, aliases)
-                    if row:
-                        indexer_declarations.setdefault(owner, []).append(row)
             if node.type == 'element_access_expression':
                 receiver = node.child_by_field_name('expression')
                 access = access_kind(node)

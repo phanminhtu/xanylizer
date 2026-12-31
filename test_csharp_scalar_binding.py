@@ -675,6 +675,44 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_source_indexer_result_requires_exact_readable_source_declaration(self):
+        raw = b"""class T { } class Catalog { } class Registry { }
+        class C {
+            void Run(Catalog catalog, object unknown) {
+                _ = catalog["x"];
+                _ = Registry.Tables["x"];
+                _ = catalog[unknown];
+                _ = catalog[1];
+            }
+            void Shadow(Catalog Registry) { _ = Registry.Tables["x"]; }
+        }"""
+        codec, tree = parse_source(raw)
+        method, shadow = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['T', 'Catalog', 'Registry', 'C'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        bindings.scalar_members[('Registry', 'Tables')] = ('@global::Catalog', True, True, True, True, False)
+        reference = ('Catalog', 'global::T')
+        row = ('location', ScalarSignature(['string'], ['key'], [False]), (True, False), (True, False), reference)
+        bindings.source_indexers['Catalog'] = [row]
+        aliases = bindings.aliases(tree, raw, codec)
+
+        def actual(method):
+            nodes = [s.named_children[0].child_by_field_name("right") for s in method.child_by_field_name('body').named_children]
+            return [bindings.source_indexer_result_reference(n, method, 'C', raw, codec, aliases) for n in nodes]
+
+        self.assertEqual(actual(method), [reference, reference, None, None])
+        self.assertEqual(actual(shadow), [None])
+        bindings.source_indexers['Catalog'] = [row, ('other', None, (True, False), (True, False), reference)]
+        self.assertEqual(actual(method), [None] * 4)
+        bindings.source_indexers['Catalog'] = [row[:3] + ((False, False), reference)]
+        self.assertEqual(actual(method), [None] * 4)
+        bindings.source_indexers['Catalog'] = [row]
+        bindings.scalar_members[('Registry', 'Tables')] = ('@global::Catalog', True, False, False, False, False)
+        self.assertEqual(actual(method), [reference, None, None, None])
+        bindings.incomplete_type_bases.add('Catalog')
+        self.assertEqual(actual(method), [None] * 4)
+
     def test_source_instance_scalar_result_requires_complete_applicable_overload_set(self):
         raw = b"""class T { } class C {
             void Run(T table, object unknown) {
