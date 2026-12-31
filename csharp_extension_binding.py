@@ -3377,6 +3377,53 @@ def constructor_requires_element(node, parameter, element, method, owner, raw, c
                 not bindings.implicit_conversion('object', formal))
 
 
+def byte_append_format_argument(node, parameter, method, owner, raw, codec, bindings, aliases):
+    """A CLR byte/object argument binds the exact normal StringBuilder.AppendFormat overload."""
+    arg = node.parent
+    arguments = arg.parent if arg and arg.type == 'argument' else None
+    call = arguments.parent if arguments and arguments.type == 'argument_list' else None
+    if not call or call.type != 'invocation_expression' or call.has_error:
+        return False
+    function = call.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression' or call.child_by_field_name('arguments') != arguments:
+        return False
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter or
+            not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'AppendFormat'):
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 2 or rows[1] != arg or any(
+            row.type != 'argument' or row.child_by_field_name('name') for row in rows):
+        return False
+    first, second = ([c for c in row.children if c.type != 'comment'] for row in rows)
+    if (second != [node] or len(first) != 1 or first[0].type not in
+            ('string_literal', 'verbatim_string_literal', 'raw_string_literal') or
+            raw[first[0].start_byte:first[0].end_byte].decode(codec).lower().endswith('u8')):
+        return False
+    reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+    builder = 'System.Text.StringBuilder'
+    if not reference or reference[1] != 'external::' + builder or builder in bindings.types:
+        return False
+    info = bindings.external_types.get(builder)
+    byte = bindings.external_types.get('System.Byte')
+    string = bindings.external_types.get('System.String')
+    provider = bindings.external_types.get('System.IFormatProvider')
+    value_type = bindings.external_types.get('System.ValueType')
+    obj = bindings.external_types.get('System.Object')
+    return bool(info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                len(info) > 36 and info[36].get('AppendFormat') == 'string_object' and
+                byte and byte[0] == 'struct' and byte[1][:1] == ('System.ValueType',) and
+                len(byte) > 14 and byte[14] is False and 'System.Byte' not in bindings.types and
+                string and string[0] == 'class' and string[1][:1] == ('System.Object',) and
+                len(string) > 14 and string[14] is False and 'System.String' not in bindings.types and
+                provider and provider[0] == 'interface' and 'System.IFormatProvider' not in bindings.types and
+                value_type and value_type[0] == 'class' and value_type[1][:1] == ('System.Object',) and
+                len(value_type) > 14 and value_type[14] is False and 'System.ValueType' not in bindings.types and
+                obj and obj[0] == 'class' and len(obj) > 14 and obj[14] is False and 'System.Object' not in bindings.types and
+                bindings.external_extension_safe((owner, 'external::System.Object'), 'AppendFormat'))
+
+
 def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
                                       element_value=None):
     """Prove each parameter use accepts both the element and object delegates."""
@@ -3394,24 +3441,27 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
     if not parameter or parameter.type != 'implicit_parameter' or not body:
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-    concat_safe = False
-    if element_value == 'string':
+    lexical_parameter_safe = False
+    if element_value in ('string', 'byte'):
         from csharp_receiver_binding import anonymous_shadows, local_names
         lexical, scoped, inner = (local_names(method, raw, codec),
                                   anonymous_shadows(invocation, method, raw, codec),
                                   local_names(body, raw, codec))
-        concat_safe = (lexical is not None and scoped is not None and inner is not None and
+        lexical_parameter_safe = (lexical is not None and scoped is not None and inner is not None and
                        parameter_name not in lexical | scoped | inner)
     extension_context = (bindings.extension_bindings, namespaces) if bindings.extension_bindings and namespaces else None
     pending = [body]
     while pending:
         node = pending.pop()
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            if (lexical_parameter_safe and element_value == 'byte' and
+                    byte_append_format_argument(node, parameter_name, method, owner, raw, codec, bindings, aliases)):
+                continue
             # The built-in string+string and string+object operations both
             # produce a string. Prove the independent operand's static
             # string type; syntactic '+' alone is not evidence.
             binary = node.parent
-            if concat_safe and binary and binary.type == 'binary_expression':
+            if lexical_parameter_safe and element_value == 'string' and binary and binary.type == 'binary_expression':
                 operator = binary.child_by_field_name('operator')
                 left, right = binary.child_by_field_name('left'), binary.child_by_field_name('right')
                 other = right if left == node else left if right == node else None

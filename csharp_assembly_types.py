@@ -1245,7 +1245,46 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     parameter_attributes = None
 
-    def required_instance_formals(row):
+    def append_format_formals(at):
+        """The exact desktop StringBuilder.AppendFormat CLR overload shapes."""
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count not in (2, 3, 4, 5) or cursor >= end or number('B', cursor) != 0x12:
+            return None
+        encoded, cursor = compressed(cursor + 1, end)
+        if type_name(encoded) != 'System.Text.StringBuilder':
+            return None
+        formals = []
+        for _ in range(count):
+            if cursor >= end:
+                return None
+            kind = number('B', cursor)
+            cursor += 1
+            if kind == 0x0e:
+                formals.append('string')
+            elif kind == 0x1c:
+                formals.append('object')
+            elif kind == 0x1d and cursor < end and number('B', cursor) == 0x1c:
+                formals.append('object[]')
+                cursor += 1
+            elif kind == 0x12:
+                encoded, cursor = compressed(cursor, end)
+                if type_name(encoded) != 'System.IFormatProvider':
+                    return None
+                formals.append('@external::System.IFormatProvider')
+            else:
+                return None
+        return tuple(formals) if cursor == end else None
+
+    def required_instance_formals(row, append_format=None):
         """Exact ordinary public instance signature with no omittable formals."""
         if rows[7]:
             return None
@@ -1253,7 +1292,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         flags = number('H', at + 6)
         if flags & 7 != 6 or flags & (0x10 | 0x800):
             return None
-        signature = method_signature(at, allow_void=True)
+        signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
+                     method_signature(at, allow_void=True))
         if not signature:
             return None
         count = len(signature[1])
@@ -1282,7 +1322,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
             seen.add(sequence)
             if sequence and (number('H', entry) & (1 | 2 | 0x10 | 0x1000 | 0x2000) or
-                             param in parameter_attributes):
+                             param in parameter_attributes and not (
+                                 append_format and sequence == count and append_format[-1] == 'object[]')):
                 return None
         return count if seen - {0} == set(range(1, count + 1)) else None
 
@@ -1589,7 +1630,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return proofs
 
     result = {}
-    zero_overload_proofs, string_setter_proofs = {}, {}
+    zero_overload_proofs, string_setter_proofs, append_format_proofs = {}, {}, {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1617,7 +1658,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
         path_root_signatures = []
-        static_callback_methods = []
+        static_callback_methods, append_format_methods = [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
@@ -1658,6 +1699,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         name in ('op_Implicit', 'op_CheckedImplicit')):
                     string_implicit_operators.append(name == 'op_Implicit' and method_flags & 7 == 6 and
                                                      method_flags & 0x810 == 0x810 and string_span_implicit_signature(at))
+                if name == 'AppendFormat' and name in member_names and definitions[i] == 'System.Text.StringBuilder':
+                    formals = (append_format_formals(at) if method_flags & 7 == 6 and
+                               not method_flags & (0x10 | 0x800) else None)
+                    append_format_methods.append(formals if formals and
+                        required_instance_formals(row, append_format=formals) == len(formals) else None)
                 if name == 'Trim' and name in member_names and definitions[i] == 'System.String':
                     # Include every same-name declaration, even malformed,
                     # inaccessible, static or otherwise unsupported overloads.
@@ -1943,7 +1989,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
-        if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64', 'System.StringComparison',
+        if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64', 'System.Byte', 'System.StringComparison',
                 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1') and
                 'op_Implicit' in member_names):
             # The complete method list proves operator presence/absence
@@ -2055,6 +2101,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (verified_dictionary_projections,)
         legacy_formals = {'@external::System.AppDomain', '@external::System.ActivationContext'}
+        if append_format_methods:
+            ordinary = {('string', 'object'), ('string', 'object', 'object'),
+                        ('string', 'object', 'object', 'object'), ('string', 'object[]')}
+            provider = '@external::System.IFormatProvider'
+            expected = ordinary | {(provider, *row) for row in ordinary}
+            if (kind == 'class' and not arity and parent == 'System.Object' and
+                    len(append_format_methods) == len(expected) and set(append_format_methods) == expected and
+                    'AppendFormat' not in non_method_names and 'AppendFormat' not in nested_names.get(i, ()) and
+                    'AppendFormat' not in events_by_owner.get(i, {})):
+                append_format_proofs[definitions[i]] = {'AppendFormat': 'string_object'}
         if (static_callback_methods and all(first for first, _ in static_callback_methods) and
                 [exact for first, exact in static_callback_methods if first[0] == 1 and
                  first[1] not in legacy_formals] == [('object', ('@external::System.Type',))] and
@@ -2151,6 +2207,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:35] + (proof,) + padded[36:]
+    for declaring, proof in append_format_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None,
+                    frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:36] + (proof,) + padded[37:]
     return result
 
 
