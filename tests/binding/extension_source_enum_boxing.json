@@ -1,0 +1,6 @@
+{
+  "System.Object": ["class", [], [], ""],
+  "System.ValueType": ["class", ["System.Object"], [], ""],
+  "System.Enum": ["class", ["System.ValueType"], [], ""],
+  "System.ComponentModel.Component": ["class", ["System.Object"], [], ""]
+}

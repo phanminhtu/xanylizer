@@ -1,0 +1,41 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace N {
+    class Item {
+        public string Category { get; set; } // target:category
+        public int Level { get; set; } // target:level
+        public string UpdatedCode { get; set; } // target:code
+        public string ID { get; set; } // target:id
+        public string Parent { get; set; } // target:parent
+    }
+    class Preview : IDisposable {
+        public System.Collections.Generic.List<Item> SelectedItems { get; } = new(); // target:selected
+        public void Dispose() {}
+    }
+    class Reader {
+        readonly List<Item> buttons = new(); // target:buttons
+        readonly Dictionary<string, object> dictionary = new(); // target:dict
+        void Run(System.Collections.Generic.List<Item> selectedItems) {
+            var scripts = selectedItems
+                .Where(x => x.Category.StartsWith("SQL ") && x.Category != "SQL File") // read:category
+                .OrderBy(x => x.Level) // read:level
+                .Select(x => x.UpdatedCode) // read:code
+                .ToList();
+            var files = selectedItems
+                .Where(x => x.Category == "C# File" || x.Category == "SQL File") // read:category
+                .ToList();
+            using (var preview = new Preview()) {
+                var filtered = preview.SelectedItems // read:selected
+                   .Where(x => x.Category.StartsWith("SQL") && x.Category != "SQL File") // read:category
+                   .Select(x => x.UpdatedCode); // read:code
+            }
+            var lookup = buttons // read:buttons
+                .Where(button => dictionary.ContainsKey(button.ID)) // read:dict,id
+                .OrderBy(button => button.Level) // read:level
+                .ThenBy(button => button.ID, StringComparer.Ordinal) // read:id
+                .ToLookup(button => button.Parent, StringComparer.Ordinal); // read:parent
+        }
+    }
+}

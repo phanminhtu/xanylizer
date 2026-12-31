@@ -1,0 +1,22 @@
+using System;
+namespace Demo
+{
+    public class Outer
+    {
+        public sealed class Holder<T>
+        {
+            private Action<string> invalid; // target:invalid
+            private static Func<int> count; // target:count
+            public string Value
+            {
+                get => null;
+                set => invalid(value); // read:invalid
+            }
+            public static int Count() => count(); // read:count
+            public void Run() => invalid("message"); // read:invalid
+            public void Shadow(Action<string> invalid) => invalid("message"); // skip
+            public void MethodOnly() => Call(); // call:method
+            private void Call() { } // target:method
+        }
+    }
+}

@@ -327,6 +327,42 @@ def assembly_types(data, member_names=(), extension_methods=None):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
+    def generic_linq_member_signature(at, arity, name):
+        """Verify exact standard dictionary key predicate / ILookup indexer VAR slots."""
+        if not blobs or arity != 2:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count != 1 or cursor >= end:
+            return None
+        if name == 'ContainsKey':
+            if number('B', cursor) != 0x02:
+                return None
+            cursor += 1
+            result = 0
+        else:
+            if cursor + 2 > end or number('B', cursor) != 0x15 or number('B', cursor + 1) != 0x12:
+                return None
+            encoded, cursor = compressed(cursor + 2, end)
+            count, cursor = compressed(cursor, end)
+            if (type_name(encoded) != 'System.Collections.Generic.IEnumerable' + chr(96) + '1' or
+                    count != 1 or cursor >= end or number('B', cursor) != 0x13):
+                return None
+            slot, cursor = compressed(cursor + 1, end)
+            if slot != 1:
+                return None
+            result = (0, 1)
+        if cursor >= end or number('B', cursor) != 0x13:
+            return None
+        slot, cursor = compressed(cursor + 1, end)
+        return result if slot == 0 and cursor == end else None
+
     def generic_zero_return(at, arity):
         """Exact default instance method returning a closed generic VAR projection."""
         if not blobs or not arity:
@@ -537,6 +573,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         zero_arity, non_method_names = {}, set()
         generic_enumerators = []
+        generic_linq_members = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -571,6 +608,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                if ((name == 'ContainsKey' and definitions[i] in
+                     ('System.Collections.Generic.Dictionary' + chr(96) + '2',
+                      'System.Collections.Generic.IDictionary' + chr(96) + '2')) or
+                        (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2')):
+                    generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
+                                                 if method_flags & 7 == 6 and not method_flags & 0x10 else None))
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 checked_subtraction |= name == 'op_CheckedSubtraction'
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
@@ -653,6 +696,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
+                            name in ('StartsWith', 'EndsWith', 'Contains') and definitions[i] == 'System.String' or
                             name == 'GetType' and definitions[i] == 'System.Object'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
@@ -810,6 +854,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (nominal_properties,)
+        if len(generic_linq_members) == 1 and generic_linq_members[0][1] is not None:
+            name, proof = generic_linq_members[0]
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({name: proof},)
     return result
 
 

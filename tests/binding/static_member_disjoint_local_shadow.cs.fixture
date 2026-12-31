@@ -1,0 +1,57 @@
+using Metadata;
+namespace Metadata
+{
+    public static class Tokens
+    {
+        public const string ID = "key"; // target:id
+    }
+}
+namespace Demo
+{
+    public class Other
+    {
+        public string ID { get; } // target:otherid
+    }
+    public class Consumer
+    {
+        public void Run(int kind)
+        {
+            switch (kind)
+            {
+                case 0:
+                    _ = Tokens.ID; // read:id
+                    break;
+                case 1:
+                {
+                    Other Tokens = new Other();
+                    _ = Tokens.ID; // read:otherid
+                    break;
+                }
+                case 2:
+                    _ = Tokens.ID; // read:id
+                    break;
+            }
+        }
+        public void AfterBlock()
+        {
+            {
+                Other Tokens = new Other();
+                _ = Tokens.ID; // read:otherid
+            }
+            _ = Tokens.ID; // read:id
+        }
+        public string Parameter(Other Tokens) => Tokens.ID; // read:otherid
+    }
+    public class MemberOwner
+    {
+        private Other Tokens { get; } // target:member
+        public string Read()
+        {
+            {
+                Other Tokens = new Other();
+                _ = Tokens.ID; // read:otherid
+            }
+            return Tokens.ID; // read:member,otherid
+        }
+    }
+}

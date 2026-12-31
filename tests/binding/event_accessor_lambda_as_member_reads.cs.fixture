@@ -1,0 +1,45 @@
+using System;
+namespace Demo
+{
+    public class Model
+    {
+        public int Amount { get; } // target:amount
+    }
+    public class Other { }
+    public class Consumer
+    {
+        private EventHandler changed; // target:changed
+        private Model record; // target:record
+        private string text; // target:text
+        private object data; // target:data
+        private object value;
+        private object Other;
+        private static EventHandler listener; // target:listener
+        public event EventHandler Changed
+        {
+            add
+            {
+                if (changed == null) // read:changed
+                    _ = record.Amount; // read:record,amount
+                changed += value; // readwrite:changed
+            }
+            remove
+            {
+                changed -= value; // readwrite:changed
+                if (changed == null) // read:changed
+                    _ = record.Amount; // read:record,amount
+                _ = value; // skip
+            }
+        }
+        public static event EventHandler StaticChanged
+        {
+            add { listener += value; } // readwrite:listener
+            remove { listener -= value; } // readwrite:listener
+        }
+        public object AsOther() => data as Other; // read:data
+        public Func<string> Reader => () => text; // read:text
+        public Func<string, string> Shadow => text => text; // skip
+        public string AsText() => data as string; // read:data
+        public string ShadowAs(object data) => data as string; // skip
+    }
+}

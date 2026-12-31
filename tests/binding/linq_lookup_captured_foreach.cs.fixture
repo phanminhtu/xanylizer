@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    class Item {
+        public int Level { get; } // target:level
+        public string ID { get; } // target:id
+        public string Parent { get; } // target:parent
+    }
+    class Reader {
+        void Run(List<Item> values) {
+            var lookup = values
+                .OrderBy(x => x.Level) // read:level
+                .ThenBy(x => x.ID, StringComparer.Ordinal) // read:id
+                .ToLookup(x => x.Parent, StringComparer.Ordinal); // read:parent
+            Build("root");
+            void Build(string parent) {
+                foreach (var item in lookup[parent])
+                    Console.WriteLine(item.ID); // read:id
+                foreach (var item in lookup[parent]) {
+                    Console.WriteLine(item.Parent); // read:parent
+                }
+            }
+        }
+    }
+}

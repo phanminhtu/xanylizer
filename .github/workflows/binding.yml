@@ -19,6 +19,9 @@ on:
       - 'test_csharp_generic_conditional_arguments.py'
       - 'test_csharp_inherited_generic_arity.py'
       - 'test_csharp_switch_pattern_nominal_getter.py'
+      - 'test_csharp_source_enum_boxing.py'
+      - 'test_csharp_scoped_scalar_receiver.py'
+      - 'test_csharp_enum_dictionary_delegate.py'
       - 'test_compare_csharp_catalog.py'
       - 'tools/compare-csharp-catalog.py'
       - 'csharp_anonymous_binding.py'
@@ -47,6 +50,9 @@ on:
       - 'test_csharp_generic_conditional_arguments.py'
       - 'test_csharp_inherited_generic_arity.py'
       - 'test_csharp_switch_pattern_nominal_getter.py'
+      - 'test_csharp_source_enum_boxing.py'
+      - 'test_csharp_scoped_scalar_receiver.py'
+      - 'test_csharp_enum_dictionary_delegate.py'
       - 'test_compare_csharp_catalog.py'
       - 'tools/compare-csharp-catalog.py'
       - 'csharp_anonymous_binding.py'
@@ -99,7 +105,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_compare_csharp_catalog
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_compare_csharp_catalog
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash

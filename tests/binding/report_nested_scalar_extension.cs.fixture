@@ -1,0 +1,37 @@
+using System;
+using System.Collections;
+using System.IO;
+using E;
+namespace N {
+    class Entry {
+        public decimal Price { get; set; }
+        public DateTime Date { get; set; }
+    }
+    class C {
+        void Run(IList source, ICollection item, Entry[] entries) {
+            foreach (var entry in entries) {
+                source.CreateItem(stream: new MemoryStream()) // call:create
+                    .Render(text: entry.Price // call:render
+                        .FormatValue(), // call:format
+                        pad: 0.25
+                        .ScaleValue()); // call:scale
+                item.Render( // call:render
+                    entry.Date.FormatDate()); // call:date
+            }
+        }
+        void Run2(ICollection item, Entry entry) {
+            item.Render( // call:render
+                entry.Price.FormatValue()); // call:format
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static ICollection CreateItem(this IList source, string text = "", Stream stream = null) => source; // target:create
+        public static int Render(this ICollection item, string text = "", float pad = 0) => 0; // target:render
+        public static int Render(this ICollection item, object text, float pad = 0) => 0;
+        public static string FormatValue(this decimal val) => ""; // target:format
+        public static string FormatDate(this DateTime date) => ""; // target:date
+        public static float ScaleValue(this double val) => 0; // target:scale
+    }
+}

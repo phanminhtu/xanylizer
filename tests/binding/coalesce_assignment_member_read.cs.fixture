@@ -1,0 +1,29 @@
+using System.Collections.Generic;
+namespace Demo
+{
+    public class Record
+    {
+        private List<object> entries; // target:entries
+        private bool? enabled; // target:enabled
+        public List<object> Entries => entries ??= new List<object>(); // read:entries
+        public bool IsEnabled => enabled ??= true; // read:enabled
+        public string Value { get; set; } // target:value
+        public int Count { get; set; } // target:count
+        public string this[int slot] { get => null; set { } } // target:indexer
+        public void Run(Record other, Record[] rows)
+        {
+            this.entries ??= new List<object>(); // read:entries
+            other.Value ??= "default"; // read:value
+            rows[0].Value ??= "default"; // read:value
+            this[0] ??= "default"; // read:indexer
+            other.Count += 1; // readwrite:count
+            other.Value = "changed"; // write:value
+            _ = other.Value ?? "fallback"; // read:value
+        }
+        public void Shadow()
+        {
+            List<object> entries = null;
+            entries ??= new List<object>(); // skip
+        }
+    }
+}

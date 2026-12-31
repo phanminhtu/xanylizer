@@ -1,0 +1,37 @@
+using System.Linq.Expressions;
+using System.Linq;
+using System;
+namespace Sample
+{
+    class Visitor
+    {
+        private static bool Inspect(Expression value) // target:expression
+        {
+            switch (value)
+            {
+                case null: return false;
+                case ConstantExpression _: return false;
+                case ParameterExpression _: return true;
+                case MemberExpression member:
+                    return Inspect(member.Expression); // call:expression
+                case UnaryExpression unary:
+                    return Inspect(unary.Operand); // call:expression
+                case BinaryExpression binary:
+                    return Inspect(binary.Left) || Inspect(binary.Right) || Inspect(binary.Conversion); // call:expression
+                case MethodCallExpression call:
+                    return Inspect(call.Object) || call.Arguments.Any(Inspect); // call:expression
+                case ListInitExpression list:
+                    return Inspect(list.NewExpression) || list.Initializers.Any(i => i.Arguments.Any(Inspect)); // call:expression
+                case ConditionalExpression condition:
+                    return Inspect(condition.Test) || Inspect(condition.IfTrue) || Inspect(condition.IfFalse); // call:expression
+                default:
+                    return false;
+            }
+        }
+        static int Shadow(int value) // target:shadow
+        {
+            Func<int, int> Shadow = n => n + 1;
+            return Shadow(value); // skip
+        }
+    }
+}

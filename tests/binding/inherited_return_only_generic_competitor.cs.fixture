@@ -1,0 +1,25 @@
+namespace N {
+    class Parameter {}
+    class Server {
+        protected object Read(string query, params Parameter[] args) => null; // target:base
+    }
+    class Sql : Server {
+        public T Read<T>(string query, params Parameter[] args) => default; // target:generic
+        object Run(string query, Parameter[] args) {
+            return Read(query, args); // call:base
+        }
+        object RunOne(string query, Parameter arg) {
+            return Read(query, arg); // call:base
+        }
+        string RunTyped(string query, Parameter[] args) {
+            return Read<string>(query, args); // call:generic
+        }
+    }
+    class Parent {
+        protected void Read(string value) {} // target:parent
+    }
+    class Child : Parent {
+        public void Read<T>(T value) {} // target:inferable
+        void Run(int value) { Read(value); } // call:inferable
+    }
+}

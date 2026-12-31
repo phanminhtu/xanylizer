@@ -1,0 +1,75 @@
+{
+  "System.IDisposable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.MarshalByRefObject": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Math": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Max",
+      "Min"
+    ],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Drawing.Size": [
+    "struct",
+    [
+      "System.ValueType",
+      null
+    ],
+    [
+      "Height",
+      "Width"
+    ],
+    "",
+    {
+      "Height": "int",
+      "Width": "int"
+    }
+  ],
+  "System.ComponentModel.Component": [
+    "class",
+    [
+      "System.MarshalByRefObject",
+      "System.ComponentModel.IComponent",
+      "System.IDisposable"
+    ],
+    [],
+    ""
+  ],
+  "System.ComponentModel.IComponent": [
+    "interface",
+    [
+      "System.IDisposable"
+    ],
+    [],
+    ""
+  ]
+}

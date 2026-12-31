@@ -1,0 +1,22 @@
+using System;
+using System.Drawing;
+using System.ComponentModel;
+namespace Sample
+{
+    class Layout : Component
+    {
+        public Size Measure(int width) => new Size(width, width); // target:scalar
+        public Size Measure(Size limit) // target:structure
+        {
+            int maxWidth = Math.Max(1, limit.Width);
+            int budget = maxWidth > 100 ? Math.Min(1100, maxWidth) : maxWidth;
+            Size preferred = Measure(budget); // call:scalar
+            int width = preferred.Width;
+            Size total = Measure(width); // call:scalar
+            if (width < budget) { width = budget; total = Measure(width); } // call:scalar
+            return total;
+        }
+        public Size Preferred(Size proposed) =>
+            Measure(proposed.Width > 0 ? proposed.Width : 1000); // call:scalar
+    }
+}

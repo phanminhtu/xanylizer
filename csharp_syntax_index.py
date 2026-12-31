@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope)
@@ -61,7 +61,9 @@ def access_kind(node):
     parent = node.parent
     if parent.type == 'assignment_expression' and parent.child_by_field_name('left') == node:
         operator = next((c.type for c in parent.children if not c.is_named and c.type.endswith('=')), None)
-        return 2 if operator == '=' else 3 if operator and operator != '??=' else None
+        # Keep the Roslyn index's existing ICoalesceAssignment target
+        # classification: it records the conditional assignment as Read.
+        return 2 if operator == '=' else 1 if operator == '??=' else 3 if operator else None
     if parent.type in ('postfix_unary_expression', 'prefix_unary_expression') and any(
             c.type in ('++', '--') for c in parent.children):
         return 3
@@ -139,6 +141,9 @@ def bound_source_call_return(bindings, rows_by_owner, selected):
 
 def source_indexer_receiver(node, method, owner, raw, codec, bindings, aliases):
     """Recognize an exact instance or a static member of a source type."""
+    reference = bindings.closed_source_indexer_receiver(node, method, owner, raw, codec, aliases)
+    if reference:
+        return 'closed_source', reference
     target = bindings.source_indexer_instance_type(node, method, owner, raw, codec, aliases)
     if target:
         return 'instance', target
@@ -215,7 +220,7 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
     parent, property_body = node.parent, False
     complex_initializer = False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-            'local_function_statement', 'property_declaration', 'indexer_declaration'):
+            'local_function_statement', 'property_declaration', 'indexer_declaration', 'event_declaration'):
         if parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and (
                 parent.parent.parent.type == 'field_declaration'):
             # The exact variable (not the whole field declaration) owns its
@@ -258,9 +263,9 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
         parent = parent.parent
     if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
                                          'local_function_statement', 'property_declaration', 'indexer_declaration',
-                                         'variable_declarator'):
+                                         'event_declaration', 'variable_declarator'):
         return None
-    if parent.type == 'indexer_declaration' and not property_body:
+    if parent.type in ('indexer_declaration', 'event_declaration') and not property_body:
         return None
     if parent.type == 'property_declaration' and not property_body:
         value = parent.child_by_field_name('value')
@@ -368,6 +373,32 @@ def conditional_source_receiver(condition, method, owner, raw, codec, bindings, 
     return None
 
 
+def qualified_static_field_context(node, types, raw, codec):
+    """A field initializer value (including object initializer RHS), excluding captured scopes."""
+    parent, child = node.parent, node
+    while parent:
+        if parent.type == 'assignment_expression':
+            right = parent.child_by_field_name('right')
+            if not right or not right.start_byte <= child.start_byte < right.end_byte or parent.parent.type != 'initializer_expression':
+                return None
+        elif parent.type not in ('initializer_expression', 'tuple_expression', 'argument', 'argument_list',
+                                  'object_creation_expression', 'implicit_object_creation_expression',
+                                  'array_creation_expression', 'implicit_array_creation_expression',
+                                  'parenthesized_expression', 'binary_expression', 'prefix_unary_expression',
+                                  'cast_expression', 'conditional_expression'):
+            break
+        child, parent = parent, parent.parent
+    if (not parent or parent.type != 'variable_declarator' or parent.parent.type != 'variable_declaration' or
+            parent.parent.parent.type != 'field_declaration'):
+        return None
+    equals = next((c for c in parent.children if c.type == '='), None)
+    if not equals or node.start_byte < equals.end_byte:
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = member_name_node(parent)
+    return (parent, min(owners)[1], member) if owners and member else None
+
+
 def enum_static_field_context(node, types, raw, codec):
     """A direct static value expression in a field initializer, not a captured lambda."""
     parent = node.parent
@@ -407,6 +438,32 @@ def enum_attribute_context(node, types):
     owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
     member = member_name_node(parent)
     return (parent, min(owners)[1], member) if owners and member else None
+
+
+def dictionary_enum_key_member_context(node, types, raw, codec, bindings, aliases):
+    """Direct source enum key of a verified framework delegate dictionary."""
+    current = node
+    for kind in ('argument', 'element_binding_expression', 'assignment_expression', 'initializer_expression'):
+        current = current.parent
+        if not current or current.type != kind:
+            return None
+        if kind == 'assignment_expression':
+            expression = current.child_by_field_name('right')
+            if not expression or expression.type != 'lambda_expression':
+                return None
+    creation = current.parent
+    field = creation.parent if creation and creation.type in ('object_creation_expression', 'implicit_object_creation_expression') else None
+    if not field or field.type != 'variable_declarator':
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = field.child_by_field_name('name')
+    if not owners or not member:
+        return None
+    owner = min(owners)[1]
+    if (not bindings.static_field_enum_constant(node, field, owner, raw, codec, aliases) or
+            bindings.field_delegate_parameters(field, expression, owner, raw, codec, aliases) is None):
+        return None
+    return field, owner, member
 
 
 def dictionary_nameof_member_context(node, types, raw, codec, bindings, aliases):
@@ -535,8 +592,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         member_names.update(('GetEnumerator', 'Current', 'op_Implicit', 'op_Subtraction', 'StringComparer'))
         # Names at the root of source namespace qualifiers can be hidden by
         # inherited CLR value members, so include them in the metadata scan.
-        member_names.update(row['key'].split('.', 1)[0] for row in catalog['types']
-                            if '.' in row['key'] and not row['key'].startswith('file:'))
+        member_names.update(part for row in catalog['types'] if not row['key'].startswith('file:')
+                            for part in row['key'].split('+', 1)[0].rpartition('.')[0].split('.') if part)
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             source = projected.decode(codec)
@@ -757,11 +814,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         bindings.add_generic_source_method(owner, spelling, node, projected, codec, aliases,
                                                            'public' in modifiers, bounds)
 
-                        if (supported and bounds == (0, 0) and 'static' in modifiers and
-                                returns.type in ('generic_name', 'qualified_name') and
+                        if (supported and bounds == (0, 0) and returns.type in ('generic_name', 'qualified_name') and
                                 bindings.method_returns.get((owner, spelling))):
                             value = bindings.value_type(returns, projected, codec, owner, node, aliases)
-                            if bindings.string_collection_enumerable(value):
+                            if value and value.startswith('@external::System.Collections.Generic.List' + chr(96) + '1<'):
+                                bindings.source_zero_sequence_returns[(owner, spelling)] = value
+                            if 'static' in modifiers and bindings.string_collection_enumerable(value):
                                 bindings.static_sequence_returns[(owner, spelling)] = value, assembly_accessible(modifiers)
                 continue
             if node.type not in ('field_declaration', 'property_declaration', 'event_field_declaration'):
@@ -836,6 +894,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     extension_declarations.clear()
     bindings.extension_bindings = extensions
     declared_value_names = {name for _, name in bindings.scalar_members}
+    delegate_value_names = {name for (_, name), row in bindings.scalar_members.items()
+                            if row and bindings.external_delegate_value(row[0])}
     enum_value_names = {name for members in (*bindings.enum_members.values(),
                                               *bindings.nested_enum_members.values()) for name in members}
     # The declaration prepass includes unsupported method signatures as names.
@@ -934,7 +994,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if outer is None:
                     return possible_shadows(parent, projected, codec, ignore_receivers=False)
                 names.update(outer)
-            if parent.type in ('property_declaration', 'indexer_declaration'):
+            if parent.type in ('property_declaration', 'indexer_declaration', 'event_declaration'):
                 names.add('value')
             return names
 
@@ -1126,7 +1186,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     parent, owner, member = context
                     target = source_indexer_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
                     if target and target[1]:
-                        values = indexer_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
+                        if target[0] == 'closed_source':
+                            from csharp_scalar_binding import closed_source_indexer_arguments
+                            values = closed_source_indexer_arguments(node, parent, owner, projected, codec, bindings, aliases)
+                        else:
+                            values = indexer_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
                         if values is not None:
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -1219,6 +1283,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
                             for c in node.named_children),
                         'arity': arity,
+                        'no_implicit_inference': bool(arity and method_has_return_only_type_parameter(node, projected, codec)),
                         'parameter_range': parameter_range(node, allow_params=True),
                         'first_parameter': first_type,
                         'inference_blockers': (scalar_inference_blockers(node, projected, codec, bindings, owner)
@@ -1261,17 +1326,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
                     attribute = not context and enum_candidate
-                    field_context = (enum_static_field_context(node, types, projected, codec)
+                    field_context = ((dictionary_enum_key_member_context(node, types, projected, codec, bindings, aliases)
+                                      if enum_candidate else None) or enum_static_field_context(node, types, projected, codec)
                                      if not context and access == 1 and (enum_candidate or
                                          receiver.type == 'identifier' and projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in member_names)
                                      else None)
+                    qualified_field = (qualified_static_field_context(node, types, projected, codec)
+                                       if not context and not field_context and access == 1 and
+                                       receiver.type == 'member_access_expression' else None)
                     if field_context:
                         context = field_context
+                    elif qualified_field:
+                        context = qualified_field
+                        attribute = False
                     elif attribute:
                         context = enum_attribute_context(node, types)
                     if context:
                         parent, owner, member = context
                         absolute_owner = bindings.absolute_static_member_owner(receiver, name, owner, projected, codec)
+                        relative_owner = (bindings.relative_static_member_owner(node, parent, owner, projected, codec, aliases)
+                                          if receiver.type == 'member_access_expression' else None)
+                        if qualified_field and not relative_owner:
+                            continue
                         if receiver.type == 'alias_qualified_name' and not absolute_owner:
                             continue
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
@@ -1318,7 +1394,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             key = parent.id, 'member_chain'
                             if key not in shadows:
                                 names = receiver_shadows(parent, owner)
-                                if parent.type in ('property_declaration', 'indexer_declaration'):
+                                if parent.type in ('property_declaration', 'indexer_declaration', 'event_declaration'):
                                     names.add('value')
                                 if parent.type == 'local_function_statement':
                                     outer = enclosing_shadows(parent, projected, codec)
@@ -1363,7 +1439,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 key = parent.id, 'member_chain'
                                 if key not in shadows:
                                     names = receiver_shadows(parent, owner)
-                                    if parent.type in ('property_declaration', 'indexer_declaration'):
+                                    if parent.type in ('property_declaration', 'indexer_declaration', 'event_declaration'):
                                         names.add('value')
                                     if parent.type == 'local_function_statement':
                                         outer = enclosing_shadows(parent, projected, codec)
@@ -1383,12 +1459,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
                                     scoped = anonymous_shadows(receiver, parent, projected, codec)
                                     reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
-                                    if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
-                                        target = ('static_qualifier', (owner, spelling, reference, target, None, ()))
+                                    if reference and scoped is not None and spelling not in scoped:
+                                        if (spelling not in shadows[key] or
+                                                access == 1 and spelling in bindings.simple_type_names and
+                                                disjoint_local_shadow(parent, receiver, spelling, projected, codec) and
+                                                bindings.static_source_member_value(node, parent, owner, projected, codec, aliases) is not None):
+                                            # Only the already-proved readable source static member
+                                            # can bypass a whole-body shadow, and only when the
+                                            # actual lexical local declaration is disjoint.
+                                            target = ('static_qualifier', (owner, spelling, reference, target, None, ()))
                         if not target and receiver.type in ('identifier', 'member_access_expression'):
                             nominal = bindings.linq_source_member_value(receiver, parent, owner, projected, codec, aliases)
                             if nominal and nominal.startswith('@global::') and bindings.resolve((owner, nominal[1:])):
                                 target = 'type', (owner, nominal[1:])
+                        if relative_owner:
+                            declaring, qualifier = relative_owner
+                            target = ('relative_static_qualifier', (owner, qualifier, declaring, target if not qualified_field else None))
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -1448,11 +1534,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     parent_node.type == 'switch_statement' and parent_node.child_by_field_name('value') == node or
                     parent_node.type == 'foreach_statement' and parent_node.child_by_field_name('right') == node or
                     parent_node.type == 'is_pattern_expression' and parent_node.child_by_field_name('expression') == node or
-                    parent_node.type == 'is_expression' and parent_node.child_by_field_name('left') == node or
+                    parent_node.type in ('is_expression', 'as_expression') and parent_node.child_by_field_name('left') == node or
+                    parent_node.type == 'lambda_expression' and parent_node.child_by_field_name('body') == node or
                     parent_node.type in ('lock_statement', 'switch_expression') and
                     next((c for c in parent_node.named_children if c.type != 'comment'), None) == node or
                     parent_node.type == 'conditional_access_expression' and parent_node.child_by_field_name('condition') == node)
-                role = (parent_node.type in expression_roles or control_operand or
+                delegate_operand = (spelling in delegate_value_names and parent_node.type == 'invocation_expression' and
+                                    parent_node.child_by_field_name('function') == node)
+                role = (parent_node.type in expression_roles or control_operand or delegate_operand or
                         parent_node.type == 'property_declaration' and parent_node.child_by_field_name('value') == node or
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)
@@ -1470,19 +1559,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 context, nameof_operand = candidate, True
                     if context:
                         parent, owner, member = context
+                        if delegate_operand and not bindings.source_delegate_value_read(owner, spelling, static_scope(parent, projected, codec)):
+                            # An ordinary method identifier is not a data
+                            # reference; only an exact delegate value is read.
+                            continue
                         if parent.id not in locals_by_method:
                             names = local_names(parent, projected, codec)
                             if names is not None and parent.type == 'local_function_statement':
                                 outer = enclosing_shadows(parent, projected, codec)
                                 names = names | outer if outer is not None else None
-                            if names is not None and parent.type in ('property_declaration', 'indexer_declaration') and not static_scope(parent, projected, codec):
+                            if names is not None and (parent.type == 'event_declaration' or
+                                    parent.type in ('property_declaration', 'indexer_declaration') and not static_scope(parent, projected, codec)):
                                 names.add('value')
                             locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]
                         scoped = anonymous_shadows(node, parent, projected, codec)
                         if (names is not None and scoped is not None and spelling not in scoped and
                                 (spelling not in names or parent.type != 'local_function_statement' and
-                                 not (parent.type in ('property_declaration', 'indexer_declaration') and spelling == 'value') and
+                                 not (parent.type in ('property_declaration', 'indexer_declaration', 'event_declaration') and spelling == 'value') and
                                  disjoint_local_shadow(parent, node, spelling, projected, codec)) and
                                 owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
@@ -1608,6 +1702,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
                                           None, receiver.type, None, argument_count(call)))
                         continue
+                constrained_sequence = (extensions.constrained_sequence_enum_call(
+                    node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
+                    if arity is None and not field_initializer else None)
+                if constrained_sequence:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension', constrained_sequence), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                                  receiver.type, None, 1))
+                    continue
+                explicit_nominal = (extensions.explicit_nominal_zero_call(
+                    node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
+                    if arity is not None and not field_initializer else None)
+                if explicit_nominal:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension', explicit_nominal), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                                  receiver.type, arity, 0))
+                    continue
                 byte_vector = (extensions.exact_byte_vector_zero_call(node, receiver, parent, owner, projected,
                                 codec, bindings, aliases, extension_scope(owner, node)) if arity is None and not field_initializer else None)
                 if byte_vector:
@@ -1651,6 +1767,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         calls.append((('array_extension', (spelling, count, namespaces, non_generic_safe)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
+                        continue
+                if arity is None and not field_initializer and receiver.type == 'member_access_expression':
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    enum_target = extensions.source_enum_constant_call(
+                        node, receiver, spelling, parent, owner, projected, codec, bindings, aliases,
+                        extension_scope(owner, node))
+                    if enum_target:
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        calls.append((('verified_selector_extension', enum_target), '.' + spelling, owner, file,
+                                      at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                      None, receiver.type, None, argument_count(node)))
                         continue
                 array_context = (array_lambda_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
                                                       array_lambda_cache) if bindings.contextual_parameters and
@@ -1725,7 +1853,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             'parenthesized_expression', 'cast_expression'):
                         nominal_result = bindings.explicit_external_cast_reference(receiver, parent, owner, projected, codec, aliases)
                     if nominal_result:
-                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                        values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases,
+                                                  extension_context=(extensions, extension_scope(owner, node)))
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         calls.append((('nominal_result_extension', (spelling, '@' + nominal_result[1],
@@ -1843,7 +1972,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     shadows[parent.id] = names
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                 if spelling in shadows[parent.id]:
-                    continue
+                    # Recursive calls may coexist with bare method-group
+                    # arguments (e.g. values.Any(Visit)). Those identifiers
+                    # are uses, not declarations. Only permit this narrow
+                    # self-name case after checking actual local and enclosing
+                    # anonymous scopes; keep other opaque shadows blocked.
+                    method_name = parent.child_by_field_name('name')
+                    locals_ = local_names(parent, projected, codec)
+                    scoped = anonymous_shadows(node, parent, projected, codec)
+                    if (parent.type != 'method_declaration' or not method_name or
+                            projected[method_name.start_byte:method_name.end_byte].decode(codec).removeprefix('@') != spelling or
+                            locals_ is None or spelling in locals_ or scoped is None or spelling in scoped):
+                        continue
                 static = static_scope(parent, projected, codec)
                 target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static, bindings.static_imports(parent)))
             elif receiver.type == 'this' and arity is not None:
@@ -1946,7 +2086,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if extension_scope(owner, node):
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], argument_count(node),
-                                              extension_scope(owner, node), scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)))
+                                              extension_scope(owner, node), scalar_arguments(node, parent, projected, codec, bindings, owner, aliases,
+                                                  extension_context=(extensions, extension_scope(owner, node)))))
 
         clear_scope_caches()
 
@@ -1981,13 +2122,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         # source base groups. A nongeneric same-name declaration cannot
         # compete with a generic invocation. Keep all same-arity groups
         # and nonmethod blockers, and prove applicability as before.
-        explicit_arity_groups = {}
+        explicit_arity_groups, implicit_arity_groups, return_only_groups = {}, {}, set()
         for (declaring, name), candidates in methods.items():
             for candidate in candidates:
                 row = rows_by_owner[declaring][candidate]
-                method_arity = method_info.get((declaring, *row[2:5]), {}).get('arity', 0)
+                info = method_info.get((declaring, *row[2:5]), {})
+                method_arity = info.get('arity', 0)
                 if method_arity:
                     explicit_arity_groups.setdefault(method_arity, {}).setdefault((declaring, name), []).append(candidate)
+                if info.get('no_implicit_inference'):
+                    return_only_groups.add((declaring, name))
+                else:
+                    implicit_arity_groups.setdefault((declaring, name), []).append(candidate)
         generic_nonmethods = nonmethods | {(declaring, '.' + name) for declaring, name in bindings.nested_names}
 
         def same_name_instance_type(caller, spelling, type_reference):
@@ -2020,6 +2166,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             return None, None
 
         def indexer_match(receiver, arguments, caller, access=1):
+            if receiver[0] == 'closed_source':
+                reference = receiver[1]
+                target = bindings.resolve(reference)
+                return bindings.closed_source_indexer_match(reference, indexer_declarations.get(target),
+                                                             arguments, access, caller)
             if receiver[0] == 'static':
                 reference, qualifier, name = receiver[1]
                 if not bindings.unshadowed_qualifier(caller, qualifier, methods, nonmethods):
@@ -2163,7 +2314,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if target_id is not None and enclosing is not None:
                     edges.append((local_owner, target_id, owner, enclosing, file, line, column, 0))
                 continue
-            lookup_methods = methods if arity is None else explicit_arity_groups.get(arity, {})
+            filtered_lookup = False
+            if (arity is None and arguments is not None and isinstance(target_owner, tuple) and
+                    target_owner[0] == 'lookup' and target_owner[1][2] in ('unqualified', 'this')):
+                current, visited = target_owner[1][0], set()
+                while current and current not in visited:
+                    if (current, target) in return_only_groups:
+                        filtered_lookup = True
+                        break
+                    visited.add(current)
+                    current = bindings.resolve(bindings.bases.get(current), base=True)
+            lookup_methods = (implicit_arity_groups if filtered_lookup else methods) if arity is None else explicit_arity_groups.get(arity, {})
             lookup_nonmethods = nonmethods if arity is None else generic_nonmethods
             receiver_reference = None
             if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result'):
@@ -2201,7 +2362,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 lookup_mode = 'static_type'
                     if (not target_owner and lookup_mode in ('unqualified', 'this') and
                             (owner_key, target) not in nonmethods):
-                        own = methods.get((owner_key, target), [])
+                        own = (lookup_methods if filtered_lookup else methods).get((owner_key, target), [])
                         if arity is None:
                             own = [i for i in own if not scalar_cannot_infer(arguments, method_info.get(
                                 (owner_key, *rows_by_owner[owner_key][i][2:5]), {}).get('inference_blockers', ()))]
@@ -2286,7 +2447,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         target_owner = bindings.method_owner(owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                 if not target_owner:
                     continue
-            targets = methods.get((target_owner, target), [])
+            targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arity is None:
                 targets = [i for i in targets if not scalar_cannot_infer(arguments, method_info.get(
                     (target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('inference_blockers', ()))]
@@ -2301,7 +2462,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if not targets and not lookup_mode and not is_base:
                 lookup_mode = 'this' if receiver_kind == 'this' else 'typed'
                 target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
-                targets = methods.get((target_owner, target), [])
+                targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arguments is not None:
                 targets = [i for i in targets if not incompatible_leading_argument(
                     arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
@@ -2328,7 +2489,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if target_id is not None and enclosing is not None:
@@ -2397,6 +2558,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if reference:
                     receiver = 'type', reference
                 elif not selected and fallback:
+                    receiver = fallback
+                else:
+                    continue
+            if receiver[0] == 'relative_static_qualifier':
+                caller, qualifier, declaring, fallback = receiver[1]
+                if bindings.unshadowed_qualifier(caller, qualifier, methods, nonmethods, require_type_name=False):
+                    receiver = ('static_field_constant', declaring)
+                elif fallback:
                     receiver = fallback
                 else:
                     continue

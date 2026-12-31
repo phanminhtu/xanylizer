@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Base {
+        protected HashSet<string> Labels = new HashSet<string>(); // target:labels
+    }
+    class Reader : Base {
+        void Run(string text, int[] rows) {
+            foreach (int row in rows)
+                if (text.Check( // call:sequence
+                    Labels)) { } // read:labels
+            foreach (int row in rows)
+                if (text.Check("name")) { } // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this string value, string key, StringComparison mode = StringComparison.Ordinal) => true; // target:text
+        public static bool Check(this string value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => true; // target:sequence
+        public static bool Check(this object value, object key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, string key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => false;
+    }
+}

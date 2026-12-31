@@ -283,6 +283,25 @@ class ScalarBindingTests(unittest.TestCase):
         b.scalar_members[left, 'Items'] = None
         self.assertIsNone(b.scalar_member(left, 'Items', left, False))
 
+    def test_unqualified_delegate_read_requires_exact_visible_delegate_value(self):
+        owner = 'N.Owner'
+        action, other = 'System.Action`1', 'System.Other'
+        b = ReceiverBindings([owner], external_types={
+            action: ('class', ('System.MulticastDelegate',), frozenset(), ''),
+            other: ('class', ('System.Object',), frozenset(), ''),
+        })
+        b.classes.add(owner)
+        key = owner, 'invoke'
+        b.scalar_members[key] = ('@external::' + action + '<#string>', False, True, True, True, False)
+        self.assertTrue(b.source_delegate_value_read(owner, 'invoke', False))
+        self.assertFalse(b.source_delegate_value_read(owner, 'invoke', True))
+        b.scalar_members[key] = ('@external::' + action + '<#string>', True, True, True, True, False)
+        self.assertTrue(b.source_delegate_value_read(owner, 'invoke', True))
+        b.scalar_members[key] = ('@external::' + other, False, True, True, True, False)
+        self.assertFalse(b.source_delegate_value_read(owner, 'invoke', False))
+        b.scalar_members[key] = None
+        self.assertFalse(b.source_delegate_value_read(owner, 'invoke', False))
+
     def test_private_access_domain_includes_only_lexical_descendants(self):
         outer, child, nested, sibling = 'N.Outer', 'N.Outer+Child', 'N.Outer+Child+Nested', 'N.Outer+Sibling'
         bindings = ReceiverBindings([outer, child, nested, sibling, 'N.Other', 'N.Outer2+Child'])
@@ -434,6 +453,14 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.incomplete_type_bases.clear()
         bindings.bases['N.Filter'] = ('N.Filter', 'external::Lib.Expression`1<#int>')
         self.assertIsNone(infer_external_arguments(formal, actual, {}, bindings))
+
+    def test_return_only_generic_parameter_is_not_implicitly_inferable(self):
+        from csharp_scalar_binding import method_has_return_only_type_parameter
+        raw = b'class C { T Read<T>(string q, params object[] args) => default; T Infer<T>(T value) => default; U Mixed<T,U>(T value) => default; T Array<T>(params T[] values) => default; }'
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        self.assertEqual([method_has_return_only_type_parameter(node, raw, codec) for node in methods],
+                         [True, False, True, False])
 
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
@@ -940,6 +967,98 @@ class ScalarBindingTests(unittest.TestCase):
         external['System.Object'] = obj
         extensions.methods['Render'].append(extensions.methods['Render'][0])
         self.assertEqual(actual(), [None] * 6)
+
+    def test_relative_namespace_static_member_requires_complete_unshadowed_type_path(self):
+        raw = b'''namespace N.Properties { static class Resources { public static int Icon => 1; } }
+        namespace N { class C : Lib.Base { void Run() { _ = Properties.Resources.Icon; } } }'''
+        codec, tree = parse_source(raw)
+        caller = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        method = caller.child_by_field_name('body').named_children[0]
+        node = method.child_by_field_name('body').named_children[0].named_children[0].child_by_field_name('right')
+        base = ('class', ('System.Object',), frozenset(), '', {}, {}, (), (None, ()), {}, None,
+                None, {}, frozenset(), None, False, frozenset())
+        obj = ('class', (), frozenset(), '', {}, {}, (), (None, ()), {}, None,
+               None, {}, frozenset(), None, False, frozenset())
+        external = {'Lib.Base': base, 'System.Object': obj}
+        bindings = ReceiverBindings(['N.C', 'N.Properties.Resources'], external_types=external)
+        bindings.classes.update(('N.C', 'N.Properties.Resources'))
+        bindings.kinds.update({'N.C': 'class', 'N.Properties.Resources': 'class'})
+        bindings.base_types.add('N.C')
+        reference = ('N.C', 'external::Lib.Base')
+        bindings.bases['N.C'] = reference
+        bindings.type_bases['N.C'] = (reference,)
+        bindings.scalar_members['N.Properties.Resources', 'Icon'] = ('int', True, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+
+        def result():
+            return bindings.relative_static_member_owner(node, method, 'N.C', raw, codec, aliases)
+
+        self.assertEqual(result(), ('N.Properties.Resources', 'Properties'))
+        for hidden in (base[:15], base[:15] + (frozenset({'Properties'}),),
+                       base[:2] + (frozenset({'Properties'}),) + base[3:]):
+            external['Lib.Base'] = hidden
+            self.assertIsNone(result())
+        external['Lib.Base'] = base
+        bindings.nested_names.add(('N.C', 'Properties'))
+        self.assertIsNone(result())
+        bindings.nested_names.clear()
+        bindings.scalar_members['N.C', 'Properties'] = ('object', False, True, False, False, False)
+        self.assertIsNone(result())
+
+    def test_closed_source_indexer_substitutes_every_competing_class_slot(self):
+        name = 'N.Lookup' + chr(96) + '2'
+        bindings = ReceiverBindings([name, 'N.Entry', 'N.C'])
+        bindings.classes.update((name, 'N.Entry', 'N.C'))
+        bindings.type_parameters[name] = ('TKey', 'TValue')
+        reference = ('N.C', 'global::' + name + '<#string,global::N.Entry>')
+        location = (name, 'fixture', 1, 1)
+        row = (location, ['!TKey'], (True, True), (True, True), (name, '!TValue'), (1, 1))
+
+        def match(key, rows=(row,), ref=reference, access=2):
+            return bindings.closed_source_indexer_match(ref, rows, [key], access, 'N.C')
+
+        self.assertEqual(match('string')[0], location)
+        self.assertIsNone(match('int'))
+        self.assertIsNone(match('string', (row, (location, ['string'], *row[2:]))))
+        self.assertIsNone(match('string', (row, (location, ['!Missing'], *row[2:]))))
+        self.assertIsNone(match('string', (row[:3] + ((True, False), *row[4:]),)))
+        self.assertIsNone(match('string', ref=('N.C', 'global::' + name + '<!T,#int>')))
+        tuple_ref = ('N.C', 'global::' + name + '<tuple::<#string,#string>,#int>')
+        self.assertEqual(match('@tuple::<#string,#string>', ref=tuple_ref)[0], location)
+        self.assertIsNone(match('@tuple::<#string,#int>', ref=tuple_ref))
+
+    def test_primitive_tostring_zero_result_requires_exact_cli_metadata(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b'''class C {
+            void Run(object value, int number, dynamic unknown, Lib.Row row) {
+                value.ToString().Use();
+                number.ToString().Use();
+                unknown.ToString().Use();
+                row["key"].ToString().Use();
+                row[value].ToString().Use();
+                row[unknown].ToString().Use();
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+        metadata = lambda kind: (kind, (), frozenset({'ToString'}), '', {}, {}, (), (None, ()),
+                                 {}, None, None, {'ToString': ('string', ((),))})
+        external = {'System.Object': metadata('class'), 'System.Int32': metadata('struct'),
+                    'Lib.Row': ('class', (), frozenset(), 'object', {}, {}, (('string',),))}
+        bindings = ReceiverBindings(['C'], external_types=external)
+
+        def results():
+            return [primitive_receiver(n, method, 'C', raw, codec, bindings) for n in nodes]
+
+        self.assertEqual(results(), ['string', 'string', None, 'string', None, None])
+        external['Lib.Row'] = external['Lib.Row'][:4]
+        self.assertEqual(results(), ['string', 'string', None, None, None, None])
+        external['System.Object'] = external['System.Object'][:11]
+        self.assertEqual(results(), [None, 'string', None, None, None, None])
+        external['System.Int32'] = external['System.Int32'][:11] + ({'ToString': ('object', ((),))},)
+        self.assertEqual(results(), [None] * len(nodes))
 
     def test_external_indexer_cast_requires_object_operand_and_exact_key(self):
         from csharp_extension_binding import primitive_receiver
@@ -2978,6 +3097,82 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.add_method_return(*key, ('Network', '#string[]'), True, True, (0, 1))
         self.assertEqual(actual(method), [None] * 4)
 
+    def test_loop_string_collection_arguments_require_source_member_and_complete_ancestry(self):
+        raw = b"""class C {
+            void Run(string text, int[] rows) {
+                foreach (int row in rows) { text.Check(words); text.Check(unknown); }
+            }
+            void Shadow(string text, int[] rows, dynamic words) {
+                foreach (int row in rows) text.Check(words);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        prefix = 'System.Collections.Generic.'
+        collection, enumerable = (prefix + name + chr(96) + '1' for name in ('HashSet', 'IEnumerable'))
+        original = ('class', ('System.Object', None), frozenset(), '', {}, {}, (),
+                    (None, ((enumerable, (0,)),)))
+        external = {collection: original, enumerable: ('interface', (), frozenset(), ''),
+                    'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        source = '@external::' + collection + '<#string>'
+        bindings.scalar_members[('C', 'words')] = (source, False, True, False, True, False)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        def actual(method):
+            pending, calls = [method], []
+            while pending:
+                node = pending.pop()
+                if node.type == 'invocation_expression':
+                    calls.append(node)
+                pending.extend(reversed(node.named_children))
+            return [scalar_arguments(call, method, raw, codec, bindings, 'C', {}) for call in calls]
+        self.assertEqual(actual(methods[0]), [[source], None])
+        self.assertEqual(actual(methods[1]), [None])
+        external[collection] = original[:7]
+        self.assertEqual(actual(methods[0]), [None, None])
+        external[collection] = original
+        bindings.scalar_members[('C', 'words')] = (source.replace('#string', '#int'), False, True, False, True, False)
+        self.assertEqual(actual(methods[0]), [None, None])
+
+    def test_nested_scalar_extension_argument_requires_visible_unique_applicable_return(self):
+        from csharp_extension_binding import ExtensionBindings
+        raw = b"""class C {
+            void Run(decimal price, dynamic unknown, int[] rows) {
+                foreach (int row in rows) {
+                    Use(price.Format());
+                    Use(unknown.Format());
+                    Use(price.Format(unknown));
+                }
+            }
+        }
+        static class E1 {
+            public static string Format(this decimal value) => "";
+        }
+        static class E2 {
+            public static int Format(this decimal value) => 0;
+        }"""
+        codec, tree = parse_source(raw)
+        cls, first, second = tree.root_node.named_children
+        method = cls.child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['C', 'E1', 'E2'])
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        ext = first.child_by_field_name('body').named_children[0]
+        extensions.add_method('E1', 'Format', ('E1','fixture',1,1), ext, raw, codec, bindings, aliases)
+        pending, calls = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression' and node.child_by_field_name('function').type == 'identifier':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        def actual(namespaces):
+            return [scalar_arguments(call, method, raw, codec, bindings, 'C', aliases,
+                                     extension_context=(extensions,namespaces)) for call in calls]
+        self.assertEqual(actual({''}), [['string'], None, None])
+        self.assertEqual(actual({'Invisible'}), [None, None, None])
+        ext = second.child_by_field_name('body').named_children[0]
+        extensions.add_method('E2', 'Format', ('E2','fixture',2,1), ext, raw, codec, bindings, aliases)
+        self.assertEqual(actual({''}), [None, None, None])
+
     def test_hashset_string_enumerable_requires_complete_nominal_generic_ancestry(self):
         prefix = 'System.Collections.Generic.'
         tick = chr(96)
@@ -3409,6 +3604,64 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(results(), [None, expected] + [None] * 7)
         del external[enumerable]
         self.assertEqual(results(), [None] * 9)
+
+    def test_linq_logical_predicate_requires_known_calls(self):
+        raw = b"""class Item {} class C { void Run(Item[] values) {
+            values.Where(x => x.Name.StartsWith("a") && x.Name != "b");
+            values.Where(x => x.Name.Unknown("a") && x.Name != "b");
+        }}"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        expressions = [s.named_children[0].child_by_field_name('arguments').named_children[0].named_children[0]
+                       for s in method.child_by_field_name('body').named_children]
+        types = {'System.String': ('class', ('System.Object',), frozenset({'StartsWith'}), '', {}, {}, (), (None, ()),
+                                    {}, None, None, {'StartsWith': ('bool', (('string',),))})}
+        bindings = ReceiverBindings(['Item','C'], external_types=types)
+        bindings.classes.add('Item')
+        bindings.scalar_members[('Item','Name')] = ('string', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        def result():
+            return [bindings.source_linq_predicate_body(e.child_by_field_name('body'), e.child_by_field_name('parameters'),
+                    ('C','global::Item'), method, 'C', raw, codec, aliases) for e in expressions]
+        self.assertEqual(result(), [True, False])
+        types['System.String'] = types['System.String'][:11]
+        self.assertEqual(result(), [False, False])
+
+    def test_lookup_foreach_requires_exact_key_and_cli_indexer(self):
+        raw = b"""using System.Linq; class Item {} class C {
+            void Run(Item[] items) {
+                var lookup = items.ToLookup(x => x.Name);
+                void Build(string key, int wrong) {
+                    foreach (var item in lookup[key]) {}
+                    foreach (var item in lookup[wrong]) {}
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        local = method.child_by_field_name('body').named_children[1]
+        loops = local.child_by_field_name('body').named_children
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        iterator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        lookup = 'System.Linq.ILookup' + chr(96) + '2'
+        external = {
+            lookup: ('interface', (), frozenset(), '') + (None,) * 21 + ({'get_Item': (0,1)},),
+            enumerable: ('interface', (), frozenset({'GetEnumerator'}), '', {}, {}, (), (None, ()),
+                         {}, None, None, {}, frozenset(), (iterator,(0,))),
+            iterator: ('interface', (), frozenset({'Current'}), '', {}, {}, (), (None,()), {'Current':0}),
+            'System.Linq.Enumerable': ('class', (), frozenset({'ToLookup'}), ''),
+            'System.Array': ('class', (), frozenset(), '')
+        }
+        bindings = ReceiverBindings(['Item','C'], external_types=external)
+        bindings.classes.add('Item')
+        bindings.scalar_members[('Item','Name')] = ('string', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        def result():
+            return [bindings.lookup_foreach_element(loop.child_by_field_name('right'), local, 'C', raw, codec, aliases)
+                    for loop in loops]
+        self.assertEqual(result(), [('C','Item'), None])
+        external[lookup] = external[lookup][:25]
+        self.assertEqual(result(), [None, None])
 
     def test_linq_foreach_element_requires_verified_enumerator_and_ordered_slot(self):
         raw = b"""using System.Linq; class Item {} class C {

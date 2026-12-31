@@ -1,0 +1,32 @@
+using System;
+using System.Collections.Generic;
+namespace Sample
+{
+    enum Kind {
+        Number, // target:number
+        Text, // target:text
+        Other // target:other
+    }
+    class Reader
+    {
+        private static readonly Dictionary<Kind,Func<object,object>> converters = new() {
+            [Kind.Number] = // read:number
+                static value => value.Convert(), // call:object
+            [Kind.Text] = // read:text
+                static value => value.Format(), // call:format
+            [Kind.Other] = // read:other
+                static value => Defaults.Value, // read:default
+        };
+    }
+    static class Defaults
+    {
+        public static int Value => 1; // target:default
+    }
+    static class Extensions
+    {
+        public static int Convert(this DateTime value) => 0;
+        public static int Convert(this object value) => 1; // target:object
+        public static int Convert(this object value, object fallback = null) => 2;
+        public static string Format(this object value) => ""; // target:format
+    }
+}

@@ -185,6 +185,25 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
     return ScalarSignature(result, names, optional, len(generic_names), modes, has_params, constraints)
 
 
+def method_has_return_only_type_parameter(method, raw, codec):
+    """A method slot absent from every formal cannot be implicitly inferred."""
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    parameters = method.child_by_field_name('parameters')
+    if not generic or not parameters or method.has_error:
+        return False
+    names = {text(name, raw, codec).removeprefix('@') for row in generic.named_children
+             if row.type == 'type_parameter' and (name := row.child_by_field_name('name'))}
+    if not names:
+        return False
+    pending = [parameters]
+    while pending and names:
+        node = pending.pop()
+        if node.type == 'identifier':
+            names.discard(text(node, raw, codec).removeprefix('@'))
+        pending.extend(node.named_children)
+    return bool(names)
+
+
 def scalar_inference_blockers(method, raw, codec, bindings, owner):
     """Find type parameters inferable only through an external generic class."""
     generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
@@ -299,7 +318,7 @@ def homogeneous_implicit_array(node, expression_type):
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
                                  type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
-                                 allow_tuple=False, ref_identifier=None, allow_element=False):
+                                 allow_tuple=False, ref_identifier=None, allow_element=False, invocation_value=None):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -328,6 +347,8 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
             return None
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, literal)
+        if invocation_value and node.type == 'invocation_expression':
+            return invocation_value(node)
         if scoped_value and (node.type in ('identifier', 'member_access_expression') or
                              allow_element and node.type == 'element_access_expression'):
             return scoped_value(node)
@@ -407,7 +428,7 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
     return None
 
 
-def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
+def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
@@ -515,6 +536,20 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if name not in bindings.types and bindings.external_types.get(name, (None,))[0] in ('class', 'struct', 'interface'):
                 return '@' + reference[1]
         return None
+
+    def scalar_extension_result(node):
+        if not extension_context or not bindings or not owner:
+            return None
+        from csharp_extension_binding import primitive_receiver, PRIMITIVES
+        extensions, namespaces = extension_context
+        function = node.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or not namespaces:
+            return None
+        if text(member, raw, codec).removeprefix('@') not in extensions.methods:
+            return None
+        result = primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)
+        return result if result in PRIMITIVES else None
 
     if literal_only:
         from csharp_extension_binding import captured_index_type
@@ -656,7 +691,16 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         def scoped_source_value(node):
             value = scoped_out_identifier(node) if node.type == 'identifier' else bindings.linq_source_member_value(
                 node, method, owner, raw, codec, aliases or {})
-            return exact_source(value) or scoped_value(node)
+            source = exact_source(value)
+            if source:
+                return source
+            # A declared string collection field/getter keeps its exact
+            # closed CLR type through loop scopes. Do not infer a generic
+            # collection from spelling or from the lossy [] receiver form.
+            collection = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
+            if bindings.string_collection_enumerable(collection):
+                return collection
+            return scoped_value(node)
 
         def scoped_source_creation(node):
             return exact_source(explicit_value(node))
@@ -669,6 +713,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                            typed_value=explicit_value if generic_types or named else
                                            scoped_source_creation if source_single else None,
                                            allow_named=named,
+                                           invocation_value=scalar_extension_result if extension_context else None,
                                            out_identifier=scoped_out_identifier if has_out else None,
                                            ref_identifier=scoped_ref_identifier if has_ref else None,
                                            allow_tuple=has_out and any(c.type == 'argument' and
@@ -770,7 +815,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             # as another call's argument. Its argument walk is strictly
             # into child expressions.
             return (bindings.static_source_scalar_result(node, method, owner, raw, codec, aliases or {}) or
-                    bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}))
+                    bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}) or
+                    scalar_extension_result(node))
         if node.type == 'element_access_expression':
             from csharp_extension_binding import string_indexer_type
             scalar = string_indexer_type(node, expression)
@@ -808,9 +854,14 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 # do not infer a user-defined comparison's result.
                 operator = condition.child_by_field_name('operator') if condition.type == 'binary_expression' else None
                 a, b = (condition.child_by_field_name(field) for field in ('left', 'right'))
-                if not operator or operator.type not in ('==', '!=') or not a or not b or not (
+                if not operator or not a or not b:
+                    return None
+                exact_int_comparison = (operator.type in ('<', '>', '<=', '>=', '==', '!=') and
+                                        expression(a) == expression(b) == 'int')
+                exact_null_comparison = (operator.type in ('==', '!=') and (
                         a.type == 'null_literal' and expression(b) in ('string', 'object') or
-                        b.type == 'null_literal' and expression(a) in ('string', 'object')):
+                        b.type == 'null_literal' and expression(a) in ('string', 'object')))
+                if not (exact_int_comparison or exact_null_comparison):
                     return None
             a, b = expression(left), expression(right)
             # Exact scalar reference branch and null, or identical branch
@@ -1080,6 +1131,23 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
     return values or None
 
 
+def closed_source_indexer_arguments(node, method, owner, raw, codec, bindings, aliases):
+    """A closed source indexer may use an exact primitive tuple key."""
+    from csharp_extension_binding import dictionary_key_reference
+    values = indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
+    if values is not None or node.type != 'element_access_expression' or node.has_error:
+        return values
+    args = node.child_by_field_name('subscript')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    children = [c for c in rows[0].children if c.type != 'comment']
+    if len(children) != 1 or children[0].type != 'tuple_expression':
+        return None
+    key = dictionary_key_reference(children[0], method, owner, raw, codec, bindings, aliases, None)
+    return ['@' + key] if key and key.startswith('tuple::<') else None
+
+
 def infer_external_arguments(formal, actual, inferred, bindings=None):
     """Match an invariant external class by its exact constructed type."""
     from csharp_receiver_binding import generic_parts
@@ -1194,7 +1262,7 @@ def incompatible_leading_argument(arguments, formal, bindings):
     return owner in bindings.classes and bindings.source_hierarchy(owner) is not None
 
 
-def exact_external_identity_winner(arguments, targets, signatures):
+def exact_external_identity_winner(arguments, targets, signatures, bindings=None):
     """Identity is better than every nonidentity conversion for each argument.
 
     This narrow proof does not need to decide whether an unrelated external
@@ -1207,7 +1275,15 @@ def exact_external_identity_winner(arguments, targets, signatures):
         return None
     def external(value):
         return value.startswith('@external::') and not any(c in value for c in ('<', '`', '!', '?'))
-    if not any(external(a) for a in arguments) or any(
+    nominal_argument = any(external(a) for a in arguments)
+    # A known scalar identity also beats a conversion to an external
+    # structure. Restrict to one non-string scalar and a verified closed
+    # struct formal; never infer whether that conversion exists.
+    scalar_struct_competitor = (bindings and len(arguments) == 1 and
+        arguments[0] in SCALAR_TYPES - {'string'} and any(
+            external(value) and bindings.external_types.get(value[11:], (None,))[0] == 'struct'
+            for signature in signatures.values() if signature for value in signature))
+    if not (nominal_argument or scalar_struct_competitor) or any(
             not external(a) and a not in (SCALAR_TYPES - {'string'}) | {'object'} for a in arguments):
         return None
     exact = []
@@ -1308,7 +1384,7 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         return None
     identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
-        identity = exact_external_identity_winner(arguments, targets, signatures)
+        identity = exact_external_identity_winner(arguments, targets, signatures, bindings)
     if identity is not None:
         return identity
     def external_conversions_known(types):

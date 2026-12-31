@@ -210,6 +210,9 @@ class ExtensionBindings:
         self.zero_input_func_shapes = {}
         self.enum_object_signatures = {}
         self.enum_receiver_signatures = {}
+        self.extension_generic_arities = {}
+        self.explicit_nominal_zero_shapes = {}
+        self.constrained_sequence_enum_shapes = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -261,6 +264,7 @@ class ExtensionBindings:
                              for c in rows[1:]) and
                      '+' not in owner and '\x60' not in owner)
         generic = any(c.type == 'type_parameter_list' for c in method.named_children)
+        self.extension_generic_arities[location] = sum(c.type == 'type_parameter' for c in type_parameters.named_children) if type_parameters else 0
         params = any(c.type == 'params' for c in parameters.children)
         by_reference = any(c.type == 'modifier' for row in rows[1:] for c in row.named_children)
         simple = base_simple and not generic and not params and not by_reference
@@ -305,6 +309,25 @@ class ExtensionBindings:
                     self.enum_object_signatures[location] = constrained
                 elif list(constrained) == ['~0', '~0']:
                     self.enum_receiver_signatures[location] = constrained
+        if (bindings and nominal and generic and len(rows) == 1 and not params and not by_reference and
+                bindings.external_types[nominal[11:]][0] == 'class' and 'static' in modifiers and
+                modifiers & {'public', 'internal'} and '+' not in owner and chr(96) not in owner):
+            from csharp_scalar_binding import scalar_signature
+            exact = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                     bindings=bindings, owner=owner, aliases=aliases, extension=True,
+                                     allow_constraints=True)
+            if exact is not None and list(exact) == [nominal] and exact.generic_arity and not any(exact.modes):
+                self.explicit_nominal_zero_shapes[location] = exact
+        if (bindings and generic and len(rows) == 2 and not params and not by_reference and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children if c.type == 'modifier'] == ['this'] and
+                'static' in modifiers and modifiers & {'public', 'internal'} and '+' not in owner and chr(96) not in owner):
+            bound = single_source_class_constraint(method, owner, raw, codec, bindings, aliases)
+            enum = bindings.value_type(rows[1].child_by_field_name('type'), raw, codec, owner, method, aliases or {})
+            if (bound and enum and enum.startswith('@global::') and bindings.resolve(('', enum[1:])) in bindings.enum_members and
+                    not any(c.type == '=' for c in rows[1].children) and
+                    exact_generic_slot(receiver_node, bound[0], 'System.Collections.Generic.IEnumerable' + chr(96) + '1',
+                                       method, owner, raw, codec, bindings)):
+                self.constrained_sequence_enum_shapes[location] = bound[1], enum
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
@@ -1060,6 +1083,189 @@ class ExtensionBindings:
         winner = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
         return candidates[winner][1] if winner is not None else None
 
+    def source_enum_constant_call(self, invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Resolve Enum/object extensions on an exact source enum constant."""
+        from csharp_scalar_binding import scalar_arguments, select_overload
+
+        enum = '@external::System.Enum'
+        if not namespaces or self.static_import or not any(
+                row[0] in namespaces and row[7] == enum for row in self.methods.get(name, ())):
+            return None
+        reference = bindings.source_enum_key_reference(receiver, method, owner, raw, codec, aliases)
+        target = bindings.resolve((owner, reference)) if reference else None
+        info = bindings.external_types.get('System.Enum')
+        if (target not in bindings.enum_members or not info or info[0] != 'class' or
+                info[1][:1] != ('System.ValueType',) or 'System.Enum' in bindings.types or
+                name in bindings.enum_members[target] or
+                not bindings.external_extension_safe((owner, 'external::System.Enum'), name)):
+            return None
+        values = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or getattr(
+                values, 'type_arguments', ()):
+            return None
+        count, candidates = len(values), []
+        for row in self.methods[name]:
+            if row[0] not in namespaces:
+                continue
+            if row[2] in PRIMITIVES - {'object'} or row[7] and row[7].endswith('[]'):
+                # Enum values do not have an identity/reference/boxing
+                # conversion to primitive or array extension receivers.
+                continue
+            signature = row[10]
+            if row[8] and (count < row[9] or count > row[3] and not (signature and signature.params)):
+                continue
+            if (not signature or signature[0] not in (enum, 'object') or signature.generic_arity or
+                    signature.params or any(signature.modes)):
+                return None
+            candidates.append(row)
+        if not candidates or len({row[0] for row in candidates}) != 1:
+            return None
+        # The constant has the built-in enum boxing conversion. For the
+        # supported receiver formals, compare Enum versus object only; all
+        # other possible formals and generic candidates were excluded.
+        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        selected = select_overload([enum, *values], list(signatures), signatures,
+                                   require_scalar=True, bindings=bindings)
+        return candidates[selected][1] if selected is not None else None
+
+    def constrained_sequence_enum_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """A proven List<T> element satisfying the source class constraint and exact enum argument."""
+        from csharp_scalar_binding import scalar_arguments
+        if self.static_import or not namespaces or invocation.has_error:
+            return None
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression':
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.constrained_sequence_enum_shapes for row in rows):
+            return None
+        values = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if (values is None or len(values) != 1 or any(getattr(values, 'names', ())) or
+                any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ()) or
+                not values[0].startswith('@global::') or bindings.resolve(('', values[0][1:])) not in bindings.enum_members):
+            return None
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        reference = bindings.declared_nominal_collection_reference(
+            receiver, method, owner, raw, codec, aliases, frozenset({list_type}), allow_nominal=True)
+        value = '@' + reference[1] if reference else (bindings.linq_source_member_value(
+            receiver, method, owner, raw, codec, aliases) or bindings.source_zero_sequence_result(
+                bindings.receiver(receiver, method, owner, raw, codec, aliases), owner))
+        element = bindings.nominal_sequence_element(value, spelling) if value else None
+        if not element and receiver.type == 'identifier':
+            # A positive declaration pattern List<T> inside a generic
+            # caller proves the nominal list. Its source class constraint
+            # entails the extension constraint, not a concrete runtime T.
+            kind = bindings.positive_pattern_kind(receiver, method, raw, codec)
+            bound = single_source_class_constraint(method, owner, raw, codec, bindings, aliases)
+            if kind and bound and exact_generic_slot(kind, bound[0], list_type, method, owner, raw, codec, bindings):
+                representative = '@external::' + list_type + '<' + bound[1][1:] + '>'
+                element = bindings.nominal_sequence_element(representative, spelling)
+        actual = bindings.resolve((owner, element)) if element and element.startswith('global::') else None
+        if actual not in bindings.classes:
+            return None
+        candidates = []
+        for row in rows:
+            if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                continue
+            shape = self.constrained_sequence_enum_shapes.get(row[1])
+            if not shape:
+                return None
+            base, enum = shape
+            if enum != values[0]:
+                continue
+            target = bindings.resolve(('', base[1:]))
+            if target and bindings.source_derives_from(actual, target):
+                candidates.append(row)
+        return candidates[0][1] if len(candidates) == 1 else None
+
+    def explicit_nominal_zero_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """An explicit generic zero-argument extension on an exact CLI class."""
+        from csharp_scalar_binding import constraints_satisfied, scalar_signature, value_type
+        if self.static_import or not namespaces or invocation.has_error:
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args or any(
+                c.type != 'comment' for c in args.named_children):
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'generic_name':
+            return None
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        types = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        if not identifier or not types:
+            return None
+        spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        if not any(row[1] in self.explicit_nominal_zero_shapes for row in self.methods.get(spelling, ())):
+            return None
+        slots = [c for c in types.named_children if c.type != 'comment']
+        inferred, open_class = {}, set()
+        caller_generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+        caller_names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                        for p in caller_generic.named_children if (n := p.child_by_field_name('name'))] if caller_generic else []
+        for index, slot in enumerate(slots):
+            value = value_type(slot, raw, codec, bindings, owner, method, aliases)
+            if value:
+                inferred[index] = value
+                continue
+            # Open caller T is not a concrete type. Only a proved class
+            # constraint can entail this extension's class constraint.
+            text = raw[slot.start_byte:slot.end_byte].decode(codec).removeprefix('@')
+            if slot.type != 'identifier' or text not in caller_names:
+                return None
+            signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                         bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+            if signature is None or (caller_names.index(text), 'class', False) not in signature.constraints:
+                return None
+            open_class.add(index)
+        root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference:
+            value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+        if not reference and receiver.type == 'member_access_expression':
+            reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        if not reference or not reference[1].startswith('external::') or not bindings.external_extension_safe(reference, spelling):
+            return None
+        actual = '@' + reference[1]
+        if bindings.external_types.get(actual[11:], (None,))[0] != 'class' or actual[11:] in bindings.types:
+            return None
+        candidates = []
+        for row in self.methods.get(spelling, ()):
+            if row[0] not in namespaces or self.extension_generic_arities.get(row[1]) != len(slots):
+                continue
+            # A known required argument excludes a nonzero signature.
+            if row[9] > 0:
+                continue
+            signature = self.explicit_nominal_zero_shapes.get(row[1])
+            formal = row[7]
+            if not signature or list(signature) != [actual]:
+                # Only proved incompatible receiver kinds can be omitted.
+                if row[2] in PRIMITIVES - {'object'} or formal and formal.endswith('[]'):
+                    continue
+                if formal and formal.startswith('@global::'):
+                    source = bindings.resolve(('', formal[1:]))
+                    if source and source.replace('+', '.') not in bindings.external_types:
+                        continue
+                return None
+            closed_constraints = []
+            for constraint in signature.constraints:
+                if constraint[0] in open_class:
+                    if constraint[1:] != ('class', False):
+                        return None
+                else:
+                    closed_constraints.append(constraint)
+            from csharp_scalar_binding import ScalarSignature
+            proof = ScalarSignature(list(signature), signature.names, signature.optional,
+                                    signature.generic_arity, constraints=closed_constraints)
+            if not constraints_satisfied(proof, inferred, bindings):
+                return None
+            candidates.append(row)
+        return candidates[0][1] if len(candidates) == 1 else None
+
     def resolve_external_nominal(self, name, actual, count, namespaces, arguments, bindings):
         kind = bindings.external_types.get(actual[11:], (None,))[0]
         resolver = (self.resolve_external_interface if kind == 'interface' else
@@ -1567,6 +1773,39 @@ def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, no
         inputs.append(input_type)
         slots.append(int(result[2:]))
     return tuple(inputs) if sorted(slots) == list(range(signature.generic_arity)) else None
+
+
+def single_source_class_constraint(method, owner, raw, codec, bindings, aliases):
+    """One method type slot constrained directly to a known source class."""
+    parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    rows = [p for p in parameters.named_children if p.type == 'type_parameter'] if parameters else []
+    name = rows[0].child_by_field_name('name') if len(rows) == 1 else None
+    clauses = [c for c in method.named_children if c.type == 'type_parameter_constraints_clause']
+    if not name or len(clauses) != 1:
+        return None
+    slot = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    children = [c for c in clauses[0].named_children if c.type != 'comment']
+    if (len(children) != 2 or raw[children[0].start_byte:children[0].end_byte].decode(codec).removeprefix('@') != slot or
+            children[1].type != 'type_parameter_constraint' or len(children[1].named_children) != 1):
+        return None
+    value = bindings.value_type(children[1].named_children[0], raw, codec, owner, method, aliases or {})
+    return (slot, value) if value and value.startswith('@global::') and bindings.resolve(('', value[1:])) in bindings.classes else None
+
+
+def exact_generic_slot(node, slot, definition, method, owner, raw, codec, bindings):
+    """Exact generic CLI definition with a single named method slot."""
+    generic = node if node and node.type == 'generic_name' else node.child_by_field_name('name') if node else None
+    if not generic or generic.type != 'generic_name':
+        return False
+    identifier = next((c for c in generic.named_children if c.type == 'identifier'), None)
+    arguments = next((c for c in generic.named_children if c.type == 'type_argument_list'), None)
+    values = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    if (not identifier or len(values) != 1 or values[0].type != 'identifier' or
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != slot):
+        return False
+    prefix = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+    return (not bindings.scoped_type(prefix, owner, method, 1) and
+            bindings.scoped_type(prefix, owner, method, 1, external=True) == definition and definition not in bindings.types)
 
 
 def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
@@ -2747,6 +2986,27 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     return result
             if receiver and name(function.child_by_field_name('name')) == 'ToString':
                 from csharp_scalar_binding import scalar_arguments
+                if not arguments.named_children:
+                    # The static primitive type fixes the zero-argument CLR
+                    # ToString return, including Object-valued indexer keys.
+                    operand = receiver
+                    while operand.type == 'parenthesized_expression':
+                        children = [c for c in operand.named_children if c.type != 'comment']
+                        if len(children) != 1:
+                            break
+                        operand = children[0]
+                    if operand.type == 'element_access_expression':
+                        exact = (bindings.external_expression_reference(operand, method, owner, raw, codec, aliases or {}) or
+                                 bindings.source_indexer_result_reference(operand, method, owner, raw, codec, aliases or {}))
+                        kind = exact[1][1:] if exact and exact[1].startswith('#') else None
+                    else:
+                        kind = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases, extension_context)
+                    nominal = {'object': 'Object', 'string': 'String', 'int': 'Int32', 'long': 'Int64',
+                               'bool': 'Boolean', 'char': 'Char', 'float': 'Single', 'double': 'Double',
+                               'decimal': 'Decimal'}.get(kind)
+                    if nominal and bindings.external_scalar_method_result(
+                            (owner, 'external::System.' + nominal), 'ToString', []) == 'string':
+                        return 'string'
                 value = source_member_value(receiver)
                 ref = ((owner, value[1:]) if value and value.startswith('@external::')
                        else reference(receiver) if receiver.type == 'identifier' else None)
@@ -2860,12 +3120,27 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
         return primitive_type(declared_kind, raw, codec)
     spelling = name(node)
     current, blocks, switch_names = node, [], set()
+
+    def inner_explicit_local():
+        for block in blocks:
+            entry = bindings.local_declarations(block, raw, codec).get(spelling)
+            if entry:
+                statement, declaration, _, _ = entry
+                if (statement.end_byte > node.start_byte or statement.has_error or
+                        any(c.type == 'modifier' for c in statement.named_children)):
+                    return None
+                return primitive_type(declaration.child_by_field_name('type'), raw, codec)
+        return None
+
     while current != method:
         current = current.parent
         if current == method and current.type == 'local_function_statement':
             break
-        if not current or current.type in ('local_function_statement', 'using_statement',
-                'catch_clause', 'declaration_pattern', 'query_expression'):
+        if current and current.type in ('using_statement', 'catch_clause'):
+            # A direct typed local within this body is independent of
+            # the resource/catch declaration and any outer capture.
+            return inner_explicit_local() if scope_shadows(current, spelling, raw, codec) is False else None
+        if not current or current.type in ('local_function_statement', 'declaration_pattern', 'query_expression'):
             return None
         if current.type in ('lambda_expression', 'anonymous_method_expression'):
             parameters = current.child_by_field_name('parameters')
@@ -2886,6 +3161,32 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                 if parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling:
                     if any(c.type == 'modifier' for c in parameter.named_children):
                         return None
+                    return primitive_type(parameter.child_by_field_name('type'), raw, codec)
+            # A lexically unshadowed *explicit method parameter* retains
+            # its type in a capturing lambda. Do not infer an anonymous
+            # parameter, an outer local, or a static lambda capture.
+            from csharp_receiver_binding import anonymous_shadows
+            scope = current
+            shadows = anonymous_shadows(node, method, raw, codec)
+            if shadows is None or spelling in shadows:
+                return None
+            while scope and scope != method:
+                if scope.type in ('local_function_statement', 'query_expression') or (
+                        scope.type in ('lambda_expression', 'anonymous_method_expression') and any(c.type == 'modifier' and name(c) == 'static'
+                                                                  for c in scope.named_children)):
+                    return None
+                if scope.type == 'foreach_statement':
+                    variable = scope.child_by_field_name('left')
+                    if not variable or variable.type != 'identifier' or name(variable) == spelling:
+                        return None
+                if scope.type in ('for_statement', 'using_statement', 'catch_clause', 'foreach_statement') and scope_shadows(
+                        scope, spelling, raw, codec) is not False:
+                    return None
+                scope = scope.parent
+            parameters = method.child_by_field_name('parameters')
+            for parameter in parameters.named_children if parameters else ():
+                if (parameter.type == 'parameter' and name(parameter.child_by_field_name('name')) == spelling and
+                        not any(c.type == 'modifier' for c in parameter.named_children)):
                     return primitive_type(parameter.child_by_field_name('type'), raw, codec)
             return None
         if (current.type == 'accessor_declaration' and spelling == 'value' and
@@ -2936,7 +3237,7 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             if names is None:
                 return None
             switch_names.update(names)
-        if current.type == 'block':
+        if current.type in ('block', 'switch_section'):
             blocks.append(current)
     for block in blocks:
         entry = bindings.local_declarations(block, raw, codec).get(spelling)

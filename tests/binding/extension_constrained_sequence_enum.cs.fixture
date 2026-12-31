@@ -1,0 +1,28 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Base {}
+    class Item : Base {}
+    enum Mode { Insert, Update }
+    class Reader {
+        List<Item> rows = new List<Item>();
+        List<Item> Fetch() => new List<Item>();
+        void Run(Mode mode) {
+            var ignored = 0;
+            List<Item> local = new List<Item>();
+            local.Batch(Mode.Insert); // call:batch
+            rows.Batch(mode); // call:batch
+            var inferred = Fetch();
+            inferred.Batch(mode); // call:batch
+        }
+        bool Pattern<T>(object value, Mode mode) where T : Base {
+            if (value is List<T> liston) return liston.Batch(mode); // call:batch
+            return false;
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Batch<T>(this IEnumerable<T> values, N.Mode mode) where T : N.Base => true; // target:batch
+    }
+}

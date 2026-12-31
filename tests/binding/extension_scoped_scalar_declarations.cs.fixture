@@ -1,0 +1,35 @@
+using System;
+using System.IO;
+namespace Sample
+{
+    class Reader
+    {
+        void Run(int mode, string path)
+        {
+            switch (mode)
+            {
+                case 1:
+                case 2:
+                    string identifier = "room";
+                    if (identifier.Check()) {} // call:string
+                    int count = 2;
+                    count.Check(); // call:object
+                    break;
+            }
+            using (MemoryStream resource = new MemoryStream())
+            {
+                foreach (int x in new[] { 1 })
+                {
+                    string description = x.ToString();
+                    description.Check(); // call:string
+                }
+            }
+            Action callback = () => { path.Check(); }; // call:string
+        }
+    }
+    static class Extensions
+    {
+        public static bool Check(this string value) => true; // target:string
+        public static bool Check(this object value) => false; // target:object
+    }
+}

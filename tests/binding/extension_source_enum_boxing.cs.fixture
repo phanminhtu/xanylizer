@@ -1,0 +1,28 @@
+using System;
+using System.ComponentModel;
+namespace Sample
+{
+    enum State { Available, Busy }
+    class Room { public string Kind { get; set; } }
+    class Reader : Component
+    {
+        Room CurrentRoom = new Room();
+        void Run(int mode)
+        {
+            if (State.Available.Matches(CurrentRoom.Kind)) {} // call:enum
+            switch (mode)
+            {
+                case 1:
+                    if (State.Busy.Matches(CurrentRoom.Kind)) {} // call:enum
+                    break;
+            }
+            object boxed = State.Available;
+            boxed.Matches("a"); // call:object
+        }
+    }
+    static class Extensions
+    {
+        public static bool Matches(this Enum state, object other) => true; // target:enum
+        public static bool Matches(this object state, object other) => false; // target:object
+    }
+}

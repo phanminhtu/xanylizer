@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Linq;
+using E;
+namespace N {
+    class Model {}
+    class Other {}
+    class Shadow : DataTable { public List<T> ToList<T>() => new List<T>(); } // target:shadow
+    class Source {
+        public DataTable Table { get; } = new DataTable();
+        public List<T> Read<T>() where T : class => Table.ToList<T>(); // call:table
+        void Run(DataTable table) {
+            _ = table.ToList<Model>(); // call:table
+            _ = new Source().Table.ToList<Model>(); // call:table
+            _ = new Shadow().ToList<Model>(); // call:shadow
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static List<T> ToList<T>(this DataTable table) where T : class => new List<T>(); // target:table
+        public static List<T> ToList<T>(this N.Other other) where T : class => new List<T>();
+        public static List<T> ToList<T,U>(this DataTable table) => new List<T>();
+    }
+}

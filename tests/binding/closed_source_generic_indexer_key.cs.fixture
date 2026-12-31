@@ -1,0 +1,29 @@
+using System.Collections.Generic;
+using System.Data;
+namespace N {
+    class Lookup<TKey,TValue> : IEnumerable<TKey> {
+        public IEnumerator<TKey> GetEnumerator() => throw new System.NotImplementedException();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => throw new System.NotImplementedException();
+        public TValue this[TKey key] { get => default; set {} } // target:key
+        public TValue this[int row, int column] { get => default; set {} } // target:pair
+    }
+    class Entry {
+        public string Name { get; set; }
+    }
+    class Holder {
+        readonly Lookup<string,Entry> simple = new();
+        readonly Lookup<(string,string),(int,int)> pair = new();
+        void Run(Lookup<string,Entry> simple, Lookup<(string,string),(int,int)> pair, DataRow row, KeyValuePair<string,int> column, Entry value, string name, int i) {
+            simple[name] = value; // write:key
+            simple["fixed"] = value; // write:key
+            _ = simple[name]; // read:key
+            pair[(row["ID"].ToString(), column.Key)] = (1,column.Value); // write:key
+            pair[(row["ID"] + i.ToString(), column.Key)] = (1,column.Value); // write:key
+            pair[1,2] = (1,2); // write:pair
+        }
+        void Fields(DataRow row, KeyValuePair<string,int> column, Entry value) {
+            simple[value.Name] = value;
+            pair[(row["ID"].ToString(), column.Key)] = (1,column.Value);
+        }
+    }
+}

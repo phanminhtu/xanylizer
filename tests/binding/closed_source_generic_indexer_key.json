@@ -1,0 +1,114 @@
+{
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "string"
+      ],
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          []
+        ]
+      ]
+    }
+  ],
+  "System.Int32": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          []
+        ]
+      ]
+    }
+  ],
+  "System.Collections.Generic.KeyValuePair`2": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "Key",
+      "Value"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {
+      "Key": 0,
+      "Value": 1
+    }
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [
+      "GetEnumerator"
+    ],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [
+      "GetEnumerator"
+    ],
+    ""
+  ]
+}
