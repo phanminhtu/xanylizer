@@ -7,7 +7,7 @@ SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
 LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last', 'SingleOrDefault', 'Single',
                              'Where', 'Any', 'All', 'Count', 'LongCount'})
 LINQ_ORDERING = frozenset({'OrderBy', 'OrderByDescending'})
-LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList'}
+LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList', 'ToArray'}
 STRING_COLLECTION_TYPES = frozenset({
     'System.Collections.Generic.List' + chr(96) + '1',
     'System.Collections.Generic.HashSet' + chr(96) + '1',
@@ -2473,6 +2473,9 @@ class ReceiverBindings:
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'AddDays':
                 reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)
+            if not reference and function and function.type == 'member_access_expression' and text(
+                    function.child_by_field_name('name')) == 'ToArray':
+                reference = self.materialized_where_array(node, method, owner, raw, codec, aliases)
             if reference:
                 return 'type', reference
             arguments = node.child_by_field_name('arguments')
@@ -2663,6 +2666,52 @@ class ReceiverBindings:
         return (imported and not static_import and operation not in self.linq_methods and
                 'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
                 operation in enumerable[2])
+
+    def materialized_where_array(self, node, method, owner, raw, codec, aliases, depth=0):
+        """Prove the element type of framework Where(predicate).ToArray()."""
+        if depth > 12 or node.type != 'invocation_expression':
+            return None
+        function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        name, filtered = function.child_by_field_name('name'), function.child_by_field_name('expression')
+        if (not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ToArray' or
+                any(c.type != 'comment' for c in args.named_children) or not filtered or
+                filtered.type != 'invocation_expression' or not self.linq_operation_available(node, 'ToArray')):
+            return None
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        if (self.external_types.get(enumerable, (None,))[0] != 'interface' or
+                enumerable in self.types or not self.external_extension_safe((owner, 'external::' + enumerable), 'ToArray')):
+            return None
+        function, args = filtered.child_by_field_name('function'), filtered.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        name, source = function.child_by_field_name('name'), function.child_by_field_name('expression')
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if (not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'Where' or
+                not source or not self.linq_operation_available(filtered, 'Where') or len(rows) != 1 or
+                rows[0].type != 'argument' or rows[0].child_by_field_name('name')):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'lambda_expression':
+            return None
+        parameter, body = values[0].child_by_field_name('parameters'), values[0].child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body:
+            return None
+        # The standard one-parameter predicate returns bool. Restrict this
+        # proof to ordinary comparison/pattern/boolean literal bodies.
+        if body.type == 'binary_expression':
+            operator = body.child_by_field_name('operator')
+            if not operator or operator.type not in ('==', '!=', '<', '>', '<=', '>='):
+                return None
+        elif body.type not in ('is_pattern_expression', 'boolean_literal'):
+            return None
+        root = self.declared_linq_collection(source, method, owner, raw, codec, aliases, 'Where', depth + 1)
+        reference = self.receiver_reference(root, owner) if root else None
+        if (not reference or not reference[1].startswith('global::') or not reference[1].endswith('[]') or
+                not self.resolve((reference[0], reference[1][:-2]))):
+            return None
+        return reference
 
     def ordered_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth):
         """Preserve element identity only through OrderBy[Descending](lambda).ToList()."""
@@ -2889,6 +2938,9 @@ class ReceiverBindings:
         if depth > 12 or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
         if node.type == 'invocation_expression':
+            array = self.materialized_where_array(node, method, owner, raw, codec, aliases, depth)
+            if array:
+                return 'type', array
             return self.ordered_linq_collection(node, method, owner, raw, codec, aliases, operation, depth)
         if node.type == 'member_access_expression':
             return self.source_collection_member_root(node, method, owner, raw, codec, aliases, operation)
@@ -2912,8 +2964,8 @@ class ReceiverBindings:
                                 any('var' in scope for scope in aliases.values()) or len(entry[2]) != 1):
                             return None
                         initializer = next((c for c in entry[3].named_children if c.type not in ('identifier', 'comment')), None)
-                        return (self.ordered_linq_collection(initializer, method, owner, raw, codec, aliases, operation, depth)
-                                if initializer else None)
+                        return (self.declared_linq_collection(initializer, method, owner, raw, codec, aliases, operation, depth + 1)
+                                if initializer and initializer.type == 'invocation_expression' else None)
                     break
             current = current.parent
         if kind is None:
@@ -2973,7 +3025,7 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
-        if operation not in LINQ_OPERATIONS or operation == 'ToList':
+        if operation not in LINQ_OPERATIONS or operation in ('ToList', 'ToArray'):
             return None
         if operation in LINQ_PREDICATES | LINQ_ORDERING:
             if not self.linq_operation_available(expression, operation) or argument.child_by_field_name('name'):
