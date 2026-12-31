@@ -837,6 +837,12 @@ Nested external getter/indexer chains on the contextual array parameter
 also require every getter and exact indexer signature to be known, even for
 literal keys. Only a chain rooted in that parameter can exclude the competing
 Action<object>; a captured receiver cannot provide that proof.
+Once the enclosing array extension binds, a contextual primitive receiver may
+also bind a source extension with positional scalar literal arguments,
+explicit primitive casts, null, or proven int/string captures and lambda
+locals. All competing signatures must be known non-generic scalar signatures,
+and applicability must be established even for a single candidate; named,
+by-reference, generic, unknown and complex argument shapes remain unresolved.
 An implicit local initialized by a verified external indexer chain can retain
 its known nominal or primitive result type (for example DataTable.Rows[int]
 and DataRow[string]). Each external getter and indexer in the chain must be

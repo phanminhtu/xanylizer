@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -945,7 +945,7 @@ def build_index(project, evaluated, replace=False):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
-                if arity is None and argument_count(node) == 0:
+                if arity is None:
                     contextual = array_lambda_receiver(receiver, parent, owner, projected, codec,
                                                        bindings, aliases, array_lambda_cache)
                     if contextual:
@@ -957,10 +957,12 @@ def build_index(project, evaluated, replace=False):
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                            calls.append((('array_lambda_extension', (outer_name, count, namespaces, non_generic_safe,
-                                                                      spelling, kind)),
-                                          '.' + spelling, owner, file, at['line'], at['column'],
-                                          enclosing['line'], enclosing['column'], None, receiver.type, None, 0))
+                            values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
+                            if values is not None:
+                                calls.append((('array_lambda_extension', (outer_name, count, namespaces, non_generic_safe,
+                                                                          spelling, kind, values)),
+                                              '.' + spelling, owner, file, at['line'], at['column'],
+                                              enclosing['line'], enclosing['column'], None, receiver.type, None, len(values)))
                             continue
             if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
                     'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
@@ -1211,8 +1213,9 @@ def build_index(project, evaluated, replace=False):
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension'):
                 if target_owner[0] == 'array_lambda_extension':
-                    outer, count, namespaces, safe, name, kind = target_owner[1]
-                    location = (extensions.resolve(name, kind, 0, namespaces, [], bindings=bindings)
+                    outer, count, namespaces, safe, name, kind, values = target_owner[1]
+                    location = (extensions.resolve(name, kind, len(values), namespaces, values, bindings=bindings,
+                                                   require_applicable=bool(values))
                                 if extensions.resolve_array(outer, count, namespaces, safe) else None)
                 else:
                     location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'

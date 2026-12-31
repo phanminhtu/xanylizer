@@ -562,6 +562,61 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'Reader', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal'] + [None] * 9 + ['decimal', None])
 
+    def test_contextual_scalar_arguments_and_strict_applicability(self):
+        from csharp_extension_binding import contextual_scalar_arguments, ExtensionBindings
+        raw = b'''class C {
+            void Run(int fallback, string key, long wide, object unknown) {
+                Call(row => {
+                    row[key].Use(1);
+                    row[key].Use(fallback);
+                    row[key].Use(key);
+                    int local = 0;
+                    row[key].Use(local);
+                    row[key].Use((long)0);
+                    row[key].Use(null);
+                    row[key].Use(unknown);
+                    row[key].Use(wide);
+                    row[key].Use(row);
+                    row[key].Use(fallback: 1);
+                    row[key].Use(ref fallback);
+                    row[key].Use(key + "x");
+                    row[key].Use("x"u8);
+                    var implicitLocal = 1;
+                    row[key].Use(implicitLocal);
+                });
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        pending, calls = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function.type == 'member_access_expression':
+                    calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        values = [contextual_scalar_arguments(node, method, 'C', raw, codec, bindings, {}) for node in calls]
+        self.assertEqual(values, [['int'], ['int'], ['string'], ['int'], ['long'], ['null']] + [None] * 8)
+        raw = b'namespace E { static class Ext { public static int Use(this object value, string text) => 0; } }'
+        codec, tree = parse_source(raw)
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                break
+            pending.extend(node.named_children)
+        extensions = ExtensionBindings()
+        location = ('E.Ext', 'example.cs', 1, 1)
+        extensions.add_method('E.Ext', 'Use', location, node, raw, codec, bindings, {})
+        self.assertEqual(extensions.resolve('Use', 'object', 1, {'E'}, ['string'], bindings=bindings,
+                                            require_applicable=True), location)
+        self.assertIsNone(extensions.resolve('Use', 'object', 1, {'E'}, ['int'], bindings=bindings,
+                                             require_applicable=True))
+        self.assertIsNone(extensions.resolve('Use', 'object', 1, {'E'}, None, bindings=bindings,
+                                             require_applicable=True))
+
     def test_numeric_literal_types_remain_conservative(self):
         from csharp_scalar_binding import numeric_literal_type
         self.assertEqual(numeric_literal_type('integer_literal', '0x7fffffff'), 'int')

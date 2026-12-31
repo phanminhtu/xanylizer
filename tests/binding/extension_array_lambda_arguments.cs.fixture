@@ -1,0 +1,35 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataTable table, int index, string key, int fallback) {
+            table.Select().Visit(row => { // call:visit
+                row[key].ConvertValue(0); // call:int
+                row[index].ConvertValue("default"); // call:string
+                row[key].ConvertValue(fallback); // call:int
+                row[key].ConvertValue(key); // call:string
+                int local = 1;
+                row[key].ConvertValue(local); // call:int
+                row[key].ConvertValue((long)0); // call:long
+                row[key].ConvertValue(null); // call:string
+                row[key].ConvertValue(true); // call:bool
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:visit
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static int ConvertValue(this object value, object fallback) => 0; // target:object
+        public static int ConvertValue(this object value, int fallback) => 0; // target:int
+        public static int ConvertValue(this object value, long fallback) => 0; // target:long
+        public static int ConvertValue(this object value, string fallback) => 0; // target:string
+        public static int ConvertValue(this object value, bool fallback) => 0; // target:bool
+        public static int ConvertValue(this string value, int fallback) => 0; // target:string_receiver
+    }
+}

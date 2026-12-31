@@ -240,7 +240,7 @@ class ExtensionBindings:
         return candidates[winner][1] if winner is not None else None
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None,
-                external_reference=None):
+                external_reference=None, require_applicable=False):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
         explicit = bool(getattr(arguments, 'type_arguments', ()))
         by_reference = bool(getattr(arguments, 'modes', None) and any(arguments.modes))
@@ -297,6 +297,19 @@ class ExtensionBindings:
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
         special = any(row[10] and (row[10].generic_arity or row[10].params or any(row[10].modes)) for row in matches)
+        if require_applicable:
+            # Contextual argument binding must prove applicability even for
+            # a single candidate; do not use the legacy arity-only fallback.
+            from csharp_scalar_binding import select_overload
+            if (not actual_receiver or arguments is None or named or explicit or by_reference or special or
+                    len({row[0] for row in matches}) != 1 or not all(
+                        row[10] and row[2] in (receiver, 'object') and
+                        all(t in PRIMITIVES for t in row[10]) for row in matches)):
+                return None
+            signatures = {i: row[10] for i, row in enumerate(matches)}
+            winner = select_overload([actual_receiver, *arguments], list(signatures), signatures,
+                                     require_scalar=True, bindings=bindings)
+            return matches[winner][1] if winner is not None else None
         # Generic receiver inference is supported only for known concrete scalars.
         # Explicit receiver type arguments must be identical (not numeric conversions).
         for row in matches:
@@ -517,11 +530,14 @@ def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bi
     if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
         return None
     expressions = [c for c in args[0].named_children if c.type != 'comment']
-    if len(expressions) != 1:
+    if len(expressions) != 1 or any(c.type in ('ref', 'out', 'in') for c in args[0].children):
         return None
     key = expressions[0]
     literal = key.type in ('integer_literal', 'string_literal')
-    key_type = ('int' if key.type == 'integer_literal' else 'string' if key.type == 'string_literal'
+    from csharp_scalar_binding import numeric_literal_type
+    spelling = raw[key.start_byte:key.end_byte].decode(codec)
+    key_type = (numeric_literal_type(key.type, spelling) if key.type == 'integer_literal' else
+                ('string' if not spelling.lower().endswith('u8') else None) if key.type == 'string_literal'
                 else captured_index_type(key, method, owner, raw, codec, bindings, aliases))
     if key_type not in ('int', 'string'):
         return None
@@ -685,6 +701,46 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
                  raw[receiver.start_byte:receiver.end_byte].decode(codec) == parameter else
                  array_lambda_indexer(receiver, parameter, element, method, owner, raw, codec, bindings, aliases))
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
+
+
+def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings, aliases):
+    """Only positional literals, explicit primitive casts and proven int/string captures."""
+    from csharp_scalar_binding import numeric_literal_type
+
+    def value(node):
+        if node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            return value(children[0]) if len(children) == 1 else None
+        if node.type == 'cast_expression':
+            return primitive_type(node.child_by_field_name('type'), raw, codec)
+        if node.type in ('identifier', 'member_access_expression'):
+            return captured_index_type(node, method, owner, raw, codec, bindings, aliases)
+        if node.type == 'null_literal':
+            return 'null'
+        spelling = raw[node.start_byte:node.end_byte].decode(codec)
+        if node.type in ('integer_literal', 'real_literal'):
+            return numeric_literal_type(node.type, spelling)
+        kind = {'string_literal': 'string', 'verbatim_string_literal': 'string', 'raw_string_literal': 'string',
+                'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
+        return None if kind == 'string' and spelling.lower().endswith('u8') else kind
+
+    arguments = invocation.child_by_field_name('arguments')
+    if not arguments:
+        return None
+    result = []
+    for argument in arguments.named_children:
+        if argument.type == 'comment':
+            continue
+        if argument.type != 'argument' or argument.child_by_field_name('name'):
+            return None
+        children = [c for c in argument.children if c.type != 'comment']
+        if len(children) != 1 or not children[0].is_named:
+            return None
+        kind = value(children[0])
+        if kind is None:
+            return None
+        result.append(kind)
+    return result
 
 
 def primitive_type(node, raw, codec):
