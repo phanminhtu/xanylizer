@@ -21,7 +21,7 @@ def _digest(raw):
 
 
 def _engine():
-    digest = hashlib.sha256(b'XanylizerAssemblyMetadata/1')
+    digest = hashlib.sha256(b'XanylizerAssemblyMetadata/2')
     for filename in ('csharp_assembly_types.py', 'csharp_assembly_cache.py', 'project_evidence.py'):
         digest.update(filename.encode())
         digest.update(Path(__file__).with_name(filename).read_bytes())
@@ -108,15 +108,28 @@ def _valid_slots(row):
 
 def _decode(payload, inventory_enabled):
     data = json.loads(payload)
-    if not isinstance(data, list) or len(data) != 2 or not isinstance(data[0], dict):
+    if not isinstance(data, list) or len(data) != 3 or not isinstance(data[0], dict):
         raise ValueError('Invalid metadata payload')
-    rows, extension_names = data
+    rows, extension_names, namespaces = data
     if inventory_enabled:
         if not isinstance(extension_names, list) or any(
                 type(name) not in (str, type(None)) for name in extension_names):
             raise ValueError('Invalid extension inventory')
-        inventory = set(extension_names)
-    elif extension_names is None:
+        from csharp_assembly_types import ExtensionInventory, valid_extension_namespace
+        inventory = ExtensionInventory()
+        inventory.update(extension_names)
+        if namespaces is None:
+            inventory.scope_complete = False
+        elif (not isinstance(namespaces, dict) or None in inventory or
+              set(namespaces) != set(inventory) or any(
+                  not isinstance(scopes, list) or not scopes or
+                  not all(valid_extension_namespace(scope) for scope in scopes) or
+                  len(set(scopes)) != len(scopes)
+                  for scopes in namespaces.values())):
+            raise ValueError('Invalid extension namespace inventory')
+        else:
+            inventory.namespaces = {name: set(scopes) for name, scopes in namespaces.items()}
+    elif extension_names is None and namespaces is None:
         inventory = None
     else:
         raise ValueError('Unexpected extension inventory')
@@ -185,7 +198,9 @@ class AssemblyMetadataCache:
         key = self._key(dll_hash, member_names)
         try:
             names = sorted(inventory, key=lambda name: (name is not None, name or '')) if inventory is not None else None
-            payload = json.dumps([found, names], default=_json_default, ensure_ascii=False, separators=(',', ':'))
+            from csharp_assembly_types import ExtensionInventory
+            namespaces = inventory.namespace_map() if isinstance(inventory, ExtensionInventory) else None
+            payload = json.dumps([found, names, namespaces], default=_json_default, ensure_ascii=False, separators=(',', ':'))
             if len(payload) > MAX_PAYLOAD:
                 return
             self.connection.execute('INSERT OR REPLACE INTO assembly_metadata VALUES(?,?,?,?,?)',

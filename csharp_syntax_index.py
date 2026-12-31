@@ -627,7 +627,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         if b'global' not in raw and b'g\x00l\x00o\x00b\x00a\x00l' not in raw and b'\x00g\x00l\x00o\x00b\x00a\x00l' not in raw:
             continue
         codec = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
-        if not re.search(r'\bglobal\s+using\s+', raw.decode(codec)):
+        if not re.search(r'\bglobal\b(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*[\r\n]+)+using\b', raw.decode(codec)):
             continue
         projected = projections[entry['file']]
         codec, tree = parsed_model(entry['file'], projected)
@@ -1761,7 +1761,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'], None,
                                   receiver.type, None, 0))
                     continue
-                array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
+                array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases,
+                                                        extension_scope(owner, node))
                                if not field_initializer else None)
                 if array_count is not None:
                     count, element, non_generic_safe = array_count
@@ -1808,7 +1809,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       None, receiver.type, None, argument_count(node)))
                         continue
                 array_context = (array_lambda_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
-                                                      array_lambda_cache) if bindings.contextual_parameters and
+                                                      array_lambda_cache, extension_scope(owner, node)) if bindings.contextual_parameters and
                                  arity is None and not field_initializer else None)
                 primitive = (None if array_context else primitive_receiver(
                     receiver, parent, owner, projected, codec, bindings, aliases, (extensions, extension_scope(owner, node))))
@@ -1890,7 +1891,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       None, receiver.type, None, argument_count(node)))
                         continue
                     contextual = array_context or array_lambda_receiver(receiver, parent, owner, projected, codec,
-                                                                         bindings, aliases, array_lambda_cache)
+                                                                         bindings, aliases, array_lambda_cache, extension_scope(owner, node))
                     if contextual:
                         namespaces = extension_scope(owner, node)
                         if namespaces:

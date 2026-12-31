@@ -56,6 +56,38 @@ class ScopeCacheTests(unittest.TestCase):
         self.assertEqual(set(bindings.local_declarations(block, raw, codec)), {'first', 'second'})
         self.assertIs(bindings.local_declarations(block, raw, codec), bindings.local_declarations(block, raw, codec))
 
+    def test_pattern_guard_cache_preserves_positions_labels_and_file_reset(self):
+        raw = b"""class A {
+            void M(object value) {
+                target.Touch();
+                if (!(value is Item target)) return;
+                target.Touch();
+                barrier: target.Touch();
+                target.Touch();
+                if (!(value is Item second)) { value.ToString(); }
+                second.Touch();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = next(nodes(tree.root_node, 'method_declaration'))
+        bindings = ReceiverBindings(['A','Item'])
+        bindings.aliases(tree, raw, codec)
+        receivers = [n.child_by_field_name('expression')
+                     for n in nodes(method, 'member_access_expression')
+                     if raw[n.start_byte:n.end_byte].endswith(b'.Touch')]
+        def results():
+            return [bool(bindings.positive_pattern_kind(n, method, raw, codec)) for n in receivers]
+        self.assertEqual(results(), [False, True, False, False, False])
+        self.assertEqual(len(bindings.block_pattern_guards), 1)
+        guards = next(iter(bindings.block_pattern_guards.values()))
+        self.assertEqual([n.type for n in guards], ['labeled_statement', 'if_statement'])
+        self.assertEqual(results(), [False, True, False, False, False])
+        self.assertIs(guards, next(iter(bindings.block_pattern_guards.values())))
+        other = b'class B { void N() {} }'
+        other_codec, other_tree = parse_source(other)
+        bindings.aliases(other_tree, other, other_codec)
+        self.assertFalse(bindings.block_pattern_guards)
+
     def test_scalar_arguments_reuse_block_declarations(self):
         raw = b'class A { void M(int p) { int x = 1, y = 2; F(x, y, p); F(x); { string x = ""; F(x); } } }'
         codec, tree = parse_source(raw)

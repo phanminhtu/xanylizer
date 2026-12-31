@@ -1,0 +1,16 @@
+using System.ComponentModel;
+namespace N {
+    class Reader {
+        void Run(BackgroundWorker worker) {
+            worker.DoWork += (s, e) => {
+                var text = e.Argument?.ToString().Trim();
+                _ = text.Check(); // call:text
+                _ = (e.Argument?.ToString().Trim('x')).Check(); // call:text
+            };
+        }
+    }
+    static class Ext {
+        public static int Check(this string text) => 1; // target:text
+        public static int Check(this object text) => 0;
+    }
+}

@@ -25,7 +25,21 @@
     null,
     {},
     {},
-    []
+    [
+      "Bytes",
+      "Render"
+    ],
+    {},
+    {},
+    {},
+    {
+      "Bytes": [
+        "Hidden.Extensions"
+      ],
+      "Render": [
+        "Hidden.Extensions"
+      ]
+    }
   ],
   "System.Array": [
     "class",

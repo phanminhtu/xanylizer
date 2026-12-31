@@ -1,0 +1,107 @@
+{
+  "System.EventArgs": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.ComponentModel.BackgroundWorker": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "DoWork"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {
+      "DoWork": "System.ComponentModel.DoWorkEventHandler"
+    }
+  ],
+  "System.ComponentModel.DoWorkEventHandler": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    [
+      "object",
+      "@external::System.ComponentModel.DoWorkEventArgs"
+    ]
+  ],
+  "System.ComponentModel.DoWorkEventArgs": [
+    "class",
+    [
+      "System.EventArgs"
+    ],
+    [
+      "Argument"
+    ],
+    "",
+    {
+      "Argument": "object"
+    }
+  ]
+}

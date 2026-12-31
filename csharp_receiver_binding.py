@@ -368,6 +368,7 @@ class ReceiverBindings:
         self.types = set(types)
         self.external_types = external_types or {}
         self.block_locals = {}
+        self.block_pattern_guards = {}
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -557,6 +558,7 @@ class ReceiverBindings:
         if self.file_type_references is not None:
             self.file_type_references.clear()
         self.block_locals = {}
+        self.block_pattern_guards = {}
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -4482,15 +4484,23 @@ class ReceiverBindings:
                 # An abrupt true branch dominates subsequent statements in
                 # this block only along paths where its condition was false.
                 # A label could be entered without passing the guard.
-                for previous in reversed(current.named_children):
+                # The only preceding statements that affect this proof
+                # are labels (barriers) and if statements with a direct
+                # exit. Index them once per syntax block, retaining their
+                # exact reverse order and per-use position checks.
+                if current not in self.block_pattern_guards:
+                    self.block_pattern_guards[current] = tuple(
+                        previous for previous in reversed(current.named_children)
+                        if previous.type == 'labeled_statement' or
+                        previous.type == 'if_statement' and direct_exit(previous.child_by_field_name('consequence')))
+                for previous in self.block_pattern_guards[current]:
                     if previous.end_byte > node.start_byte:
                         continue
                     if previous.type == 'labeled_statement':
                         break
-                    if previous.type == 'if_statement' and direct_exit(previous.child_by_field_name('consequence')):
-                        kind = positive(previous.child_by_field_name('condition'), False)
-                        if kind:
-                            return kind
+                    kind = positive(previous.child_by_field_name('condition'), False)
+                    if kind:
+                        return kind
             if current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
                 if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:

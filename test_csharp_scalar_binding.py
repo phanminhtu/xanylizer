@@ -2982,6 +2982,43 @@ class ScalarBindingTests(unittest.TestCase):
         del external[obj]
         self.assertEqual(actual(), [None] * 6)
 
+    def test_scoped_cli_extension_absence_requires_complete_scope_and_inventory(self):
+        from csharp_extension_binding import ExtensionBindings, cli_extension_absent, no_extension_alternative
+        obj = ('class', (), frozenset(), '') + (None,) * 18 + (frozenset({'Visit','Render'}),)
+        complete = obj + ({}, {}, {}, {'Visit':('Hidden.Tools',), 'Render':('', 'Other')})
+        external = {'System.Object': complete}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        extensions = ExtensionBindings()
+        bindings.extension_bindings = extensions
+        scope = {'', 'Visible'}
+        self.assertTrue(cli_extension_absent('Visit', bindings, scope))
+        self.assertFalse(cli_extension_absent('Visit', bindings, {'', 'Hidden.Tools'}))
+        self.assertFalse(cli_extension_absent('Render', bindings, scope))
+        self.assertFalse(cli_extension_absent('Visit', bindings, None))
+        self.assertFalse(cli_extension_absent('Visit', bindings, {'', '@Hidden'}))
+        self.assertFalse(cli_extension_absent('Visit', bindings, {'', None}))
+        self.assertFalse(no_extension_alternative('Visit', bindings))  # narrow change only
+        for invalid in (None, {'Visit':('Hidden.Tools',)}, {'Visit':(None,), 'Render':('Other',)},
+                        {'Visit':(), 'Render':('Other',)}, {'Visit':('Hidden.Tools',), 'Render':None}):
+            external['System.Object'] = complete[:26] + (invalid,)
+            self.assertFalse(cli_extension_absent('Visit', bindings, scope))
+        external['System.Object'] = complete
+        bindings.source_extension_inventory_complete = False
+        self.assertFalse(cli_extension_absent('Visit', bindings, scope))
+        bindings.source_extension_inventory_complete = True
+        extensions.global_import('global using static Some.Tools;')
+        self.assertFalse(cli_extension_absent('Visit', bindings, scope))
+        extensions.static_import = False
+        extensions.global_import('global /*comment*/ using @Hidden.Tools;')
+        self.assertFalse(cli_extension_absent('Visit', bindings, scope))
+        extensions.global_scope_complete = True
+        extensions.global_import('global using Alias.Tools;')
+        bindings.global_aliases['Alias'] = 'Hidden'
+        self.assertFalse(cli_extension_absent('Visit', bindings, scope))
+        # The pre-existing globally absent proof remains usable with old metadata.
+        external['System.Object'] = obj
+        self.assertTrue(cli_extension_absent('Missing', bindings))
+
     def test_array_object_key_or_unused_rejects_other_uses(self):
         from csharp_extension_binding import array_action_object_key_or_unused
         raw = b"""using System.Collections;
@@ -2999,9 +3036,13 @@ class ScalarBindingTests(unittest.TestCase):
                     ('interface', (), frozenset(), 'object', {}, {}, (('object',),))}
         bindings = ReceiverBindings(['C'], external_types=external)
         aliases = bindings.aliases(tree, raw, codec)
-        def check():
-            return [array_action_object_key_or_unused(call, method, 'C', raw, codec, bindings, aliases) for call in calls]
+        def check(namespaces=None):
+            return [array_action_object_key_or_unused(call, method, 'C', raw, codec, bindings, aliases, namespaces) for call in calls]
         self.assertEqual(check(), [True, True, False, False])
+        external['System.Object'] = obj[:22] + (frozenset({'Visit'}), {}, {}, {}, {'Visit': ('Hidden',)})
+        self.assertEqual(check({'', 'Visible'}), [True, True, False, False])
+        self.assertEqual(check({'', 'Hidden'}), [False]*4)
+        external['System.Object'] = obj
         external['System.Collections.IDictionary'] = ('interface', (), frozenset(), 'object', {}, {}, (('object',), ('string',)))
         self.assertEqual(check(), [True, False, False, False])
 
@@ -3025,10 +3066,13 @@ class ScalarBindingTests(unittest.TestCase):
                     'System.Reflection.MethodInfo': ('class', ('System.Reflection.MemberInfo',), frozenset(), '')}
         bindings = ReceiverBindings(['C'], external_types=external)
         aliases = bindings.aliases(tree, raw, codec)
-        def check():
+        def check(namespaces=None):
             return [pattern_only_action_parameter(call, '@external::System.Reflection.MemberInfo',
-                    method, 'C', raw, codec, bindings, aliases) for call in calls]
+                    method, 'C', raw, codec, bindings, aliases, namespaces) for call in calls]
         self.assertEqual(check(), [True, False, False, False])
+        external['System.Object'] = obj[:22] + (frozenset({'Visit'}), {}, {}, {}, {'Visit': ('Hidden',)})
+        self.assertEqual(check({'', 'Visible'}), [True, False, False, False])
+        self.assertEqual(check({'', 'Hidden'}), [False]*4)
         external['System.Object'] = obj[:22] + (frozenset({'Visit'}),)
         self.assertEqual(check(), [False] * 4)
 

@@ -25,7 +25,17 @@
     null,
     {},
     {},
-    []
+    [
+      "Visit"
+    ],
+    {},
+    {},
+    {},
+    {
+      "Visit": [
+        "Hidden.Extensions"
+      ]
+    }
   ],
   "System.Reflection.Assembly": [
     "class",

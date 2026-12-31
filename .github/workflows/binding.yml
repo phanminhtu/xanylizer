@@ -12,6 +12,7 @@ on:
       - 'csharp_assembly_cache.py'
       - 'csharp_file_model_cache.py'
       - 'test_csharp_file_model_cache.py'
+      - 'test_csharp_scope_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
@@ -26,6 +27,7 @@ on:
       - 'test_csharp_primitive_string_path_chain.py'
       - 'test_csharp_list_for_indexer.py'
       - 'test_csharp_dictionary_list_scalar_element.py'
+      - 'test_csharp_event_conditional_trim_local.py'
       - 'test_csharp_optional_enum_extension_result.py'
       - 'test_csharp_scoped_scalar_receiver.py'
       - 'test_csharp_enum_dictionary_delegate.py'
@@ -50,6 +52,7 @@ on:
       - 'csharp_assembly_cache.py'
       - 'csharp_file_model_cache.py'
       - 'test_csharp_file_model_cache.py'
+      - 'test_csharp_scope_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
       - 'test_csharp_assembly_types.py'
@@ -64,6 +67,7 @@ on:
       - 'test_csharp_primitive_string_path_chain.py'
       - 'test_csharp_list_for_indexer.py'
       - 'test_csharp_dictionary_list_scalar_element.py'
+      - 'test_csharp_event_conditional_trim_local.py'
       - 'test_csharp_optional_enum_extension_result.py'
       - 'test_csharp_scoped_scalar_receiver.py'
       - 'test_csharp_enum_dictionary_delegate.py'
@@ -119,7 +123,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_file_model_cache test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_primitive_string_path_chain test_csharp_list_for_indexer test_csharp_dictionary_list_scalar_element test_csharp_optional_enum_extension_result test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_compare_csharp_catalog
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_file_model_cache test_csharp_scope_cache test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_primitive_string_path_chain test_csharp_list_for_indexer test_csharp_dictionary_list_scalar_element test_csharp_event_conditional_trim_local test_csharp_optional_enum_extension_result test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_compare_csharp_catalog
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash
@@ -133,17 +137,22 @@ jobs:
             # Recheck the preceding batch as well; a failed early fixture must not hide later cases.
             base="$BEFORE"
             if git cat-file -e "$BEFORE^" 2>/dev/null; then base="$BEFORE^"; fi
-            files=$(git diff --name-only "$base" "$GITHUB_SHA" -- 'tests/binding/*.cs.fixture')
+            files=$(git diff --name-only "$base" "$GITHUB_SHA" -- 'tests/binding/*.cs.fixture' 'tests/binding/*.json')
           else
-            files=$(git diff --name-only HEAD^ HEAD -- 'tests/binding/*.cs.fixture')
+            files=$(git diff --name-only HEAD^ HEAD -- 'tests/binding/*.cs.fixture' 'tests/binding/*.json')
           fi
           cases=()
           while IFS= read -r file; do
-            if [[ -f "$file" ]]; then
-              name=${file##*/}
-              cases+=("${name%.cs.fixture}")
+            name=${file##*/}
+            name=${name%.cs.fixture}
+            name=${name%.json}
+            if [[ -f "tests/binding/$name.cs.fixture" ]]; then
+              cases+=("$name")
             fi
           done <<< "$files"
+          if (( ${#cases[@]} )); then
+            mapfile -t cases < <(printf '%s\n' "${cases[@]}" | sort -u)
+          fi
           if (( ${#cases[@]} == 0 )); then cases=(overload); fi
           failed=0
           for name in "${cases[@]}"; do

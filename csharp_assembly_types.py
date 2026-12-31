@@ -3,10 +3,47 @@ from bisect import bisect_right
 import hashlib
 from functools import lru_cache
 import mmap
+import re
 from pathlib import Path
 import struct
 
 from project_evidence import pe_info
+
+
+def valid_extension_namespace(namespace):
+    """Exact ordinary CLR namespace; unsupported spellings fail closed."""
+    return isinstance(namespace, str) and (namespace == '' or bool(
+        re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', namespace)))
+
+
+class ExtensionInventory(set):
+    """Backward-compatible name collector with optional exact namespace proof."""
+    def __init__(self):
+        super().__init__()
+        self.namespaces = {}
+        self.scope_complete = True
+
+    def record(self, name, namespace):
+        self.add(name)
+        if not name or not valid_extension_namespace(namespace):
+            self.scope_complete = False
+        else:
+            self.namespaces.setdefault(name, set()).add(namespace)
+
+    def namespace_map(self):
+        if (not self.scope_complete or None in self or set(self.namespaces) != set(self) or
+                any(not scopes for scopes in self.namespaces.values())):
+            return None
+        return {name: tuple(sorted(scopes)) for name, scopes in self.namespaces.items()}
+
+    def merge(self, inventory):
+        self.update(inventory)
+        scopes = inventory.namespace_map() if isinstance(inventory, ExtensionInventory) else None
+        if scopes is None:
+            self.scope_complete = False
+        else:
+            for name, namespaces in scopes.items():
+                self.namespaces.setdefault(name, set()).update(namespaces)
 
 
 def assembly_types(data, member_names=(), extension_methods=None):
@@ -161,6 +198,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
         ca_parent_width = coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43))
         ca_type_width = coded(3, (6, 10))
         method_starts = [item[3] for item in details[1:]]
+        scoped_inventory = isinstance(extension_methods, ExtensionInventory)
+        nested_owners = set()
+        if scoped_inventory:
+            if (rows[5] or 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in definitions or
+                    any(not 1 <= start <= rows[6] + 1 for start in method_starts) or
+                    method_starts != sorted(method_starts)):
+                extension_methods.scope_complete = False
+            for i in range(rows[41]):
+                at = offsets[41] + i * sizes[41]
+                child, outer = integer(at, index(2)), integer(at + index(2), index(2))
+                if not 1 <= child < len(definitions) or not 1 <= outer < len(definitions):
+                    extension_methods.scope_complete = False
+                nested_owners.add(child)
 
         def extension_attribute(encoded):
             tag, row = encoded & 7, encoded >> 3
@@ -189,7 +239,20 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 continue
             if extension_attribute(integer(at + ca_parent_width, ca_type_width)):
                 method = offsets[6] + (row - 1) * sizes[6]
-                extension_methods.add(string(integer(method + 8, string_size)))
+                name = string(integer(method + 8, string_size))
+                if not scoped_inventory:
+                    extension_methods.add(name)
+                    continue
+                owner_index = bisect_right(method_starts, row)
+                namespace = None
+                # Include internal and public top-level declaration types.
+                # Nested types and nonstandard owner mapping are unproved.
+                if (extension_methods.scope_complete and 1 <= owner_index < len(details) and
+                        owner_index not in nested_owners and details[owner_index][0] & 7 in (0, 1) and
+                        definition_names[owner_index] != '<Module>'):
+                    at = offsets[2] + (owner_index - 1) * sizes[2]
+                    namespace = string(integer(at + 4 + string_size, string_size))
+                extension_methods.record(name, namespace)
 
     def compressed(at, end):
         if at >= end:
@@ -1108,7 +1171,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 def reference_types(items, project, member_names=(), metadata_cache=None):
     """Return only unambiguous globally visible reference types and their hashes."""
     types, hashes, seen = {}, {}, set()
-    extension_methods = set() if member_names else None
+    extension_methods = ExtensionInventory() if member_names else None
     for item in items:
         aliases = item.get('Aliases', '')
         if aliases and 'global' not in (a.strip() for a in aliases.split(',')):
@@ -1128,7 +1191,10 @@ def reference_types(items, project, member_names=(), metadata_cache=None):
                     if pe_info(data)['format'] != 'managed_pe':
                         return {}, {}
                     if metadata_cache is None:
-                        found = assembly_types(data, member_names, extension_methods)
+                        inventory = ExtensionInventory() if extension_methods is not None else None
+                        found = assembly_types(data, member_names, inventory)
+                        if extension_methods is not None:
+                            extension_methods.merge(inventory)
                         hashes[str(path)] = hashlib.sha256(data).hexdigest()
                     else:
                         digest = hashlib.sha256(data).hexdigest()
@@ -1138,7 +1204,7 @@ def reference_types(items, project, member_names=(), metadata_cache=None):
                             if hashlib.sha256(data).hexdigest() != digest:
                                 return {}, {}
                         else:
-                            inventory = set() if extension_methods is not None else None
+                            inventory = ExtensionInventory() if extension_methods is not None else None
                             found = assembly_types(data, member_names, inventory)
                             # Do not publish decoded metadata under a hash
                             # if an input changed while it was being read.
@@ -1146,7 +1212,7 @@ def reference_types(items, project, member_names=(), metadata_cache=None):
                                 return {}, {}
                             metadata_cache.put(digest, member_names, found, inventory)
                         if extension_methods is not None:
-                            extension_methods.update(inventory)
+                            extension_methods.merge(inventory)
                         hashes[str(path)] = digest
         except (OSError, ValueError, UnicodeError, struct.error, OverflowError):
             return {}, {}
@@ -1154,8 +1220,11 @@ def reference_types(items, project, member_names=(), metadata_cache=None):
             types[name] = info if name not in types else None
     if extension_methods is not None and (obj := types.get('System.Object')):
         defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None,
-                    frozenset(), None, None, {}, None, {}, {})
+                    frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None)
         padded = obj + defaults[len(obj) - 4:]
         inventory = None if None in extension_methods else frozenset(extension_methods)
-        types['System.Object'] = padded[:22] + (inventory,) + padded[23:]
+        # Preserve the legacy global name inventory (22), and add the
+        # separate namespace proof (26) without changing later slots.
+        types['System.Object'] = padded[:22] + (inventory,) + padded[23:26] + (
+            extension_methods.namespace_map(),) + padded[27:]
     return {name: info for name, info in types.items() if info}, hashes

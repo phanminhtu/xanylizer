@@ -269,6 +269,69 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     return data
 
 
+def extension_namespace_fixture(nested=False, marker=False, unknown_namespace=False):
+    """Minimal CLI tables with method extension attributes and exact owners."""
+    strings = bytearray(b'\0')
+    def string(value):
+        if not value:
+            return 0
+        index = len(strings)
+        strings.extend(value.encode() + b'\0')
+        return index
+
+    methods = [('Outside' if unknown_namespace else 'Library.First', 'Extensions', 0x181, 'Render'),
+               ('Library.Second', 'Extensions', 0x180, 'Render'),
+               ('', 'Extensions', 0x181, 'GlobalOnly')]
+    if nested:
+        methods.append(('', 'Nested', 0x183, 'NestedOnly'))
+    refs = [('System.Runtime.CompilerServices', 'ExtensionAttribute')]
+    if marker:
+        refs.append(('System.Runtime.CompilerServices', 'ExtensionMarkerAttribute'))
+    valid = sum(1 << index for index in (1, 2, 6, 10, 12)) | ((1 << 41) if nested else 0)
+    counts = [len(refs), len(methods) + 2, len(methods), 1, len(methods)]
+    if nested:
+        counts.append(1)
+    tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1, valid, 0))
+    tables.extend(struct.pack('<' + 'I' * len(counts), *counts))
+    for namespace, name in refs:
+        tables.extend(struct.pack('<HHH', 0, string(name), string(namespace)))
+    for namespace, name, flags in [('', '<Module>', 0), ('System', 'Object', 1)]:
+        tables.extend(struct.pack('<IHHHHH', flags, string(name), string(namespace), 0, 1, 1))
+    for row, (namespace, name, flags, _) in enumerate(methods, 1):
+        if unknown_namespace and row == 1:
+            namespace = 'Broken+Namespace'
+        tables.extend(struct.pack('<IHHHHH', flags, string(name), string(namespace), 0, 1, row))
+    for _, _, _, name in methods:
+        tables.extend(struct.pack('<IHHHHH', 0, 0, 0x16, string(name), 0, 1))
+    tables.extend(struct.pack('<HHH', 9, string('.ctor'), 0)) # TypeRef ExtensionAttribute
+    for row in range(1, len(methods) + 1):
+        tables.extend(struct.pack('<HHH', row << 5, 11, 0))  # MethodDef, MemberRef
+    if nested:
+        tables.extend(struct.pack('<HH', len(methods) + 2, 3))
+    blob = b'\0'
+    version = b'v4.0.30319\0\0'
+    header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
+    header.extend(struct.pack('<HH', 0, 3))
+    start = len(header) + 12 + 20 + 16
+    header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
+    header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
+    header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
+    metadata = header + tables + strings + blob
+    data = bytearray(0x400 + len(metadata))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x14c, 1)
+    struct.pack_into('<H', data, 0x94, 224)
+    struct.pack_into('<I', data, 0x98, 0x10b)
+    struct.pack_into('<I', data, 0x98 + 92, 16)
+    struct.pack_into('<II', data, 0x98 + 96 + 14 * 8, 0x2000, 72)
+    struct.pack_into('<IIII', data, 0x98 + 224 + 8, len(data) - 0x200, 0x2000, len(data) - 0x200, 0x200)
+    struct.pack_into('<II', data, 0x208, 0x2200, len(metadata))
+    data[0x400:] = metadata
+    return data
+
+
 class AssemblyTypeTests(unittest.TestCase):
     def test_external_nested_name_absence_requires_complete_cli_inventory(self):
         metadata = assembly_types(managed_fixture(nested_table=True), {'op_Implicit'})
@@ -786,7 +849,7 @@ class AssemblyTypeTests(unittest.TestCase):
                 # must also miss, not enter semantic binding.
                 digest = expected[1][assembly_key]
                 key = cache._key(digest, names)
-                bad = json.dumps([{'Example.Derived':['class', [], [], '', {'Value':[]} ]}, []])
+                bad = json.dumps([{'Example.Derived':['class', [], [], '', {'Value':[]} ]}, [], {}])
                 db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
                            (bad, cache._integrity(key,bad), *key))
                 self.assertEqual(reference_types(items, project, names, cache), expected)
@@ -831,6 +894,63 @@ class AssemblyTypeTests(unittest.TestCase):
                 return hit
             with patch.object(cache, 'get', side_effect=mutate_after_lookup):
                 self.assertEqual(reference_types(items, root/'A.csproj', names, cache), ({}, {}))
+
+    def test_extension_namespace_inventory_exact_method_owners(self):
+        from csharp_assembly_types import ExtensionInventory
+        expected = {'Render': ('Library.First', 'Library.Second'), 'GlobalOnly': ('',)}
+        raw = extension_namespace_fixture()
+        legacy = set()
+        assembly_types(raw, {'Render'}, legacy)
+        scoped = ExtensionInventory()
+        assembly_types(raw, {'Render'}, scoped)
+        self.assertEqual(scoped, legacy)
+        self.assertEqual(scoped.namespace_map(), expected)
+        for variant in ('nested', 'unknown_namespace', 'marker'):
+            raw = extension_namespace_fixture(**{variant: True})
+            legacy, scoped = set(), ExtensionInventory()
+            assembly_types(raw, {'Render'}, legacy)
+            assembly_types(raw, {'Render'}, scoped)
+            self.assertEqual(scoped, legacy)
+            self.assertIsNone(scoped.namespace_map(), variant)
+            self.assertEqual(None in legacy, variant == 'marker')
+
+    def test_extension_namespace_inventory_preserves_cache_and_global_slot(self):
+        import json
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        with tempfile.TemporaryDirectory() as directory, sqlite3.connect(':memory:') as db:
+            root = Path(directory)
+            dll = root/'Example.dll'
+            dll.write_bytes(extension_namespace_fixture())
+            items, names = [{'Identity':dll.name}], {'Render'}
+            cache = AssemblyMetadataCache(db)
+            fresh = reference_types(items, root/'A.csproj', names)
+            self.assertEqual(fresh[0]['System.Object'][22], frozenset({'Render','GlobalOnly'}))
+            self.assertEqual(fresh[0]['System.Object'][26],
+                             {'Render': ('Library.First','Library.Second'), 'GlobalOnly': ('',)})
+            cold = reference_types(items, root/'A.csproj', names, cache)
+            warm = reference_types(items, root/'A.csproj', names, cache)
+            self.assertEqual(fresh, cold)
+            self.assertEqual(cold, warm)
+            self.assertEqual(cache.hits, 1)
+            key = cache._key(fresh[1][str(dll.resolve())],names)
+            payload = db.execute('SELECT payload FROM assembly_metadata').fetchone()[0]
+            rows, global_names, namespaces = json.loads(payload)
+            del namespaces['Render'] # complete inventory cannot omit a global name
+            corrupt = json.dumps([rows, global_names, namespaces])
+            db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
+                       (corrupt, cache._integrity(key, corrupt), *key))
+            self.assertEqual(reference_types(items, root/'A.csproj', names, cache), fresh)
+            self.assertEqual(cache.hits, 1)
+            self.assertEqual(cache.misses, 2)
+            # Unproved scoped inventory stays None after cache reuse; global
+            # inventory still lists every extension method from the assembly.
+            dll.write_bytes(extension_namespace_fixture(nested=True))
+            nested = reference_types(items, root/'A.csproj', names, cache)
+            self.assertIsNone(nested[0]['System.Object'][26])
+            self.assertIn('NestedOnly', nested[0]['System.Object'][22])
+            self.assertEqual(reference_types(items, root/'A.csproj', names, cache), nested)
+            self.assertEqual(cache.hits, 2)
 
     def test_cached_assembly_extension_inventory_keeps_incomplete_marker(self):
         import sqlite3
