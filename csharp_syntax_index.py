@@ -516,6 +516,12 @@ def build_index(project, evaluated, replace=False):
                 if not name:
                     continue
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                # Fill the candidate name index before binding any file.
+                # Unqualified inherited/member uses may have no explicit dot
+                # or invocation anywhere in the project, and the declaration
+                # can occur in a later Compile item.
+                if node.type in ('field_declaration', 'property_declaration'):
+                    member_names.add(spelling)
                 key = owner, spelling
                 value = (scalar, bool(modifiers & {'static', 'const'}), readable, public,
                          assembly_readable, protected_readable) if scalar else None

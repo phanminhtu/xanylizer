@@ -1207,3 +1207,10 @@ base, require the verified generic ancestry, absence of source GetEnumerator
 hiding, exact inherited public Collection<T>.GetEnumerator returning
 IEnumerator<T>, and the exact Current VAR getter. Missing/ambiguous metadata
 or a custom enumerator prevents emitting the inferred iteration receiver.
+
+Declaration prepass now fills the field/property name candidate index for
+all Compile items before binding any references. In particular, an
+unqualified inherited protected field in a closed generic base can be
+resolved even when its declaration file is processed later; source member
+lookup and lexical shadow/visibility checks still decide identity. The
+two-file fixture checks both Compile orders (including a shadowing parameter).

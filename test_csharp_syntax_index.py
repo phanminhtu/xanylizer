@@ -18,6 +18,46 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_unqualified_source_member_names_are_file_order_independent(self):
+        reader = '''namespace N;
+class Entry : RootList<Entry> {
+    public bool Active => IsRoot && true;
+    public int Value { get => Count; set { Count = value; } }
+    void Run() { if (IsRoot) { } }
+    void Shadow(bool IsRoot) { if (IsRoot) { } }
+}
+'''
+        declaration = '''namespace N;
+class Factory<T> where T : class, new() { }
+class RootList<T> : Factory<T> where T : class, new() {
+    protected bool IsRoot;
+    protected int Count { get; set; }
+}
+'''
+        for first in (True, False):
+            with self.subTest(reader_first=first), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = root / 'A.csproj'
+                project.write_text('<Project />', encoding='utf-8')
+                files = ('AReader.cs', 'ZDeclaration.cs') if first else ('ZReader.cs', 'ADeclaration.cs')
+                for file, source in zip(files, (reader, declaration)):
+                    (root / file).write_text(source, encoding='utf-8')
+                for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                             'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                    subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+                export = root / 'msbuild.json'
+                export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                              'DefineConstants': ''},
+                                              'Items': {'Compile': [{'Identity': f} for f in (files if first else files[::-1])]}}),
+                                  encoding='utf-8')
+                index = Index(build_index(project, export))
+                roots = index.findusage('N.RootList' + chr(96) + '1.IsRoot', limit=0)
+                self.assertEqual(roots['total'], 2, roots)
+                self.assertEqual({row['member'] for row in roots['items']}, {'N.Entry.Active', 'N.Entry.Run'})
+                counts = index.findusage('N.RootList' + chr(96) + '1.Count', limit=0)
+                self.assertCountEqual([row['operation'] for row in counts['items']], ['Read', 'Write'])
+                self.assertTrue(all(row['file'] == files[0] for row in roots['items'] + counts['items']))
+
     def test_field_initializer_extension_requires_exact_applicability_and_simple_context(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

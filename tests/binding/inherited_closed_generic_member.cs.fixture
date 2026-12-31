@@ -1,0 +1,28 @@
+namespace Demo
+{
+    public class Factory<T> where T : class, new() { }
+    public class RootList<T> : Factory<T> where T : class, new()
+    {
+        protected bool IsRoot; // target:isroot
+        public int Count { get; set; } // target:count
+    }
+    public class Entry : RootList<Entry>
+    {
+        private string name; // target:name
+        public string Name
+        {
+            get => IsRoot ? "" : name; // read:isroot,name
+            set
+            {
+                if (IsRoot) { } // read:isroot
+                else { name = value; } // write:name
+            }
+        }
+        public bool HasItems => IsRoot && Count > 0; // read:isroot,count
+        public void Run()
+        {
+            if (IsRoot) // read:isroot
+                Count++; // readwrite:count
+        }
+    }
+}
