@@ -1,0 +1,26 @@
+namespace N {
+    class Base<T> where T : class {
+        public void Hidden<U>(U value) {} // target:base
+    }
+    class Bag<T> : Base<T> where T : class {
+        protected T current; // target:current
+        protected static T shared; // target:shared
+        public void Check<U>(U value) {} // target:generic
+        public void Hidden<U>(U value) {} // target:derived
+        public void Overload<U>(U value) {} // target:overload
+        public void Overload(object value) {}
+        public void Required<U>(U value) where U : class {} // target:required
+        public void Run(object unknown) {
+            Check(shared); // read:shared
+            Hidden(current); // read:current
+            Overload(current); // read:current
+            Required(current); // read:current
+            if (unknown is T pattern) {
+                System.Action callback = () => Check(pattern); // skip
+            }
+        }
+        public void Shadow<U>(U current) {
+            Check(current); // skip
+        }
+    }
+}

@@ -2391,6 +2391,27 @@ class ReceiverBindings:
         """Exact source indexer receiver from a local or a readable source member."""
         if node.type == 'this':
             return None if static_scope(method, raw, codec) else owner
+        if node.type in ('cast_expression', 'parenthesized_expression'):
+            # An explicit cast of an exactly declared object operand has
+            # a nominal static source receiver even inside a nested class.
+            # Keep the cast path separate from ordinary expression guessing.
+            cast = node
+            while cast.type == 'parenthesized_expression':
+                children = [c for c in cast.named_children if c.type != 'comment']
+                if len(children) != 1:
+                    return None
+                cast = children[0]
+            operand = cast.child_by_field_name('value') if cast.type == 'cast_expression' else None
+            if not operand or operand.type != 'identifier':
+                return None
+            root = self.receiver(operand, method, owner, raw, codec, aliases)
+            actual = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not actual or actual[1] != '#object':
+                return None
+            reference = self.explicit_source_cast_reference(cast, method, owner, raw, codec, aliases)
+            target = self.resolve(reference)
+            return (target if target in self.classes and not self.type_parameters.get(target) and
+                    target not in self.incomplete_type_bases else None)
         if node.type == 'identifier':
             root = self.receiver(node, method, owner, raw, codec, aliases)
             if root:
@@ -3198,6 +3219,38 @@ class ReceiverBindings:
                 not isinstance(proof[1], (tuple, list)) or operation in proof[1]):
             return None
         return name, parts[1][position]
+
+    def interface_dictionary_foreach_reference(self, reference):
+        """Exact IDictionary<K,V> foreach through CLI IEnumerable<KeyValuePair<K,V>>."""
+        prefix = 'System.Collections.Generic.'
+        dictionary, collection, enumerable, enumerator, pair = (
+            prefix + name + chr(96) + arity for name, arity in
+            (('IDictionary', '2'), ('ICollection', '1'), ('IEnumerable', '1'),
+             ('IEnumerator', '1'), ('KeyValuePair', '2')))
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2 or
+                not self.exact_closed_nominal_slot(reference[0], reference[1])):
+            return None
+        # Only the ordinary known interface chain may participate. A
+        # different declared enumeration method could hide the generic
+        # IEnumerable method; its projection alone would not prove foreach.
+        ancestry = self.framework_receiver_definitions(reference, None)
+        if ancestry != {dictionary, collection, enumerable, 'System.Collections.IEnumerable'}:
+            return None
+        if any('GetEnumerator' in self.external_types[name][2] for name in (dictionary, collection)):
+            return None
+        sequence = self.external_types[enumerable]
+        current = self.external_types.get(enumerator)
+        proof = sequence[13] if len(sequence) > 13 else None
+        if (not proof or proof[0] != enumerator or tuple(proof[1]) != (0,) or
+                'GetEnumerator' not in sequence[2] or not current or current[0] != 'interface' or
+                enumerator in self.types or len(current) < 9 or current[8].get('Current') != 0 or
+                'Current' not in current[2] or self.external_types.get(pair, (None,))[0] != 'struct' or
+                pair in self.types):
+            return None
+        element = self.dictionary_linq_element(reference, None, allow_nominal_slots=True)
+        expected = 'external::' + pair + '<' + ','.join(parts[1]) + '>'
+        return (reference[0], expected) if element == expected else None
 
     def concrete_dictionary_foreach_reference(self, reference):
         if not reference or not self.exact_closed_nominal_slot(reference[0], reference[1]):
@@ -4191,7 +4244,7 @@ class ReceiverBindings:
                 return False
         return True
 
-    def grouped_linq_signature_proof(self, node, reference, operation, expected, owner, raw, codec, data_row=False):
+    def grouped_linq_signature_proof(self, node, reference, operation, expected, owner, raw, codec, data_row=False, string_group_comparer=False):
         """Select a single exact standard LINQ signature after all visible CLI collisions."""
         from collections import Counter
         if operation == 'ToDictionary':
@@ -4293,6 +4346,24 @@ class ReceiverBindings:
                 if signature == expected:
                     found += 1
                     continue
+                if string_group_comparer and operation == 'GroupBy':
+                    # The exact StringComparer value cannot be either of
+                    # the other three-argument selector delegates.
+                    tick = chr(96)
+                    group = 'System.Linq.IGrouping' + tick + '2'
+                    fn = 'System.Func' + tick + '2'
+                    fn3 = 'System.Func' + tick + '3'
+                    competitors = (
+                        (3, enumerable + '<' + group + '<$1,$2>>',
+                         (enumerable + '<$0>', fn + '<$0,$1>', fn + '<$0,$2>')),
+                        (3, enumerable + '<$2>',
+                         (enumerable + '<$0>', fn + '<$0,$1>', fn3 + '<$1,' + enumerable + '<$0>,$2>')),
+                    )
+                    if (signature in competitors and all(
+                            (info := self.external_types.get(t)) and info[0] == 'class' and t not in self.types and
+                            len(info) > 14 and info[14] is False for t in ('System.StringComparer', fn, fn3)) and
+                            all(self.external_types[t][1][:1] == ('System.MulticastDelegate',) for t in (fn, fn3))):
+                        continue
                 # FirstOrDefault(TSource defaultValue) cannot accept our
                 # lambda for an exact nominal source class/record.
                 if operation == 'FirstOrDefault' and signature == (1, '$0', (enumerable + '<$0>', '$0')):
@@ -6277,6 +6348,12 @@ class ReceiverBindings:
                         if element and self.exact_closed_nominal_slot(owner, element):
                             return 'type', (owner, element)
                         pair = self.concurrent_dictionary_foreach_reference(reference)
+                        if not pair and collection.type == 'identifier':
+                            dictionary = 'System.Collections.Generic.IDictionary' + chr(96) + '2'
+                            declared = self.declared_nominal_collection_reference(
+                                collection, method, owner, raw, codec, aliases, frozenset({dictionary}),
+                                foreach_collection=True)
+                            pair = self.interface_dictionary_foreach_reference(declared)
                         if (not pair and collection.type == 'identifier' and reference and
                                 reference[1].endswith('[key]')):
                             nominal_dictionary = self.declared_dictionary_reference(
@@ -6579,13 +6656,53 @@ class ReceiverBindings:
                 'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
                 operation in enumerable[2])
 
-    def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31):
+    def source_grouped_count_extensions_absent(self, reference, namespaces):
+        """Exclude the exact visible scalar/DataTable Count receivers on IGrouping."""
+        from csharp_assembly_types import valid_extension_namespace
+        tick = chr(96)
+        grouping = 'System.Linq.IGrouping' + tick + '2'
+        expected = 'external::' + grouping + '<#string,external::System.Data.DataRow>'
+        extensions = self.extension_bindings
+        if (not reference or reference[1] != expected or
+                not self.framework_receiver_definitions(reference, 'Count') or
+                self.external_types.get(grouping, (None,))[0] != 'interface' or
+                grouping in self.types or not namespaces or not self.source_extension_inventory_complete or
+                not extensions or not extensions.global_scope_complete or extensions.static_import):
+            return False
+        rows = extensions.methods.get('Count', ())
+        if 'Count' in self.source_extension_names and not rows:
+            return False
+        # The receiver is an exact interface. It cannot implicitly
+        # reference/box-convert to String or DataTable, and extension
+        # receiver conversions never use user-defined conversions.
+        for row in rows:
+            if not valid_extension_namespace(row[0]):
+                return False
+            if row[0] not in namespaces:
+                continue
+            if row[2] == 'string' and row[7] in (None, '@external::System.String'):
+                definition = 'System.String'
+            elif row[7] == '@external::System.Data.DataTable' and row[2] is None:
+                definition = 'System.Data.DataTable'
+            else:
+                return False
+            if (definition in self.types or
+                    self.external_types.get(definition, (None,))[0] != 'class'):
+                return False
+        return True
+
+    def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
+                                       grouped_count_reference=None):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
         if (not isinstance(namespaces, (set, frozenset)) or '' not in namespaces or
                 any(not valid_extension_namespace(namespace) for namespace in namespaces) or
-                not self.source_extension_inventory_complete or name in self.source_extension_names):
+                not self.source_extension_inventory_complete):
+            return None
+        if name in self.source_extension_names and not (
+                name == 'Count' and grouped_count_reference is not None and
+                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces)):
             return None
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
@@ -6694,6 +6811,49 @@ class ReceiverBindings:
         result = 'external::' + row_collection + '<external::System.Data.DataRow>'
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
+
+    def framework_data_row_where_parameter(self, node, method, owner, raw, codec, aliases, namespaces):
+        """One implicit DataRow predicate parameter after exact DataTable.AsEnumerable."""
+        call = self.grouped_linq_call(node, 'Where', 1, raw, codec)
+        if not call:
+            return None
+        source, (selector,) = call
+        shape = self.grouped_linq_lambda(selector)
+        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces)
+        if not shape or not reference:
+            return None
+        tick = chr(96)
+        row_collection = 'System.Data.EnumerableRowCollection' + tick + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        typed = 'System.Data.TypedTableBase' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+        ancestry = self.framework_receiver_definitions(reference, 'Where')
+        info = self.external_types.get(row_collection, ())
+        if (reference[1] != 'external::' + row_collection + '<external::System.Data.DataRow>' or
+                not ancestry or enumerable not in ancestry or
+                any(definition in ancestry for definition in (typed, parallel, queryable, immutable)) or
+                len(info) < 8 or not any(p[0] == enumerable and tuple(p[1]) == (0,) for p in info[7][1])):
+            return None
+        fn2 = 'System.Func' + tick + '2<$0,#bool>'
+        fn3 = 'System.Func' + tick + '3<$0,#int,#bool>'
+        expr = 'System.Linq.Expressions.Expression' + tick + '1'
+        def sig(source, result, fn):
+            return 1, result + '<$0>', (source + '<$0>', fn)
+        expected = {
+            'System.Data.EnumerableRowCollectionExtensions': (sig(row_collection, row_collection, fn2),),
+            'System.Data.TypedTableBaseExtensions': (sig(typed, row_collection, fn2),),
+            'System.Linq.Enumerable': (sig(enumerable, enumerable, fn2), sig(enumerable, enumerable, fn3)),
+            'System.Linq.ParallelEnumerable': (sig(parallel, parallel, fn2), sig(parallel, parallel, fn3)),
+            'System.Linq.Queryable': (sig(queryable, queryable, expr + '<' + fn2 + '>'),
+                                      sig(queryable, queryable, expr + '<' + fn3 + '>')),
+            'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
+        }
+        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        if not candidates or not candidates.intersection(('System.Linq.Enumerable', 'System.Data.EnumerableRowCollectionExtensions')):
+            return None
+        return owner, 'external::System.Data.DataRow'
 
     def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces,
                                              allow_exact_list=False, require_enumerable_result=False):
@@ -6885,7 +7045,8 @@ class ReceiverBindings:
             'System.MemoryExtensions': tuple((1, '#int', (source, value)) for source in (span, readonly_span)
                                              for value in ('$0', readonly_span)),
         }
-        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected, metadata_slot=34)
+        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected,
+                                                         metadata_slot=34, grouped_count_reference=reference)
         return bool(candidates and 'System.Linq.Enumerable' in candidates)
 
     def framework_grouped_anonymous_values(self, node, method, owner, raw, codec, aliases, namespaces):
@@ -8205,6 +8366,137 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
                                                          namespaces, allow_exact_list=True)
 
+    def exact_group_orderby_comparer(self, call, reference, method, owner, raw, codec, aliases):
+        """Only the standard OrderBy comparer overload on an exact interface."""
+        selector = self.linq_ordering_selector(call, method, owner, raw, codec, aliases)
+        if not selector or not selector[1] or not self.linq_ordered_interface_safe(owner):
+            return False
+        namespaces = self.grouped_linq_namespaces(call, owner, raw, codec)
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        grouping = 'System.Linq.IGrouping' + tick + '2'
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or parts[0] not in ('external::' + enumerable, 'external::' + grouping):
+            return False
+        ancestry = self.framework_receiver_definitions(reference, 'OrderBy')
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        row = 'System.Data.EnumerableRowCollection' + tick + '1'
+        typed = 'System.Data.TypedTableBase' + tick + '1'
+        comp = 'System.Collections.Generic.IComparer' + tick + '1'
+        if (not ancestry or enumerable not in ancestry or any(name in ancestry for name in (queryable, parallel, row, typed)) or
+                self.external_types.get(queryable, (None,))[0] != 'interface' or queryable in self.types or
+                self.external_types.get(comp, (None,))[0] != 'interface' or comp in self.types or
+                any(self.external_types.get(name, (None,))[0] != 'class' or name in self.types
+                    for name in (parallel, row, typed))):
+            return False
+        fn = 'System.Func' + tick + '2<$0,$1>'
+        comparer = comp + '<$1>'
+        def signatures(collection, result, selector=fn):
+            return tuple((2, result + '<$0>', (collection + '<$0>', selector) + args)
+                         for args in ((), (comparer,)))
+        expected = {
+            'System.Linq.Enumerable': signatures(enumerable, 'System.Linq.IOrderedEnumerable' + tick + '1'),
+            'System.Linq.Queryable': signatures(queryable, 'System.Linq.IOrderedQueryable' + tick + '1',
+                'System.Linq.Expressions.Expression' + tick + '1<' + fn + '>'),
+            'System.Linq.ParallelEnumerable': signatures(parallel, 'System.Linq.OrderedParallelQuery' + tick + '1'),
+            'System.Data.EnumerableRowCollectionExtensions': signatures(row, 'System.Data.OrderedEnumerableRowCollection' + tick + '1'),
+            'System.Data.TypedTableBaseExtensions': signatures(typed, 'System.Data.OrderedEnumerableRowCollection' + tick + '1'),
+        }
+        candidates = self.framework_extension_candidates('OrderBy', call, method, namespaces, expected, metadata_slot=34)
+        return bool(candidates and 'System.Linq.Enumerable' in candidates)
+
+    def ordered_group_foreach_parameter(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """An inner typed foreach OrderBy selector over a proven outer ordered group."""
+        inner = invocation.parent
+        if (collection.type != 'identifier' or not inner or inner.type != 'foreach_statement' or
+                inner.child_by_field_name('right') != invocation or method.type not in (
+                    'method_declaration', 'constructor_declaration')):
+            return None
+        inner_kind = inner.child_by_field_name('type')
+        if not inner_kind or inner_kind.type == 'implicit_type':
+            return None
+        selector = self.linq_ordering_selector(invocation, method, owner, raw, codec, aliases)
+        if not selector or not selector[1] or selector[0] != expression:
+            return None
+        spelling = raw[collection.start_byte:collection.end_byte].decode(codec).removeprefix('@')
+        current, outer = inner.parent, None
+        while current and current != method:
+            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
+                return None
+            if current.type != 'foreach_statement' and (current.type in SCOPED_EXPRESSIONS or current.type in ('for_statement', 'catch_clause', 'using_statement', 'labeled_statement')):
+                return None
+            if current.type == 'foreach_statement':
+                left = current.child_by_field_name('left')
+                if not left or left.type != 'identifier':
+                    return None
+                if raw[left.start_byte:left.end_byte].decode(codec).removeprefix('@') == spelling:
+                    outer = current
+                    break
+                return None
+            current = current.parent
+        if not outer or outer.has_error or self.global_var_alias or 'var' in self.simple_type_names or any('var' in scope for scope in aliases.values()):
+            return None
+        kind, body = outer.child_by_field_name('type'), outer.child_by_field_name('body')
+        ordered = outer.child_by_field_name('right')
+        if not kind or kind.type != 'implicit_type' or not body or not body.start_byte <= inner.start_byte < body.end_byte:
+            return None
+        order_call = self.grouped_linq_call(ordered, 'OrderBy', 2, raw, codec)
+        group_call = self.grouped_linq_call(order_call[0], 'GroupBy', 2, raw, codec) if order_call else None
+        if not group_call:
+            return None
+        group_selector = self.linq_ordering_selector(order_call[0], method, owner, raw, codec, aliases)
+        outer_selector = self.linq_ordering_selector(ordered, method, owner, raw, codec, aliases)
+        if not group_selector or not outer_selector or not group_selector[1] or not outer_selector[1]:
+            return None
+        source = self.grouped_source_collection(group_call[0], method, owner, raw, codec, aliases)
+        if not source and group_call[0].type == 'member_access_expression':
+            value = self.linq_source_member_value(group_call[0], method, owner, raw, codec, aliases)
+            parts = generic_parts(value) if value else None
+            if parts and parts[0] in ('@external::System.Collections.Generic.IEnumerable' + chr(96) + '1',
+                                     '@external::System.Collections.Generic.List' + chr(96) + '1'):
+                source = owner, value[1:]
+        element = self.grouped_linq_element(source, 'GroupBy')
+        target = self.resolve(element)
+        explicit = self.reference(inner_kind, owner, method, raw, codec, aliases)
+        if (not element or not target or self.kinds.get(target) not in ('class', 'record') or
+                self.type_parameters.get(target) or '<' in element[1] or not explicit or '<' in explicit[1] or
+                self.resolve(explicit) != target or
+                not self.linq_group_string_key(group_selector, element, owner, raw, codec) or
+                not self.linq_string_ordering_key(selector, element, owner, raw, codec)):
+            return None
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        grouping = 'System.Linq.IGrouping' + tick + '2'
+        fn = 'System.Func' + tick + '2<$0,$1>'
+        equality = 'System.Collections.Generic.IEqualityComparer' + tick + '1'
+        signature = (2, enumerable + '<' + grouping + '<$1,$0>>',
+                     (enumerable + '<$0>', fn, equality + '<$1>'))
+        if (self.external_types.get(equality, (None,))[0] != 'interface' or equality in self.types or
+                not self.grouped_linq_signature_proof(order_call[0], source, 'GroupBy', signature, owner, raw, codec, string_group_comparer=True)):
+            return None
+        group = owner, 'external::' + grouping + '<#string,' + element[1] + '>'
+        sequence = owner, 'external::' + enumerable + '<' + group[1] + '>'
+        shape = self.grouped_linq_lambda(outer_selector[0])
+        info = self.external_types.get(grouping)
+        if not shape or shape[1].type != 'member_access_expression' or not self.grouping_element_reference(group) or not info or len(info) <= 8 or info[8].get('Key') != 0:
+            return None
+        root, member = shape[1].child_by_field_name('expression'), shape[1].child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[shape[0].start_byte:shape[0].end_byte] or
+                raw[member.start_byte:member.end_byte].decode(codec) != 'Key' or
+                not self.exact_group_orderby_comparer(ordered, sequence, method, owner, raw, codec, aliases) or
+                not self.exact_group_orderby_comparer(invocation, group, method, owner, raw, codec, aliases)):
+            return None
+        ordered_result = owner, 'external::System.Linq.IOrderedEnumerable' + tick + '1<' + group[1] + '>'
+        enumerator = 'System.Collections.Generic.IEnumerator' + tick + '1'
+        seq_info, iter_info = self.external_types.get(enumerable), self.external_types.get(enumerator)
+        evidence = seq_info[13] if seq_info and len(seq_info) > 13 else None
+        return element if (self.external_interface_sequence_element(ordered_result, None, allow_ordered=True) == group[1] and
+                           evidence and 'GetEnumerator' in seq_info[2] and evidence[0] == enumerator and tuple(evidence[1]) == (0,) and
+                           iter_info and iter_info[0] == 'interface' and enumerator not in self.types and
+                           len(iter_info) > 8 and iter_info[8].get('Current') == 0) else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -8218,6 +8510,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'OrderBy' and collection.type == 'identifier':
+            grouped_foreach = self.ordered_group_foreach_parameter(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if grouped_foreach:
+                return 'type', grouped_foreach
         grouped = self.grouped_linq_parameter_reference(invocation, expression, operation, method, owner, raw, codec, aliases)
         if grouped:
             return 'type', grouped

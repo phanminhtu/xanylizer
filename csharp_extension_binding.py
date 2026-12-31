@@ -68,7 +68,7 @@ def namespace_import(spelling):
 
 
 def nested_static_extension_import(spelling, namespace, bindings):
-    """A verified nested type cannot declare C# extension methods."""
+    """Prove a static import contributes no extension methods."""
     match = re.fullmatch(r'(?:global\s+)?using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*;',
                          spelling)
     if not match:
@@ -85,7 +85,20 @@ def nested_static_extension_import(spelling, namespace, bindings):
     external = bool(info and len(info) > 15 and child in info[15] and parent not in bindings.qualified_types)
     if external:
         return not source
-    return len(source) == 1 and '+' in next(iter(source))
+    if len(source) != 1:
+        return False
+    owner = next(iter(source))
+    if '+' in owner:
+        return True
+    # A root/global-qualified static import of a uniquely resolved source
+    # class contributes no extension candidates when the complete declaration
+    # inventory proves that it has none. Keep inherited, incomplete and
+    # external type imports opaque; nested imports retain their old proof.
+    extensions = bindings.extension_bindings
+    return bool(owner == qualified and owner in bindings.classes and
+                owner not in bindings.base_types and owner not in bindings.incomplete_type_bases and
+                bindings.source_extension_inventory_complete and extensions is not None and
+                owner not in extensions.extension_declaring_types)
 
 
 def lexical_extension_namespace(spelling, namespace, bindings):
@@ -236,6 +249,7 @@ class ExtensionBindings:
         self.static_import = False
         self.global_scope_complete = True
         self.methods = {}
+        self.extension_declaring_types = set()
         self.array_shapes = {}
         self.enumerable_actions = set()
         self.hashset_actions = set()
@@ -243,6 +257,7 @@ class ExtensionBindings:
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
+        self.private_byte_vector_zero = set()
         self.func_selector_shapes = {}
         self.zero_input_func_shapes = {}
         self.zero_input_func_result_shapes = {}
@@ -274,6 +289,7 @@ class ExtensionBindings:
         if not rows or rows[0].type != 'parameter' or not any(c.type == 'modifier' and
                 raw[c.start_byte:c.end_byte].decode(codec) == 'this' for c in rows[0].named_children):
             return
+        self.extension_declaring_types.add(owner)
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
         type_parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
@@ -329,6 +345,20 @@ class ExtensionBindings:
             if return_only or (not params_opaque and any(not item for item in optional)):
                 self.implicit_zero_inapplicable.add(location)
         supported = simple and not any(optional)
+        # Keep private declarations out of every namespace-wide resolver.
+        # Their exact zero-argument byte[] signature is usable only when
+        # the caller belongs to the very same source declaring type.
+        declaring = method.parent.parent if method.parent else None
+        if (bindings and receiver_type == 'byte[]' and modifiers == {'private', 'static'} and
+                len(rows) == 1 and not generic and not params and not by_reference and
+                not method.has_error and '+' not in owner and chr(96) not in owner and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and
+                not any(c.type == '=' for c in rows[0].children) and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            self.private_byte_vector_zero.add(location)
         namespace = owner.rpartition('.')[0]
         signature = []
         for parameter in rows[1:]:
@@ -494,6 +524,44 @@ class ExtensionBindings:
     def cli_extension_absent(name, bindings, namespaces=None):
         return cli_extension_absent(name, bindings, namespaces)
 
+    def data_row_where_object_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact object extension predicate on a DataRow string-key source getter chain."""
+        if not namespaces or self.static_import or invocation.has_error:
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+        if (not receiver or receiver.type != 'element_access_expression' or not name or name.type != 'identifier' or
+                not args or any(c.type != 'comment' for c in args.named_children)):
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if (not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(spelling, ())) or
+                not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        selector = invocation.parent
+        argument = selector.parent if selector and selector.type == 'lambda_expression' and selector.child_by_field_name('body') == invocation else None
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        outer = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        if not outer or outer.type != 'invocation_expression':
+            return None
+        parameter = selector.child_by_field_name('parameters')
+        shape = indexer_key_expression(receiver)
+        if not parameter or parameter.type != 'implicit_parameter' or not shape:
+            return None
+        row, key = shape
+        if (row.type != 'identifier' or raw[row.start_byte:row.end_byte] != raw[parameter.start_byte:parameter.end_byte] or
+                key.type != 'member_access_expression' or
+                bindings.linq_source_member_value(key, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        reference = bindings.framework_data_row_where_parameter(outer, method, owner, raw, codec, aliases, namespaces)
+        if not reference or bindings.external_indexer(reference, 'string') != 'object':
+            return None
+        # DataRow.Item[string] returns a statically typed object; no cast or
+        # dynamic inference is needed. The selected predicate must return bool.
+        target = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
+        if self.scalar_returns.get(target) != 'bool':
+            return None
+        return [(invocation, name, target)]
+
     def contextual_byte_vector_call(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
         """A byte[] source extension on a captured CLI getter, with a proved callback member argument."""
         if (not self.byte_vector_returns or not namespaces or self.static_import or not self.global_scope_complete or
@@ -589,10 +657,11 @@ class ExtensionBindings:
                     entry = found
             current = current.parent
         context = bindings.contextual_parameters.get(current.id) if current and current.type == 'lambda_expression' else None
-        from csharp_receiver_binding import local_names
+        from csharp_receiver_binding import disjoint_local_shadow, local_names
         outer_names = local_names(method, raw, codec)
         if (not context or not entry or spelling == context[0] or current.has_error or
-                outer_names is None or spelling in outer_names):
+                outer_names is None or spelling in outer_names and
+                not disjoint_local_shadow(method, receiver, spelling, raw, codec)):
             return None
         statement, declaration, variables, variable = entry
         kind = declaration.child_by_field_name('type')
@@ -679,6 +748,10 @@ class ExtensionBindings:
             if row[2] in PRIMITIVES - {'object'}:
                 continue
             signature = row[10]
+            if (not signature and row[1] in self.private_byte_vector_zero and
+                    row[1][0] == owner and bindings.source_extension_inventory_complete):
+                from csharp_scalar_binding import ScalarSignature
+                signature = ScalarSignature(['byte[]'], ['receiver'], [False])
             if (not signature or signature.params or signature.generic_arity or any(signature.modes) or
                     len(signature) != 1 or signature[0] not in ('byte[]', 'object')):
                 return None
@@ -3264,7 +3337,41 @@ def qualified_callback_requires_element(node, parameter, element, method, owner,
     return False
 
 
-def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings):
+def scoped_string_replace_callback(name, values, bindings, namespaces):
+    """Exclude Action<object> using exact String.Replace and lexical extension scope."""
+    from csharp_assembly_types import valid_extension_namespace
+    extensions = bindings.extension_bindings
+    string = bindings.external_types.get('System.String')
+    obj = bindings.external_types.get('System.Object')
+    if (name != 'Replace' or tuple(values) != ('string', 'string') or
+            not namespaces or '' not in namespaces or not extensions or extensions.static_import or
+            not extensions.global_scope_complete or not bindings.source_extension_inventory_complete or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports) or
+            not cli_extension_absent(name, bindings, namespaces) or
+            not string or string[0] != 'class' or string[1][:1] != ('System.Object',) or
+            'System.String' in bindings.types or not obj or obj[0] != 'class' or
+            'System.Object' in bindings.types or len(string) <= 15 or len(obj) <= 15 or
+            name in obj[2] or name in obj[15] or name in string[15]):
+        return False
+    signature = string[11].get(name)
+    if not signature or signature[0] != 'string':
+        return False
+    rows = [tuple(row) for row in signature[1]]
+    if (len(rows) != len(set(rows)) or
+            {row for row in rows if len(row) == 2} != {('char', 'char'), ('string', 'string')}):
+        return False
+    # Exact metadata excludes optional/params and unsupported overloads.
+    # Visible source extension overloads are safe only when their receiver
+    # is itself statically string (object has no implicit conversion).
+    sources = extensions.methods.get(name, ())
+    if name in bindings.source_extension_names and not sources:
+        return False
+    return all(valid_extension_namespace(row[0]) and
+               (row[0] not in namespaces or row[2] == 'string') for row in sources)
+
+
+def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=None):
     """A proved instance method on the element excludes the object alternative."""
     if node.type != 'invocation_expression' or node.has_error or element == 'object':
         return False
@@ -3276,11 +3383,12 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
             raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
         return False
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-    if not no_extension_alternative(spelling, bindings):
-        return False
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
     if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return False
+    if not no_extension_alternative(spelling, bindings) and not (
+            element == 'string' and scoped_string_replace_callback(spelling, values, bindings, namespaces)):
         return False
     if not bindings.external_extension_safe((owner, 'external::System.Object'), spelling, len(values)):
         return False
@@ -3377,6 +3485,53 @@ def constructor_requires_element(node, parameter, element, method, owner, raw, c
                 not bindings.implicit_conversion('object', formal))
 
 
+def byte_append_format_argument(node, parameter, method, owner, raw, codec, bindings, aliases):
+    """A CLR byte/object argument binds the exact normal StringBuilder.AppendFormat overload."""
+    arg = node.parent
+    arguments = arg.parent if arg and arg.type == 'argument' else None
+    call = arguments.parent if arguments and arguments.type == 'argument_list' else None
+    if not call or call.type != 'invocation_expression' or call.has_error:
+        return False
+    function = call.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression' or call.child_by_field_name('arguments') != arguments:
+        return False
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter or
+            not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'AppendFormat'):
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 2 or rows[1] != arg or any(
+            row.type != 'argument' or row.child_by_field_name('name') for row in rows):
+        return False
+    first, second = ([c for c in row.children if c.type != 'comment'] for row in rows)
+    if (second != [node] or len(first) != 1 or first[0].type not in
+            ('string_literal', 'verbatim_string_literal', 'raw_string_literal') or
+            raw[first[0].start_byte:first[0].end_byte].decode(codec).lower().endswith('u8')):
+        return False
+    reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+    builder = 'System.Text.StringBuilder'
+    if not reference or reference[1] != 'external::' + builder or builder in bindings.types:
+        return False
+    info = bindings.external_types.get(builder)
+    byte = bindings.external_types.get('System.Byte')
+    string = bindings.external_types.get('System.String')
+    provider = bindings.external_types.get('System.IFormatProvider')
+    value_type = bindings.external_types.get('System.ValueType')
+    obj = bindings.external_types.get('System.Object')
+    return bool(info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                len(info) > 36 and info[36].get('AppendFormat') == 'string_object' and
+                byte and byte[0] == 'struct' and byte[1][:1] == ('System.ValueType',) and
+                len(byte) > 14 and byte[14] is False and 'System.Byte' not in bindings.types and
+                string and string[0] == 'class' and string[1][:1] == ('System.Object',) and
+                len(string) > 14 and string[14] is False and 'System.String' not in bindings.types and
+                provider and provider[0] == 'interface' and 'System.IFormatProvider' not in bindings.types and
+                value_type and value_type[0] == 'class' and value_type[1][:1] == ('System.Object',) and
+                len(value_type) > 14 and value_type[14] is False and 'System.ValueType' not in bindings.types and
+                obj and obj[0] == 'class' and len(obj) > 14 and obj[14] is False and 'System.Object' not in bindings.types and
+                bindings.external_extension_safe((owner, 'external::System.Object'), 'AppendFormat'))
+
+
 def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
                                       element_value=None):
     """Prove each parameter use accepts both the element and object delegates."""
@@ -3394,24 +3549,27 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
     if not parameter or parameter.type != 'implicit_parameter' or not body:
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-    concat_safe = False
-    if element_value == 'string':
+    lexical_parameter_safe = False
+    if element_value in ('string', 'byte'):
         from csharp_receiver_binding import anonymous_shadows, local_names
         lexical, scoped, inner = (local_names(method, raw, codec),
                                   anonymous_shadows(invocation, method, raw, codec),
                                   local_names(body, raw, codec))
-        concat_safe = (lexical is not None and scoped is not None and inner is not None and
+        lexical_parameter_safe = (lexical is not None and scoped is not None and inner is not None and
                        parameter_name not in lexical | scoped | inner)
     extension_context = (bindings.extension_bindings, namespaces) if bindings.extension_bindings and namespaces else None
     pending = [body]
     while pending:
         node = pending.pop()
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            if (lexical_parameter_safe and element_value == 'byte' and
+                    byte_append_format_argument(node, parameter_name, method, owner, raw, codec, bindings, aliases)):
+                continue
             # The built-in string+string and string+object operations both
             # produce a string. Prove the independent operand's static
             # string type; syntactic '+' alone is not evidence.
             binary = node.parent
-            if concat_safe and binary and binary.type == 'binary_expression':
+            if lexical_parameter_safe and element_value == 'string' and binary and binary.type == 'binary_expression':
                 operator = binary.child_by_field_name('operator')
                 left, right = binary.child_by_field_name('left'), binary.child_by_field_name('right')
                 other = right if left == node else left if right == node else None
@@ -3479,14 +3637,14 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
         return None
-    shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
+    shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases, namespaces)
     if shape and shape[0] == 1 and not shape[2] and array_action_object_key_or_unused(
             invocation, method, owner, raw, codec, bindings, aliases, namespaces, element_value):
         return 1, element_value, True  # Both callbacks valid; array receiver has identity conversion.
     return shape
 
 
-def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases):
+def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases, namespaces=None):
     """Check a positional implicit Action body and its object-delegate proof."""
     function = invocation.child_by_field_name('function')
     if function.child_by_field_name('name').type != 'identifier':
@@ -3527,7 +3685,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 qualified_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 static_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
-                element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
+                element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, namespaces) or
                 constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True

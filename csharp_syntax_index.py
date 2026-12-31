@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_anonymous_binding import anonymous_shape
+from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, type_position_only_shadow)
@@ -1439,6 +1439,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
                         'override': 'override' in modifiers,
+                        'lexical_protected_virtual': 'protected' in modifiers and 'virtual' in modifiers and 'private' not in modifiers,
                         'lexical_private': (owner in bindings.classes and
                                             not modifiers.intersection(('public', 'protected', 'internal'))),
                         'assembly_accessible': ('public' in modifiers or
@@ -1764,6 +1765,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    if (not context and access == 1 and spelling in bindings.simple_type_names and
+                            parent_node.type == 'member_access_expression' and
+                            parent_node.child_by_field_name('expression') == node and
+                            parent_node.parent.type == 'anonymous_object_creation_expression'):
+                        # A direct explicit anonymous property value contains
+                        # an ordinary member receiver, not a projected name.
+                        # Keep the broad identifier-context guard intact and
+                        # admit only a proven own same-name source instance
+                        # value. Final lookup still checks lexical shadows,
+                        # type identity and the accessed instance member.
+                        entries = anonymous_properties_syntax(parent_node.parent, projected, codec)
+                        if entries and any(value == parent_node and explicit for _, _, value, explicit in entries):
+                            candidate = member_context(parent_node, types, projected, codec, bindings, aliases)
+                            if candidate:
+                                parent, owner, _ = candidate
+                                row = bindings.scalar_members.get((owner, spelling))
+                                reference = bindings.reference(node, owner, parent, projected, codec, aliases)
+                                value = row[0] if row and not row[1] and row[2] else None
+                                target = bindings.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+                                if (target in bindings.classes and not bindings.type_parameters.get(target) and
+                                        '<' not in value and target == bindings.resolve(reference)):
+                                    context = candidate
                     nameof_operand = False
                     if not context and parent_node.type == 'argument':
                         argument_list = parent_node.parent
@@ -1910,7 +1933,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
                 if arity is None and not field_initializer:
-                    selected = (extensions.typed_lambda_local_call(node, parent, owner, projected, codec, bindings, aliases,
+                    selected = (extensions.data_row_where_object_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                       extension_scope(owner, node)) or
+                                extensions.typed_lambda_local_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
                                 extensions.anonymous_object_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
@@ -2369,6 +2394,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('verified_array_callback', owner)
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if (ordinary_arguments is None and arity is None and receiver is not None and
+                    isinstance(target_owner, tuple) and target_owner[0] == 'type' and
+                    bindings.resolve(target_owner[1]) == owner):
+                ordinary_arguments = own_params_capture_argument(
+                    node, parent, projected, codec, bindings, owner, aliases)
             if (ordinary_arguments is None and isinstance(target_owner, tuple) and
                     target_owner[0] == 'constrained_type' and parent.type == 'local_function_statement'):
                 ordinary_arguments = bindings.constrained_local_function_arguments(
@@ -2961,8 +2991,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 targets = [i for i in targets if not incompatible_leading_argument(
                     arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
                         'first_parameter'), bindings)]
+            # A private static method is not an accessible candidate
+            # from a different, unrelated top-level type declaration.
+            # Keep lexical family access (nested/containing) and unknown
+            # declarations conservative. If filtering changes the group,
+            # require full argument applicability rather than arity alone.
+            static_access_filtered = False
+            if (lookup_mode == 'static_type' and target_owner != owner and arguments is not None and
+                    owner in bindings.classes and target_owner in bindings.classes and
+                    '+' not in owner and '+' not in target_owner and
+                    not owner.startswith('file:') and not target_owner.startswith('file:') and
+                    not bindings.type_parameters.get(target_owner)):
+                def inaccessible_private_static(i):
+                    key = target_owner, *rows_by_owner[target_owner][i][2:5]
+                    info, signature = method_info.get(key, {}), all_signatures.get(key)
+                    return (info.get('static') and info.get('lexical_private') and
+                            not info.get('assembly_accessible') and info.get('supported') and signature is not None)
+                accessible = [i for i in targets if not inaccessible_private_static(i)]
+                static_access_filtered = len(accessible) != len(targets)
+                targets = accessible
             typed_internal_exact = False
             typed_private_exact = False
+            typed_own_params_exact = False
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]
@@ -3021,9 +3071,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         (signature := all_signatures.get(info_key(targets[0]))) is not None and
                         not signature.generic_arity and not signature.params and not any(signature.modes) and
                         list(signature) == list(arguments))
+                if getattr(arguments, 'own_params_capture', False):
+                    typed_own_params_exact = bool(
+                        lookup_mode == 'typed' and owner == target_owner and not is_base and arity is None and
+                        receiver_reference and bindings.resolve(receiver_reference) == owner and
+                        not bindings.type_parameters.get(owner) and len(targets) == 1 and
+                        len(methods.get((owner, target), ())) == 1 and infos[0].get('lexical_protected_virtual') and
+                        not infos[0].get('static') and not infos[0].get('override') and
+                        (signature := all_signatures.get(info_key(targets[0]))) is not None and
+                        signature.params and not signature.generic_arity and not any(signature.modes) and
+                        not signature.constraints and list(signature) == ['object[]'])
+                    if not typed_own_params_exact:
+                        arguments = None  # Preserve the pre-existing behavior outside this exact group.
                 if any((arity is None and not info.get('supported')) or
                        target_owner != owner and not info.get('inherited') and not typed_private_exact or
-                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact) or
+                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact or typed_own_params_exact) or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
                            target_owner != owner and not info.get('assembly_accessible')) or
@@ -3037,7 +3099,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or typed_own_params_exact or static_access_filtered or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if source_tuple_item and target_id is not None:

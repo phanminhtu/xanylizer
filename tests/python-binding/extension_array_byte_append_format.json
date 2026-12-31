@@ -1,0 +1,455 @@
+{
+  "System.Action`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          []
+        ]
+      ]
+    },
+    [
+      "ToString"
+    ],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    [
+      "Assembly",
+      "BaseType",
+      "Deconstruct",
+      "GetCustomAttribute",
+      "GetCustomAttributes",
+      "GetMethodInfo",
+      "GetRuntimeBaseDefinition",
+      "GetRuntimeEvent",
+      "GetRuntimeEvents",
+      "GetRuntimeField",
+      "GetRuntimeFields",
+      "GetRuntimeInterfaceMap",
+      "GetRuntimeMethod",
+      "GetRuntimeMethods",
+      "GetRuntimeProperties",
+      "GetRuntimeProperty",
+      "GetSafeWaitHandle",
+      "GetStringComparer",
+      "GetTypeCode",
+      "GetTypeInfo",
+      "IsAbstract",
+      "IsDefined",
+      "IsEnum",
+      "IsSealed",
+      "ReflectionOnly",
+      "SetSafeWaitHandle",
+      "ToTuple",
+      "ToValueTuple"
+    ],
+    {},
+    {},
+    {},
+    {
+      "IsEnum": [
+        "Microsoft.Reflection"
+      ],
+      "IsAbstract": [
+        "Microsoft.Reflection"
+      ],
+      "IsSealed": [
+        "Microsoft.Reflection"
+      ],
+      "BaseType": [
+        "Microsoft.Reflection"
+      ],
+      "Assembly": [
+        "Microsoft.Reflection"
+      ],
+      "GetTypeCode": [
+        "Microsoft.Reflection"
+      ],
+      "ReflectionOnly": [
+        "Microsoft.Reflection"
+      ],
+      "Deconstruct": [
+        "System"
+      ],
+      "ToValueTuple": [
+        "System"
+      ],
+      "ToTuple": [
+        "System"
+      ],
+      "GetStringComparer": [
+        "System.Globalization"
+      ],
+      "GetSafeWaitHandle": [
+        "System.Threading"
+      ],
+      "SetSafeWaitHandle": [
+        "System.Threading"
+      ],
+      "GetCustomAttribute": [
+        "System.Reflection"
+      ],
+      "GetCustomAttributes": [
+        "System.Reflection"
+      ],
+      "IsDefined": [
+        "System.Reflection"
+      ],
+      "GetTypeInfo": [
+        "System.Reflection"
+      ],
+      "GetRuntimeProperties": [
+        "System.Reflection"
+      ],
+      "GetRuntimeEvents": [
+        "System.Reflection"
+      ],
+      "GetRuntimeMethods": [
+        "System.Reflection"
+      ],
+      "GetRuntimeFields": [
+        "System.Reflection"
+      ],
+      "GetRuntimeProperty": [
+        "System.Reflection"
+      ],
+      "GetRuntimeEvent": [
+        "System.Reflection"
+      ],
+      "GetRuntimeMethod": [
+        "System.Reflection"
+      ],
+      "GetRuntimeField": [
+        "System.Reflection"
+      ],
+      "GetRuntimeBaseDefinition": [
+        "System.Reflection"
+      ],
+      "GetRuntimeInterfaceMap": [
+        "System.Reflection"
+      ],
+      "GetMethodInfo": [
+        "System.Reflection"
+      ]
+    },
+    {},
+    {},
+    {
+      "ToList": [],
+      "Cast": [],
+      "OfType": [],
+      "AsEnumerable": [],
+      "Field": [],
+      "Select": [],
+      "GroupBy": [],
+      "First": [],
+      "FirstOrDefault": [],
+      "ToDictionary": [],
+      "Count": [],
+      "OrderBy": []
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          []
+        ]
+      ]
+    },
+    [
+      "ToString"
+    ],
+    null,
+    false,
+    []
+  ],
+  "System.String": [
+    "class",
+    [
+      "System.Object",
+      "System.IComparable",
+      "System.ICloneable",
+      "System.IConvertible",
+      "System.Collections.IEnumerable",
+      null,
+      null,
+      null
+    ],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          [],
+          [
+            "@external::System.IFormatProvider"
+          ]
+        ]
+      ]
+    },
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "ToString": [
+        0,
+        1
+      ]
+    }
+  ],
+  "System.Byte": [
+    "struct",
+    [
+      "System.ValueType",
+      "System.IComparable",
+      "System.IFormattable",
+      "System.IConvertible",
+      null,
+      null
+    ],
+    [
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          [],
+          [
+            "string"
+          ],
+          [
+            "@external::System.IFormatProvider"
+          ],
+          [
+            "string",
+            "@external::System.IFormatProvider"
+          ]
+        ]
+      ]
+    },
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "ToString": [
+        0,
+        1,
+        1,
+        2
+      ]
+    }
+  ],
+  "System.Text.StringBuilder": [
+    "class",
+    [
+      "System.Object",
+      "System.Runtime.Serialization.ISerializable"
+    ],
+    [
+      "AppendFormat",
+      "ToString"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "ToString": [
+        "string",
+        [
+          [],
+          [
+            "int",
+            "int"
+          ]
+        ]
+      ]
+    },
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    null,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "ToString": [
+        0,
+        2
+      ]
+    },
+    {},
+    {},
+    {
+      "AppendFormat": "string_object"
+    }
+  ],
+  "System.IFormatProvider": [
+    "interface",
+    [],
+    [],
+    ""
+  ]
+}

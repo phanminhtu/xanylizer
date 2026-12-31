@@ -1,0 +1,18 @@
+namespace N {
+    class Parent {
+        protected virtual int Update(params object[] input) => 0; // target:update
+        protected virtual int Overload(params object[] input) => 0; // target:array
+        protected virtual int Overload(object input) => 0; // target:object
+        public void Run(Parent parent, Child child, params object[] input) {
+            child.Update(input); // skip
+            parent.Update(input: input); // skip
+            parent.Update(input[0]); // skip
+            parent.Overload(input); // skip
+            void Local() { parent.Update(input); } // skip
+        }
+        public void Ordinary(Parent parent, object[] input) {
+            parent.Update(input); // skip
+        }
+    }
+    class Child : Parent {}
+}

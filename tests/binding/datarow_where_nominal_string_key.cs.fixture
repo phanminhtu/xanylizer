@@ -1,0 +1,25 @@
+using System;
+using System.Data;
+using System.Linq;
+using E;
+namespace N {
+    class Table {
+        public string PrimaryName;
+        public DataTable GetTable() => null; // target:get
+    }
+    class Engine { public Table Table; }
+    class Reader {
+        Engine DDE;
+        void Run() {
+            DataTable data = DDE.Table.GetTable(); // call:get
+            var rows = data.AsEnumerable()
+                .Where(r => r[DDE.Table.PrimaryName].NotNull()) // call:has
+                .OrderBy(r => r["STT"] == DBNull.Value ? 99 : Convert.ToInt32(r["STT"]));
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool NotNull(this object value) => value != null; // target:has
+    }
+}

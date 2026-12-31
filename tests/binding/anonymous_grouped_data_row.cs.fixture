@@ -2,6 +2,10 @@ using System;
 using System.Data;
 using System.Linq;
 namespace N {
+    static class CountCompetitors {
+        public static int Count(this string text, string part) => 0;
+        public static int Count(this DataTable table, string column, object value) => 0;
+    }
     class Grid : DataColumn {}
     class Reader {
         public Grid Grid = new Grid();

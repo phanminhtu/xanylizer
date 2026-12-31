@@ -1,0 +1,44 @@
+using Demo.Models;
+namespace Demo.Models {
+    public class Account {
+        public string Name { get; set; } // target:name
+        public string Secret { get; set; } // target:secret
+    }
+}
+namespace Demo.Http {
+    public class Parent {}
+    public class Caller : Parent {
+        protected Account Account = new Account(); // target:account
+        public object Run() {
+            return new {
+                Outer = new {
+                    User =
+                        Account.Name, // read:account,name
+                    Password =
+                        Account.Secret // read:account,secret
+                }
+            };
+        }
+        public object ProjectedName() {
+            return new {
+                Account = "not a field reference"
+            };
+        }
+        public object Shadow(Account Account) {
+            return new {
+                User =
+                    Account.Name // read:name
+            };
+        }
+        public object Other(bool enabled) {
+            if (enabled) {
+                var data = new {
+                    Contact =
+                        Account.Name // read:account,name
+                };
+                return data;
+            }
+            return null;
+        }
+    }
+}

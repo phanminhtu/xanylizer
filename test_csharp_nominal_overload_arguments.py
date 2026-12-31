@@ -206,5 +206,12 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(choose())
 
 
+    def test_inferred_class_slot_method_generic_requires_exact_own_group_and_scope(self):
+        import runpy
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/inferred_class_slot_method_generic_guards.cs.fixture'), 6)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -18,11 +18,81 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_ordered_group_foreach_requires_exact_comparer_overload_and_slots(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        fixture = root / 'tests/binding/linq_ordered_group_foreach_comparer.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace(
+            'schema.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) // read:name',
+            'schema.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) // skip')
+        metadata_path = fixture.with_name('linq_ordered_group_foreach_comparer.json')
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            case.write_text(source, encoding='utf-8')
+            for bad in ('groupby', 'orderby', 'key', 'element', 'current'):
+                metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+                if bad == 'groupby':
+                    proofs = metadata['System.Linq.Enumerable'][32]['GroupBy']
+                    metadata['System.Linq.Enumerable'][32]['GroupBy'] = [
+                        row for row in proofs if not (row[0] == 2 and len(row[2]) == 3)]
+                elif bad == 'orderby':
+                    metadata['System.Linq.Enumerable'][34]['OrderBy'] = []
+                elif bad == 'key':
+                    metadata['System.Linq.IGrouping' + chr(96) + '2'][8]['Key'] = 1
+                elif bad == 'element':
+                    metadata['System.Linq.IGrouping' + chr(96) + '2'][7][1][0][1] = [0]
+                else:
+                    metadata['System.Collections.Generic.IEnumerator' + chr(96) + '1'][8]['Current'] = 1
+                info.write_text(json.dumps(metadata), encoding='utf-8')
+                with self.subTest(bad=bad):
+                    self.assertEqual(run_case(case), 4)
+            # A nonmatching foreach source identifier must not borrow an
+            # unrelated enclosing group's element type.
+            info.write_text(metadata_path.read_text(encoding='utf-8'), encoding='utf-8')
+            case.write_text(source.replace('in schema.OrderBy', 'in unrelated.OrderBy'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+
+    def test_same_name_anonymous_projection_does_not_read_static_qualifier_or_shadow(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/same_name_field_anonymous_projection_guards.cs.fixture'), 2)
+
     def test_source_string_constant_contexts_abstain_on_unproved_qualifiers_and_nonconst_values(self):
         import runpy
         root = Path(__file__).resolve().parent
         run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
         self.assertEqual(run_case(root / 'tests/python-binding/source_string_constant_context_guards.cs.fixture'), 11)
+
+    def test_private_byte_vector_extension_requires_same_declaring_class(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/private_byte_vector_extension_same_owner.cs.fixture'
+        metadata = json.loads(original.with_name('private_byte_vector_extension_same_owner.json').read_text())
+        source = original.read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            # Same namespace is not enough to access another class's private extension.
+            case.write_text(source.replace('        public static bool Read(object value)',
+                '    }\n    static class Other {\n        public static bool Read(object value)').replace(
+                    '// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
+            # A potentially competing source extension is not silently ignored.
+            case.write_text(source.replace('        public static bool Read(object value)',
+                '        public static bool HasHeader(this byte[] value, int extra = 0) => false;\n'
+                '        public static bool Read(object value)').replace('// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
+            # Exact CLI absence is required, even for a known private declaration.
+            metadata['System.Object'][22] = ['HasHeader']
+            metadata['System.Object'][26] = {'HasHeader': None}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:header', '// skip'))
+            self.assertEqual(run_case(case), 4)
 
     def test_explicit_external_base_getter_requires_exact_class_chain(self):
         import runpy
@@ -118,6 +188,67 @@ class SyntaxIndexTests(unittest.TestCase):
                 result = ReceiverBindings([]).positive_pattern_kind(receiver, method, raw, codec)
                 self.assertEqual(raw[result.start_byte:result.end_byte] if result else None,
                                  b'Table' if expected else None)
+
+    def test_array_string_replace_scoped_framework_proof(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/python-binding/extension_array_string_replace_scope.cs.fixture'
+        self.assertEqual(run_case(original), 1)
+        source = original.read_text()
+        metadata = json.loads(original.with_name('extension_array_string_replace_scope.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:array', '// skip'))
+            for origin in (['Demo'], None):
+                metadata['System.Object'][26] = {'Replace': origin}
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][26] = {'Replace': ['Hidden.Library']}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(('using Unrelated;\n' + source).replace('// call:array', '// skip'))
+            self.assertEqual(run_case(case), 1)
+            # An unproved metadata overload cannot be mistaken for the exact
+            # String.Replace(string,string) instance overload.
+            metadata['System.String'][11]['Replace'][1] = [['char','char']]
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:array', '// skip'))
+            self.assertEqual(run_case(case), 1)
+
+    def test_array_byte_append_format_requires_exact_overload_proof(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/python-binding/extension_array_byte_append_format.cs.fixture'
+        self.assertEqual(run_case(original), 1)
+        source = original.read_text()
+        metadata = json.loads(original.with_name('extension_array_byte_append_format.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:array', '// skip'))
+            proof = metadata['System.Text.StringBuilder'][36]
+            for invalid in ({}, {'AppendFormat': 'unknown'}):
+                metadata['System.Text.StringBuilder'][36] = invalid
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+            metadata['System.Text.StringBuilder'][36] = proof
+            metadata['System.Byte'][14] = True
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Byte'][14] = False
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('builder.AppendFormat("{0:x2}", b)',
+                                           '{ builder.AppendFormat("{0:x2}", b); b = 0; }').replace('// call:array', '// skip'))
+            self.assertEqual(run_case(case), 1)
+        from csharp_assembly_cache import _decode
+        row = metadata['System.Text.StringBuilder']
+        decoded, _ = _decode(json.dumps([{'System.Text.StringBuilder': row}, None, None, None]), False)
+        self.assertEqual(decoded['System.Text.StringBuilder'][36], {'AppendFormat': 'string_object'})
+        row[36] = {'AppendFormat': 'unknown'}
+        with self.assertRaises(ValueError):
+            _decode(json.dumps([{'System.Text.StringBuilder': row}, None, None, None]), False)
 
     def test_typed_nearest_group_abstains_on_invalid_or_unproved_calls(self):
         import runpy
@@ -324,6 +455,11 @@ namespace N {
             bad = deepcopy(external)
             bad['System.DateTime'][11]['ToString'] = ('string', ((),))
             self.assertIsNone(run(bad))
+            # The exact visible String Count receiver cannot be
+            # excluded if its CLR identity/kind is unavailable.
+            bad = deepcopy(external)
+            bad.pop('System.String')
+            self.assertIsNone(run(bad))
             bad = deepcopy(external)
             bad['System.Linq.Enumerable'][34].pop('OrderBy')
             self.assertEqual(run(bad), (('SyntaxWrite',), ('SyntaxWrite',)))
@@ -348,6 +484,8 @@ namespace N {
                 (source.replace('x => x.Date', 'x => x.Count'), (('SyntaxWrite',), ('SyntaxWrite', 'SyntaxRead'))),
                 (source.replace('x => x.Date', 'x => x.Date.Trim()'), (('SyntaxWrite',), ('SyntaxWrite',))),
                 (source + '\nnamespace N { static class Rival { public static int Count<T>(this System.Linq.IGrouping<string,T> g) => 0; } }', None),
+                (source + '\nnamespace N { static class Rival { public static int Count(this object g) => 0; } }', None),
+                (source + '\nnamespace N { static class Rival { public static int Count(this System.Collections.Generic.IEnumerable<System.Data.DataRow> g) => 0; } }', None),
                 (source + '\nnamespace N { static class Rival { public static int OrderBy<T>(this System.Collections.Generic.IEnumerable<T> s, System.Func<T,string> f) => 0; } }',
                  (('SyntaxWrite',), ('SyntaxWrite',))),
             )

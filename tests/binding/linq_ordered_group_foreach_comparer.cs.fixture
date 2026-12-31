@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo {
+    public class Item {
+        public string Name { get; set; } // target:name
+    }
+    public class Registry {
+        public IEnumerable<Item> AllItems { get; } = new List<Item>(); // target:all
+        public static Registry Tables { get; } = new(); // target:tables
+    }
+    public class Caller {
+        public void Run() {
+            foreach (var schema in Registry.Tables.AllItems // read:tables,all
+                .GroupBy(item => item.Name.Substring(0, item.Name.IndexOf('.')), StringComparer.OrdinalIgnoreCase) // read:name
+                .OrderBy(schema => schema.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (Item item in schema.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) // read:name
+                    _ = item.Name; // read:name
+            }
+        }
+    }
+}

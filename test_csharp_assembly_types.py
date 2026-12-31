@@ -1373,6 +1373,29 @@ class AssemblyTypeTests(unittest.TestCase):
         bindings.source_extension_inventory_complete = False
         self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
 
+    def test_interface_dictionary_foreach_requires_exact_generic_enumerator_and_pair(self):
+        import json
+        path = Path(__file__).with_name('tests') / 'binding' / 'source_indexer_interface_dictionary_cast.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(path.read_text()).items()}
+        bindings = ReceiverBindings(['N.Record'], external_types=types)
+        prefix = 'System.Collections.Generic.'
+        dictionary = prefix + 'IDictionary' + chr(96) + '2'
+        pair = prefix + 'KeyValuePair' + chr(96) + '2'
+        enumerable = prefix + 'IEnumerable' + chr(96) + '1'
+        enumerator = prefix + 'IEnumerator' + chr(96) + '1'
+        source = ('N.Record', 'external::' + dictionary + '<#string,#object>')
+        self.assertEqual(bindings.interface_dictionary_foreach_reference(source),
+                         ('N.Record', 'external::' + pair + '<#string,#object>'))
+        for definition, slot, value in ((dictionary, 2, frozenset({'GetEnumerator'})),
+                                         (enumerable, 13, None), (enumerator, 8, {'Current': 1})):
+            original = types[definition]
+            types[definition] = original[:slot] + (value,) + original[slot + 1:]
+            self.assertIsNone(bindings.interface_dictionary_foreach_reference(source))
+            types[definition] = original
+        self.assertIsNone(bindings.interface_dictionary_foreach_reference(
+            ('N.Record', 'external::' + dictionary + '<#string,!0>')))
+
     def test_grouped_anonymous_projection_metadata_cache_strict_slots(self):
         import json
         import sqlite3

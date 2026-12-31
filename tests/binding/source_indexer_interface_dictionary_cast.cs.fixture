@@ -1,0 +1,19 @@
+using System.Collections.Generic;
+namespace N {
+ class Record {
+   public object this[string name] { get => null; set {} } // target:indexer
+   public Record(IDictionary<string, object> values) {
+     foreach (var item in values) this[item.Key] = item.Value; // write:indexer
+   }
+ }
+ class Column {
+   public string Name { get; set; }
+   private class Descriptor {
+     private readonly Column column;
+     public Descriptor(Column c) { column = c; }
+     public object GetValue(object value) =>
+       ((Record)value)[ // read:indexer
+           column.Name];
+   }
+ }
+}
