@@ -3057,6 +3057,23 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.user_conversions.add('N.Connection')
         self.assertFalse(incompatible_leading_argument(['string'], connection, bindings))
 
+    def test_explicit_generic_identity_requires_complete_signatures_and_constraints(self):
+        from csharp_scalar_binding import exact_explicit_generic_identity_winner
+        bindings = ReceiverBindings(['N.Item', 'N.Filter'])
+        bindings.kinds.update({'N.Item': 'class', 'N.Filter': 'class'})
+        actual = ScalarArguments(['@global::N.Filter'], [None], ['@global::N.Item'])
+        constraint = [(0, 'class', False)]
+        exact = ScalarSignature(['@global::N.Filter'], ['param'], [False], 1, constraints=constraint)
+        expression = ScalarSignature(['@external::System.Linq.Expressions.Expression`1<external::System.Func`2<#~0,#bool>>'],
+                                     ['predicate'], [False], 1, constraints=constraint)
+        object_optional = ScalarSignature(['object', 'string'], ['value', 'name'], [True, True], 1, constraints=constraint)
+        self.assertEqual(exact_explicit_generic_identity_winner(actual, [0, 1, 2],
+                         {0: exact, 1: expression, 2: object_optional}, bindings), 0)
+        self.assertIsNone(exact_explicit_generic_identity_winner(actual, [0, 1], {0: exact, 1: None}, bindings))
+        self.assertIsNone(exact_explicit_generic_identity_winner(actual, [0, 1], {0: exact, 1: exact}, bindings))
+        invalid = ScalarArguments(['@global::N.Filter'], [None], ['int'])
+        self.assertIsNone(exact_explicit_generic_identity_winner(invalid, [0], {0: exact}, bindings))
+
     def test_reference_constraint_requires_verified_reference_type(self):
         bindings = ReceiverBindings(['N.Child', 'N.Value', 'N.Interface'])
         bindings.kinds.update({'N.Child': 'class', 'N.Value': 'struct', 'N.Interface': 'interface'})

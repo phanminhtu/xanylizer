@@ -1,0 +1,56 @@
+{
+  "System.Linq.Expressions.Expression`1": [
+    "class",
+    [
+      "System.Linq.Expressions.LambdaExpression"
+    ],
+    [],
+    ""
+  ],
+  "System.Linq.Expressions.LambdaExpression": [
+    "class",
+    [
+      "System.Linq.Expressions.Expression"
+    ],
+    [],
+    ""
+  ],
+  "System.Linq.Expressions.Expression": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Func`2": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

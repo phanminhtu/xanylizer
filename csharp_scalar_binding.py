@@ -52,8 +52,10 @@ def known_enum(value, bindings):
         bindings.resolve(('', value[1:])) in bindings.enum_members)
 
 
-def open_external_parameter(node, raw, codec, bindings, owner, context, aliases, generic_names):
-    """Represent a direct generic argument of a known external class."""
+def open_external_parameter(node, raw, codec, bindings, owner, context, aliases, generic_names, depth=0):
+    """Represent open method slots in a known external constructed class."""
+    if depth > 8:
+        return None
     name = node if node.type == 'generic_name' else node.child_by_field_name('name')
     if not name or name.type != 'generic_name':
         return None
@@ -76,6 +78,11 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
             has_parameter = True
         else:
             value = value_type(part, raw, codec, bindings, owner, context, aliases)
+            if not value and part.type in ('generic_name', 'qualified_name'):
+                value = open_external_parameter(part, raw, codec, bindings, owner, context, aliases,
+                                                generic_names, depth + 1)
+                if value:
+                    has_parameter = True
             if not value:
                 return None
             values.append(value[1:] if value.startswith('@') else '#' + value)
@@ -775,6 +782,39 @@ def exact_external_identity_winner(arguments, targets, signatures):
     return winners[0] if len(winners) == 1 else None
 
 
+def exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings):
+    """A unique exact closed signature wins over nonidentity competitors.
+
+    Only positional, fully typed calls with explicit method arguments and
+    complete signatures qualify. Never choose across unresolved constraints.
+    """
+    if (not isinstance(arguments, ScalarArguments) or not arguments or not arguments.type_arguments or
+            any(arguments.names) or any(arguments.modes) or not bindings or
+            any(a == 'null' or not a or any(c in a for c in ('!', '~', '?')) for a in arguments)):
+        return None
+    inferred = dict(enumerate(arguments.type_arguments))
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if not isinstance(signature, ScalarSignature) or signature.params or any(signature.modes):
+            return None
+        if signature.generic_arity != len(inferred) or len(arguments) > len(signature) or not all(
+                signature.optional[len(arguments):]):
+            continue
+        if any('!' in t or t.startswith('?') for t in signature) or not constraints_satisfied(signature, inferred, bindings):
+            return None
+        try:
+            types = [inferred[int(t[1:])] if t.startswith('~') else substitute_external_parameter(t, inferred)
+                     for t in signature]
+        except (KeyError, ValueError):
+            return None
+        if any('~' in t or t.startswith('?') for t in types) or not bindings.conversion_safe(types):
+            return None
+        if types[:len(arguments)] == list(arguments):
+            exact.append(target)
+    return exact[0] if len(exact) == 1 else None
+
+
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
     if (len(targets) == 1 and not require_scalar and not isinstance(arguments, ScalarArguments) and
             not any(t.startswith('?') for t in signatures.get(targets[0]) or ())):
@@ -788,7 +828,9 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     convert = bindings.implicit_conversion if bindings else lambda a, b: a == b or b in WIDENING.get(a, ())
     if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
         return None
-    identity = exact_external_identity_winner(arguments, targets, signatures)
+    identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
+    if identity is None:
+        identity = exact_external_identity_winner(arguments, targets, signatures)
     if identity is not None:
         return identity
     def external_conversions_known(types):

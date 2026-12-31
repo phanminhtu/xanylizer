@@ -1,0 +1,20 @@
+using System;
+using System.Linq.Expressions;
+namespace N {
+    class Item {}
+    class Filter {}
+    class Base {
+        public T Read<T>(Filter param) where T : class => default; // target:filter
+        public T Read<T>(object value = null, string column = null, bool child = false) where T : class => default; // target:object
+        public T Read<T>(Expression<Func<T,bool>> predicate) where T : class => default; // target:expression
+    }
+    class Child : Base {}
+    class Reader {
+        void Run(Filter filter, object value, Expression<Func<Item,bool>> expression) {
+            new Child().Read<Item>(new Filter()); // call:filter
+            new Child().Read<Item>(filter); // call:filter
+            new Child().Read<Item>(value, "id"); // call:object
+            new Child().Read<Item>(expression); // call:expression
+        }
+    }
+}
