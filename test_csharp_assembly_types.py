@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -21,7 +21,7 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     obj, value_type = string('Object'), string('ValueType')
     module, base, derived, interface, point = map(string, ('<Module>', 'Base', 'Derived', 'IWork', 'Point'))
     reserved, get_item, get_value, get_child = map(string, ('Reserved', 'get_Item', 'get_Value', 'get_Child'))
-    find, mixed, static = map(string, ('Find', 'Mixed', 'Static'))
+    find, mixed, static = map(string, ('Find', 'Mixed', 'op_Implicit' if implicit_operator else 'Static'))
     valid = (1 << 1) | (1 << 2) | (1 << 6) | (1 << 9)
     if generic:
         valid |= 1 << 27
@@ -203,6 +203,24 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_external_vector_incompatibility_requires_complete_operator_scan(self):
+        clean = assembly_types(managed_fixture(), {'op_Implicit'})
+        dirty = assembly_types(managed_fixture(implicit_operator=True), {'op_Implicit'})
+        legacy = assembly_types(managed_fixture(), {'Reserved'})
+        self.assertIs(clean['Example.Base'][14], False)
+        self.assertIs(dirty['Example.Base'][14], True)
+        self.assertEqual(len(legacy['Example.Base']), 7)
+        actual = '@external::Example.Derived'
+        for types, expected in ((clean, True), (dirty, False), (legacy, False)):
+            bindings = ReceiverBindings([], external_types=types)
+            self.assertEqual(bindings.impossible_external_array_conversion(actual, 'byte[]'), expected)
+            self.assertEqual(bindings.impossible_external_array_conversion('byte[]', actual), expected)
+            self.assertFalse(bindings.impossible_external_array_conversion('byte[]', '@external::System.Object'))
+        missing = dict(clean)
+        missing.pop('Example.Base')
+        self.assertFalse(ReceiverBindings([], external_types=missing).impossible_external_array_conversion(actual, 'byte[]'))
+
+
     def test_generic_enumerator_requires_exact_public_instance_zero_method(self):
         name = 'Example.Generic' + chr(96) + '2'
         info = assembly_types(managed_fixture(generic=True, generic_enumerator=True), {'GetEnumerator'})[name]

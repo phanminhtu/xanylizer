@@ -351,6 +351,7 @@ def assembly_types(data, member_names=()):
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         zero_arity, non_method_names = {}, set()
         generic_enumerators = []
+        implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -371,6 +372,7 @@ def assembly_types(data, member_names=()):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 prefix, _, member = name.partition('_')
                 if prefix in ('get', 'set', 'add', 'remove') and member in member_names:
                     non_method_names.add(member)
@@ -483,6 +485,12 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
+        if kind == 'class' and 'op_Implicit' in member_names:
+            # Complete method-list scan, including unrequested operator names.
+            # Distinguish absence from older/partial metadata.
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (implicit_operator,)
     return result
 
 

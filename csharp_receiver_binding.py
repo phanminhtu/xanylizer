@@ -12,6 +12,7 @@ STRING_COLLECTION_TYPES = frozenset({
     'System.Collections.Generic.List' + chr(96) + '1',
     'System.Collections.Generic.HashSet' + chr(96) + '1',
 })
+ARRAY_ONLY_PRIMITIVES = frozenset({'byte', 'sbyte', 'short', 'ushort', 'uint', 'ulong'})
 DICTIONARY_INDEXER_TYPES = frozenset({
     'System.Collections.Generic.Dictionary' + chr(96) + '2',
     'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2',
@@ -1053,6 +1054,9 @@ class ReceiverBindings:
             if not rank or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]':
                 return None
             value = self.value_type(element, raw, codec, owner, context, aliases)
+            if not value and element and element.type == 'predefined_type':
+                spelling = raw[element.start_byte:element.end_byte].decode(codec)
+                value = spelling if spelling in ARRAY_ONLY_PRIMITIVES else None
             return value + '[]' if value else None
         if node.type == 'predefined_type':
             from csharp_method_candidates import SCALAR_TYPES
@@ -1137,6 +1141,32 @@ class ReceiverBindings:
                 pending.append((parent, tuple(arguments[index] for index in positions)))
             pending.extend((name, ()) for name in nominal if name is not None)
         return parts[1][0] if elements == {0} else None
+
+    def impossible_external_array_conversion(self, source, target):
+        """Exclude class/vector conversions after a full CLI operator scan."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        def primitive_vector(value):
+            return value.endswith('[]') and value[:-2] in SCALAR_TYPES | ARRAY_ONLY_PRIMITIVES | {'object'}
+
+        if source.startswith('@external::') and primitive_vector(target):
+            name = source[11:]
+        elif primitive_vector(source) and target.startswith('@external::') and target[11:] not in (
+                'System.Object', 'System.Array'):
+            name = target[11:]
+        else:
+            return False
+        seen = set()
+        while name and name not in seen:
+            info = self.external_types.get(name)
+            if (not info or info[0] != 'class' or name in self.types or
+                    len(info) <= 14 or info[14] is not False):
+                return False
+            seen.add(name)
+            if name == 'System.Object':
+                return True
+            name = info[1][0] if info[1] else None
+        return False
 
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import SCALAR_TYPES, WIDENING

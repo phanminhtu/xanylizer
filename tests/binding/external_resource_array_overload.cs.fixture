@@ -1,0 +1,23 @@
+using System.IO;
+using Resources = N.ResourceSet;
+namespace N
+{
+    static class ResourceSet
+    {
+        public static MemoryStream Image => new MemoryStream();
+    }
+    static class Cache
+    {
+        public static void Add(string key, Stream image) {} // target:image
+        public static void Add(string key, byte[] image) {} // target:bytes
+    }
+    class Reader
+    {
+        void Run()
+        {
+            Cache.Add("image", // call:image
+                Resources.Image);
+            Cache.Add("bytes", new byte[] {1, 2}); // call:bytes
+        }
+    }
+}

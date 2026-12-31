@@ -723,6 +723,7 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         # An impossible argument rules out the overload even if another
         # argument has an unknown external conversion.
         if any(a == 'object' and t.startswith('@external::') and t != '@external::System.Object' or
+               bindings and bindings.impossible_external_array_conversion(a, t) or
                not convert(a, t) and not (a.startswith('@external::') or t.startswith(('@external::', '?')))
                for a, t in zip(arguments, types)):
             return True

@@ -832,7 +832,7 @@ class ExtensionBindings:
         hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
         def unrelated(row):
             # A scalar's static type cannot be converted to an array for an extension receiver.
-            if receiver in PRIMITIVES and row[7] == '[]':
+            if receiver in PRIMITIVES and row[7] and row[7].endswith('[]'):
                 return True
             # Extension receivers require identity, reference or boxing conversion.
             # A verified non-primitive value type cannot receive a primitive value.
