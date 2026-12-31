@@ -2016,8 +2016,6 @@ class ReceiverBindings:
 
     def inherited_external_getter_reference(self, node, method, owner, raw, codec):
         """Read an implicit/this public external getter through a complete source class chain."""
-        from csharp_method_candidates import SCALAR_TYPES
-
         if (not node or owner not in self.base_types or method.type not in (
                 'method_declaration', 'constructor_declaration', 'property_declaration') or static_scope(method, raw, codec)):
             return None
@@ -2033,7 +2031,12 @@ class ReceiverBindings:
         else:
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-        current, seen = owner, set()
+        return self.source_class_external_getter(owner, name, owner)
+
+    def source_class_external_getter(self, current, name, caller):
+        """Public CLI getter reached through an unhidden source class chain."""
+        from csharp_method_candidates import SCALAR_TYPES
+        seen = set()
         while current and current not in seen and current in self.classes:
             if (current in self.incomplete_type_bases or (current, name) in self.scalar_members or
                     (current, name) in self.members or (current, name) in self.nested_names or current not in self.base_types):
@@ -2048,9 +2051,9 @@ class ReceiverBindings:
                     return None
                 value = self.external_member(base, name)
                 if value in SCALAR_TYPES | {'object'}:
-                    return owner, '#' + value
+                    return caller, '#' + value
                 if value and value.startswith('@external::') and value[11:] in self.external_types:
-                    return owner, value[1:]
+                    return caller, value[1:]
                 return None
             current = self.resolve(base, base=True)
         return None
@@ -2066,6 +2069,26 @@ class ReceiverBindings:
             inherited = self.inherited_external_getter_reference(node, method, owner, raw, codec)
             if inherited:
                 return inherited
+            if node.type in ('identifier', 'member_access_expression'):
+                # Prepass nominal external field/property references do not
+                # depend on the source-member maps being populated yet.
+                nominal = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
+                if nominal and nominal.startswith('@external::') and nominal[11:] in self.external_types:
+                    return owner, nominal[1:]
+            if node.type == 'member_access_expression':
+                receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+                if receiver and member and member.type == 'identifier':
+                    instance = self.receiver(receiver, method, owner, raw, codec, aliases)
+                    ref = self.receiver_reference(instance, owner) if instance else None
+                    target = self.resolve(ref)
+                    if not target:
+                        value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+                        target = self.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+                    if target in self.classes:
+                        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                        inherited = self.source_class_external_getter(target, name, owner)
+                        if inherited:
+                            return inherited
         if root is None and node.type == 'invocation_expression':
             from csharp_scalar_binding import scalar_arguments
             from csharp_extension_binding import contextual_scalar_arguments

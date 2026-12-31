@@ -421,6 +421,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
         return bindings.scalar_member(owner, spelling, owner, True if static_scope(method, raw, codec) else None)
 
+    def exact_external_scalar(node):
+        chain = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+        if chain and chain[1].startswith('#') and chain[1][1:] in SCALAR_TYPES | {'object'}:
+            return chain[1][1:]
+        return None
+
     def expression(node):
         while node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
@@ -517,7 +523,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 qualifier = text(receiver, raw, codec).removeprefix('@')
                 shadows = local_names(method, raw, codec)
                 if shadows is None or qualifier in shadows or bindings.declared_value_member(owner, qualifier):
-                    return None
+                    return exact_external_scalar(node)
                 reference = bindings.reference(receiver, owner, method, raw, codec, aliases or {})
                 target = bindings.resolve(reference)
                 if reference and reference[1].startswith('external::'):
@@ -528,7 +534,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 if target in bindings.enum_members:
                     source_enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
                     return '@' + source_enum if source_enum else None
-                return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
+                return bindings.scalar_member(target, spelling, owner, True, reference) if target else exact_external_scalar(node)
             if target:
                 return bindings.scalar_member(target, spelling, owner, False, reference,
                                               base_access=receiver.type == 'base')
@@ -537,10 +543,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return static_value
             # A fully verified external getter chain can also start at a
             # nominal dictionary value or a source indexer result.
-            chain = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
-            if chain and chain[1].startswith('#') and chain[1][1:] in SCALAR_TYPES | {'object'}:
-                return chain[1][1:]
-            return None
+            return exact_external_scalar(node)
         if node.type == 'identifier':
             declared_kind = bindings.positive_pattern_kind(node, method, raw, codec) or bindings.explicit_out_kind(node, method, raw, codec)
             if declared_kind:

@@ -1,0 +1,31 @@
+using System.IO;
+using E;
+namespace N
+{
+    class CustomStream : MemoryStream {}
+    class Reader
+    {
+        CustomStream box;
+        MemoryStream native;
+        void Run()
+        {
+            box = new CustomStream();
+            native = new MemoryStream();
+            box.Length.Flag(); // call:long
+            box.CanRead.Flag(); // call:bool
+            native.Length.Flag(); // call:long
+            Pick(box.Length); // call:picklong
+        }
+        void Pick(long value) {} // target:picklong
+        void Pick(object value) {}
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static bool Flag(this long value) => true; // target:long
+        public static bool Flag(this bool value) => true; // target:bool
+        public static bool Flag(this object value) => false;
+    }
+}
