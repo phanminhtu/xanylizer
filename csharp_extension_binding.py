@@ -1605,6 +1605,15 @@ def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliase
 
 
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
+    """Use exact prepass getters when later member maps do not yet bind."""
+    result = _primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)
+    if result or not node or node.type not in ('identifier', 'member_access_expression'):
+        return result
+    value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
+    return value if value in PRIMITIVES else None
+
+
+def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
     from csharp_receiver_binding import local_names, possible_shadows, scalar_tuple_item, scope_shadows, static_scope
 
     def name(n):

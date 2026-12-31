@@ -1,0 +1,32 @@
+using E;
+namespace N
+{
+    class Reader
+    {
+        Model info;
+        void Run()
+        {
+            info = new Model();
+            info.Name.Flag(); // call:text
+            Pick(info.Name); // call:picktext
+            _ = info
+                .Name; // read:name
+            info.Touch(); // call:touch
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(object value) {}
+    }
+    class Model
+    {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

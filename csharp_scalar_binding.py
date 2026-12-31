@@ -478,6 +478,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             right = expression(node.child_by_field_name('right'))
             return 'string' if left in SCALAR_TYPES | {'object'} and right in SCALAR_TYPES | {'object'} and 'string' in (left, right) else None
         if node.type == 'member_access_expression' and owner:
+            if not contextual_pair:
+                value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
+                if value in SCALAR_TYPES | {'object'}:
+                    return value
             receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not receiver or not name or name.type != 'identifier':
                 return None

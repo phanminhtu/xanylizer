@@ -1133,6 +1133,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
                                     if reference and scoped is not None and spelling not in shadows[key] and spelling not in scoped:
                                         target = ('static_qualifier', (owner, spelling, reference, target, None, ()))
+                        if not target and receiver.type in ('identifier', 'member_access_expression'):
+                            nominal = bindings.linq_source_member_value(receiver, parent, owner, projected, codec, aliases)
+                            if nominal and nominal.startswith('@global::') and bindings.resolve((owner, nominal[1:])):
+                                target = 'type', (owner, nominal[1:])
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
@@ -1542,6 +1546,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if not target_owner and receiver.type in ('identifier', 'member_access_expression'):
+                    nominal = bindings.linq_source_member_value(receiver, parent, owner, projected, codec, aliases)
+                    declared = bindings.resolve((owner, nominal[1:])) if nominal and nominal.startswith('@global::') else None
+                    # Preserve C# same-name value/type disambiguation for
+                    # static versus instance members and value references.
+                    qualifier = (bindings.resolve(bindings.reference(receiver, owner, parent, projected, codec, aliases))
+                                 if receiver.type == 'identifier' else None)
+                    if declared and declared != qualifier:
+                        target_owner = 'type', (owner, nominal[1:])
                 if (not target_owner and bindings.external_types and
                         receiver.type in ('member_access_expression', 'element_access_expression')):
                     reference = bindings.external_expression_reference(receiver, parent, owner, projected, codec, aliases)
