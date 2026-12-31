@@ -1,0 +1,63 @@
+using System.ComponentModel;
+using Demo.Meta;
+namespace Demo {
+    public class Widget {
+        public string Text { get; set; } // target:text
+    }
+    public class Guarded {
+        [Description(Labels.ReadonlyName)] // skip
+        public string A { get; set; }
+        [Description(Labels.PropertyName)] // skip
+        public string B { get; set; }
+        [Description(Labels.PrivateName)] // skip
+        public string C { get; set; }
+        public readonly Widget Item = new Widget {
+            Text = // write:text
+                Labels.PropertyName // skip
+        };
+        public readonly Widget Other = new Widget {
+            Text = // write:text
+                Labels.ReadonlyName // skip
+        };
+    }
+    public class Shadowed {
+        private object Labels;
+        [Description(Labels.Name)] // skip
+        public string A { get; set; }
+    }
+    public class Parent {
+        private object Labels;
+        public class Child {
+            [Description(Labels.Name)] // skip
+            public string A { get; set; }
+        }
+    }
+    public class NestedType {
+        public static class Labels {
+            public const string Name = "nested"; // target:nested
+        }
+        [Description(Labels.Name)] // skip
+        public string A { get; set; }
+    }
+}
+namespace Demo.Meta {
+    public static class Labels {
+        public const string Name = "name"; // target:name
+        public static readonly string ReadonlyName = "readonly"; // target:readonly
+        public static string PropertyName => "property"; // target:property
+        private const string PrivateName = "private"; // target:private
+    }
+}
+namespace Ambiguous {
+    using Demo.Meta;
+    using Other;
+    public class Caller {
+        [Description(Labels.Name)] // skip
+        public string A { get; set; }
+    }
+}
+namespace Other {
+    public static class Labels {
+        public const string Name = "other"; // target:other
+    }
+}

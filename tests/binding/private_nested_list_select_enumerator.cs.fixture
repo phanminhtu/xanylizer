@@ -1,0 +1,17 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    public class Payload {}
+    class Unrelated { public void Select() {} }
+    public class Container : IEnumerable<Payload> {
+        private sealed class Element {
+            public Payload Content; // target:content
+        }
+        private List<Element> elements = new List<Element>(); // target:elements
+        public IEnumerator<Payload> GetEnumerator() {
+            return elements.Select(e => e.Content).GetEnumerator(); // read:content,elements
+        }
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}

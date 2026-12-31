@@ -1,0 +1,16 @@
+using System;
+namespace N {
+    static class Text {
+        public static string Substring(this string s, int start, int length) => "extension"; // target:native
+        public static string Substring(this string s, string left, int start, StringComparison comparison = StringComparison.Ordinal) => s.Substring(start); // target:left
+        public static string Substring(this string s, string left, StringComparison comparison = StringComparison.Ordinal) =>
+            s.Substring(left,0,comparison); // call:left
+        public static string Substring(this string s, string left, string right, int start, StringComparison comparison = StringComparison.Ordinal) => s.Substring(start); // target:range
+        public static string Substring(this string s, string left, string right, StringComparison comparison = StringComparison.Ordinal) => // target:pair
+            s.Substring(left,right,0,comparison); // call:range
+    }
+    class Reader {
+        string Run(string s) => s.Substring("L","R"); // call:pair
+        string Native(string s) => s.Substring(1,2); // skip:native
+    }
+}

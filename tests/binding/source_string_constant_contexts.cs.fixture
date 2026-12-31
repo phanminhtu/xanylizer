@@ -1,0 +1,22 @@
+using Demo.Meta;
+namespace Demo.Meta {
+    public static class Labels {
+        public const string Name = "name"; // target:name
+        public const string Thêmmới = "new"; // target:unicode
+    }
+}
+namespace Demo {
+    public class Outer {
+        public class Nested {
+            [System.ComponentModel.Description(Labels.Name)] // read:name
+            public string Name { get; set; }
+        }
+        public readonly Widget Item = new Widget {
+            Text = // write:text
+                Labels.Thêmmới // read:unicode
+        };
+    }
+    public class Widget {
+        public string Text { get; set; } // target:text
+    }
+}

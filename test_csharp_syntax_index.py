@@ -18,6 +18,12 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_source_string_constant_contexts_abstain_on_unproved_qualifiers_and_nonconst_values(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/source_string_constant_context_guards.cs.fixture'), 11)
+
     def test_dictionary_projection_copy_constructor_abstains_on_competitors(self):
         import runpy
         root = Path(__file__).resolve().parent

@@ -1,0 +1,29 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace Demo {
+    static class Ext {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static string Stamp(this DateTime time) => ""; // target:stamp
+    }
+    class Item { public int ID { get; set; } }
+    class Reader {
+        void Run(string prefix, int[] numbers, Item[] items) {
+            string[] groups = {"a", "b"};
+            DateTime stamp = DateTime.Now;
+            for (int i = 0; i < 2; i++) {
+                foreach (int number in numbers)
+                    groups.Visit(group => { // call:array
+                        _ = prefix + group;
+                        _ = "x" + group;
+                    });
+                foreach (Item item in items)
+                    groups.Visit(group => { _ = stamp.Stamp() + item.ID + group; }); // call:array,stamp
+                for (int j = 0; j < 2; j++)
+                    groups.Visit(group => { _ = group + prefix; }); // call:array
+            }
+        }
+    }
+}

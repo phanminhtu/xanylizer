@@ -1873,13 +1873,51 @@ class ExtensionBindings:
             spelling, kind, count, namespaces, actual, bindings=bindings) else None
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None,
-                external_reference=None, require_applicable=False):
+                external_reference=None, require_applicable=False, scoped_verified=False):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
         explicit = bool(getattr(arguments, 'type_arguments', ()))
         by_reference = bool(getattr(arguments, 'modes', None) and any(arguments.modes))
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
-        if not namespaces or self.static_import or name in members:
+        substring_extension = False
+        if (name == 'Substring' and type(receiver) is str and receiver == 'string' and bindings and
+                scoped_verified and external_reference is None and arguments is not None and
+                len(arguments) == count and count and not named and not explicit and not by_reference and
+                self.global_scope_complete and bindings.source_extension_inventory_complete and
+                namespaces and '' in namespaces and not self.static_import and
+                all(type(value) is str and value in ('string', 'int', '@external::System.StringComparison')
+                    for value in arguments)):
+            info = bindings.external_types.get('System.String', ())
+            obj = bindings.external_types.get('System.Object', ())
+            signatures = info[11].get(name) if len(info) > 11 and isinstance(info[11], dict) else None
+            exact_instance = bool(isinstance(signatures, (tuple, list)) and len(signatures) == 2 and
+                signatures[0] == 'string' and isinstance(signatures[1], (tuple, list)) and
+                all(isinstance(row, (tuple, list)) and all(type(formal) is str for formal in row)
+                    for row in signatures[1]) and
+                sorted(tuple(row) for row in signatures[1]) == [('int',), ('int', 'int')])
+            string_operator_known = (len(info) > 14 and (info[14] is False or
+                info[14] is True and len(info) > 23 and isinstance(info[23], dict) and
+                info[23].get('op_Implicit(string)') == '@external::System.ReadOnlySpan' + chr(96) + '1<#char>'))
+            integer = bindings.external_types.get('System.Int32', ())
+            value_type = bindings.external_types.get('System.ValueType', ())
+            string_cannot_convert_to_int = bool(
+                arguments[0] == 'string' and string_operator_known and
+                len(integer) > 14 and integer[0] == 'struct' and integer[1][:1] == ('System.ValueType',) and
+                integer[14] is False and 'System.Int32' not in bindings.types and
+                len(value_type) > 14 and value_type[0] == 'class' and value_type[1][:1] == ('System.Object',) and
+                value_type[14] is False and 'System.ValueType' not in bindings.types and
+                len(obj) > 14 and obj[14] is False)
+            # Only this complete well-known instance group is excluded:
+            # exact required String.Substring(int) and String.Substring(int,int).
+            substring_extension = bool(
+                len(info) > 15 and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.String' not in bindings.types and 'System.Object' not in bindings.types and
+                name not in info[15] and exact_instance and
+                len(obj) > 15 and obj[0] == 'class' and name not in obj[2] and name not in obj[15] and
+                (count > 2 or string_cannot_convert_to_int) and cli_extension_absent(name, bindings, namespaces))
+        if not namespaces or self.static_import or name in members and not substring_extension:
             return None
+        if substring_extension:
+            require_applicable = True
         if external_reference and bindings:
             spelling = external_reference[1]
             if spelling.startswith(('external::', 'global::')):
@@ -1944,6 +1982,30 @@ class ExtensionBindings:
                    and not (receiver == 'object' and row[6])
                    and not unrelated(row)
                    and not (row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)))]
+        if substring_extension:
+            from csharp_scalar_binding import external_enum, known_enum
+            string_info = bindings.external_types.get('System.String', ())
+            # The exact sole span operator is the only possible non-identity
+            # String conversion. A verified enum cannot consume a plain string.
+            string_operator_known = (len(string_info) > 14 and (string_info[14] is False or
+                string_info[14] is True and len(string_info) > 23 and isinstance(string_info[23], dict) and
+                string_info[23].get('op_Implicit(string)') == '@external::System.ReadOnlySpan' + chr(96) + '1<#char>'))
+            comparison = '@external::System.StringComparison'
+            comparison_info = bindings.external_types.get('System.StringComparison', ())
+            comparison_exact = (len(comparison_info) > 14 and comparison_info[0] == 'struct' and
+                comparison_info[1][:1] == ('System.Enum',) and comparison_info[14] is False and
+                'System.StringComparison' not in bindings.types and external_enum(comparison, bindings))
+            if string_operator_known and comparison_exact:
+                matches = [row for row in matches if not (row[10] and not row[10].generic_arity and
+                    not row[10].params and not any(row[10].modes) and any(
+                    type(actual) is str and actual == 'string' and formal == comparison
+                    for actual, formal in zip(arguments, row[10][1:])))]
+            # An int-valued argument may be literal zero (implicit enum
+            # conversion) or a variable. The scalar vector cannot distinguish
+            # them, so a potentially applicable enum competitor must block.
+            if any(row[10] and any(actual == 'int' and known_enum(formal, bindings)
+                    for actual, formal in zip(arguments, row[10][1:])) for row in matches):
+                return None
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
         special = any(row[10] and (row[10].generic_arity or row[10].params or any(row[10].modes)) for row in matches)
@@ -2661,7 +2723,7 @@ def array_lambda_key_requires_element(node, parameter, element, method, owner, r
 
 def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
     """Prove a nominal one-dimensional array; List encoding is not evidence."""
-    from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows, scope_shadows
 
     if method.type not in ('method_declaration', 'constructor_declaration'):
         return None
@@ -2680,6 +2742,14 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             variable = current.child_by_field_name('left')
             if (not variable or variable.type != 'identifier' or
                     raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == name):
+                return None
+        elif current.type == 'for_statement':
+            # Only cross a loop body whose entire header is proved not to
+            # introduce the array name. Header expressions remain excluded.
+            body = current.child_by_field_name('body')
+            if (current.has_error or not body or
+                    not body.start_byte <= receiver.start_byte < receiver.end_byte <= body.end_byte or
+                    scope_shadows(current, name, raw, codec) is not False):
                 return None
         elif current.type in SCOPED_EXPRESSIONS:
             return None
@@ -3096,8 +3166,9 @@ def constructor_requires_element(node, parameter, element, method, owner, raw, c
                 not bindings.implicit_conversion('object', formal))
 
 
-def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None):
-    """Both Action targets are valid when the parameter is unused or only an exact object key."""
+def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
+                                      element_value=None):
+    """Prove each parameter use accepts both the element and object delegates."""
     function = invocation.child_by_field_name('function')
     name = function.child_by_field_name('name') if function else None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') if name else ''
@@ -3112,10 +3183,51 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
     if not parameter or parameter.type != 'implicit_parameter' or not body:
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+    concat_safe = False
+    if element_value == 'string':
+        from csharp_receiver_binding import anonymous_shadows, local_names
+        lexical, scoped, inner = (local_names(method, raw, codec),
+                                  anonymous_shadows(invocation, method, raw, codec),
+                                  local_names(body, raw, codec))
+        concat_safe = (lexical is not None and scoped is not None and inner is not None and
+                       parameter_name not in lexical | scoped | inner)
+    extension_context = (bindings.extension_bindings, namespaces) if bindings.extension_bindings and namespaces else None
     pending = [body]
     while pending:
         node = pending.pop()
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            # The built-in string+string and string+object operations both
+            # produce a string. Prove the independent operand's static
+            # string type; syntactic '+' alone is not evidence.
+            binary = node.parent
+            if concat_safe and binary and binary.type == 'binary_expression':
+                operator = binary.child_by_field_name('operator')
+                left, right = binary.child_by_field_name('left'), binary.child_by_field_name('right')
+                other = right if left == node else left if right == node else None
+                if operator and operator.type == '+' and other and not other.has_error:
+                    operands, independent = [other], True
+                    while operands:
+                        operand = operands.pop()
+                        if (operand.type in ('lambda_expression', 'anonymous_method_expression', 'query_expression',
+                                             'interpolated_string_expression') or
+                                operand.type == 'identifier' and
+                                raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@') == parameter_name):
+                            independent = False
+                            break
+                        if operand.type == 'invocation_expression' and extension_context:
+                            called = operand.child_by_field_name('function')
+                            member = called.child_by_field_name('name') if called and called.type == 'member_access_expression' else None
+                            if member and member.type == 'identifier':
+                                called_name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                                if called_name in extension_context[0].methods and not cli_extension_absent(
+                                        called_name, bindings, namespaces):
+                                    independent = False
+                                    break
+                        operands.extend(operand.named_children)
+                    if independent:
+                        kind = primitive_receiver(other, method, owner, raw, codec, bindings, aliases, extension_context)
+                        if type(kind) is str and kind == 'string':
+                            continue
             arg = node.parent
             subscript = arg.parent if arg and arg.type == 'argument' else None
             access = subscript.parent if subscript and subscript.type == 'bracketed_argument_list' else None
@@ -3158,7 +3270,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         return None
     shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
     if shape and shape[0] == 1 and not shape[2] and array_action_object_key_or_unused(
-            invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+            invocation, method, owner, raw, codec, bindings, aliases, namespaces, element_value):
         return 1, element_value, True  # Both callbacks valid; array receiver has identity conversion.
     return shape
 
@@ -3875,8 +3987,13 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                 if actual or nominal and nominal[1].startswith('external::'):
                     from csharp_scalar_binding import scalar_arguments
                     values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
-                    if (values is None and actual in PRIMITIVES and not node.has_error and
-                            not any(c.type != 'comment' for c in arguments.named_children)):
+                    binary = node.parent
+                    nominal_concat = (nominal and nominal[1].startswith('external::') and binary and
+                                      binary.type == 'binary_expression' and
+                                      (operator := binary.child_by_field_name('operator')) and operator.type == '+' and
+                                      cli_extension_absent(name(member), bindings, namespaces))
+                    if (values is None and (actual in PRIMITIVES or nominal_concat) and
+                            not node.has_error and not any(c.type != 'comment' for c in arguments.named_children)):
                         # A scoped callback can prevent the regular argument
                         # proof even when there are literally no arguments.
                         # The already-proved primitive receiver and exact
