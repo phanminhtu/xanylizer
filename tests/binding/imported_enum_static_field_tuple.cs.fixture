@@ -1,0 +1,30 @@
+using System.Collections.Generic;
+using N.Shared;
+namespace N.Shared {
+    enum Kind {
+        Exact, // target:exact
+        Text // target:text
+    }
+    static class Labels {
+        public const string One = "one"; // target:one
+        public static readonly string Two = "two"; // target:two
+    }
+}
+namespace N.App {
+    enum Key {
+        A, // target:a
+        B // target:b
+    }
+    interface IContract {}
+    class C : IContract {
+        public Kind Kind => default;
+        private static readonly Dictionary<Key, (Kind Kind, string Label)> Values = new() {
+            { Key.A, // read:a
+              (Kind.Exact, // read:exact
+               Labels.One) }, // read:one
+            { Key.B, // read:b
+              (Kind.Text, // read:text
+               Labels.Two) } // read:two
+        };
+    }
+}

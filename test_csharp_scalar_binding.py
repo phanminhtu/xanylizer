@@ -122,6 +122,29 @@ class ScalarBindingTests(unittest.TestCase):
                                  ('N.C', 'global::N.' + target))
             self.assertEqual(len(bindings.file_type_references), 1)
 
+    def test_inherited_open_list_member_substitutes_only_closed_accessible_slot(self):
+        base, left, right = 'N.Container`1', 'N.Left', 'N.Right'
+        list_name = 'System.Collections.Generic.List`1'
+        b = ReceiverBindings([base, left, right], external_types={list_name: ('class', (), frozenset(), '')})
+        b.classes.update((base, left, right))
+        b.type_parameters[base] = ('T',)
+        b.base_types.update((left, right))
+        for child in (left, right):
+            reference = child, 'global::' + base + '<global::' + child + '>'
+            b.bases[child] = reference
+            b.type_bases[child] = [reference]
+        key = base, 'Items'
+        value = '@external::' + list_name + '<!T>'
+        b.scalar_members[key] = (value, False, True, True, True, False)
+        self.assertEqual(b.scalar_member(left, 'Items', left, False), '@external::' + list_name + '<global::N.Left>')
+        self.assertEqual(b.scalar_member(right, 'Items', right, False), '@external::' + list_name + '<global::N.Right>')
+        self.assertIsNone(b.scalar_member(base, 'Items', base, False))
+        b.scalar_members[key] = (value, False, True, False, False, False)
+        self.assertIsNone(b.scalar_member(left, 'Items', left, False))
+        b.scalar_members[key] = (value, False, True, True, True, False)
+        b.scalar_members[left, 'Items'] = None
+        self.assertIsNone(b.scalar_member(left, 'Items', left, False))
+
     def test_private_access_domain_includes_only_lexical_descendants(self):
         outer, child, nested, sibling = 'N.Outer', 'N.Outer+Child', 'N.Outer+Child+Nested', 'N.Outer+Sibling'
         bindings = ReceiverBindings([outer, child, nested, sibling, 'N.Other', 'N.Outer2+Child'])
@@ -1254,6 +1277,53 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(actual())
         b.scalar_members[key] = ('@global::N.Mode', True, True, True, True, False)
         self.assertIsNone(actual())
+
+    def test_imported_static_field_constants_require_lexical_type_and_shadow_evidence(self):
+        raw = b'using Metadata; using Other; using Third; namespace N { class C : Lib.Base { static object value = new[] { (Mode.Ready, Labels.Text) }; } }'
+        codec, tree = parse_source(raw)
+        field, accesses, pending = None, {}, [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == 'variable_declarator':
+                field = node
+            if node.type == 'member_access_expression':
+                accesses[raw[node.start_byte:node.end_byte]] = node
+            pending.extend(node.named_children)
+        owner, enum, labels = 'N.C', 'Metadata.Mode', 'Metadata.Labels'
+        base = ('class', ('System.Object',), frozenset(), '', {}, {}, (), (None, ()),
+                {}, None, None, {}, frozenset(), None, False, frozenset())
+        obj = base[:1] + ((),) + base[2:]
+        def binding(extra=None, external_base=base):
+            external = {'Lib.Base': external_base, 'System.Object': obj}
+            external.update(extra or {})
+            b = ReceiverBindings([owner, enum, labels], external_types=external)
+            b.classes.update({owner, labels})
+            b.base_types.add(owner)
+            b.bases[owner] = (owner, 'external::Lib.Base')
+            b.type_bases[owner] = [b.bases[owner]]
+            b.enum_members[enum] = frozenset({'Ready'})
+            b.scalar_members[(labels, 'Text')] = ('string', True, True, True, True, False)
+            return b, b.aliases(tree, raw, codec)
+        def actual(b, aliases):
+            return (b.static_field_enum_constant(accesses[b'Mode.Ready'], field, owner, raw, codec, aliases),
+                    b.static_field_source_member_owner(accesses[b'Labels.Text'], field, owner, raw, codec, aliases))
+        b, aliases = binding()
+        self.assertEqual(actual(b, aliases), (enum, labels))
+        b.scalar_members[(owner, 'Mode')] = ('@global::Metadata.Mode', False, True, True, True, False)
+        self.assertEqual(actual(b, aliases), (enum, labels))
+        b.scalar_members[(owner, 'Mode')] = ('@global::Metadata.Mode', True, True, True, True, False)
+        self.assertEqual(actual(b, aliases), (None, labels))
+        b.scalar_members[(owner, 'Labels')] = ('string', True, True, True, True, False)
+        self.assertEqual(actual(b, aliases), (None, None))
+        self.assertEqual(actual(*binding(external_base=base[:15])), (None, None))
+        self.assertEqual(actual(*binding(external_base=base[:-1] + (frozenset({'Mode'}),))), (None, labels))
+        self.assertEqual(actual(*binding(extra={'Other.Mode': base})), (None, labels))
+        self.assertEqual(actual(*binding(extra={'Other.Mode': base, 'Third.Mode': base})), (None, labels))
+        b, aliases = binding()
+        b.scalar_members[(labels, 'Text')] = ('string', False, True, True, True, False)
+        self.assertEqual(actual(b, aliases), (enum, None))
+        b.scalar_members[(labels, 'Text')] = ('string', True, True, False, False, False)
+        self.assertEqual(actual(b, aliases), (enum, None))
 
     def test_qualified_enum_namespace_rejects_opaque_or_shadowing_base(self):
         raw = b'namespace N { class Caller : Lib.Base { void Read() { _ = Metadata.Mode.Ready; } } }'

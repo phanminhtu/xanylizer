@@ -1,0 +1,42 @@
+using System.Collections.Generic;
+namespace Demo
+{
+    public class Factory<T> where T : class, new() { }
+    public class Container<T> : Factory<T> where T : class, new()
+    {
+        protected bool IsParent; // target:parent
+        public List<T> Items { get; } = new List<T>(); // target:items
+    }
+    public class Entry : Container<Entry>
+    {
+        private string label; // target:label
+        public string Label // target:entrylabel
+        {
+            get => IsParent && Items.Count > 0 ? Items[0].Label : label; // read:parent,items,entrylabel,label
+            set
+            {
+                if (IsParent) // read:parent
+                {
+                    if (Items.Count == 0) Items.Add(new Entry()); // read:items
+                    Items // read:items
+                        [0].Label = value; // write:entrylabel
+                }
+                else label = value; // write:label
+            }
+        }
+        public string ThroughLocal(Other[] Items) => Items[0].Label; // read:otherlabel
+    }
+    public class Other
+    {
+        public string Label { get; set; } // target:otherlabel
+    }
+    public class OtherContainer : Container<Other>
+    {
+        public string Label
+        {
+            get => Items[0].Label; // read:items,otherlabel
+            set => Items // read:items
+                       [0].Label = value; // write:otherlabel
+        }
+    }
+}

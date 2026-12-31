@@ -347,7 +347,7 @@ def conditional_source_receiver(condition, method, owner, raw, codec, bindings, 
 
 
 def enum_static_field_context(node, types, raw, codec):
-    """A direct constant expression in a static field initializer, not a captured lambda."""
+    """A direct static value expression in a field initializer, not a captured lambda."""
     parent = node.parent
     while parent and parent.type in ('initializer_expression', 'tuple_expression', 'argument', 'argument_list',
                                      'object_creation_expression', 'implicit_object_creation_expression',
@@ -766,7 +766,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             collection = scalar and (scalar.endswith('[]') or '<' in scalar)
             reference = bindings.reference(kind, owner, node, projected, codec, aliases) if not scalar or collection else None
             if not scalar:
-                if reference and reference[1].startswith('!'):
+                # Keep the exact CLR List<T> shape for a generic declaring
+                # class slot. The legacy receiver encoding !T[] cannot be
+                # substituted as a nominal getter for an inherited indexer.
+                generic = kind if kind and kind.type == 'generic_name' else (
+                    kind.child_by_field_name('name') if kind and kind.type == 'qualified_name' else None)
+                identifier = next((c for c in generic.named_children if c.type == 'identifier'), None) if generic else None
+                nominal = (bindings.external_value_type(kind, projected, codec, owner, node, aliases, allow_open=True)
+                           if identifier and projected[identifier.start_byte:identifier.end_byte].decode(codec) == 'List' else None)
+                if (nominal and re.fullmatch(r'@external::System\.Collections\.Generic\.List' + chr(96) + r'1<![A-Za-z_]\w*>', nominal)):
+                    scalar = nominal
+                elif reference and reference[1].startswith('!'):
                     scalar = reference[1]
                 elif reference and reference[1].startswith('external::System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1<'):
                     scalar = '@' + reference[1]
@@ -1222,8 +1232,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
                     attribute = not context and enum_candidate
-                    if attribute:
-                        context = enum_attribute_context(node, types) or enum_static_field_context(node, types, projected, codec)
+                    field_context = (enum_static_field_context(node, types, projected, codec)
+                                     if not context and access == 1 and (enum_candidate or
+                                         receiver.type == 'identifier' and projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in member_names)
+                                     else None)
+                    if field_context:
+                        context = field_context
+                    elif attribute:
+                        context = enum_attribute_context(node, types)
                     if context:
                         parent, owner, member = context
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
@@ -1232,11 +1248,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         bindings.qualified_source_enum_constant(node, parent, owner, projected, codec, aliases) or
                                         bindings.static_field_enum_constant(node, parent, owner, projected, codec, aliases))
                                        if enum_candidate and not enum else None)
-                        if attribute and not enum and not nested_enum:
-                            # Do not reinterpret an unproved attribute constant
-                            # as an ordinary value/member access in the body.
+                        static_field_owner = (bindings.static_field_source_member_owner(node, parent, owner, projected, codec, aliases)
+                                              if field_context and not enum and not nested_enum else None)
+                        if (attribute or field_context) and not enum and not nested_enum and not static_field_owner:
+                            # Do not reinterpret an unproved initializer or
+                            # attribute constant as an ordinary body access.
                             continue
-                        if nested_enum:
+                        if static_field_owner:
+                            target = ('static_field_constant', static_field_owner)
+                        elif nested_enum:
                             target = ('nested_enum_constant', nested_enum)
                         elif enum:
                             spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
@@ -2271,7 +2291,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 else:
                     target_owner = bindings.resolve(reference)
                     static_qualified = True
-            elif receiver[0] == 'nested_enum_constant':
+            elif receiver[0] in ('nested_enum_constant', 'static_field_constant'):
                 target_owner = receiver[1]
                 static_qualified = True
             elif receiver[0] == 'static_call_result':

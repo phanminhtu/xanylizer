@@ -299,7 +299,7 @@ def homogeneous_implicit_array(node, expression_type):
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
                                  type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
-                                 allow_tuple=False):
+                                 allow_tuple=False, ref_identifier=None):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -361,6 +361,10 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
                 children[1].type == 'identifier'):
             kind = out_identifier(children[1])
             modes.append('out')
+        elif (ref_identifier and len(children) == 2 and children[0].type == 'ref' and
+                children[1].type == 'identifier'):
+            kind = ref_identifier(children[1])
+            modes.append('ref')
         elif len(children) == 1 and children[0].is_named:
             kind = literal(children[0])
             modes.append('')
@@ -471,6 +475,50 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return None
         has_out = bool(bindings and owner and not contextual_pair and args and any(
             c.type == 'argument' and any(x.type == 'out' for x in c.children) for c in args.named_children))
+        has_ref = bool(bindings and owner and not contextual_pair and args and any(
+            c.type == 'argument' and any(x.type == 'ref' for x in c.children) for c in args.named_children))
+        def scoped_ref_identifier(node):
+            # A by-ref argument requires identity, not a widening conversion.
+            # Only a declared local/parameter with a proved primitive slot is
+            # accepted through the loop's otherwise literal-only argument path.
+            from csharp_receiver_binding import scope_shadows
+            spelling = text(node, raw, codec).removeprefix('@')
+            current = node.parent
+            while current and current != method:
+                if current.type == 'foreach_statement':
+                    variable = current.child_by_field_name('left')
+                    if not variable or variable.type != 'identifier' or text(variable, raw, codec).removeprefix('@') == spelling:
+                        return None
+                if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                        current, spelling, raw, codec) is not False:
+                    return None
+                current = current.parent
+            for block in blocks:
+                entry = bindings.local_declarations(block, raw, codec).get(spelling)
+                if entry:
+                    statement = entry[0]
+                    if statement.end_byte > node.start_byte or any(c.type == 'modifier' for c in statement.named_children):
+                        return None
+                    if spelling in switch_names:
+                        scope = block.parent
+                        while scope and scope != method and scope.type != 'switch_statement':
+                            scope = scope.parent
+                        if not scope or scope.type != 'switch_statement':
+                            return None
+                    break
+            else:
+                if spelling in switch_names:
+                    return None
+                declared_parameter = next((p for p in parameters.named_children if p.type == 'parameter' and
+                                           (name := p.child_by_field_name('name')) and
+                                           text(name, raw, codec).removeprefix('@') == spelling), None) if parameters else None
+                if not declared_parameter or any(c.type == 'modifier' and text(c, raw, codec) in ('in', 'readonly')
+                                                for c in declared_parameter.named_children):
+                    return None
+            root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+            reference = root[1] if root and root[0] == 'type' else None
+            return (reference[1][1:] if reference and reference[1].startswith('#') and
+                    reference[1][1:] in SCALAR_TYPES | {'object'} else None)
         def scoped_out_identifier(node):
             root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
             reference = root[1] if root and root[0] == 'type' else None
@@ -543,6 +591,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                            typed_value=explicit_value if generic_types or named else None,
                                            allow_named=named,
                                            out_identifier=scoped_out_identifier if has_out else None,
+                                           ref_identifier=scoped_ref_identifier if has_ref else None,
                                            allow_tuple=has_out and any(c.type == 'argument' and
                                                any(x.type == 'tuple_expression' for x in c.named_children)
                                                for c in args.named_children) and exact_tuple_out_call(

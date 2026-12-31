@@ -1,0 +1,35 @@
+namespace Sample
+{
+    class Summary {}
+    class Record
+    {
+        public bool Save(Summary details = null, bool child = true, bool row = true, bool duplicate = false, bool log = true) => true; // target:ordinary
+        public bool Save(ref int number, bool child = true) => true; // target:intref
+        public bool Save(ref string message, Summary details = null, bool child = true, bool row = true, bool duplicate = false, bool log = true) { message = ""; return true; } // target:byref
+    }
+    class Booking : Record {}
+    class Importer
+    {
+        void Run(int[] values, Booking booking, int mode, ref string output)
+        {
+            string result = "";
+            switch (mode)
+            {
+                case 1:
+                    foreach (int value in values)
+                    {
+                        if (value > 0)
+                            booking.Save(ref result); // call:byref
+                        else
+                            booking.Save(); // call:ordinary
+                        booking.Save(ref output); // call:byref
+                        int number = value;
+                        booking.Save(ref number); // call:intref
+                    }
+                    break;
+            }
+            if (values.Length > 0)
+                booking.Save(ref result); // call:byref
+        }
+    }
+}

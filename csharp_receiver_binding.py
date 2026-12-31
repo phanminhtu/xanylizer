@@ -1110,6 +1110,11 @@ class ReceiverBindings:
                     if receiver is None and receiver_owner == caller and '`' not in caller:
                         receiver = (caller, 'global::' + caller.replace('+', '.'))
                     return self.bound_value(receiver, owner, kind)
+                if (kind.startswith('@external::System.Collections.Generic.List' + chr(96) + '1<!') and
+                        re.fullmatch(r'@external::System\.Collections\.Generic\.List' + chr(96) + r'1<![A-Za-z_]\w*>', kind)):
+                    if receiver is None and receiver_owner == caller and '`' not in caller:
+                        receiver = (caller, 'global::' + caller.replace('+', '.'))
+                    return self.bound_value(receiver, owner, kind[1:])
                 if kind.startswith('@external::System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1<') and '!' in kind:
                     if receiver is None and receiver_owner == caller and '`' not in caller:
                         receiver = (caller, 'global::' + caller.replace('+', '.'))
@@ -1453,8 +1458,27 @@ class ReceiverBindings:
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         return 'global::' + target if target in self.enum_members and name in self.enum_members[target] else None
 
-    def static_field_enum_constant(self, node, method, owner, raw, codec, aliases):
-        """Read a simple source enum constant in a static field initializer."""
+    def has_visible_external_type_name(self, spelling, owner, context):
+        """Check external candidates even when multiple imports make lookup ambiguous."""
+        namespace = owner.split('+', 1)[0].rpartition('.')[0]
+        prefixes = {''}
+        while namespace:
+            prefixes.add(namespace)
+            namespace = namespace.rpartition('.')[0]
+        prefixes.update(self.global_namespaces)
+        current = context
+        while current:
+            for scope, imported in self.namespace_imports.get(current.id, ()):
+                prefixes.add(imported)
+                while scope:
+                    prefixes.add(scope + '.' + imported)
+                    scope = scope.rpartition('.')[0]
+            current = current.parent
+        return any((prefix + '.' if prefix else '') + spelling in self.external_types
+                   for prefix in prefixes)
+
+    def static_field_type_qualifier(self, node, method, owner, raw, codec, aliases):
+        """Prove an exact simple source type in a static field value expression."""
         if (node.type != 'member_access_expression' or node.has_error or method.type != 'variable_declarator' or '+' in owner or
                 method.parent.type != 'variable_declaration' or method.parent.parent.type != 'field_declaration' or
                 not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
@@ -1465,12 +1489,42 @@ class ReceiverBindings:
             return None
         spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-        target = self.resolve(self.reference(qualifier, owner, method, raw, codec, aliases))
-        if (target not in self.enum_members or name not in self.enum_members[target] or
-                self.resolve((owner, spelling)) != target):
+        reference = self.reference(qualifier, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        direct = self.resolve((owner, spelling))
+        if not target or direct and direct != target:
             return None
         names, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
         if names is None or scoped is None or spelling in names or spelling in scoped:
+            return None
+        if direct != target:
+            # A using-imported type needs an exact lexical namespace match.
+            # Do not accept an unresolved inherited nested type or a static
+            # import as evidence that the simple name denotes this type.
+            if (not reference[1].startswith('global::') or
+                    self.scoped_type(spelling, owner, method) != target or
+                    self.has_visible_external_type_name(spelling, owner, method) or self.static_imports(method)):
+                return None
+            current, seen = owner, set()
+            while current:
+                if current in seen or current in self.incomplete_type_bases or (current, spelling) in self.nested_names:
+                    return None
+                seen.add(current)
+                if current not in self.base_types:
+                    break
+                base = self.bases.get(current)
+                current = self.resolve(base, base=True)
+                if not current and not self.external_nested_type_absent(base, spelling):
+                    return None
+        return target, spelling, name
+
+    def static_field_enum_constant(self, node, method, owner, raw, codec, aliases):
+        """Read a simple source enum constant in a static field initializer."""
+        qualifier = self.static_field_type_qualifier(node, method, owner, raw, codec, aliases)
+        if not qualifier:
+            return None
+        target, spelling, name = qualifier
+        if target not in self.enum_members or name not in self.enum_members[target]:
             return None
         # C# permits the type and a same-name (instance) value with exactly
         # that type. An enum constant is static: the static field initializer
@@ -1481,6 +1535,21 @@ class ReceiverBindings:
             if not value or value[1] or value[0] != '@global::' + target:
                 return None
         elif not self.unshadowed_qualifier(owner, spelling):
+            return None
+        return target
+
+    def static_field_source_member_owner(self, node, method, owner, raw, codec, aliases):
+        """A direct declared static source scalar read in a field value initializer."""
+        qualifier = self.static_field_type_qualifier(node, method, owner, raw, codec, aliases)
+        if not qualifier:
+            return None
+        target, spelling, name = qualifier
+        if (target not in self.classes or self.static_imports(method) or
+                not self.unshadowed_qualifier(owner, spelling) or (target, name) in self.nested_names):
+            return None
+        member = self.scalar_members.get((target, name))
+        if (not member or not member[1] or not member[2] or
+                target != owner and not member[3] and not member[4]):
             return None
         return target
 
