@@ -141,6 +141,29 @@ class SyntaxIndexTests(unittest.TestCase):
             self.assertEqual(index.findusage('<anonymous type: string Text, bool Flag>.Text')['status'], 'found')
             self.assertNotIn('<anonymous type: int Text, bool Flag>', {entry[0] for entry in index.data['Types']})
 
+    def test_external_event_lambda_never_guesses_missing_event_or_delegate_proof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/external_event_lambda_context.cs.fixture'
+            (root / 'A.cs').write_text(fixture.read_text(encoding='utf-8'), encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *getters)
+                        for name, (kind, bases, members, indexer, *getters) in
+                        json.loads(fixture.with_name('external_event_lambda_context.json').read_text()).items()}
+            for type_name, prefix in (('System.IO.FileSystemWatcher', 18), ('System.IO.FileSystemEventHandler', 19)):
+                incomplete = dict(external)
+                incomplete[type_name] = incomplete[type_name][:prefix]
+                with patch('csharp_syntax_index.reference_types', return_value=(incomplete, {})):
+                    index = Index(build_index(project, evidence, replace=True))
+                self.assertEqual(index.query('calls', 'N.Reader.Run', detail=True, limit=0)[0]['items'], [])
+
     def test_generic_source_result_never_guesses_dynamic_or_competing_inaccessible_group(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -352,6 +352,7 @@ class ReceiverBindings:
         self.generic_result_cache = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
+        self.contextual_event_parameters = {}
         self.qualified_types = {}
         for name in self.types:
             if '`' not in name and not name.startswith('file:'):
@@ -509,6 +510,7 @@ class ReceiverBindings:
         self.generic_result_cache = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
+        self.contextual_event_parameters = {}
         self.collection_scopes = set()
         self.linq_scopes = set()
         self.static_scopes = {}
@@ -2304,6 +2306,71 @@ class ReceiverBindings:
                 row = parts[1][0], accessible
         self.source_action_methods[key] = row if key not in self.source_action_methods else None
 
+    def bind_external_event_lambda(self, node, method, owner, raw, codec, aliases):
+        """Use verified CLI Event/MethodSemantics and delegate Invoke parameter types."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        operator = node.child_by_field_name('operator')
+        left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+        if not operator or operator.type not in ('+=', '-=') or not left or not right or (
+                left.type != 'member_access_expression' or right.type != 'lambda_expression' or node.has_error):
+            return
+        receiver, name = left.child_by_field_name('expression'), left.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return
+        reference = self.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        if not reference or not reference[1].startswith('external::'):
+            return
+        current = reference[1][10:]
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        seen, delegate = set(), None
+        while current and current not in seen:
+            seen.add(current)
+            info = self.external_types.get(current)
+            if not info or info[0] != 'class' or current in self.types:
+                return
+            if len(info) > 18 and info[18].get(spelling):
+                delegate = info[18][spelling]
+                break
+            if spelling in info[2]:
+                return
+            current = info[1][0] if info[1] else None
+        if not delegate:
+            return
+        info = self.external_types.get(delegate)
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.MulticastDelegate',) or
+                delegate in self.types or len(info) <= 19):
+            return
+        values = info[19]
+        parameters = right.child_by_field_name('parameters')
+        if not parameters:
+            return
+        names = []
+        if parameters.type == 'implicit_parameter':
+            names.append(raw[parameters.start_byte:parameters.end_byte].decode(codec).removeprefix('@'))
+        elif parameters.type == 'parameter_list':
+            for parameter in parameters.named_children:
+                if (parameter.type != 'parameter' or parameter.child_by_field_name('type') or
+                        any(c.type == 'modifier' for c in parameter.named_children)):
+                    return
+                name = parameter.child_by_field_name('name')
+                if not name or name.type != 'identifier':
+                    return
+                names.append(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+        else:
+            return
+        if len(names) != len(values) or len(set(names)) != len(names):
+            return
+        result = {}
+        for name, value in zip(names, values):
+            if value in SCALAR_TYPES | {'object'}:
+                result[name] = owner, '#' + value
+            elif value.startswith('@external::') and value[11:] in self.external_types and value[11:] not in self.types:
+                result[name] = owner, value[1:]
+            else:
+                return
+        self.contextual_event_parameters[right.id] = result
+
     def explicit_generic_instance_reference(self, receiver, method, owner, raw, codec, aliases):
         """Exact source instance receiver, never an unproved static qualifier."""
         reference = None
@@ -2969,10 +3036,15 @@ class ReceiverBindings:
                     proved = self.contextual_parameters.get(current.id)
                     if proved and proved[0] == name:
                         return 'type', proved[1]
+                    event = self.contextual_event_parameters.get(current.id, {}).get(name)
+                    if event:
+                        return 'type', event
                     return self.linq_parameter(current, method, owner, raw, codec, aliases)
                 for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
                         ref = self.reference(parameter.child_by_field_name('type'), owner, method, raw, codec, aliases)
+                        if not ref:
+                            ref = self.contextual_event_parameters.get(current.id, {}).get(name)
                         return ('type', ref) if ref else None
             elif current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')

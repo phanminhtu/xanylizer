@@ -844,6 +844,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
+            if node.type == 'assignment_expression':
+                right = node.child_by_field_name('right')
+                if right and right.type == 'lambda_expression':
+                    context = member_context(node, types, projected, codec, bindings, aliases)
+                    if context:
+                        bindings.bind_external_event_lambda(node, context[0], context[1], projected, codec, aliases)
             if node.type == 'anonymous_object_creation_expression':
                 context = member_context(node, types, projected, codec, bindings, aliases)
                 if context:

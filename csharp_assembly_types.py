@@ -371,6 +371,39 @@ def assembly_types(data, member_names=()):
             generic = generic_ancestry(encoded)
             if generic:
                 generic_interfaces.setdefault(owner, []).append(generic)
+    # Exact EventMap/Event and MethodSemantics associations; accessor-like
+    # method names alone are not an event declaration. EventPtr indirection
+    # is outside this restricted proof.
+    event_rows, event_accessors = {}, {}
+    if member_names and not rows[19]:
+        maps = []
+        for j in range(rows[18]):
+            at = offsets[18] + j * sizes[18]
+            maps.append((integer(at, index(2)), integer(at + index(2), index(20))))
+        if (len({owner for owner, _ in maps}) == len(maps) and
+                all(1 <= owner <= rows[2] and 1 <= start <= rows[20] + 1 for owner, start in maps) and
+                all(a[1] <= b[1] for a, b in zip(maps, maps[1:]))):
+            for j, (owner, start) in enumerate(maps):
+                end = maps[j + 1][1] if j + 1 < len(maps) else rows[20] + 1
+                for event in range(start, end):
+                    at = offsets[20] + (event - 1) * sizes[20]
+                    name = string(integer(at + 2, string_size))
+                    nominal = type_name(integer(at + 2 + string_size, type_size))
+                    if name in member_names and nominal:
+                        event_rows[event] = owner, name, nominal
+            for j in range(rows[24]):
+                at = offsets[24] + j * sizes[24]
+                flags = number('H', at)
+                method_row = integer(at + 2, index(6))
+                association = integer(at + 2 + index(6), coded(1, (20, 23)))
+                if association & 1 or association >> 1 not in event_rows:
+                    continue
+                if flags in (8, 16):
+                    event_accessors.setdefault(association >> 1, {}).setdefault(flags, []).append(method_row)
+    events_by_owner = {}
+    for event, (owner, name, nominal) in event_rows.items():
+        events_by_owner.setdefault(owner, {}).setdefault(name, []).append((event, nominal))
+
     result = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -386,6 +419,8 @@ def assembly_types(data, member_names=()):
         generic_enumerators = []
         constructor_signatures = []
         generic_integer_indexers = []
+        delegate_invokes = []
+        event_types = {}
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
@@ -409,6 +444,9 @@ def assembly_types(data, member_names=()):
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
+                if name == 'Invoke' and parent == 'System.MulticastDelegate' and not arity:
+                    delegate_invokes.append(method_signature(at, allow_void=True)
+                                            if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 if name == '.ctor' and simple_name in member_names and kind == 'class':
                     # All declared constructors participate. A private,
                     # unsupported or competing signature blocks a unique proof.
@@ -473,6 +511,29 @@ def assembly_types(data, member_names=()):
                         scalar_overloads.setdefault(name, []).append(scalar)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
                     names.add(name[4:])
+            for event_name, entries in events_by_owner.get(i, {}).items():
+                names.add(event_name)
+                if len(entries) != 1 or event_name in direct_names or event_name in getter_counts:
+                    continue
+                event, nominal = entries[0]
+                accessor_rows = event_accessors.get(event, {})
+                if any(len(accessor_rows.get(flag, ())) != 1 for flag in (8, 16)):
+                    continue
+                valid = True
+                for flag, prefix in ((8, 'add_'), (16, 'remove_')):
+                    row = accessor_rows[flag][0]
+                    if not methods <= row < end_methods:
+                        valid = False
+                        break
+                    at = offsets[6] + (row - 1) * sizes[6]
+                    flags = number('H', at + 6)
+                    name = string(integer(at + 8, string_size))
+                    if (name != prefix + event_name or flags & 7 != 6 or not flags & 0x800 or flags & 0x10 or
+                            method_signature(at, allow_void=True) != ('void', ('@external::' + nominal,))):
+                        valid = False
+                        break
+                if valid:
+                    event_types[event_name] = nominal
         # New scalar getters require one exact public instance signature;
         # keep the older nominal/string/object and indexer contracts intact.
         getters.update({name: value for name, value in scalar_getters.items()
@@ -544,6 +605,12 @@ def assembly_types(data, member_names=()):
                     'Item' not in direct_names):
                 entry = result[definitions[i]]
                 result[definitions[i]] = entry + ((None,) if len(entry) == 16 else ()) + (generic_integer_indexers[0],)
+            if event_types:
+                entry = result[definitions[i]]
+                result[definitions[i]] = entry + (None, None)[len(entry) - 16:] + (event_types,)
+            if (len(delegate_invokes) == 1 and delegate_invokes[0] and delegate_invokes[0][0] == 'void'):
+                entry = result[definitions[i]]
+                result[definitions[i]] = entry + (None, None, {})[len(entry) - 16:] + (delegate_invokes[0][1],)
     return result
 
 

@@ -1,0 +1,109 @@
+{
+  "System.IO.FileSystemWatcher": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Created",
+      "Deleted"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {
+      "Created": "System.IO.FileSystemEventHandler",
+      "Deleted": "System.IO.FileSystemEventHandler"
+    }
+  ],
+  "System.IO.FileSystemEventHandler": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    [
+      "object",
+      "@external::System.IO.FileSystemEventArgs"
+    ]
+  ],
+  "System.IO.FileSystemEventArgs": [
+    "class",
+    [
+      "System.EventArgs"
+    ],
+    [
+      "FullPath"
+    ],
+    "",
+    {
+      "FullPath": "string"
+    }
+  ],
+  "System.EventArgs": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

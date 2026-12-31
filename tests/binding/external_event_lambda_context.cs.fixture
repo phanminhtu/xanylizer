@@ -1,0 +1,20 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class Reader {
+        void Run(FileSystemWatcher watcher) {
+            watcher.Created += (sender, e) => {
+                e.FullPath.ValueText(); // call:text
+                sender.ValueText(); // call:object
+            };
+            watcher.Deleted += (s, args) => args.FullPath.ValueText(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ValueText(this string value) => 1; // target:text
+        public static int ValueText(this object value) => 0; // target:object
+    }
+}

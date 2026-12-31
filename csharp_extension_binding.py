@@ -1903,6 +1903,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             return None
         if current.type in ('lambda_expression', 'anonymous_method_expression'):
             parameters = current.child_by_field_name('parameters')
+            event = bindings.contextual_event_parameters.get(current.id, {}).get(spelling)
+            if event:
+                return event[1][1:] if event[1].startswith('#') and event[1][1:] in PRIMITIVES else None
             if parameters and parameters.type == 'implicit_parameter' and name(parameters) == spelling:
                 iteration = bindings.linq_parameter(current, method, owner, raw, codec, aliases or {})
                 if iteration and iteration[1][2] not in bindings.linq_methods:
