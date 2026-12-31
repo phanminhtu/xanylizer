@@ -1,0 +1,23 @@
+using System.Collections.Generic;
+using E;
+using S = N.Status;
+namespace N {
+    enum Status { Ready, Busy }
+    class Item { public string Name { get; set; } }
+    class Room { public int State { get; set; } }
+    static class Registry { public static Dictionary<Status,Item> Map = new(); }
+    class C {
+        void Run(Room room, int id) {
+            Registry.Map[(Status)id].Name.Flag(); // call:text
+            Registry.Map[(Status)room.State].Name.Flag(); // call:text
+            Registry.Map[(S)1].Name.Flag(); // call:text
+            Registry.Map[(global::N.Status)id].Name.Flag(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

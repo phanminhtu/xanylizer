@@ -1,17 +1,18 @@
 using System.Collections.Concurrent;
 using E;
 namespace N {
-    class Entry { public string Name { get; set; } }
+    class Entry { public string Name { get; set; } public decimal Price { get; set; } }
     static class Settings {
         public static ConcurrentDictionary<string,string> Discounts { get; } = new();
     }
     class Model {
-        void Run(ConcurrentDictionary<string,string> map, ConcurrentDictionary<int,Entry> entries, string key, int id) {
+        void Run(ConcurrentDictionary<string,string> map, ConcurrentDictionary<int,Entry> entries, Entry rate, string key, int id) {
             Settings.Discounts[key].ConvertValue(); // call:text
             map[key].ConvertValue(); // call:text
             entries[id].Name.ConvertValue(); // call:text
             ConcurrentDictionary<string,string> local = new();
             local[key].ConvertValue(); // call:text
+            var total = (rate.Price / (1 - (Settings.Discounts[key].ConvertValue() / 100))).ToNumber(); // call:text,number
         }
     }
 }
@@ -19,5 +20,6 @@ namespace E {
     static class Ext {
         public static decimal ConvertValue(this string value) => 1; // target:text
         public static decimal ConvertValue(this object value) => 0;
+        public static int ToNumber(this object value) => 1; // target:number
     }
 }

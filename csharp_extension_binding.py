@@ -782,6 +782,32 @@ def string_indexer_type(node, infer):
     return None
 
 
+def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Prove scalar or nominal source enum key identity."""
+    while node.type == 'parenthesized_expression':
+        children = [c for c in node.named_children if c.type != 'comment']
+        if len(children) != 1:
+            return None
+        node = children[0]
+    key = primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)
+    if key:
+        return '#' + key
+    enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases)
+    if enum:
+        return enum
+    if node.type != 'cast_expression':
+        return None
+    type_node, operand = node.child_by_field_name('type'), node.child_by_field_name('value')
+    if not type_node or not operand:
+        return None
+    reference = bindings.reference(type_node, owner, method, raw, codec, aliases)
+    target = bindings.resolve(reference)
+    if target in bindings.enum_members and primitive_receiver(
+            operand, method, owner, raw, codec, bindings, aliases, extension_context) == 'int':
+        return 'global::' + target
+    return None
+
+
 def dictionary_element_reference(node, method, owner, raw, codec, bindings, aliases, extension_context=None):
     """Share the nominal Dictionary indexer proof between receiver and access binding."""
     shape = indexer_key_expression(node)
@@ -791,8 +817,7 @@ def dictionary_element_reference(node, method, owner, raw, codec, bindings, alia
     dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases)
     if not dictionary:
         return None
-    key = primitive_receiver(key_node, method, owner, raw, codec, bindings, aliases, extension_context)
-    reference = '#' + key if key else bindings.source_enum_key_reference(key_node, method, owner, raw, codec, aliases)
+    reference = dictionary_key_reference(key_node, method, owner, raw, codec, bindings, aliases, extension_context)
     return bindings.dictionary_indexer_reference(dictionary, reference) if reference else None
 
 
