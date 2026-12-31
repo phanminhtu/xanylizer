@@ -2577,6 +2577,19 @@ class ReceiverBindings:
             elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
+            elif current.type == 'switch_section':
+                # A direct explicit local in this case section has a known
+                # declared type after its statement. Other case/pattern
+                # declarations remain conservative switch-wide blockers.
+                entry = self.local_declarations(current, raw, codec).get(name)
+                if entry and not any(name in self.local_declarations(b, raw, codec) for b in blocks):
+                    statement, declaration, _, _ = entry
+                    kind = declaration.child_by_field_name('type')
+                    if (statement.end_byte > node.start_byte or not kind or kind.type == 'implicit_type' or
+                            any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                        return None
+                    reference = self.reference(kind, owner, method, raw, codec, aliases)
+                    return ('type', reference) if reference else None
             elif current.type == 'switch_statement':
                 names = local_names(current, raw, codec)
                 if names is None or name in names:

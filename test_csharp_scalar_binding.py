@@ -675,6 +675,33 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
                          [['int'], ['int'], None, None, None, None])
 
+    def test_switch_section_local_receiver_never_leaks_to_other_cases(self):
+        raw = b"""class Item {} class C { void Run(int flag) {
+            switch (flag) { case 0:
+                item.Touch();
+                Item item = new Item();
+                item.Touch();
+                break;
+            case 1: item.Touch(); break;
+            }
+        }}"""
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['Item', 'C'])
+        pending, result = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type != 'invocation_expression':
+                continue
+            function = node.child_by_field_name('function')
+            if function.type != 'member_access_expression':
+                continue
+            method = node.parent
+            while method.type != 'method_declaration':
+                method = method.parent
+            result.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', raw, codec, {}))
+        self.assertEqual(result, [None, ('type', ('C', 'Item')), None])
+
     def test_homogeneous_implicit_array_does_not_guess_common_type(self):
         raw = b"""class C { void Run(dynamic unknown) {
             F(new[] {"a", "b"}); F(new[] {1, 2});

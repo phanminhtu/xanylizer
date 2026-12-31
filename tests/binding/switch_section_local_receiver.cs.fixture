@@ -1,0 +1,25 @@
+namespace N
+{
+    class Entry
+    {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Reader
+    {
+        void Run(int option)
+        {
+            switch (option)
+            {
+                case 0:
+                    Entry parent = new Entry();
+                    _ = parent.Name; // read:name
+                    parent.Touch(); // call:touch
+                    if (parent.Name.Length == 0) return; // read:name
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+}
