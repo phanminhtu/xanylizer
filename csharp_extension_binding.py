@@ -109,6 +109,7 @@ class ExtensionBindings:
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.func_selector_shapes = {}
+        self.enum_object_signatures = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -190,6 +191,17 @@ class ExtensionBindings:
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
             if full_signature and receiver != 'generic':
                 full_signature[0] = receiver
+        # A constrained object extension is a real competitor for an
+        # inherited nominal receiver and an exact enum argument.
+        if (bindings and receiver == 'object' and generic and not params and not by_reference and
+                modifiers & {'public', 'internal'} and 'static' in modifiers and '+' not in owner and chr(96) not in owner):
+            from csharp_scalar_binding import scalar_signature
+            constrained = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                           bindings=bindings, owner=owner, aliases=aliases, extension=True,
+                                           allow_constraints=True)
+            if (constrained and list(constrained) == ['object', '~0'] and constrained.generic_arity == 1 and
+                    not any(constrained.optional) and constrained.constraints == [(0, '@external::System.Enum', False)]):
+                self.enum_object_signatures[location] = constrained
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
@@ -651,12 +663,12 @@ class ExtensionBindings:
 
     def resolve_external_class(self, name, actual, count, namespaces, arguments, bindings):
         """Resolve known nominal class and object extensions using a complete class chain."""
-        from csharp_scalar_binding import select_overload
+        from csharp_scalar_binding import known_enum, select_overload
 
         if (self.static_import or name in OBJECT_MEMBERS or not namespaces or arguments is None or
                 any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
                 getattr(arguments, 'type_arguments', ()) or
-                any(arg not in PRIMITIVES and arg != 'null' for arg in arguments)):
+                any(arg not in PRIMITIVES and arg != 'null' and not known_enum(arg, bindings) for arg in arguments)):
             return None
         chain, current = set(), actual
         while current and current not in chain:
@@ -707,17 +719,20 @@ class ExtensionBindings:
                 # cannot be receiver-conversion candidates.
                 if formal not in chain:
                     continue
-            signature = row[10]
-            if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
-                    any(value not in PRIMITIVES for value in signature[1:])):
+            enum_competitor = self.enum_object_signatures.get(row[1]) if (
+                len(arguments) == 1 and known_enum(arguments[0], bindings)) else None
+            signature = enum_competitor or row[10]
+            if (not signature or signature.params or any(signature.modes) or
+                    not enum_competitor and (signature.generic_arity or
+                        any(value not in PRIMITIVES and not known_enum(value, bindings) for value in signature[1:]))):
                 return None
-            candidates.append(row)
-        if len({row[0] for row in candidates}) != 1:
+            candidates.append((row, signature))
+        if len({row[0][0] for row in candidates}) != 1:
             return None
-        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        signatures = {i: signature for i, (_, signature) in enumerate(candidates)}
         winner = select_overload([actual, *arguments], list(signatures), signatures,
                                  require_scalar=True, bindings=bindings)
-        return candidates[winner][1] if winner is not None else None
+        return candidates[winner][0][1] if winner is not None else None
 
     def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None,
                 external_reference=None, require_applicable=False):
@@ -743,8 +758,12 @@ class ExtensionBindings:
                     selected = self.resolve_external_struct(name, actual, count, namespaces, arguments, bindings)
                     if selected or exact or named:
                         return selected
-                if exact:
-                    return self.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
+                if bindings.external_types.get(actual[11:], (None,))[0] == 'class':
+                    inherited = any(row[0] in namespaces and row[7] and row[7].startswith('@external::') and
+                        bindings.external_types.get(row[7][11:], (None,))[0] == 'class' and
+                        bindings.implicit_conversion(actual, row[7]) for row in self.methods.get(name, ()))
+                    if exact or inherited:
+                        return self.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
         hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
         def unrelated(row):
             # A scalar's static type cannot be converted to an array for an extension receiver.

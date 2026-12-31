@@ -1,0 +1,7 @@
+{
+ "System.IO.MemoryStream": ["class", ["System.IO.Stream"], [], ""],
+ "System.IO.Stream": ["class", ["System.MarshalByRefObject"], [], ""],
+ "System.MarshalByRefObject": ["class", ["System.Object"], [], ""],
+ "System.Object": ["class", [], [], ""],
+ "System.Enum": ["class", ["System.ValueType"], [], ""]
+}

@@ -45,6 +45,13 @@ def external_enum(value, bindings):
     return bool(info and info[1][:1] == ('System.Enum',))
 
 
+def known_enum(value, bindings):
+    if not value or not bindings:
+        return False
+    return external_enum(value, bindings) or (value.startswith('@global::') and
+        bindings.resolve(('', value[1:])) in bindings.enum_members)
+
+
 def open_external_parameter(node, raw, codec, bindings, owner, context, aliases, generic_names):
     """Represent a direct generic argument of a known external class."""
     name = node if node.type == 'generic_name' else node.child_by_field_name('name')
@@ -591,7 +598,8 @@ def constraints_satisfied(signature, inferred, bindings):
         actual = inferred.get(index)
         if not actual:
             return False
-        if base and not bindings.implicit_conversion(actual, base):
+        if base and not (bindings.implicit_conversion(actual, base) or
+                         base == '@external::System.Enum' and known_enum(actual, bindings)):
             if not actual.startswith('@global::'):
                 return False
             current = bindings.resolve(('', actual[1:]))

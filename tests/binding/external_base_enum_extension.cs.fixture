@@ -1,0 +1,19 @@
+using System;
+using System.IO;
+namespace N
+{
+    enum Flag { Ready }
+    class Reader
+    {
+        void Run(MemoryStream cell, Stream other)
+        {
+            cell.Pick(Flag.Ready); // call:nominal
+            other.Pick(Flag.Ready); // call:nominal
+        }
+    }
+    static class Ext
+    {
+        public static bool Pick(this Stream cell, Flag flag) => true; // target:nominal
+        public static bool Pick<T>(this object value, T flag) where T : Enum => false;
+    }
+}
