@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False):
+def managed_fixture(generic=False, generic_getters=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -27,7 +27,21 @@ def managed_fixture(generic=False):
         valid |= 1 << 27
         collection, enumerable, generic_type, closed_type = map(
             string, ('Collection'+chr(96)+'1', 'IEnumerable'+chr(96)+'1', 'Generic'+chr(96)+'2', 'Closed'))
-        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 4, 8, 9, 2, 3))
+        getters = ([
+            (0x806, 'get_Key', b'\x20\x00\x13\x00'),
+            (0x806, 'get_Value', b'\x20\x00\x13\x01'),
+            (0x806, 'get_OutOfRange', b'\x20\x00\x13\x02'),
+            (0x806, 'get_MethodVar', b'\x20\x00\x1e\x00'),
+            (0x816, 'get_StaticVar', b'\x20\x00\x13\x00'),
+            (0x801, 'get_Private', b'\x20\x00\x13\x00'),
+            (0x806, 'get_Indexed', b'\x20\x01\x13\x00\x08'),
+            (0x806, 'get_Trailing', b'\x20\x00\x13\x00\x08'),
+            (0x806, 'get_Ambiguous', b'\x20\x00\x13\x00'),
+            (0x806, 'get_Ambiguous', b'\x20\x00\x13\x01'),
+            (0x806, 'get_Conflict', b'\x20\x00\x13\x00'),
+            (6, 'Conflict', b'\x20\x00\x13\x01'),
+        ] if generic_getters else [])
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 4, 8, 9 + len(getters), 2, 3))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
@@ -41,7 +55,7 @@ def managed_fixture(generic=False):
         tables.extend(struct.pack('<IHHHHH', flags, name, namespace, parent, 1, method))
     if generic:
         tables.extend(struct.pack('<IHHHHH', 1, generic_type, example, 6, 1, 10))
-        tables.extend(struct.pack('<IHHHHH', 1, closed_type, example, 14, 1, 10))
+        tables.extend(struct.pack('<IHHHHH', 1, closed_type, example, 14, 1, 10 + len(getters)))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, reserved, 0, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_item, 1, 1))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 0x806, get_value, 6, 1))
@@ -57,6 +71,9 @@ def managed_fixture(generic=False):
     for flags, name, sig in ((6, find, no_args), (6, find, with_string), (6, mixed, no_args),
                               (6, mixed, object_result), (0x16, static, no_args)):
         tables.extend(struct.pack('<IHHHHH', 0, 0, flags, name, sig, 1))
+    if generic:
+        for flags, name, data in getters:
+            tables.extend(struct.pack('<IHHHHH', 0, 0, flags, string(name), signature(data), 1))
     tables.extend(struct.pack('<HH', 3, 16))
     if generic:
         tables.extend(struct.pack('<HH', 7, 10))
@@ -123,6 +140,30 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertEqual(generic[7], (('Example.Collection'+chr(96)+'1', (1,)),
                                       (('Example.IEnumerable'+chr(96)+'1', (0,)),)))
         self.assertEqual(types['Example.Closed'], ('class', (None,), frozenset(), ''))
+
+    def test_generic_getter_metadata_requires_exact_public_instance_var(self):
+        names = {'Key', 'Value', 'OutOfRange', 'MethodVar', 'StaticVar', 'Private',
+                 'Indexed', 'Trailing', 'Ambiguous', 'Conflict'}
+        types = assembly_types(managed_fixture(generic=True, generic_getters=True), names)
+        generic = types['Example.Generic' + chr(96) + '2']
+        self.assertEqual(generic[7], (('Example.Collection' + chr(96) + '1', (1,)),
+                                      (('Example.IEnumerable' + chr(96) + '1', (0,)),)))
+        self.assertEqual(generic[8], {'Key': 0, 'Value': 1})
+        self.assertFalse(generic[4])
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        info = ('struct', ('System.ValueType',), frozenset({'Key', 'Value'}), '', {}, {}, (),
+                (None, ()), generic[8])
+        bindings = ReceiverBindings([], external_types={pair: info})
+        reference = ('', 'external::' + pair + '<#int,#string>')
+        self.assertEqual(bindings.external_member(reference, 'Key'), 'int')
+        self.assertEqual(bindings.external_member(reference, 'Value'), 'string')
+        self.assertIsNone(bindings.external_member(reference, 'Missing'))
+        self.assertIsNone(bindings.external_member(('', 'external::' + pair + '<#int,unknown>'), 'Key'))
+        bindings.external_types[pair] = info[:-1] + ({'Key': 1, 'Value': 2},)
+        self.assertEqual(bindings.external_member(reference, 'Key'), 'string')
+        self.assertIsNone(bindings.external_member(reference, 'Value'))
+        bindings.external_types[pair] = info[:-1]
+        self.assertIsNone(bindings.external_member(reference, 'Key'))
 
     def test_external_indexer_key_requires_exact_metadata(self):
         types = assembly_types(managed_fixture(), {'Reserved'})

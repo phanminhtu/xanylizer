@@ -198,6 +198,23 @@ def assembly_types(data, member_names=()):
                 name, '@external::' + name if name else None)
         return None
 
+    def generic_getter_position(at, arity):
+        """Exact public instance getter signature returning a type VAR."""
+        if not blobs or not arity:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not value or value >= blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count or cursor >= end or number('B', cursor) != 0x13:
+            return None
+        position, cursor = compressed(cursor + 1, end)
+        return position if cursor == end and position < arity else None
+
     def method_signature(at, vector=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
@@ -270,6 +287,9 @@ def assembly_types(data, member_names=()):
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
+        generic_getters, direct_names = {}, set()
+        _, separator, suffix = definitions[i].rpartition(chr(96))
+        arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
             end_fields, end_methods = details[i + 1][2:] if i + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
             if rows[3] or rows[5] or not (1 <= fields <= end_fields <= rows[4] + 1 and
@@ -280,10 +300,15 @@ def assembly_types(data, member_names=()):
                 name = string(integer(at + 2, string_size))
                 if name in member_names:
                     names.add(name)
+                    direct_names.add(name)
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                if arity and name.startswith('get_') and name[4:] in member_names:
+                    position = (generic_getter_position(at, arity) if method_flags & 7 == 6 and
+                                method_flags & 0x800 and not method_flags & 0x10 else None)
+                    generic_getters.setdefault(name[4:], []).append(position)
                 if (name == 'get_Item' and method_flags & 7 == 6 and
                         method_flags & 0x800 and not method_flags & 0x10):
                     indexers.append(getter_return(at, indexed=True))
@@ -295,6 +320,7 @@ def assembly_types(data, member_names=()):
                         getters[name[4:]] = value
                 if name in member_names:
                     names.add(name)
+                    direct_names.add(name)
                     signature = (method_signature(at, vector=True) if method_flags & 7 == 6 and
                                  not method_flags & (0x10 | 0x800) else None)
                     overloads.setdefault(name, []).append(signature)
@@ -321,6 +347,12 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, ())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ((generic_base, tuple(generic)),)
+        positions = {name: slots[0] for name, slots in generic_getters.items()
+                     if len(slots) == 1 and slots[0] is not None and name not in direct_names}
+        if positions:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()))
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (positions,)
     return result
 
 

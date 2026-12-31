@@ -1,0 +1,27 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Model {
+        void Run(KeyValuePair<string,int> pair, KeyValuePair<int,string> swapped) {
+            pair.Key.Flag(); // call:text
+            pair.Value.Flag(); // call:number
+            swapped.Key.Flag(); // call:number
+            swapped.Value.Flag(); // call:text
+            Pick(pair.Key); // call:picktext
+            Pick(pair.Value); // call:picknumber
+            KeyValuePair<string,int> local = new KeyValuePair<string,int>("x", 1);
+            local.Key.Flag(); // call:text
+            var inferred = new KeyValuePair<string,int>("x", 1);
+            inferred.Value.Flag(); // call:number
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(int value) {} // target:picknumber
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}

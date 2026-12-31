@@ -564,6 +564,13 @@ class ReceiverBindings:
                 identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
                 arguments = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
                 spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec) if identifier else ''
+                if spelling == 'KeyValuePair' and 'KeyValuePair' not in self.simple_type_names and arguments:
+                    parts = [c for c in arguments.named_children if c.type != 'comment']
+                    if len(parts) == 2 and all(c.type == 'predefined_type' for c in parts):
+                        value = self.external_value_type(node, raw, codec, owner, context, aliases)
+                        definition = '@external::System.Collections.Generic.KeyValuePair' + chr(96) + '2<'
+                        if value and value.startswith(definition):
+                            return owner, value[1:]
                 prefix = raw[node.start_byte:name.start_byte].decode(codec)
                 arities = {'List': 1, 'IList': 1, 'IReadOnlyList': 1, 'Dictionary': 2,
                            'IDictionary': 2, 'IReadOnlyDictionary': 2}
@@ -1052,6 +1059,17 @@ class ReceiverBindings:
         if not reference or not reference[1].startswith('external::'):
             return None
         spelling, seen = reference[1][10:], set()
+        constructed = generic_parts(spelling)
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        if constructed and constructed[0] == pair and len(constructed[1]) == 2:
+            from csharp_method_candidates import SCALAR_TYPES
+            info = self.external_types.get(pair)
+            if (not info or info[0] != 'struct' or name not in info[2] or len(info) < 9 or
+                    not all(value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}
+                            for value in constructed[1])):
+                return None
+            position = info[8].get(name)
+            return constructed[1][position][1:] if position in (0, 1) else None
         while spelling and spelling not in seen:
             seen.add(spelling)
             info = self.external_types.get(spelling)
