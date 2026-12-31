@@ -2145,7 +2145,7 @@ class ReceiverBindings:
             return owner, value[1:]
         return None
 
-    def key_value_pair_linq_result(self, invocation, method, owner, raw, codec, aliases):
+    def linq_element_result(self, invocation, method, owner, raw, codec, aliases):
         """A verified one-predicate LINQ element result, not a collection or bool."""
         function = invocation.child_by_field_name('function')
         args = invocation.child_by_field_name('arguments')
@@ -2165,7 +2165,20 @@ class ReceiverBindings:
         if not parameter or parameter.type != 'implicit_parameter':
             return None
         iteration = self.linq_parameter(children[0], method, owner, raw, codec, aliases)
-        return self.receiver_reference(iteration, owner) if iteration else None
+        if not iteration:
+            return None
+        pair = self.receiver_reference(iteration, owner)
+        if pair:
+            return pair
+        # An exact source element of a verified framework predicate has
+        # the same result type for First/Last/Single and OrDefault variants.
+        if iteration[0] == 'linq_iteration':
+            root, caller, operation = iteration[1]
+            reference = self.receiver_reference(root, caller)
+            if (reference and reference[1].endswith('[]') and
+                    self.resolve((reference[0], reference[1][:-2]))):
+                return reference[0], reference[1][:-2]
+        return None
 
     def delegate_parameter_types(self, value, owner):
         """Read the positional input slots of nominal framework Action/Func."""
@@ -2468,7 +2481,7 @@ class ReceiverBindings:
             reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
             return ('type', reference) if reference and self.resolve(reference) else None
         if node.type == 'invocation_expression':
-            reference = self.key_value_pair_linq_result(node, method, owner, raw, codec, aliases)
+            reference = self.linq_element_result(node, method, owner, raw, codec, aliases)
             function = node.child_by_field_name('function')
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'AddDays':

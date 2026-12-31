@@ -1,0 +1,33 @@
+using System.Linq;
+using System.Collections.ObjectModel;
+namespace N
+{
+    class Column
+    {
+        public string Name { get; set; } // target:name
+        public bool Active { get; set; }
+        public void Touch() {} // target:touch
+    }
+    class Columns<T> : KeyedCollection<long,T>
+    {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    class Table
+    {
+        public Columns<Column> ListColumns { get; } = new Columns<Column>();
+    }
+    class Reader
+    {
+        public Table Table { get; } = new Table();
+        void Run()
+        {
+            var name = Table.ListColumns.FirstOrDefault(c => c.Active)
+                ?.Name; // read:name
+            var last = Table.ListColumns.LastOrDefault(c => c.Active);
+            last?.Touch(); // call:touch
+            Column[] columns = new Column[0];
+            _ = columns.FirstOrDefault(c=>c.Active)
+                ?.Name; // read:name
+        }
+    }
+}

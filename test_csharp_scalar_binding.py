@@ -2145,13 +2145,34 @@ class ScalarBindingTests(unittest.TestCase):
         aliases = bindings.aliases(tree, raw, codec)
         calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
         def results():
-            return [bindings.key_value_pair_linq_result(call, method, 'C', raw, codec, aliases) for call in calls]
+            return [bindings.linq_element_result(call, method, 'C', raw, codec, aliases) for call in calls]
         expected = ('C', 'external::' + pair + '<#string,#int>')
         self.assertEqual(results(), [expected, expected] + [None] * 7)
         bindings.linq_methods.add('FirstOrDefault')
         self.assertEqual(results(), [None, expected] + [None] * 7)
         del external[enumerable]
         self.assertEqual(results(), [None] * 9)
+
+    def test_linq_source_element_result_requires_verified_predicate(self):
+        raw = b"""using System.Linq; class Item {} class C {
+            void Run(Item[] values) {
+                values.FirstOrDefault(x => true);
+                values.FirstOrDefault();
+                values.Count(x => true);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        external = {'System.Linq.Enumerable': ('class', (), frozenset({'FirstOrDefault', 'Count'}), ''),
+                    'System.Array': ('class', ('System.Object',), frozenset(), '')}
+        bindings = ReceiverBindings(['Item', 'C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        calls = [s.named_children[0] for s in method.child_by_field_name('body').named_children]
+        def results():
+            return [bindings.linq_element_result(c, method, 'C', raw, codec, aliases) for c in calls]
+        self.assertEqual(results(), [('C', 'Item'), None, None])
+        bindings.linq_methods.add('FirstOrDefault')
+        self.assertEqual(results(), [None, None, None])
 
     def test_linq_collection_member_requires_readable_instance_and_unshadowed_root(self):
         raw = b'''class Model {

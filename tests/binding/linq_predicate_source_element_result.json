@@ -1,0 +1,107 @@
+{
+  "System.Collections.ObjectModel.KeyedCollection`2": [
+    "class",
+    [
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      [
+        "System.Collections.ObjectModel.Collection`1",
+        [
+          1
+        ]
+      ],
+      []
+    ]
+  ],
+  "System.Collections.ObjectModel.Collection`1": [
+    "class",
+    [
+      "System.Object",
+      null
+    ],
+    [
+      "GetEnumerator"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            0
+          ]
+        ]
+      ]
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    [
+      "System.Collections.Generic.IEnumerator`1",
+      [
+        0
+      ]
+    ]
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerator`1": [
+    "interface",
+    [],
+    [
+      "Current"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {
+      "Current": 0
+    }
+  ],
+  "System.Linq.Enumerable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "FirstOrDefault",
+      "LastOrDefault"
+    ],
+    ""
+  ],
+  "System.Array": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}
