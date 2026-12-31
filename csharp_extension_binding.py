@@ -286,6 +286,71 @@ class ExtensionBindings:
         return exact[0] if len(exact) == 1 else None
 
 
+    def enumerable_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Match a directly declared IEnumerable<T> and a proven Action<T>."""
+        from csharp_receiver_binding import generic_parts
+
+        if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error):
+            return None
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression':
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling in OBJECT_MEMBERS:
+            return None
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.enumerable_actions for row in rows):
+            return None
+        definition = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        reference = bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
+                                                                    aliases, frozenset({definition}), allow_nominal=True)
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1:
+            return None
+        if (bindings.external_types.get(definition, (None,))[0] != 'interface' or
+                definition in bindings.types or not bindings.external_extension_safe(
+                    (owner, 'external::' + definition), spelling)):
+            return None
+        slot = parts[1][0]
+        element = slot[1:] if slot.startswith('#') else '@' + slot
+        if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot))):
+            return None
+        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+        if not shape or shape[0] != 1 or not shape[2]:
+            return None
+        candidates, possible_namespaces = [], set()
+        for row in rows:
+            if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                continue
+            candidate = self.array_shapes.get(row[1])
+            if not candidate or candidate[1] != 1:
+                return None
+            if candidate[0] in ('array', 'concrete_collection'):
+                continue  # No conversion from the exact interface to these types.
+            if candidate[0] == 'object_sequence':
+                # For T=object this competitor is applicable, but the
+                # generic interface has identity receiver conversion.
+                if element == 'object':
+                    possible_namespaces.add(row[0])
+                continue
+            if row[1] not in self.enumerable_actions:
+                return None
+            candidates.append(row)
+            possible_namespaces.add(row[0])
+        if len(candidates) != 1 or len(possible_namespaces) != 1:
+            return None
+        if slot.startswith('global::'):
+            arguments = invocation.child_by_field_name('arguments')
+            argument = next(c for c in arguments.named_children if c.type == 'argument')
+            expression = next(c for c in argument.named_children if c.type == 'lambda_expression')
+            parameter = expression.child_by_field_name('parameters')
+            parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+            bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
+        return [(invocation, name, candidates[0][1])]
+
     def dictionary_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Bind a verified Dictionary IEnumerable<T>/Action<T> and its contextual call together."""
         from csharp_scalar_binding import scalar_arguments
@@ -1258,6 +1323,11 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
         return None
+    return lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
+
+
+def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases):
+    """Check a positional implicit Action body and its object-delegate proof."""
     function = invocation.child_by_field_name('function')
     if function.child_by_field_name('name').type != 'identifier':
         return None

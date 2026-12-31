@@ -1497,7 +1497,7 @@ class ReceiverBindings:
         value = '@' + reference[1] if reference else None
         return value if self.string_collection_enumerable(value) else None
 
-    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions):
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False):
         """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
@@ -1519,7 +1519,7 @@ class ReceiverBindings:
         if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
-        current, kind = node.parent, None
+        current, kind, declared_block = node.parent, None, None
         while current != method:
             if not current or current.type in SCOPED_EXPRESSIONS:
                 return None
@@ -1531,6 +1531,7 @@ class ReceiverBindings:
                             any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                         return None
                     kind = declaration.child_by_field_name('type')
+                    declared_block = current
                     if not kind:
                         return None
                     if kind.type == 'implicit_type':
@@ -1556,8 +1557,24 @@ class ReceiverBindings:
         if not nominal(value):
             return None
         root = self.receiver(node, method, owner, raw, codec, aliases)
-        return (owner, value[1:]) if root and root[0] == 'type' and root[1] == self.reference(
-            kind, owner, method, raw, codec, aliases) else None
+        legacy = self.reference(kind, owner, method, raw, codec, aliases)
+        if root and root[0] == 'type' and root[1] == legacy:
+            return owner, value[1:]
+        if allow_nominal and root is None and legacy is None:
+            # Some exact CLI interfaces (IEnumerable<T>) deliberately have
+            # no legacy receiver encoding. The declaration is sufficient
+            # only in an ordinary, unshadowed local/parameter scope.
+            scopes = local_scope_ranges(method, raw, codec)
+            anonymous = anonymous_shadows(node, method, raw, codec)
+            if scopes is None or anonymous is None or spelling in anonymous:
+                return None
+            if declared_block:
+                ranges = scopes.get(spelling)
+                visible = [r for r in ranges or () if r[0] <= node.start_byte < r[1]]
+                if visible != [(declared_block.start_byte, declared_block.end_byte)]:
+                    return None
+            return owner, value[1:]
+        return None
 
     def external_indexer(self, reference, key_type=None):
         if not reference:

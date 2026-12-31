@@ -1284,6 +1284,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     selected = (extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scopes[owner]) or
                                 extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                  extension_scopes[owner]) or
+                                extensions.enumerable_action_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scopes[owner]))
                     if selected:
                         enclosing = source_position(raw, member, codec, file)
