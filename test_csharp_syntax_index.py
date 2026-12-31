@@ -55,6 +55,12 @@ class Reader {
         ambiguous.Touch();
         c.Other(unknown, out var unproved);
         unproved.Touch();
+        foreach (int n in new int[] { 1 }) {
+            c.Other(unknown, out var loopUnproved);
+            loopUnproved.Touch();
+            c.Get("x", out var loopAmbiguous);
+            loopAmbiguous.Touch();
+        }
     }
 }
 """

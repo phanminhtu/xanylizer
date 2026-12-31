@@ -280,7 +280,7 @@ def homogeneous_implicit_array(node, expression_type):
     return None
 
 
-def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
+def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None):
     """Positional literals, optionally with separately proved scoped values."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -316,20 +316,26 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None):
                 'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
         return None if kind == 'string' and spelling.lower().endswith('u8') else kind
 
-    result = []
+    result, modes = [], []
     for argument in arguments.named_children:
         if argument.type == 'comment':
             continue
         if argument.type != 'argument' or argument.child_by_field_name('name'):
             return None
         children = [c for c in argument.children if c.type != 'comment']
-        if len(children) != 1 or not children[0].is_named:
+        if (out_value and len(children) == 2 and children[0].type == 'out' and
+                children[1].type == 'declaration_expression'):
+            kind = out_value(children[1])
+            modes.append('out')
+        elif len(children) == 1 and children[0].is_named:
+            kind = literal(children[0])
+            modes.append('')
+        else:
             return None
-        kind = literal(children[0])
         if kind is None:
             return None
         result.append(kind)
-    return result
+    return ScalarArguments(result, [None] * len(result), (), modes) if any(modes) else result
 
 
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None):
@@ -378,9 +384,35 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             blocks.append(current)
     if contextual_pair and not proved_context:
         return None
+
+    def out_declaration_value(operand):
+        declaration = operand.child_by_field_name('type')
+        variable = operand.child_by_field_name('name')
+        if not declaration or not variable or variable.type != 'identifier':
+            return None
+        if declaration.type != 'implicit_type':
+            return value_type(declaration, raw, codec, bindings, owner, method, aliases)
+        if inferred_out and inferred_out[0] == operand.id:
+            return inferred_out[1]
+        if inferred_out is None and bindings and owner:
+            return bindings.inferred_out_value(invocation, operand, method, owner, raw, codec, aliases)
+        return None
+
     if literal_only:
         from csharp_extension_binding import captured_index_type
+        args = invocation.child_by_field_name('arguments') if invocation.type == 'invocation_expression' else None
+        has_out = bool(bindings and owner and not contextual_pair and args and any(
+            c.type == 'argument' and any(x.type == 'out' for x in c.children) and
+            any(x.type == 'declaration_expression' for x in c.named_children) for c in args.named_children))
         def scoped_value(node):
+            # A declared scalar local/parameter already passed receiver
+            # scope validation. Extend only the out-declaration call path.
+            if has_out and node.type == 'identifier':
+                root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                if root and root[0] == 'type' and root[1][1].startswith('#'):
+                    scalar = root[1][1][1:]
+                    if scalar in SCALAR_TYPES | {'object'}:
+                        return scalar
             kind = captured_index_type(node, method, owner, raw, codec, bindings, aliases or {})
             if kind:
                 return kind
@@ -389,7 +421,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
             return '@' + enum if enum else None
         return positional_literal_arguments(invocation, raw, codec,
-                                           scoped_value if bindings and owner and not contextual_pair else None)
+                                           scoped_value if bindings and owner and not contextual_pair else None,
+                                           out_value=out_declaration_value if has_out else None)
     if bindings is None:
         bindings = ReceiverBindings(())
 
@@ -584,18 +617,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
         operand = children[0]
         if operand.type == 'declaration_expression':
-            declaration = operand.child_by_field_name('type')
-            variable = operand.child_by_field_name('name')
-            # A typed out declaration is the argument's exact type, not
-            # a read of the newly declared variable. Infer var only with a proved source group.
-            kind = None
-            if mode == 'out' and declaration and variable and variable.type == 'identifier':
-                if declaration.type != 'implicit_type':
-                    kind = value_type(declaration, raw, codec, bindings, owner, method, aliases)
-                elif inferred_out and inferred_out[0] == operand.id:
-                    kind = inferred_out[1]
-                elif inferred_out is None and owner:
-                    kind = bindings.inferred_out_value(invocation, operand, method, owner, raw, codec, aliases)
+            # A typed out declaration is the exact argument type, not a read.
+            kind = out_declaration_value(operand) if mode == 'out' else None
         else:
             kind = expression(operand)
         if kind is None:

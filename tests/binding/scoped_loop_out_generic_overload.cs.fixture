@@ -1,0 +1,37 @@
+using System.Collections.ObjectModel;
+namespace N
+{
+    interface IItem {}
+    class Item : IItem
+    {
+        public bool Ready { get; set; } // target:ready
+        public void Touch() {} // target:touch
+    }
+    class Collection<T> : KeyedCollection<long,T> where T : IItem
+    {
+        protected override long GetKeyForItem(T item) => 0;
+        public bool TryGet(string key, out T item) { item = default; return true; } // target:text
+        public bool TryGet(long key, out T item) { item = default; return true; } // target:number
+    }
+    class Reader
+    {
+        public Collection<Item> Columns { get; } = new Collection<Item>();
+        void Run(int[] ids)
+        {
+            foreach (int id in ids)
+            {
+                long key = id;
+                if (Columns.TryGet(key, out var item)) // call:number
+                {
+                    item.Ready = true; // write:ready
+                    item.Touch(); // call:touch
+                }
+                if (Columns.TryGet(id, out var third)) // call:number
+                    third.Touch(); // call:touch
+                string name = "x";
+                if (Columns.TryGet(name, out Item other)) // call:text
+                    other.Touch(); // call:touch
+            }
+        }
+    }
+}
