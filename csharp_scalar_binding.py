@@ -260,7 +260,7 @@ def numeric_expression_type(node, operand_type, allow_string=False):
     return max((left, right), key=order.index)
 
 
-def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None):
+def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     for parameter in parameters.named_children if parameters else ():
@@ -280,8 +280,12 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
 
     blocks, switch_names, current = [], set(), invocation
     setter_value = False
+    proved_context = False
     while current != method:
         current = current.parent
+        if contextual_pair and current == contextual_pair[0]:
+            proved_context = True
+            continue
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
                 'catch_clause'):
@@ -296,10 +300,14 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             switch_names.update(names)
         if current.type == 'block':
             blocks.append(current)
+    if contextual_pair and not proved_context:
+        return None
     if bindings is None:
         bindings = ReceiverBindings(())
 
     def identifier_type(spelling):
+        if contextual_pair and spelling == contextual_pair[1]:
+            return None
         for block in blocks:
             entry = bindings.local_declarations(block, raw, codec).get(spelling)
             if not entry:
@@ -373,6 +381,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not receiver or not name or name.type != 'identifier':
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
+            if contextual_pair and receiver.type == 'identifier' and text(receiver, raw, codec).removeprefix('@') == contextual_pair[1]:
+                result = bindings.contextual_pair_member(node, contextual_pair[1], contextual_pair[2], raw, codec)
+                return result[1][1:] if result and result[1].startswith('#') else None
             if receiver.type in ('this', 'base'):
                 if static_scope(method, raw, codec):
                     return None

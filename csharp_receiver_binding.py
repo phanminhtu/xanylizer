@@ -1436,6 +1436,16 @@ class ReceiverBindings:
         position = info[8].get(name)
         return (reference[0], constructed[1][position]) if position in (0, 1) else None
 
+    def contextual_pair_member(self, node, parameter, reference, raw, codec):
+        """A direct contextual KeyValuePair getter, never an outer capture."""
+        if not node or node.type != 'member_access_expression':
+            return None
+        receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
+                raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
+            return None
+        return self.key_value_pair_getter_reference(reference, raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+
     def external_member(self, reference, name):
         if not reference or not reference[1].startswith('external::'):
             return None
@@ -2159,12 +2169,19 @@ class ReceiverBindings:
     def dictionary_linq_element(self, reference, operation):
         """Prove the element of a closed nominal IDictionary from CLI ancestry."""
         prefix = 'System.Collections.Generic.'
-        dictionary, enumerable, pair = (prefix + name + chr(96) + arity for name, arity in
-                                       (('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        dictionary, concrete, enumerable, pair = (prefix + name + chr(96) + arity for name, arity in
+                                                 (('IDictionary', '2'), ('Dictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
         parts = generic_parts(reference[1]) if reference else None
-        if (not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2 or
+        if (not parts or parts[0] not in ('external::' + dictionary, 'external::' + concrete) or len(parts[1]) != 2 or
                 not all(scalar_or_tuple_slot(value) for value in parts[1])):
             return None
+        root = parts[0][10:]
+        if root == concrete:
+            obj = self.external_types.get('System.Object')
+            info = self.external_types.get(root)
+            if (not obj or obj[0] != 'class' or operation in obj[2] or not info or info[0] != 'class' or
+                    info[1][:1] != ('System.Object',) or len(info) < 8 or info[7][0]):
+                return None
         pair_info = self.external_types.get(pair)
         if not pair_info or pair_info[0] != 'struct' or pair in self.types:
             return None
@@ -2178,7 +2195,7 @@ class ReceiverBindings:
             values = tuple(substitute(position, arguments, depth + 1) for position in positions)
             return (parent, values) if all(value is not None for value in values) else None
 
-        pending, seen, elements = [(dictionary, (0, 1))], set(), set()
+        pending, seen, elements = [(root, (0, 1))], set(), set()
         while pending:
             name, arguments = pending.pop()
             if (name, arguments) in seen:
@@ -2187,7 +2204,7 @@ class ReceiverBindings:
                 return None
             seen.add((name, arguments))
             info = self.external_types.get(name)
-            if not info or info[0] != 'interface' or operation in info[2] or name in self.types:
+            if not info or info[0] != ('class' if name == concrete else 'interface') or operation in info[2] or name in self.types:
                 return None
             if name == enumerable:
                 if len(arguments) != 1:
@@ -2195,14 +2212,15 @@ class ReceiverBindings:
                 elements.add(arguments[0])
                 continue
             generic = info[7][1] if len(info) >= 8 else ()
-            if sum(base is None for base in info[1]) != len(generic):
+            nominal = info[1][1:] if name == concrete else info[1]
+            if sum(base is None for base in nominal) != len(generic):
                 return None
             for parent, positions in generic:
                 values = tuple(substitute(position, arguments) for position in positions)
                 if any(value is None for value in values):
                     return None
                 pending.append((parent, values))
-            pending.extend((base, ()) for base in info[1] if base is not None)
+            pending.extend((base, ()) for base in nominal if base is not None)
         return 'external::' + pair + '<' + ','.join(parts[1]) + '>' if elements == {(pair, (0, 1))} else None
 
     def linq_source_member_value(self, node, method, owner, raw, codec, aliases, depth=0):

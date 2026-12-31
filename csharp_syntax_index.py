@@ -1026,8 +1026,10 @@ def build_index(project, evaluated, replace=False):
                 if arity is None and not field_initializer:
                     if owner not in extension_scopes:
                         extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
-                    selected = extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
-                                                             extension_scopes[owner])
+                    selected = (extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                              extension_scopes[owner]) or
+                                extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                  extension_scopes[owner]))
                     if selected:
                         enclosing = source_position(raw, member, codec, file)
                         for call, identifier, location in selected:

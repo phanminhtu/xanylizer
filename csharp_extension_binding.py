@@ -75,6 +75,7 @@ class ExtensionBindings:
         self.static_import = False
         self.methods = {}
         self.array_shapes = {}
+        self.enumerable_actions = set()
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.func_selector_shapes = {}
@@ -164,6 +165,8 @@ class ExtensionBindings:
         shape = generic_array_shape(method, rows, raw, codec, bindings, owner, aliases)
         if shape:
             self.array_shapes[location] = shape
+            if shape == ('interface', 1) and generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
+                self.enumerable_actions.add(location)
         if (base_simple and nominal and bindings.external_types[nominal[11:]][0] == 'class' and
                 generic and not params and not by_reference and not any(optional)):
             shape = generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal)
@@ -239,6 +242,92 @@ class ExtensionBindings:
         exact = [row[1] for row, receiver in possible if receiver == 'array']
         return exact[0] if len(exact) == 1 else None
 
+
+    def dictionary_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Bind a verified Dictionary IEnumerable<T>/Action<T> and its contextual call together."""
+        from csharp_scalar_binding import scalar_arguments
+
+        if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.enumerable_actions for row in rows):
+            return None
+        reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+        element = bindings.dictionary_linq_element(reference, spelling)
+        if not element:
+            return None
+        args = [c for c in arguments.named_children if c.type != 'comment']
+        if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+            return None
+        children = [c for c in args[0].children if c.type != 'comment']
+        if len(children) != 1 or children[0].type != 'lambda_expression':
+            return None
+        expression = children[0]
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'invocation_expression':
+            return None
+        parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        selector, inner_args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        if not selector or selector.type != 'member_access_expression' or not inner_args:
+            return None
+        captured, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
+        if (not captured or captured.type != 'identifier' or
+                raw[captured.start_byte:captured.end_byte].decode(codec).removeprefix('@') == parameter_name or
+                not inner_name or inner_name.type != 'identifier'):
+            return None
+        pair_ref = owner, element
+        # At least one direct, proven pair getter makes Action<object>
+        # inapplicable; do not infer this from lambda spelling.
+        obj = bindings.external_types.get('System.Object')
+        if not obj or obj[0] != 'class':
+            return None
+        proven = False
+        for argument in inner_args.named_children:
+            if argument.type != 'argument':
+                continue
+            for value in argument.named_children:
+                bound = bindings.contextual_pair_member(value, parameter_name, pair_ref, raw, codec)
+                if bound and bound[1].startswith('#'):
+                    member = value.child_by_field_name('name')
+                    if raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') not in obj[2]:
+                        proven = True
+        if not proven:
+            return None
+        candidates = []
+        for row in rows:
+            if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                continue
+            shape = self.array_shapes.get(row[1])
+            if not shape or shape[1] != 1:
+                return None
+            if shape[0] in ('array', 'concrete_collection', 'object_sequence'):
+                continue
+            if row[1] not in self.enumerable_actions:
+                return None
+            candidates.append(row)
+        if len(candidates) != 1:
+            return None
+        captured_ref = bindings.external_expression_reference(captured, method, owner, raw, codec, aliases)
+        if not captured_ref:
+            value = bindings.linq_source_member_value(captured, method, owner, raw, codec, aliases)
+            captured_ref = (owner, value[1:]) if value and value.startswith('@external::') else None
+        if not captured_ref or not captured_ref[1].startswith('external::'):
+            return None
+        values = scalar_arguments(body, method, raw, codec, bindings, owner, aliases,
+                                  contextual_pair=(expression, parameter_name, pair_ref))
+        if values is None:
+            return None
+        inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
+        target = self.resolve_external_nominal(inner, '@' + captured_ref[1], len(values), namespaces, values, bindings)
+        return [(invocation, name, candidates[0][1]), (body, inner_name, target)] if target else None
 
     def func_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove every generic Func selector before emitting either outer or inner calls."""
@@ -650,6 +739,25 @@ def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, no
         inputs.append(input_type)
         slots.append(int(result[2:]))
     return tuple(inputs) if sorted(slots) == list(range(signature.generic_arity)) else None
+
+
+def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner):
+    """Recognize the exact IEnumerable<T>, Action<T> family, not every generic interface."""
+    node = rows[0].child_by_field_name('type')
+    generic = node if node and node.type == 'generic_name' else node.child_by_field_name('name') if node else None
+    if not generic or generic.type != 'generic_name':
+        return False
+    identifier = next((c for c in generic.named_children if c.type == 'identifier'), None)
+    if not identifier:
+        return False
+    prefix = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    action = 'System.Action' + chr(96) + '1'
+    info = bindings.external_types.get(action)
+    return (not bindings.scoped_type(prefix, owner, method, 1) and
+            bindings.scoped_type(prefix, owner, method, 1, external=True) == enumerable and
+            info and info[0] == 'class' and info[1][:1] == ('System.MulticastDelegate',) and
+            action not in bindings.types)
 
 
 def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):

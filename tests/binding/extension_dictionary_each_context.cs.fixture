@@ -1,0 +1,32 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    public enum Mode { None, Title }
+    class C {
+        private IList captured; // target:captured
+        void Run(Dictionary<string,string> entries, IList text) {
+            entries.Each(pair => text.Append(pair.Key, mode: Mode.Title)); // call:each,append
+            entries.Each(pair => text.Append(pair.Value, mode: Mode.Title)); // call:each,append
+            entries.Each( // call:each
+                pair => captured // read:captured
+                .Append(pair.Key, mode: Mode.Title)); // call:append
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Each<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Each(this IEnumerable source, Action<object> action) {}
+        public static void Each<T>(this T[] source, Action<T> action) {}
+        public static void Each<T>(this List<T> source, Action<T> action) {}
+        public static void Each<T>(this HashSet<T> source, Action<T> action) {}
+        public static void Each<T>(this Queue<T> source, Action<T> action) {}
+        public static void Each<T>(this Stack<T> source, Action<T> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> action) {}
+        public static void Append(this IList text, string value, N.Mode mode = default) {} // target:append
+        public static void Append(this IList text, object value, N.Mode mode = default) {}
+    }
+}

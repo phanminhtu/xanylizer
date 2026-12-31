@@ -978,7 +978,14 @@ Object/String.ToString instance signature on such a contextual value can
 instead supply the string result without emitting a source extension edge.
 Both generic result types must be proven before recording any of the involved source calls.
 Unknown competitors, missing signatures, ambiguous results and unsupported
-lambda bodies do not establish the contextual binding.
+lambda bodies do not establish the contextual binding. A closed nominal
+Dictionary can also establish its KeyValuePair element through the complete
+CLI generic interface ancestry. An exact source IEnumerable<T>, Action<T>
+overload can then bind an expression-bodied implicit lambda containing a
+proven Key/Value getter as an argument to a captured external receiver's
+extension. That getter excludes the non-generic Action<object> competitor;
+the inner named/optional overload, including source enum arguments, must
+also be applicable before either source invocation is recorded.
 Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char

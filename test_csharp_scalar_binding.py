@@ -1147,6 +1147,74 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.types.add(collection)
         self.assertFalse(bindings.implicit_conversion(source, target))
 
+    def test_dictionary_action_context_requires_exact_pair_and_applicable_captured_call(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        enum Mode { Title }
+        class C {
+            void Run(Dictionary<string,string> items, IList text) {
+                items.Each(pair => text.Append(pair.Key, mode: Mode.Title));
+                items.Each(pair => text.Append(pair.Value, mode: Mode.Title));
+                items.Each(pair => text.Append("x", mode: Mode.Title));
+                items.Each(pair => text.Append(pair.Key, mode: Mode.Missing));
+                items.Each(pair => pair.Append(pair.Key, mode: Mode.Title));
+            }
+        }
+        static class Ext {
+            public static void Each<T>(this IEnumerable<T> source, Action<T> action) {}
+            public static void Each(this IEnumerable source, Action<object> action) {}
+            public static void Append(this IList text, string value, Mode mode = default) {}
+            public static void Append(this IList text, object value, Mode mode = default) {}
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        prefix, tick = 'System.Collections.Generic.', chr(96)
+        dictionary, interface, enumerable, pair = (prefix + name + tick + arity for name, arity in
+            (('Dictionary', '2'), ('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        obj, lst, nongeneric = 'System.Object', 'System.Collections.IList', 'System.Collections.IEnumerable'
+        dictionary_info = ('class', (obj, None), frozenset(), '', {}, {}, (), (None, ((interface, (0, 1)),)))
+        pair_info = ('struct', ('System.ValueType',), frozenset({'Key','Value'}), '', {}, {}, (),
+                     (None, ()), {'Key': 0, 'Value': 1})
+        external = {dictionary: dictionary_info, interface: ('interface', (None,), frozenset(), '', {}, {}, (),
+                    (None, ((enumerable, ((pair, (0, 1)),)),))), enumerable: ('interface', (), frozenset(), ''),
+                    pair: pair_info, obj: ('class', (), frozenset(), ''), lst: ('interface', (nongeneric,), frozenset(), ''),
+                    nongeneric: ('interface', (), frozenset(), ''), 'System.Action' + tick + '1':
+                    ('class', ('System.MulticastDelegate',), frozenset(), '')}
+        bindings = ReceiverBindings(['C', 'Ext', 'Mode'], external_types=external)
+        bindings.classes.update({'C', 'Ext'})
+        bindings.kinds.update({'C':'class','Ext':'class','Mode':'enum'})
+        bindings.enum_members['Mode'] = frozenset({'Title'})
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            name = declaration.child_by_field_name('name')
+            spelling = raw[name.start_byte:name.end_byte].decode(codec)
+            extensions.add_method('Ext', spelling, ('Ext', 'fixture', i, 1), declaration, raw, codec, bindings, aliases)
+        calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
+        expected = [('Ext', 'fixture', 0, 1), ('Ext', 'fixture', 2, 1)]
+
+        def actual():
+            result = [extensions.dictionary_action_call(call, method, 'C', raw, codec, bindings, aliases, {''})
+                      for call in calls]
+            return [[item[2] for item in group] if group else None for group in result]
+
+        self.assertEqual(actual(), [expected, expected, None, None, None])
+        external[dictionary] = dictionary_info[:7] + ((None, ()),)
+        self.assertEqual(actual(), [None] * 5)
+        external[dictionary] = dictionary_info
+        external[pair] = pair_info[:8] + ({'Value': 1},)
+        self.assertEqual(actual(), [None, expected, None, None, None])
+        external[pair] = pair_info
+        external[obj] = ('class', (), frozenset({'Key'}), '')
+        self.assertEqual(actual(), [None, expected, None, None, None])
+        external[obj] = ('class', (), frozenset(), '')
+        extensions.methods['Each'].append(extensions.methods['Each'][0])
+        self.assertEqual(actual(), [None] * 5)
+
     def test_dictionary_linq_element_requires_unambiguous_key_value_pair_ancestry(self):
         tick = chr(96)
         prefix = 'System.Collections.Generic.'
