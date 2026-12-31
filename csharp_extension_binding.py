@@ -735,43 +735,78 @@ class ExtensionBindings:
             if argument.type != 'argument' or argument.child_by_field_name('name'):
                 return None
             children = [c for c in argument.children if c.type != 'comment']
-            if len(children) != 1 or children[0].type != 'lambda_expression':
+            if len(children) != 1:
                 return None
             expression = children[0]
+            if expression.type == 'identifier':
+                if not declared_func_selector(expression, invocation, input_type, method, owner, raw, codec,
+                                              bindings, aliases):
+                    return None
+                continue
+            if expression.type != 'lambda_expression':
+                return None
             parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
             if (not parameter or parameter.type != 'implicit_parameter' or not body or
-                    body.type != 'invocation_expression'):
+                    any(c.type in ('async', 'static') for c in expression.children)):
                 return None
             parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec)
-            selector = body.child_by_field_name('function')
-            if not selector or selector.type != 'member_access_expression':
+            selected = self.func_selector_result_calls(body, parameter_name, input_type, method, owner,
+                                                       raw, codec, bindings, aliases, namespaces)
+            if selected is None:
                 return None
-            value, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
-            if not value or not inner_name or inner_name.type != 'identifier':
-                return None
-            bound = bindings.external_expression_reference(value, method, owner, raw, codec, aliases,
-                                                           root=(parameter_name, (owner, input_type)))
-            primitive = bound[1][1:] if bound and bound[1].startswith('#') else None
-            if primitive not in PRIMITIVES:
-                return None
-            values = contextual_scalar_arguments(body, method, owner, raw, codec, bindings, aliases)
-            if values is None:
-                return None
-            inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
-            if inner == 'ToString' and not values and primitive in ('object', 'string'):
-                nominal = 'external::System.Object' if primitive == 'object' else 'external::System.String'
-                if bindings.external_scalar_method_result((owner, nominal), inner, values) != 'string':
-                    return None
-                # The instance call supplies the inferred generic result but
-                # is not itself a source extension reference.
-                inner_calls.append((body, inner_name, None))
-                continue
-            target = self.resolve(inner, primitive, len(values), namespaces, values, bindings=bindings,
-                                  require_applicable=True)
-            if self.scalar_returns.get(target) not in PRIMITIVES:
-                return None
-            inner_calls.append((body, inner_name, target))
+            inner_calls.extend(selected)
         return [(invocation, name, location), *inner_calls]
+
+    def func_selector_result_calls(self, body, parameter_name, input_type, method, owner, raw, codec,
+                                   bindings, aliases, namespaces, tuple_item=False):
+        """Prove each scalar selector leaf; a closed unnamed tuple can be an independent TResult."""
+        if body.type == 'parenthesized_expression':
+            children = [c for c in body.named_children if c.type != 'comment']
+            return (self.func_selector_result_calls(children[0], parameter_name, input_type, method, owner,
+                                                    raw, codec, bindings, aliases, namespaces, tuple_item)
+                    if len(children) == 1 else None)
+        if body.type == 'tuple_expression' and not tuple_item:
+            entries = [c for c in body.named_children if c.type != 'comment']
+            definition = 'System.ValueTuple' + chr(96) + str(len(entries))
+            if (not 2 <= len(entries) <= 7 or bindings.external_types.get(definition, (None,))[0] != 'struct' or
+                    definition in bindings.types):
+                return None
+            result = []
+            for entry in entries:
+                children = [c for c in entry.children if c.type != 'comment']
+                if entry.type != 'argument' or entry.child_by_field_name('name') or len(children) != 1:
+                    return None
+                selected = self.func_selector_result_calls(children[0], parameter_name, input_type, method, owner,
+                                                           raw, codec, bindings, aliases, namespaces, True)
+                if selected is None:
+                    return None
+                result.extend(selected)
+            return result
+        if body.type != 'invocation_expression':
+            return None
+        selector = body.child_by_field_name('function')
+        if not selector or selector.type != 'member_access_expression':
+            return None
+        value, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
+        if not value or not inner_name or inner_name.type != 'identifier':
+            return None
+        bound = bindings.external_expression_reference(value, method, owner, raw, codec, aliases,
+                                                       root=(parameter_name, (owner, input_type)))
+        primitive = bound[1][1:] if bound and bound[1].startswith('#') else None
+        if primitive not in PRIMITIVES:
+            return None
+        values = contextual_scalar_arguments(body, method, owner, raw, codec, bindings, aliases)
+        if values is None:
+            return None
+        inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
+        if inner == 'ToString' and not values and primitive in ('object', 'string'):
+            nominal = 'external::System.Object' if primitive == 'object' else 'external::System.String'
+            if bindings.external_scalar_method_result((owner, nominal), inner, values) != 'string':
+                return None
+            return [(body, inner_name, None)]
+        target = self.resolve(inner, primitive, len(values), namespaces, values, bindings=bindings,
+                              require_applicable=True)
+        return [(body, inner_name, target)] if self.scalar_returns.get(target) in PRIMITIVES else None
 
     def nominal_result_reference(self, node, method, owner, raw, codec, bindings, aliases, namespaces, depth=0):
         """Preserve a verified nominal source extension result, directly or through var."""
@@ -877,7 +912,7 @@ class ExtensionBindings:
         while current not in chain:
             info = bindings.external_types.get(current[11:])
             if (not info or info[0] != ('struct' if current == actual else 'class') or
-                    current[11:] in bindings.types or bindings.external_member_blocks(info, name, count)):
+                    current[11:] in bindings.types or bindings.external_invocation_member_blocks(info, name, count)):
                 return None
             chain.add(current)
             if current == '@external::System.Object':
@@ -926,7 +961,7 @@ class ExtensionBindings:
                 any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
             return None
         obj = bindings.external_types.get('System.Object')
-        if not obj or obj[0] != 'class' or bindings.external_member_blocks(obj, name, count):
+        if not obj or obj[0] != 'class' or bindings.external_invocation_member_blocks(obj, name, count):
             return None
         pending, chain = [actual], set()
         while pending:
@@ -934,7 +969,7 @@ class ExtensionBindings:
             if current in chain:
                 continue
             info = bindings.external_types.get(current[11:])
-            if (not info or info[0] != 'interface' or current[11:] in bindings.types or bindings.external_member_blocks(info, name, count) or
+            if (not info or info[0] != 'interface' or current[11:] in bindings.types or bindings.external_invocation_member_blocks(info, name, count) or
                     any(base is None for base in info[1])):
                 return None
             chain.add(current)
@@ -978,7 +1013,7 @@ class ExtensionBindings:
         chain, current = set(), actual
         while current and current not in chain:
             info = bindings.external_types.get(current[11:])
-            if not info or info[0] != 'class' or bindings.external_member_blocks(info, name, count):
+            if not info or info[0] != 'class' or bindings.external_invocation_member_blocks(info, name, count):
                 return None
             chain.add(current)
             if current == '@external::System.Object':
@@ -1250,6 +1285,42 @@ class ExtensionBindings:
         accepts_optional = row[8] and row[9] <= count <= arity
         return location if (supported and arity == count or accepts_optional) and (
             kind in (receiver, 'object', 'generic')) else None
+
+
+def declared_func_selector(expression, invocation, input_type, method, owner, raw, codec, bindings, aliases):
+    """An exact method parameter Func<TInput,TResult> can infer the forwarded generic result."""
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS, generic_parts
+    from csharp_scalar_binding import open_external_parameter
+    if method.type != 'method_declaration':
+        return False
+    current = invocation.parent
+    while current != method:
+        if not current or current.type in SCOPED_EXPRESSIONS:
+            return False
+        current = current.parent
+    spelling = raw[expression.start_byte:expression.end_byte].decode(codec).removeprefix('@')
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and
+               (n := p.child_by_field_name('name')) and
+               raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
+    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].children):
+        return False
+    kind = matches[0].child_by_field_name('type')
+    if not kind:
+        return False
+    generics = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    generic_names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                     for p in generics.named_children if (n := p.child_by_field_name('name'))] if generics else []
+    value = (bindings.external_value_type(kind, raw, codec, owner, method, aliases) or
+             open_external_parameter(kind, raw, codec, bindings, owner, method, aliases, generic_names))
+    parts = generic_parts(value) if value else None
+    if (not parts or parts[0] != '@external::System.Func' + chr(96) + '2' or
+            len(parts[1]) != 2 or parts[1][0] != input_type):
+        return False
+    slot = parts[1][1]
+    if re.fullmatch(r'#~[0-9]+', slot):
+        return int(slot[2:]) < len(generic_names)
+    return bindings.exact_pair_slot(owner, slot)
 
 
 def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal):

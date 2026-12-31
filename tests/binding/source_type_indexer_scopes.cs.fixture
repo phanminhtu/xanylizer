@@ -1,0 +1,41 @@
+using System;
+using System.Reflection;
+namespace N {
+    class Row { public string Name { get; set; } }
+    class Model {}
+    class Catalog {
+        public static Catalog Tables { get; } = new Catalog(); // target:tables
+        public Row this[Int64 key] => default; // target:long
+        public Row this[string key] => default; // target:text
+        public Row this[Type key] => default; // target:type
+        public Row this[Model model] // target:model
+            => this[model.GetType()]; // read:type
+    }
+    class Resource : IDisposable { public void Dispose() {} }
+    class Parent { public PropertyInfo[] ChildProperties { get; } }
+    class Reader {
+        public Parent Table { get; } = new Parent();
+        void Run<T>(Type key, Model model, Resource resource) {
+            _ = Catalog.Tables[key]; // read:tables,type
+            _ = Catalog.Tables[typeof(T)]; // read:tables,type
+            _ = Catalog.Tables["text"]; // read:tables,text
+            _ = Catalog.Tables[model]; // read:tables,model
+            _ = Catalog.Tables[1L]; // read:tables,long
+            using (resource) {
+                _ = Catalog.Tables[typeof(T)]; // read:tables,type
+                _ = Catalog.Tables[key]; // read:tables,type
+            }
+            foreach (var propInfo in Table.ChildProperties) {
+                Type local = propInfo.PropertyType;
+                _ = Catalog.Tables[local]; // read:tables,type
+                _ = Catalog.Tables[propInfo.Name]; // read:tables,text
+                _ = Catalog.Tables[local == typeof(Model) ? local : local.GetGenericArguments()[0]]; // read:tables,type
+            }
+            for (int i=0; i<2; i++) {
+                Type childType = typeof(T);
+                _ = Catalog.Tables[childType]; // read:tables,type
+                _ = Catalog.Tables[typeof(T)]; // read:tables,type
+            }
+        }
+    }
+}

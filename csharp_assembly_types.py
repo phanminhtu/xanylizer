@@ -462,6 +462,53 @@ def assembly_types(data, member_names=(), extension_methods=None):
     for event, (owner, name, nominal) in event_rows.items():
         events_by_owner.setdefault(owner, {}).setdefault(name, []).append((event, nominal))
 
+    # A nominal property with exactly one public instance getter and
+    # no same-name method/field is not itself an invocable member. Require
+    # actual PropertyMap/Property/MethodSemantics evidence, not accessor names.
+    properties_by_owner, property_accessors = {}, {}
+    if member_names and not rows[22]:
+        maps = []
+        for j in range(rows[21]):
+            at = offsets[21] + j * sizes[21]
+            maps.append((integer(at, index(2)), integer(at + index(2), index(23))))
+        property_rows = set()
+        if (len({owner for owner, _ in maps}) == len(maps) and
+                all(1 <= owner <= rows[2] and 1 <= start <= rows[23] + 1 for owner, start in maps) and
+                all(a[1] <= b[1] for a, b in zip(maps, maps[1:]))):
+            for j, (owner, start) in enumerate(maps):
+                end = maps[j + 1][1] if j + 1 < len(maps) else rows[23] + 1
+                for prop in range(start, end):
+                    at = offsets[23] + (prop - 1) * sizes[23]
+                    name = string(integer(at + 2, string_size))
+                    if name not in member_names:
+                        continue
+                    # Count all same-name properties, including unsupported signatures.
+                    nominal = None
+                    value = integer(at + 2 + string_size, blob_size)
+                    if blobs and 0 < value < blobs_size:
+                        length, cursor = compressed(blobs + value, blobs + blobs_size)
+                        end_blob = cursor + length
+                        if (end_blob <= blobs + blobs_size and cursor + 2 < end_blob and
+                                number('B', cursor) == 0x28):
+                            count, cursor = compressed(cursor + 1, end_blob)
+                            if count == 0 and cursor < end_blob and number('B', cursor) in (0x11, 0x12):
+                                encoded, cursor = compressed(cursor + 1, end_blob)
+                                if cursor == end_blob:
+                                    target = type_name(encoded)
+                                    if target and target != 'System.Object':
+                                        nominal = '@external::' + target
+                    properties_by_owner.setdefault(owner, {}).setdefault(name, []).append((prop, nominal))
+                    property_rows.add(prop)
+            if property_rows:
+                for j in range(rows[24]):
+                    at = offsets[24] + j * sizes[24]
+                    flags = number('H', at)
+                    method_row = integer(at + 2, index(6))
+                    association = integer(at + 2 + index(6), coded(1, (20, 23)))
+                    prop = association >> 1
+                    if association & 1 and prop in property_rows:
+                        property_accessors.setdefault(prop, {}).setdefault(flags, []).append(method_row)
+
     result = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -590,7 +637,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                                 method_signature(at, zero_only=True))
                     # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
-                    if name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab'):
+                    if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
+                            name == 'GetType' and definitions[i] == 'System.Object'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
                         scalar_overloads.setdefault(name, []).append(scalar)
@@ -619,6 +667,23 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         break
                 if valid:
                     event_types[event_name] = nominal
+        nominal_properties = {}
+        for name, entries in properties_by_owner.get(i, {}).items():
+            if (len(entries) != 1 or name in direct_names or name in nested_names.get(i, ()) or
+                    name in events_by_owner.get(i, {}) or getter_counts.get(name) != 1):
+                continue
+            prop, nominal = entries[0]
+            accessors = property_accessors.get(prop, {})
+            getter_rows = accessors.get(2, ())
+            if (not nominal or len(getter_rows) != 1 or any(flag not in (1, 2) for flag in accessors) or
+                    len(accessors.get(1, ())) > 1 or not methods <= getter_rows[0] < end_methods):
+                continue
+            at = offsets[6] + (getter_rows[0] - 1) * sizes[6]
+            method_flags = number('H', at + 6)
+            if (string(integer(at + 8, string_size)) == 'get_' + name and method_flags & 7 == 6 and
+                    method_flags & 0x800 and not method_flags & 0x10 and
+                    method_signature(at) == (nominal, ())):
+                nominal_properties[name] = nominal
         # New exact scalar/nominal getters require one public instance
         # signature; keep the older string/object/class and indexer contracts.
         getters.update({name: value for name, value in scalar_getters.items()
@@ -721,6 +786,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
             # Slot 22 is reserved for the aggregate external extension
             # inventory; the per-type static method proof belongs to slot 23.
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'NewGuid': '@external::System.Guid'},)
+        if nominal_properties:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (nominal_properties,)
     return result
 
 

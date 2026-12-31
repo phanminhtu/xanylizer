@@ -1,0 +1,97 @@
+{
+  "System.Type": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "GetGenericArguments"
+    ],
+    "",
+    {},
+    {
+      "GetGenericArguments": [
+        "@external::System.Type",
+        [
+          []
+        ]
+      ]
+    }
+  ],
+  "System.Int64": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.IDisposable": [
+    "interface",
+    [],
+    [
+      "Dispose"
+    ],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [
+      "GetType"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "GetType": [
+        "@external::System.Type",
+        [
+          []
+        ]
+      ]
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Reflection.PropertyInfo": [
+    "class",
+    [
+      "System.Reflection.MemberInfo"
+    ],
+    [
+      "PropertyType"
+    ],
+    "",
+    {
+      "PropertyType": "@external::System.Type"
+    }
+  ],
+  "System.Reflection.MemberInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Name"
+    ],
+    "",
+    {
+      "Name": "string"
+    }
+  ]
+}

@@ -47,6 +47,75 @@ class ScalarBindingTests(unittest.TestCase):
         external[list_name] = info[:2] + (frozenset({'OrderBy'}),) + info[3:]
         self.assertIsNone(collection())
 
+    def test_class_slot_property_constraint_rejects_ambiguous_noninterface_and_inherited_interfaces(self):
+        raw = b"""namespace N {
+            interface I { }
+            interface Other { }
+            class Base { }
+            class Holder<T, U, V> where T : I where U : I, Other where V : Base { }
+        }"""
+        codec, tree = parse_source(raw)
+        owner, interface, other, base = 'N.Holder`3', 'N.I', 'N.Other', 'N.Base'
+        b = ReceiverBindings([owner, interface, other, base])
+        b.classes.update((owner, base))
+        b.kinds.update({owner:'class', base:'class', interface:'interface', other:'interface'})
+        b.type_parameters[owner] = ('T', 'U', 'V')
+        pending, declaration = [tree.root_node], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'class_declaration' and b'Holder' in raw[node.start_byte:node.end_byte]:
+                declaration = node
+            pending.extend(node.named_children)
+        b.add_class_interface_constraints(owner, declaration, raw, codec, {})
+        def actual(slot, caller=owner):
+            return b.constrained_interface_member_receiver(('type', (owner, '!' + slot)), caller)
+        self.assertEqual(actual('T'), interface)
+        self.assertIsNone(actual('U'))
+        self.assertIsNone(actual('V'))
+        self.assertIsNone(actual('T', base))
+        b.base_types.add(interface)
+        self.assertIsNone(actual('T'))
+
+    def test_noarg_linq_bag_result_requires_exact_ancestry_and_no_competing_members(self):
+        import json
+        from pathlib import Path
+        raw = b"""using System.Linq; using System.Collections.Concurrent; namespace Demo {
+            class Caller { void Run(ConcurrentBag<Item> values) {
+                _ = values.FirstOrDefault();
+                _ = values.FirstOrDefault(null);
+            } }
+        }"""
+        codec, tree = parse_source(raw)
+        external = json.loads((Path(__file__).parent / 'tests/binding/linq_noarg_conditional_bag_getter.json').read_text())
+        external = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                    for name, (kind, bases, members, indexer, *rest) in external.items()}
+        caller, item = 'Demo.Caller', 'Demo.Item'
+        b = ReceiverBindings([caller, item], external_types=external)
+        b.classes.update((caller, item))
+        b.kinds.update({caller: 'class', item: 'class'})
+        aliases = b.aliases(tree, raw, codec)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        def actual(call):
+            return b.linq_element_result(call, method, caller, raw, codec, aliases)
+        self.assertEqual(actual(calls[0]), (caller, 'global::Demo.Item'))
+        self.assertIsNone(actual(calls[1]))
+        b.linq_methods.add('FirstOrDefault')
+        self.assertIsNone(actual(calls[0]))
+        b.linq_methods.clear()
+        name = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
+        info = external[name]
+        external[name] = info[:2] + (frozenset({'FirstOrDefault'}),) + info[3:]
+        self.assertIsNone(actual(calls[0]))
+        external[name] = info[:7]
+        self.assertIsNone(actual(calls[0]))
+
     def test_secondary_ordering_requires_exact_string_comparer_and_ordered_interface(self):
         import json
         from pathlib import Path
@@ -250,6 +319,52 @@ class ScalarBindingTests(unittest.TestCase):
         del sigs[5]
         sigs[5] = None
         self.assertIsNone(exact_external_identity_winner([row], list(sigs), sigs))
+
+    def test_type_indexer_operand_requires_exact_type_and_unhidden_object_method(self):
+        from csharp_scalar_binding import type_indexer_operand
+        raw = b'class Model {} class Other {} class C { void Run(Model item, Other other, System.Type key, string text) { _ = item.GetType(); _ = other.GetType(); _ = key; _ = text; _ = typeof(Model); _ = true ? key : text; } }'
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        operands = [statement.named_children[0].child_by_field_name('right')
+                    for statement in method.child_by_field_name('body').named_children]
+        obj = ('class', (), frozenset({'GetType'}), '', {}, {}, (), (None, ()), {}, None, None,
+               {'GetType': ('@external::System.Type', ((),))})
+        binding = ReceiverBindings(['Model', 'Other', 'C'], external_types={
+            'System.Object': obj, 'System.Type': ('class', ('System.Object',), frozenset(), '')})
+        binding.classes.update(('Model', 'Other', 'C'))
+        binding.kinds.update({name: 'class' for name in ('Model', 'Other', 'C')})
+        binding.scalar_members['Other', 'GetType'] = None
+        aliases = binding.aliases(tree, raw, codec)
+        def result():
+            return [type_indexer_operand(node, method, 'C', raw, codec, binding, aliases) for node in operands]
+        value = '@external::System.Type'
+        self.assertEqual(result(), [value, None, value, None, value, None])
+        binding.base_types.add('Model')
+        self.assertEqual(result()[0], None)
+        binding.base_types.clear()
+        binding.external_types['System.Object'] = obj[:11]
+        self.assertIsNone(result()[0])
+        del binding.external_types['System.Type']
+        self.assertEqual(result(), [None] * 6)
+
+    def test_infer_external_generic_class_rejects_only_complete_source_class_ancestry(self):
+        bindings = ReceiverBindings(['N.Filter', 'N.Base'],
+            external_types={'Lib.Expression`1': ('class', (), frozenset(), ''),
+                            'Lib.Sequence`1': ('interface', (), frozenset(), '')})
+        bindings.classes.update(('N.Filter', 'N.Base'))
+        bindings.kinds.update({'N.Filter': 'class', 'N.Base': 'class'})
+        actual, formal = '@global::N.Filter', '@external::Lib.Expression`1<#~0>'
+        self.assertFalse(infer_external_arguments(formal, actual, {}, bindings))
+        self.assertIsNone(infer_external_arguments('@external::Lib.Sequence`1<#~0>', actual, {}, bindings))
+        bindings.base_types.add('N.Filter')
+        self.assertIsNone(infer_external_arguments(formal, actual, {}, bindings))
+        bindings.bases['N.Filter'] = ('N.Filter', 'N.Base')
+        self.assertFalse(infer_external_arguments(formal, actual, {}, bindings))
+        bindings.incomplete_type_bases.add('N.Base')
+        self.assertIsNone(infer_external_arguments(formal, actual, {}, bindings))
+        bindings.incomplete_type_bases.clear()
+        bindings.bases['N.Filter'] = ('N.Filter', 'external::Lib.Expression`1<#int>')
+        self.assertIsNone(infer_external_arguments(formal, actual, {}, bindings))
 
     def test_typeof_scalar_requires_external_type_metadata(self):
         raw = b'class A { void Run<T>() { F(typeof(T)); F(typeof(int)); } }'
@@ -2322,6 +2437,26 @@ class ScalarBindingTests(unittest.TestCase):
         del external[obj]
         self.assertEqual(actual(), [None] * 6)
 
+    def test_forwarded_func_selector_requires_exact_declared_parameter(self):
+        from csharp_extension_binding import declared_func_selector
+        raw = b"""using System; using System.Data;
+        class C {
+            void Run<T>(Func<DataRowView,T> key, Func<string,T> wrong) {
+                Map(key, wrong, unknown);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        invocation = method.child_by_field_name('body').named_children[0].named_children[0]
+        arguments = invocation.child_by_field_name('arguments').named_children
+        bindings = ReceiverBindings(['C'], external_types={
+            'System.Func' + chr(96) + '2': ('class', ('System.MulticastDelegate',), frozenset(), ''),
+            'System.Data.DataRowView': ('class', ('System.Object',), frozenset(), '')})
+        aliases = bindings.aliases(tree, raw, codec)
+        self.assertEqual([declared_func_selector(arg.named_children[0], invocation,
+                         'external::System.Data.DataRowView', method, 'C', raw, codec, bindings, aliases)
+                          for arg in arguments], [True, False, False])
+
     def test_nominal_source_extension_result_requires_verified_overload_and_var_scope(self):
         from csharp_extension_binding import ExtensionBindings
 
@@ -3020,7 +3155,7 @@ class ScalarBindingTests(unittest.TestCase):
         external[iterator] = external[iterator][:8]
         self.assertIsNone(result())
 
-    def test_linq_source_element_result_requires_verified_predicate(self):
+    def test_linq_source_element_result_requires_verified_collection_and_element_overload(self):
         raw = b"""using System.Linq; class Item {} class C {
             void Run(Item[] values) {
                 values.FirstOrDefault(x => true);
@@ -3037,7 +3172,7 @@ class ScalarBindingTests(unittest.TestCase):
         calls = [s.named_children[0] for s in method.child_by_field_name('body').named_children]
         def results():
             return [bindings.linq_element_result(c, method, 'C', raw, codec, aliases) for c in calls]
-        self.assertEqual(results(), [('C', 'Item'), None, None])
+        self.assertEqual(results(), [('C', 'Item'), ('C', 'Item'), None])
         bindings.linq_methods.add('FirstOrDefault')
         self.assertEqual(results(), [None, None, None])
 

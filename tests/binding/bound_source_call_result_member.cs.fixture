@@ -1,0 +1,31 @@
+namespace Demo
+{
+    public class Result
+    {
+        public string Content { get; set; } // target:content
+    }
+    public class Alternative
+    {
+        public string Content { get; set; } // target:other
+    }
+    public class Base
+    {
+        public Result Fetch(string key = null, bool enabled = true) => new Result(); // target:fetch
+    }
+    public class Other
+    {
+        public Alternative Fetch() => new Alternative(); // target:fetchother
+    }
+    public class Consumer : Base
+    {
+        public string Read() => Fetch(enabled: false) // call:fetch
+            .Content; // read:content
+        public void Write()
+        {
+            this.Fetch(key: "x") // call:fetch
+                .Content = "updated"; // write:content
+        }
+        public string ReadOther(Other other) => other.Fetch() // call:fetchother
+            .Content; // read:other
+    }
+}

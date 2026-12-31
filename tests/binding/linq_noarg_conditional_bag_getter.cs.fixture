@@ -1,0 +1,26 @@
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo
+{
+    public class Holder<T>
+    {
+        public ConcurrentBag<T> Records { get; } = new ConcurrentBag<T>(); // target:records
+    }
+    public class Result : Holder<Result>
+    {
+        private string content; // target:backing
+        public string Content // target:content
+        {
+            get => Records.Count > 0 ? Records.FirstOrDefault()?.Content : content; // read:records,content,backing
+            set => content = value; // write:backing
+        }
+        public string OtherResult(ConcurrentBag<Other> Records) => Records.FirstOrDefault()?.Content; // read:other
+        public string Direct(Result[] items) => items.First().Content; // read:content
+        public string ListResult(List<Result> items) => items.LastOrDefault()?.Content; // read:content
+    }
+    public class Other
+    {
+        public string Content { get; } // target:other
+    }
+}

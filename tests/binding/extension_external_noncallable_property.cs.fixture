@@ -1,0 +1,20 @@
+using System.Data;
+using E;
+using System.Text.Json.Serialization.Metadata;
+namespace N {
+    class Reader {
+        void Run(DataTable table, string name) {
+            table.Columns(name); // call:columns
+            table.Columns("fixed"); // call:columns
+        }
+        void Callable(JsonPropertyInfo info, object value) {
+            info.Get(value); // skip
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static object Get(this JsonPropertyInfo info, object value) => value; // target:get
+        public static DataColumn Columns(this DataTable table, string name) => table.Columns[name]; // target:columns
+    }
+}

@@ -1,0 +1,40 @@
+using System.IO;
+using E;
+namespace N {
+    enum Mode { Mark }
+    class Matrix : MemoryStream {
+        public MemoryStream this[(int, int) pair] => this;
+        public MemoryStream this[int row, int col] => this; // target:two
+        public MemoryStream this[int row, string name] => this; // target:text
+        public MemoryStream this[int row, int col, int group] => this; // target:three
+        public MemoryStream this[int row, int col, int group, int band] => this; // target:four
+    }
+    class Host {
+        protected Matrix Matrix { get; } = new Matrix(); // target:matrix
+    }
+    class C : Host {
+        void Run((int, int)[] positions, Matrix local) {
+            foreach ((int, int) position in positions) {
+                (int row, int col) = position;
+                local[row, col] // read:two
+                    .Flag(Mode.Mark); // call:flag
+                local[row, col + 1] // read:two
+                    .ReadValue(); // call:read
+                local[row + 1, "text"] // read:text
+                    .Flag(Mode.Mark); // call:flag
+                local[row, col, 0] // read:three
+                    .ReadValue(); // call:read
+                local[row, col, 0, 1] // read:four
+                    .Flag(Mode.Mark); // call:flag
+                Matrix[row + 1, col] // read:matrix,two
+                    .ReadValue(); // call:read
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Flag(this Stream value, N.Mode mode) {} // target:flag
+        public static int ReadValue(this MemoryStream value) => 1; // target:read
+    }
+}

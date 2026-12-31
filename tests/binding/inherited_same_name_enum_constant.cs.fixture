@@ -1,0 +1,27 @@
+namespace Meta {
+    public enum Mode {
+        Dialog, // target:dialog
+        List // target:list
+    }
+    public class Alternative {
+        public int Dialog { get; set; } // target:other
+    }
+}
+namespace UI {
+    using Meta;
+    public class Base {
+        protected Mode Mode { get; set; } // target:mode
+    }
+    class Derived : Base {
+        public Derived() {
+            Mode // write:mode
+                = Mode.Dialog; // read:dialog
+        }
+        public bool Check() => Mode == Mode.List; // read:mode,list
+        public int Shadow(Alternative Mode) => Mode.Dialog; // read:other
+    }
+    class Other : Base {
+        private new Alternative Mode { get; set; } = new Alternative(); // target:hidden
+        public int Check() => Mode.Dialog; // read:hidden,other
+    }
+}

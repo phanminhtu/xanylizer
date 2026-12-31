@@ -317,6 +317,33 @@ class AssemblyTypeTests(unittest.TestCase):
                              member not in ('Zero', 'NominalZero'))
         self.assertTrue(ReceiverBindings.external_member_blocks(info[:12], 'Zero', 1))
 
+    def test_noncallable_property_requires_exact_nominal_proof_and_complete_non_delegate_chain(self):
+        obj = ('class', (), frozenset(), '')
+        prop = ('class', ('System.Object',), frozenset({'Cell'}), '', {}, {}, (), (None, ()),
+                {}, None, None, {}, frozenset(), None, None, frozenset(), None, None, {},
+                None, {}, {}, None, {}, {'Cell': '@external::Example.Cell'})
+        types = {'System.Object': obj, 'Example.Cell': ('class', ('System.Object',), frozenset(), '')}
+        bindings = ReceiverBindings([], external_types=types)
+        # The member still blocks non-invocation access; only a call can
+        # disregard this complete non-delegate property proof.
+        self.assertTrue(bindings.external_invocation_member_blocks(prop, 'Cell', None))
+        self.assertFalse(bindings.external_invocation_member_blocks(prop, 'Cell', 1))
+        self.assertFalse(bindings.external_invocation_member_blocks(prop, 'Cell', 0))
+        self.assertTrue(bindings.external_invocation_member_blocks(prop[:24], 'Cell', 1))
+        self.assertTrue(bindings.external_invocation_member_blocks(
+            prop[:24] + ({'Cell': '@external::System.Object'},), 'Cell', 1))
+        types['Example.Cell'] = ('class', ('System.MulticastDelegate',), frozenset(), '')
+        types['System.MulticastDelegate'] = ('class', ('System.Delegate',), frozenset(), '')
+        types['System.Delegate'] = ('class', ('System.Object',), frozenset(), '')
+        self.assertTrue(bindings.external_invocation_member_blocks(prop, 'Cell', 1))
+        types['Example.Cell'] = ('class', ('Missing',), frozenset(), '')
+        self.assertTrue(bindings.external_invocation_member_blocks(prop, 'Cell', 1))
+        types['Example.Cell'] = ('class', ('Example.Cell',), frozenset(), '')
+        self.assertTrue(bindings.external_invocation_member_blocks(prop, 'Cell', 1))
+        types['Example.Cell'] = ('class', ('System.Object',), frozenset(), '')
+        bindings.types.add('Example.Cell')
+        self.assertTrue(bindings.external_invocation_member_blocks(prop, 'Cell', 1))
+
     def test_external_nominal_method_result_requires_known_return_and_applicable_signature(self):
         name = 'Example.Generic' + chr(96) + '2'
         types = assembly_types(managed_fixture(generic=True, scalar_methods=True), {'AddDays'})

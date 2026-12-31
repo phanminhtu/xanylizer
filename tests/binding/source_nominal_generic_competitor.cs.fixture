@@ -1,0 +1,20 @@
+#nullable enable
+using System;
+using System.Linq.Expressions;
+namespace N {
+    sealed class Filters {}
+    class Model {}
+    class Repo {
+        public object? Read(object? value = null, string? key = null) => null; // target:object
+        public object? Read(Filters parameters) => null; // target:filters
+        public object? Read<T>(Expression<Func<T,bool>> expression) where T : class => null; // target:expression
+        void Run(Filters parameter, object value, Expression<Func<Model,bool>> predicate) {
+            Read(parameter); // call:filters
+            Read(new Filters()); // call:filters
+            var local = new Filters();
+            Read(local); // call:filters
+            Read(value, "key"); // call:object
+            Read<Model>(predicate); // call:expression
+        }
+    }
+}

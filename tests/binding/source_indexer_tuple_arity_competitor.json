@@ -1,0 +1,82 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "AcceptChanges",
+      "Table"
+    ],
+    "",
+    {
+      "Table": "@external::System.Data.DataTable"
+    }
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.ComponentModel.MarshalByValueComponent"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.ComponentModel.MarshalByValueComponent": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Data.InternalDataCollectionBase"
+    ],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.InternalDataCollectionBase": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ]
+}

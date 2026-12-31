@@ -1,0 +1,43 @@
+using System.Data;
+namespace Sample
+{
+    class Model
+    {
+        public void Fill(DataRow row, bool child = false) {} // target:row
+        public void Fill(DataTable table, bool child = false) {} // target:table
+        public void Fill(object value) {} // target:object
+        void Generic<T>(DataTable table, bool child, T instance) where T : Model
+        {
+            foreach (DataRow row in table.Rows)
+            {
+                T typed = instance;
+                typed.Fill(row, child); // call:row
+                instance.Fill(row); // call:row
+            }
+        }
+        void Read(DataTable table, bool child)
+        {
+            foreach (DataRow row in table.Rows)
+            {
+                Model record = new Model();
+                record.Fill(row, child); // call:row
+                Fill(row); // call:row
+            }
+            for (int i = 0; i < table.Rows.Count; i++)
+                Fill(table.Rows[i]); // call:row
+            Fill(table.Rows[0], child); // call:row
+            using (DataTable resource = new DataTable())
+            {
+                Fill(resource, child); // call:table
+                Fill(resource); // call:table
+            }
+        }
+    }
+    class Booking : Model {}
+    class Reader
+    {
+        void Run(Booking model, DataTable table) {
+            model.Fill(table.Rows[0]); // call:row
+        }
+    }
+}

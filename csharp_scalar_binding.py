@@ -299,7 +299,7 @@ def homogeneous_implicit_array(node, expression_type):
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
                                  type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
-                                 allow_tuple=False, ref_identifier=None):
+                                 allow_tuple=False, ref_identifier=None, allow_element=False):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -328,7 +328,8 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
             return None
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, literal)
-        if scoped_value and node.type in ('identifier', 'member_access_expression'):
+        if scoped_value and (node.type in ('identifier', 'member_access_expression') or
+                             allow_element and node.type == 'element_access_expression'):
             return scoped_value(node)
         if typed_value and node.type in ('object_creation_expression', 'cast_expression', 'array_creation_expression'):
             return typed_value(node)
@@ -416,6 +417,20 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+        if current and current.type == 'lambda_expression' and bindings and owner and not contextual_pair:
+            # No captured argument can affect this call: its instance is
+            # explicitly created and its method type arguments are explicit.
+            function = invocation.child_by_field_name('function')
+            args = invocation.child_by_field_name('arguments')
+            if function and function.type == 'member_access_expression' and args and not any(
+                    c.type != 'comment' for c in args.named_children):
+                instance, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+                if instance and instance.type == 'object_creation_expression' and member and member.type == 'generic_name':
+                    items = next((c for c in member.named_children if c.type == 'type_argument_list'), None)
+                    types = [value_type(c, raw, codec, bindings, owner, method, aliases)
+                             for c in items.named_children if c.type != 'comment'] if items else []
+                    if types and all(types):
+                        return ScalarArguments([], [], types)
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement'):
             return None
@@ -458,6 +473,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return inferred_out[1]
         if inferred_out is None and bindings and owner:
             return bindings.inferred_out_value(invocation, operand, method, owner, raw, codec, aliases)
+        return None
+
+    def exact_external_nominal(node):
+        if (not bindings or not owner or not node or node.type not in (
+                'identifier', 'member_access_expression', 'element_access_expression')):
+            return None
+        reference = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+        if reference and reference[1].startswith('external::'):
+            name = reference[1][10:]
+            if name not in bindings.types and bindings.external_types.get(name, (None,))[0] in ('class', 'struct', 'interface'):
+                return '@' + reference[1]
         return None
 
     if literal_only:
@@ -583,7 +609,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return scoped_value(node) or bindings.static_external_member_value(
                 node, method, owner, raw, codec, aliases or {})
 
-        return positional_literal_arguments(invocation, raw, codec,
+        values = positional_literal_arguments(invocation, raw, codec,
                                            scoped_named_value if named else scoped_value
                                            if bindings and owner and not contextual_pair else None,
                                            out_value=out_declaration_value if has_out else None,
@@ -596,6 +622,30 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                                                any(x.type == 'tuple_expression' for x in c.named_children)
                                                for c in args.named_children) and exact_tuple_out_call(
                                                    args, invocation.child_by_field_name('function')))
+        if values is not None or not args or not bindings or not owner or contextual_pair or has_out or has_ref or generic_types or named:
+            return values
+        # Recover only calls with a proved first external nominal argument.
+        # This keeps the loop's conservative literal-only fallback for
+        # unknown locals and scalar-only overload groups.
+        rows = [c for c in args.named_children if c.type != 'comment']
+        first = rows[0] if rows else None
+        operands = [c for c in first.children if c.type != 'comment'] if first else []
+        operand = operands[0] if len(operands) == 1 and operands[0].is_named else None
+        nominal = exact_external_nominal(operand)
+        if not nominal:
+            return None
+
+        def external_scoped_value(node):
+            if node == operand:
+                return nominal
+            if node.type == 'identifier':
+                root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                reference = root[1] if root and root[0] == 'type' else None
+                if reference and reference[1].startswith('#') and reference[1][1:] in SCALAR_TYPES | {'object'}:
+                    return reference[1][1:]
+            return scoped_value(node) or exact_external_nominal(node)
+
+        return positional_literal_arguments(invocation, raw, codec, external_scoped_value, allow_element=True)
     if bindings is None:
         bindings = ReceiverBindings(())
 
@@ -673,14 +723,14 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 return scalar
             reference = bindings.source_indexer_result_reference(node, method, owner, raw, codec, aliases or {})
             if not reference or '!' in reference[1]:
-                return None
+                return exact_external_nominal(node)
             kind = reference[1]
             if kind.startswith('#') and kind[1:] in SCALAR_TYPES | {'object'}:
                 return kind[1:]
             target = bindings.resolve(reference)
             if target and bindings.kinds.get(target) in ('class', 'record', 'interface', 'struct', 'enum'):
                 return '@' + (kind if kind.startswith('global::') else 'global::' + target.replace('+', '.'))
-            return None
+            return exact_external_nominal(node)
         if node.type == 'conditional_access_expression' and owner:
             from csharp_extension_binding import conditional_to_string_type
             return conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases or {}, None)
@@ -693,11 +743,38 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'prefix_unary_expression' and node.children[0].type == '!':
             values = [c for c in node.named_children if c.type != 'comment']
             return 'bool' if len(values) == 1 and expression(values[0]) == 'bool' else None
+        if node.type == 'conditional_expression':
+            condition, left, right = (node.child_by_field_name(field) for field in ('condition', 'consequence', 'alternative'))
+            if not condition or not left or not right:
+                return None
+            condition_type = expression(condition)
+            if condition_type != 'bool':
+                # Built-in null comparison for exact object/string types;
+                # do not infer a user-defined comparison's result.
+                operator = condition.child_by_field_name('operator') if condition.type == 'binary_expression' else None
+                a, b = (condition.child_by_field_name(field) for field in ('left', 'right'))
+                if not operator or operator.type not in ('==', '!=') or not a or not b or not (
+                        a.type == 'null_literal' and expression(b) in ('string', 'object') or
+                        b.type == 'null_literal' and expression(a) in ('string', 'object')):
+                    return None
+            a, b = expression(left), expression(right)
+            # Exact scalar reference branch and null, or identical branch
+            # types. Avoid target-typed conditional or unknown conversions.
+            if a == b and a in SCALAR_TYPES | {'object'}:
+                return a
+            if a == 'null' and b in ('string', 'object'):
+                return b
+            if b == 'null' and a in ('string', 'object'):
+                return a
+            return None
         if node.type == 'binary_expression':
             operator = node.child_by_field_name('operator')
             if not operator:
                 return None
             operation = text(operator, raw, codec)
+            if operation == '??':
+                left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
+                return left if left == right and left in ('string', 'object') else None
             if operation == '|':
                 left, right = expression(node.child_by_field_name('left')), expression(node.child_by_field_name('right'))
                 return left if left == right and external_enum(left, bindings) else None
@@ -839,6 +916,78 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     return ScalarArguments(result, names, type_arguments, modes) if any(names) or type_arguments or any(modes) else result
 
 
+def type_indexer_operand(node, method, owner, raw, codec, bindings, aliases):
+    """Exact System.Type operand, including a verified inherited GetType()."""
+    type_value = '@external::System.Type'
+    if ('System.Type' in bindings.types or
+            bindings.external_types.get('System.Type', (None,))[0] != 'class' or node.has_error):
+        return None
+    if node.type == 'typeof_expression':
+        return type_value if node.child_by_field_name('type') else None
+    if node.type == 'identifier':
+        receiver = bindings.receiver(node, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+        return type_value if reference and reference[1] == 'external::System.Type' else None
+    if node.type == 'member_access_expression':
+        reference = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+        return type_value if reference and reference[1] == 'external::System.Type' else None
+    if node.type == 'conditional_expression':
+        left, right = (node.child_by_field_name(side) for side in ('consequence', 'alternative'))
+        if left and right and all(type_indexer_operand(value, method, owner, raw, codec, bindings, aliases) == type_value
+                                  for value in (left, right)):
+            return type_value
+        return None
+    if node.type == 'element_access_expression':
+        from csharp_extension_binding import external_array_invocation
+        vector, subscript = node.child_by_field_name('expression'), node.child_by_field_name('subscript')
+        rows = [part for part in subscript.named_children if part.type != 'comment'] if subscript else []
+        if (not vector or vector.type != 'invocation_expression' or len(rows) != 1 or
+                rows[0].type != 'argument' or rows[0].child_by_field_name('name')):
+            return None
+        values = [part for part in rows[0].children if part.type != 'comment']
+        if (len(values) != 1 or values[0].type != 'integer_literal' or
+                numeric_literal_type(values[0].type, text(values[0], raw, codec)) != 'int'):
+            return None
+        return type_value if external_array_invocation(
+            vector, method, owner, raw, codec, bindings, aliases) == type_value else None
+    if node.type != 'invocation_expression':
+        return None
+    function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'member_access_expression' or not args or args.named_children:
+        return None
+    receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            text(member, raw, codec).removeprefix('@') != 'GetType'):
+        return None
+    # Object.GetType is a known nominal method return in CLI metadata.
+    # A source receiver must have a complete class path without a hiding
+    # member. Unknown bases or unchecked external classes do not prove it.
+    if bindings.external_nominal_method_result((owner, 'external::System.Object'), 'GetType', []) != (
+            owner, 'external::System.Type'):
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference:
+        return None
+    if reference[1] == '#object' or reference[1] == 'external::System.Object':
+        return type_value
+    current, seen = bindings.resolve(reference), set()
+    while current in bindings.classes:
+        if (current in seen or current in bindings.incomplete_type_bases or
+                (current, 'GetType') in bindings.scalar_members or
+                (current, 'GetType') in bindings.method_returns or
+                (current, 'GetType') in bindings.nested_names):
+            return None
+        seen.add(current)
+        if current not in bindings.base_types:
+            return type_value
+        base = bindings.bases.get(current)
+        if base and base[1] == 'external::System.Object':
+            return type_value
+        current = bindings.resolve(base, base=True)
+    return None
+
+
 def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases):
     """Exact ordered indexer operands, including primitive arithmetic in loops."""
     from csharp_extension_binding import primitive_receiver
@@ -858,17 +1007,32 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
             return None
         value = primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases)
         if value not in SCALAR_TYPES | {'object'}:
-            return None
+            value = type_indexer_operand(children[0], method, owner, raw, codec, bindings, aliases)
+            if value is None:
+                return None
         values.append(value)
     return values or None
 
 
-def infer_external_arguments(formal, actual, inferred):
+def infer_external_arguments(formal, actual, inferred, bindings=None):
     """Match an invariant external class by its exact constructed type."""
     from csharp_receiver_binding import generic_parts
     if actual in SCALAR_TYPES | {'object', 'null'}:
         return False
     if not actual.startswith('@external::'):
+        # Inference into an external generic CLASS requires a matching
+        # constructed base. A complete source-only class ancestry excludes
+        # that base, even if a user conversion exists. An interface target,
+        # unknown base or external-derived class is still unproved.
+        left = generic_parts(formal)
+        if (bindings and left and left[0].startswith('@external::') and
+                bindings.external_types.get(left[0][11:], (None,))[0] == 'class' and
+                actual.startswith('@global::') and not any(c in actual for c in ('!', '~', '?'))):
+            target = bindings.resolve(('', actual[1:]))
+            if target in bindings.classes:
+                hierarchy = bindings.source_hierarchy(target)
+                if hierarchy and not hierarchy & bindings.incomplete_type_bases:
+                    return False
         return None
     left, right = generic_parts(formal), generic_parts(actual)
     if not left or not right or left[0] != right[0] or len(left[1]) != len(right[1]):
@@ -1121,7 +1285,7 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
                     applicable_inference = True
                     for argument, kind in zip(arguments, types):
                         if '#~' in kind:
-                            match = infer_external_arguments(kind, argument, inferred)
+                            match = infer_external_arguments(kind, argument, inferred, bindings)
                             if match is None:
                                 return None
                             if not match:

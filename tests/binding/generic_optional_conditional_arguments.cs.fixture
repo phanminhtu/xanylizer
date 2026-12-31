@@ -1,0 +1,22 @@
+using System;
+using System.Data;
+namespace Sample
+{
+    class Filter {}
+    class Model
+    {
+        public void Load<T>(object value = null, string column = null, bool child = false) where T : Model {} // target:object
+        public void Load<T>(Filter filter, bool child = false) where T : Model {} // target:filter
+        public void Load<T>(DateTime from, DateTime to, object date = null) where T : Model {} // target:date
+        public void Load<T>(DataTable table, bool child = false) where T : Model {} // target:table
+    }
+    class Message : Model {}
+    class Reader
+    {
+        void Run(object first, object second)
+        {
+            new Message().Load<Message>(second ?? first, second == null ? null : (string)first); // call:object
+            Action action = () => { new Message().Load<Message>(); }; // call:object
+        }
+    }
+}

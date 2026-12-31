@@ -18,6 +18,22 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_bound_source_call_return_requires_unique_symbol_and_closed_unique_return(self):
+        from csharp_syntax_index import bound_source_call_return
+        caller, result, other = 'N.Caller', 'N.Result', 'N.Other'
+        b = ReceiverBindings([caller, result, other])
+        rows = {caller: [('.Fetch', 'Method'), ('.Other', 'Method')]}
+        b.add_method_return(caller, 'Fetch', (caller, 'global::N.Result'), False, True, (0, 1))
+        b.add_method_return(caller, 'Other', (caller, 'global::N.Other'), False, True, (0, 0))
+        selected = {(caller, 0)}
+        self.assertEqual(bound_source_call_return(b, rows, selected), (caller, 'global::N.Result'))
+        self.assertIsNone(bound_source_call_return(b, rows, set()))
+        self.assertIsNone(bound_source_call_return(b, rows, {(caller, 0), (caller, 1)}))
+        b.add_method_return(caller, 'Fetch', (caller, 'global::N.Other'), False, True, (0, 0))
+        self.assertIsNone(bound_source_call_return(b, rows, selected))
+        b.method_returns[caller, 'Fetch'] = ((caller, '!T'), False, (0, 0))
+        self.assertIsNone(bound_source_call_return(b, rows, selected))
+
     def test_direct_conditional_receiver_does_not_guess_chained_access(self):
         from csharp_syntax_index import direct_conditional_condition
         raw = b'class C { void M(C c) { _=c?.P; c?.Run(); _=c?.P.Name; _=c?.Run()?.Name; } }'
@@ -1200,10 +1216,47 @@ namespace E {
         self.assertEqual(source_indexer_choice(rows, ['string'], 2, True), 'text')
         self.assertEqual(source_indexer_choice(rows, ['long'], 3, False), 'number')
         self.assertIsNone(source_indexer_choice(rows, ['int'], 1, False))
+        alias = [('long_alias', ['@external::System.Int64'], (True, False), (True, False))]
+        self.assertEqual(source_indexer_choice(alias, ['long'], 1, False), 'long_alias')
+        self.assertIsNone(source_indexer_choice(alias + [rows[1]], ['long'], 1, False))
+        self.assertIsNone(source_indexer_choice(alias, ['@global::System.Int64'], 1, False))
         self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
                                                 ['string'], 1, False))
         self.assertIsNone(source_indexer_choice(rows + [('slot', ['!T'], (True, True), (True, True))],
                                                 ['string'], 1, False))
+
+    def test_source_indexer_unknown_signature_only_excluded_by_proven_arity(self):
+        from csharp_syntax_index import source_indexer_choice, source_indexer_declaration
+        from csharp_syntax import parse_source
+        from csharp_receiver_binding import ReceiverBindings
+
+        readable = (True, False)
+        exact = ('exact', ['int', 'int'], readable, readable, ('C', '#int'), (2, 2))
+        unknown = ('tuple', None, readable, readable, None, (1, 1))
+        self.assertEqual(source_indexer_choice([unknown, exact], ['int', 'int'], 1, False), 'exact')
+        self.assertIsNone(source_indexer_choice([unknown[:5], exact], ['int', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice([unknown[:5] + (None,), exact], ['int', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice([unknown[:5] + ((2, 2),), exact], ['int', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice([unknown[:5] + ((1, 2),), exact], ['int', 'int'], 1, False))
+
+        raw = b"""class C {
+            public int this[(int, int) tuple] => 1;
+            public int this[int i, int j] => 2;
+            public int this[int i, string j = ""] => 3;
+            public int this[params int[] data] => 4;
+        }"""
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C'])
+        members = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        rows = [source_indexer_declaration(node, 'C', 'C.cs', raw, raw, codec, bindings, {}) for node in members]
+        self.assertIsNone(rows[0][1])
+        self.assertEqual(rows[0][5], (1, 1))
+        self.assertEqual(list(rows[1][1]), ['int', 'int'])
+        self.assertEqual(rows[1][5], (2, 2))
+        self.assertIsNone(rows[2][1])
+        self.assertEqual(rows[2][5], (1, 2))
+        self.assertIsNone(rows[3][1])
+        self.assertIsNone(rows[3][5])
 
     def test_source_multikey_indexer_requires_exact_order_and_unique_access(self):
         from csharp_syntax_index import source_indexer_choice

@@ -1,0 +1,4 @@
+{
+  "System.DateTime": ["struct", ["System.ValueType"], [], ""],
+  "System.Data.DataTable": ["class", ["System.ComponentModel.MarshalByValueComponent"], [], ""]
+}

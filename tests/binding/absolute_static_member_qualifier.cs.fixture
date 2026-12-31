@@ -1,0 +1,22 @@
+namespace Meta {
+    public static class Resources {
+        public static string Printer => "printer"; // target:printer
+        public static int Counter { get; set; } // target:counter
+    }
+    public enum Mode { Idle, Ready /* target is on next line */
+        , Running // target:running
+    }
+}
+namespace UI {
+    class Resources { public string Printer => "local"; // target:local
+    }
+    class Caller {
+        public string Read(Resources Resources) {
+            var a = global::Meta.Resources.Printer; // read:printer
+            global::Meta.Resources.Counter++; // readwrite:counter
+            var b = Resources.Printer; // read:local
+            var c = global::Meta.Mode.Running; // read:running
+            return a + b;
+        }
+    }
+}

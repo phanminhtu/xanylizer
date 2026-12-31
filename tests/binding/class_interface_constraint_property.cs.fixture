@@ -1,0 +1,20 @@
+namespace Demo
+{
+    public interface IItem
+    {
+        string Name { get; } // target:name
+        int Count { get; set; } // target:count
+    }
+    public class Other
+    {
+        public string Name { get; } // target:other
+    }
+    public class Holder<T> where T : IItem
+    {
+        public string Read(T item) => item.Name; // read:name
+        public void Write(T item) => item.Count = 2; // write:count
+        public string OtherItem(Other item) => item.Name; // read:other
+        public string Direct(IItem item) => item.Name; // read:name
+        public string MethodShadow<T>(Other item) => item.Name; // read:other
+    }
+}

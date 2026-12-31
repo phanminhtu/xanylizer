@@ -1,0 +1,82 @@
+{
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Columns"
+    ],
+    "",
+    {
+      "Columns": "@external::System.Data.DataColumnCollection"
+    },
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {},
+    {
+      "Columns": "@external::System.Data.DataColumnCollection"
+    }
+  ],
+  "System.Data.DataColumnCollection": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "@external::System.Data.DataColumn",
+    {},
+    {},
+    [
+      [
+        "string"
+      ],
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.DataColumn": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Text.Json.Serialization.Metadata.JsonPropertyInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Get"
+    ],
+    ""
+  ]
+}

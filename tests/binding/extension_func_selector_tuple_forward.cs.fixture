@@ -1,0 +1,53 @@
+using System;
+using System.Collections.Concurrent;
+using System.Data;
+using E;
+namespace N {
+    sealed class Catalog {
+        public static Catalog Tables => new();
+        public Item this[string name] => new();
+        public Item this[long id] => new();
+        public Item this[Type type] => new();
+    }
+    class Item {
+        public DataTable Data { get; } = new();
+    }
+    class Hotel {
+        public int HotelID { get; set; }
+    }
+    static class Keys {
+        public const string ID = "ID";
+    }
+    static class Reader {
+        public static Hotel Hotel { get; } = new();
+        public static ConcurrentDictionary<string,string> Scalar {
+            get {
+                return Catalog.Tables["key"].Data.Filter("ID = " + Hotel.HotelID)
+                    .Map(row => row[Keys.ID].ToString(), row => row["value"].ToString()); // call:table
+            }
+        }
+        public static ConcurrentDictionary<(string,string),int> Tuple {
+            get {
+                return Catalog.Tables["key"].Data.Filter("ID = " + Hotel.HotelID)
+                    .Map(row => (row["key"].ToString(), row[Keys.ID].ToString()),
+                         row => row["value"].Number()); // call:number
+            }
+        }
+        public static ConcurrentDictionary<(string,string),string> Direct {
+            get {
+                return Catalog.Tables["key"].Data
+                    .Map(row => (row["key"].ToString(), row["other"].ToString()), row => row[Keys.ID].ToString()); // call:table
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DataTable Filter(this DataTable table, string key) => table;
+        public static ConcurrentDictionary<K,V> Map<K,V>(this DataTable table, Func<DataRowView,K> key, Func<DataRowView,V> value) { // target:table
+            return table.DefaultView.Map(key, value); // call:view
+        }
+        public static ConcurrentDictionary<K,V> Map<K,V>(this DataView view, Func<DataRowView,K> key, Func<DataRowView,V> value) => new(); // target:view
+        public static int Number(this object value) => 0; // target:number
+    }
+}
