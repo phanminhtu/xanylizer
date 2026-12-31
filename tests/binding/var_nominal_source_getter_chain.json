@@ -1,0 +1,57 @@
+{
+  "System.Data.DataRow": [
+    "class",
+    [],
+    [],
+    "object",
+    {},
+    {},
+    [
+      [
+        "int"
+      ],
+      [
+        "string"
+      ],
+      [
+        "@external::System.Data.DataColumn"
+      ],
+      [
+        "int",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "string",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "@external::System.Data.DataColumn",
+        "@external::System.Data.DataRowVersion"
+      ]
+    ]
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ]
+}

@@ -3211,15 +3211,23 @@ class ReceiverBindings:
                 variable_name = variable.child_by_field_name('name')
                 initializer = next((c for c in variable.named_children
                                     if c != variable_name and c.type != 'comment'), None)
-                if (initializer and (initializer.type == 'identifier' or
-                        initializer.type == 'member_access_expression' and
-                        (instance := initializer.child_by_field_name('expression')) and instance.type == 'this')):
-                    # Infer only an exact readable source instance field/property
-                    # from the declaration prepass, not an unproved local alias.
+                if initializer and initializer.type in ('identifier', 'member_access_expression'):
+                    # Infer a readable source member or an exact nominal CLI
+                    # getter chain. Do not replace a nominal collection with
+                    # the lossy array/keyed receiver encoding.
                     value = self.linq_source_member_value(initializer, method, owner, raw, codec, aliases)
-                    if value and value.startswith('@global::'):
+                    if value and value.startswith('@global::') and '!' not in value and '~' not in value:
                         reference = owner, value[1:]
                         if self.resolve(reference):
+                            return 'type', reference
+                    reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+                    if not reference and initializer.type == 'member_access_expression':
+                        reference = self.external_expression_reference(initializer, method, owner, raw, codec, aliases)
+                    if reference and reference[1].startswith('external::') and '!' not in reference[1] and '~' not in reference[1]:
+                        parts = generic_parts(reference[1][10:])
+                        definition = parts[0] if parts else reference[1][10:]
+                        if (definition not in self.types and self.external_types.get(definition, (None,))[0] in
+                                ('class', 'interface', 'struct')):
                             return 'type', reference
                 if initializer and initializer.type == 'implicit_array_creation_expression':
                     values = next((c for c in initializer.named_children if c.type == 'initializer_expression'), None)

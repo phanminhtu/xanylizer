@@ -1,0 +1,29 @@
+using System.Data;
+using E;
+namespace N {
+    class Grid {
+        public DataTable DataTable { get; set; } // target:table
+    }
+    class Other { public string DataTable { get; set; } }
+    class Reader {
+        Grid grid = new Grid();
+        void Shadow(Other grid) {
+            var value = grid.DataTable;
+            value.ConvertValue(); // call:text
+        }
+        void Run(Grid grid, int index) {
+            var table = grid.DataTable; // read:table
+            var row = table.Rows[index];
+            row["amount"].ConvertValue(); // call:object
+            var collection = table.Rows;
+            var first = collection[0];
+            first["name"].ConvertValue(); // call:object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:text
+    }
+}
