@@ -947,7 +947,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 parent_node = node.parent
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
-                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression', 'invocation_expression') and name and name.type == 'identifier' and access and not is_call:
+                if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression',
+                        'invocation_expression', 'parenthesized_expression', 'cast_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     enum_candidate = (access == 1 and receiver.type == 'identifier' and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
@@ -1332,9 +1333,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             # method/implicit-this fallback binding.
             if field_initializer:
                 continue
-            if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
-                    'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
-                    'boolean_literal', 'character_literal'):
+            if receiver and receiver.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal',
+                    'interpolated_string_expression', 'integer_literal', 'real_literal', 'boolean_literal', 'character_literal'):
+                continue
+            if receiver and receiver.type in ('parenthesized_expression', 'cast_expression') and not (
+                    bindings.explicit_source_cast_reference(receiver, parent, owner, projected, codec, aliases)):
                 continue
             if arity is not None and receiver and receiver.type != 'this':
                 continue
@@ -1468,6 +1471,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                            root_reference, bool(root_receiver)))
                         elif current and current.type == 'element_access_expression':
                             root_receiver = element_target(current, parent, owner)
+                        elif current and current.type in ('parenthesized_expression', 'cast_expression'):
+                            root_receiver = bindings.receiver(current, parent, owner, projected, codec, aliases)
                         if root_receiver and names:
                             target_owner = target_owner or ('chain', (root_receiver, tuple(reversed(names)), owner))
                 if not target_owner:

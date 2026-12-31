@@ -1246,6 +1246,28 @@ class ReceiverBindings:
             return None
         return owner, target[1:]
 
+    def explicit_source_cast_reference(self, node, method, owner, raw, codec, aliases):
+        """A typed identifier explicitly cast to a known nominal source type."""
+        while node and node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if len(children) != 1:
+                return None
+            node = children[0]
+        if not node or node.type != 'cast_expression' or node.has_error:
+            return None
+        kind, value = node.child_by_field_name('type'), node.child_by_field_name('value')
+        if not kind or not value or value.type != 'identifier':
+            return None
+        root = self.receiver(value, method, owner, raw, codec, aliases)
+        operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not operand or not (operand[1] == '#object' or self.reference_type('@' + operand[1])):
+            return None
+        reference = self.reference(kind, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        if not target or self.kinds.get(target) not in ('class', 'interface', 'record', 'struct'):
+            return None
+        return reference
+
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
         from csharp_scalar_binding import scalar_arguments
@@ -2029,6 +2051,9 @@ class ReceiverBindings:
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
 
+        if node.type in ('parenthesized_expression', 'cast_expression'):
+            reference = self.explicit_source_cast_reference(node, method, owner, raw, codec, aliases)
+            return ('type', reference) if reference else None
         if node.type == 'object_creation_expression':
             reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
             return ('type', reference) if reference and self.resolve(reference) else None
@@ -2600,6 +2625,8 @@ class ReceiverBindings:
                 root = self.implicit_member(current, method, owner, raw, codec, shadows)
         elif current.type == 'element_access_expression':
             root = self.element_receiver(current, method, owner, raw, codec, aliases, shadows)
+        elif current.type in ('parenthesized_expression', 'cast_expression'):
+            root = self.receiver(current, method, owner, raw, codec, aliases)
         else:
             return None
         return ('chain', (root, tuple(reversed(names)), owner)) if root and names else None

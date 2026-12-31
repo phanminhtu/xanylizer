@@ -1,0 +1,37 @@
+using Alias = Demo.Engine;
+namespace Demo
+{
+    public class Records
+    {
+        public int Items { get; set; } // target:items
+        public void Touch() { } // target:touch
+    }
+    public class Engine
+    {
+        public Records ChildRecords { get; set; } = new Records(); // target:child
+    }
+    public class Other
+    {
+        public int Items; // target:otheritems
+        public void Touch() { } // target:othertouch
+    }
+    public class Adapter
+    {
+        public int Items = -1;
+        public int Read(object component) =>
+            ((Engine)component).ChildRecords.Items; // read:child,items
+        public int AliasValue(object component) =>
+            ((Alias)component).ChildRecords.Items; // read:child,items
+        public void Call(object component)
+        {
+            ((Engine)component).ChildRecords.Touch(); // call:touch
+            ((Other)component).Touch(); // call:othertouch
+        }
+        public int OtherValue(object component) =>
+            ((Other)component).Items; // read:otheritems
+        public void Assign(object component)
+        {
+            ((Other)component).Items = 1; // write:otheritems
+        }
+    }
+}

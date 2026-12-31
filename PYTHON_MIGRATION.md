@@ -1369,3 +1369,10 @@ unshadowed enum type/member proof. Constant expression operands (such as
 bitwise OR) keep their exact token coordinates. Explicit attribute targets,
 type/parameter attributes and unproved ambiguous qualifiers remain outside
 this first proof.
+
+An explicit source-type cast of a proven typed identifier (object or other
+known reference type), including parenthesized and alias-qualified casts,
+can root an ordinary source instance member chain or method invocation.
+The existing receiver inheritance/visibility and overload resolution checks
+apply. Unsupported operands and unresolved cast types remain unbound;
+parenthesized expressions are not generally treated as casts.
