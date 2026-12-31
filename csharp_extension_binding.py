@@ -2522,6 +2522,91 @@ def array_lambda_indexer(node, parameter, element, method, owner, raw, codec, bi
     return None
 
 
+def array_lambda_string_setter(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """Prove an external string setter on an exact string-keyed indexed value."""
+    if element != 'string' or node.type != 'assignment_expression' or node.has_error:
+        return False
+    left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+    if (not left or left.type != 'member_access_expression' or not right or right.type != 'identifier' or
+            raw[right.start_byte:right.end_byte].decode(codec).removeprefix('@') != parameter or
+            not any(c.type == '=' for c in node.children)):
+        return False
+    outer_name, getter = left.child_by_field_name('name'), left.child_by_field_name('expression')
+    if not outer_name or outer_name.type != 'identifier' or not getter or getter.type != 'member_access_expression':
+        return False
+    getter_name, access = getter.child_by_field_name('name'), getter.child_by_field_name('expression')
+    if not getter_name or getter_name.type != 'identifier' or not access or access.type != 'element_access_expression':
+        return False
+    key = indexer_key_expression(access)
+    if not key:
+        return False
+    container, operand = key
+    # Only a direct parameter in a built-in string concat. The other side
+    # must be statically a string without using the contextual parameter.
+    if operand.type != 'binary_expression':
+        return False
+    op, a, b = (operand.child_by_field_name(name) for name in ('operator', 'left', 'right'))
+    if not op or op.type != '+' or not a or not b:
+        return False
+    def is_parameter(value):
+        return value.type == 'identifier' and raw[value.start_byte:value.end_byte].decode(codec).removeprefix('@') == parameter
+    other = b if is_parameter(a) else a if is_parameter(b) else None
+    if not other:
+        return False
+    from csharp_receiver_binding import local_names
+    context = node.parent
+    while context and context != method and context.type != 'lambda_expression':
+        context = context.parent
+    if not context or context == method:
+        return False
+    body = context.child_by_field_name('body')
+    lexical = local_names(method, raw, codec)
+    inner = local_names(body, raw, codec) if body else None
+    if lexical is None or inner is None or parameter in lexical | inner:
+        return False
+    pending = [other, container]
+    while pending:
+        item = pending.pop()
+        if is_parameter(item) or item.type in ('lambda_expression', 'query_expression', 'interpolated_string_expression'):
+            return False
+        pending.extend(item.named_children)
+    def scalar_operand(value):
+        proven = primitive_receiver(value, method, owner, raw, codec, bindings, aliases)
+        if type(proven) is str and proven in PRIMITIVES:
+            return proven
+        captured = captured_index_type(value, method, owner, raw, codec, bindings, aliases)
+        if captured in PRIMITIVES:
+            return captured
+        if value.type == 'binary_expression':
+            operator, lhs, rhs = (value.child_by_field_name(name) for name in ('operator', 'left', 'right'))
+            if operator and operator.type == '+' and lhs and rhs:
+                lkind, rkind = scalar_operand(lhs), scalar_operand(rhs)
+                if (lkind == 'string' and rkind in PRIMITIVES or
+                        rkind == 'string' and lkind in PRIMITIVES):
+                    return 'string'
+        return None
+    if scalar_operand(other) != 'string':
+        return False
+    reference = bindings.external_expression_reference(container, method, owner, raw, codec, aliases)
+    indexed = bindings.external_indexer(reference, 'string')
+    if not indexed or not indexed.startswith('@external::') or indexed[11:] in bindings.types:
+        return False
+    header = bindings.external_member((owner, indexed[1:]), raw[getter_name.start_byte:getter_name.end_byte].decode(codec))
+    if not header or not header.startswith('@external::'):
+        return False
+    name = raw[outer_name.start_byte:outer_name.end_byte].decode(codec)
+    current, seen = header[11:], set()
+    while current not in seen:
+        seen.add(current)
+        info = bindings.external_types.get(current)
+        if not info or info[0] != 'class' or current in bindings.types:
+            return False
+        if name in info[2]:
+            return bool(len(info) > 35 and info[35].get(name) == 'string')
+        current = info[1][0] if info[1] else None
+    return False
+
+
 def array_lambda_member(node, parameter, element, owner, raw, codec, bindings):
     """Prove a direct getter absent on object for a known nominal array element."""
     if node.type != 'member_access_expression':
@@ -3249,6 +3334,7 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
         if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 array_lambda_key_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
+                array_lambda_string_setter(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 qualified_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or

@@ -1564,7 +1564,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return proofs
 
     result = {}
-    zero_overload_proofs = {}
+    zero_overload_proofs, string_setter_proofs = {}, {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1792,6 +1792,27 @@ def assembly_types(data, member_names=(), extension_methods=None):
             prop, nominal = entries[0]
             accessors = property_accessors.get(prop, {})
             getter_rows = accessors.get(2, ())
+            setter_rows = accessors.get(1, ())
+            if (kind == 'class' and not arity and set(accessors) == {1, 2} and
+                    len(getter_rows) == len(setter_rows) == 1 and
+                    all(methods <= row < end_methods for row in (*getter_rows, *setter_rows))):
+                # Exact public string setter and its associated getter.
+                prop_at = offsets[23] + (prop - 1) * sizes[23]
+                blob = integer(prop_at + 2 + string_size, blob_size)
+                length, cursor = compressed(blobs + blob, blobs + blobs_size) if blobs and 0 < blob < blobs_size else (0, 0)
+                if length == 3 and cursor + length <= blobs + blobs_size and bytes(data[cursor:cursor + length]) == b'\x28\x00\x0e':
+                    valid = True
+                    for row, prefix, signature in ((getter_rows[0], 'get_', ('string', ())),
+                                                   (setter_rows[0], 'set_', ('void', ('string',)))):
+                        m = offsets[6] + (row - 1) * sizes[6]
+                        flags = number('H', m + 6)
+                        if (string(integer(m + 8, string_size)) != prefix + name or
+                                flags & 7 != 6 or flags & 0x810 != 0x800 or
+                                method_signature(m, allow_void=True) != signature):
+                            valid = False
+                            break
+                    if valid:
+                        string_setter_proofs.setdefault(definitions[i], {})[name] = 'string'
             static_nominal = static_property_types.get(prop)
             if (kind == 'struct' and not arity and static_nominal and set(accessors) == {2} and
                     len(getter_rows) == 1 and methods <= getter_rows[0] < end_methods):
@@ -2073,6 +2094,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         proof = {name: (value if name == 'Key' else tuple(value)) for name, value in operations.items()}
         result[declaring] = padded[:34] + (proof,) + padded[35:]
+    for declaring, proof in string_setter_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None,
+                    frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:35] + (proof,) + padded[36:]
     return result
 
 
