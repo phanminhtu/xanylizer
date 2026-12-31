@@ -1,0 +1,38 @@
+using System;
+using System.Collections;
+using System.IO;
+namespace N {
+    class Entry {
+        public string Name { get; set; }
+        public decimal Price { get; set; }
+    }
+    class Reader {
+        void Run(int mode, IList source, Stream pen, Entry[] entries) {
+            switch (mode) {
+                case 0:
+                    IList row = source;
+                    row.AddCell(pen: pen, width: new MemoryStream()).Render("x");
+                    break;
+                case 1:
+                    foreach (Entry entry in entries) {
+                        row = source;
+                        row.AddCell(pen: pen, width: new MemoryStream()) // call:add
+                            .Render(entry.Name, comparison: StringComparison.Ordinal, // call:render
+                                    pad: 0.25.ScaleValue()); // call:scale
+                        row.AddCell(pen: pen, width: new MemoryStream()) // call:add
+                            .Render(entry.Price.FormatValue(), comparison: StringComparison.Ordinal, // call:render,format
+                                    pad: 0.25.ScaleValue()); // call:scale
+                        row.AddCell(pen: pen, width: new MemoryStream()) // call:add
+                            .Render(entry.Price.FormatValue()); // call:render,format
+                    }
+                    break;
+            }
+        }
+    }
+    static class Extensions {
+        public static ICollection AddCell(this IList source, Stream pen = null, Stream width = null) => source; // target:add
+        public static int Render(this ICollection source, string text = "", StringComparison comparison = StringComparison.Ordinal, float pad = 0) => 0; // target:render
+        public static string FormatValue(this decimal value) => ""; // target:format
+        public static float ScaleValue(this double value) => 0; // target:scale
+    }
+}

@@ -1,0 +1,20 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    public class Parent {
+        internal string Query(bool flag, List<Uri> parameters = null) => ""; // target:query
+    }
+    static class Reader {
+        static void Run<T>(IEnumerable<T> list) where T : Parent {
+            if (list == null) return;
+            var items = list.ToList();
+            foreach (var item in items)
+                _ = item.Query(true); // call:query
+        }
+        static void Direct<T>(IEnumerable<T> list) where T : Parent {
+            foreach (var item in list.ToList())
+                _ = item.Query(false); // call:query
+        }
+    }
+}

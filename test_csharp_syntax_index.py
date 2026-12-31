@@ -166,6 +166,55 @@ namespace N {
                            check=True, capture_output=True)
             assert_absent(run(external))
 
+    def test_switch_dictionary_callback_requires_proven_cli_extension_scope(self):
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/switch_section_dictionary_action.cs.fixture'
+            source = fixture.read_text(encoding='utf-8')
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                           'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *getters)
+                        for name, (kind, bases, members, indexer, *getters) in
+                        json.loads(fixture.with_name('switch_section_dictionary_action.json').read_text()).items()}
+            lines = {line.split('target:')[1]: i for i, line in enumerate(source.splitlines(), 1)
+                     if 'target:' in line}
+            def totals(metadata, replace=True):
+                with patch('csharp_syntax_index.reference_types', return_value=(metadata, {})):
+                    index = Index(build_index(project, evidence, replace=replace))
+                row = next(row for row in index.data['Types'] if row[0] == 'E.Ext')
+                shard = index.verified_shard((index.path.parent / row[1]).resolve(), row[5])
+                result = {}
+                for name, line in lines.items():
+                    if name not in ('each', 'append'):
+                        continue
+                    target = next(i for i, member in enumerate(shard['Members']) if
+                                  any(decl[1] == line for decl in member[2]))
+                    result[name] = index.findusage('E.Ext#' + str(target))['total']
+                return result
+            self.assertEqual(totals(external, False), {'each': 2, 'append': 2})
+            # An extension collision in the caller's lexical namespace, an
+            # uncertain owner, or a missing inventory cannot be treated as
+            # absence for the newly recovered switch-local callback.
+            visible = deepcopy(external)
+            visible['System.Object'][26]['Select'].append('N')
+            self.assertEqual(totals(visible), {'each': 0, 'append': 0})
+            unknown = deepcopy(external)
+            unknown['System.Object'][26]['Select'] = None
+            self.assertEqual(totals(unknown), {'each': 0, 'append': 0})
+            incomplete = deepcopy(external)
+            incomplete['System.Object'] = incomplete['System.Object'][:22]
+            self.assertEqual(totals(incomplete), {'each': 0, 'append': 0})
+
     def test_anonymous_scalar_shapes_group_exact_properties_and_reject_unknown_values(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,0 +1,65 @@
+{
+  "System.Action`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.Uri": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}

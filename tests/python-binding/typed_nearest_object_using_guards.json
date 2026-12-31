@@ -1,0 +1,7 @@
+{
+    "System.ComponentModel.Component": ["class", ["System.Object"], [], ""],
+    "System.Object": ["class", [], [], ""],
+    "System.Action": ["class", ["System.MulticastDelegate"], [], ""],
+    "System.MulticastDelegate": ["class", ["System.Delegate"], [], ""],
+    "System.Delegate": ["class", ["System.Object"], [], ""]
+}

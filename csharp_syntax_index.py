@@ -14,7 +14,7 @@ from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
-                                   scalar_signature, select_overload)
+                                   scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope)
 from csharp_syntax import TYPE_KINDS, FileSyntaxCache, analyze, parse_source, source_position
@@ -579,6 +579,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         persistent.flush()
     symbols = catalog['configuration']['define_constants']
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
+    nearest_using_arguments = {}
     source_extensions = []
     anonymous_declarations, anonymous_writes = {}, []
     indexer_declarations, indexer_accesses = {}, []
@@ -1342,6 +1343,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     method_info[key] = {
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
+                        'override': 'override' in modifiers,
                         'assembly_accessible': ('public' in modifiers or
                                                 'internal' in modifiers and 'private' not in modifiers),
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
@@ -1770,8 +1772,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
-                selected = extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
-                                                                    aliases, extension_scope(owner, node))
+                selected = (extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
+                                                                     aliases, extension_scope(owner, node)) or
+                            extensions.source_this_func_getter_call(node, parent, owner, projected, codec, bindings,
+                                                                    aliases, extension_scope(owner, node)))
                 if selected:
                     enclosing = source_position(raw, member, codec, file)
                     at = source_position(raw, name, codec, file)
@@ -2108,6 +2112,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                proved_callback = bindings.proven_constrained_action_calls.get(node.id)
+                if (proved_callback and arity is None and receiver.type == 'identifier' and
+                        target_owner == ('type', proved_callback[0])):
+                    target_owner = 'constrained_type', proved_callback[0]
                 if not target_owner and arity is None and receiver.type == 'identifier':
                     constrained = bindings.constrained_method_receiver_reference(
                         receiver, parent, owner, projected, codec, aliases)
@@ -2186,11 +2194,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             at = source_position(raw, name, codec, file)
             enclosing = source_position(raw, member, codec, file)
             proved_arguments = array_callback_arguments.get(node.id)
+            proved_callback = bindings.proven_constrained_action_calls.get(node.id)
+            if proved_callback and target_owner == ('constrained_type', proved_callback[0]):
+                proved_arguments = list(proved_callback[1])
             if proved_arguments is not None and receiver is None:
                 target_owner = ('verified_array_callback', owner)
+            ordinary_arguments = (proved_arguments if proved_arguments is not None else
+                                  scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if (ordinary_arguments is None and isinstance(target_owner, tuple) and
+                    target_owner[0] == 'constrained_type' and parent.type == 'local_function_statement'):
+                ordinary_arguments = bindings.constrained_local_function_arguments(
+                    node, parent, owner, projected, codec, aliases)
+            if (ordinary_arguments is None and receiver is not None and receiver.type == 'identifier' and
+                    arity is None and isinstance(target_owner, tuple) and target_owner[0] == 'type'):
+                resource_arguments = scoped_using_object_arguments(
+                    node, parent, projected, codec, bindings, owner, aliases, target_owner[1])
+                if resource_arguments is not None:
+                    nearest_using_arguments[(file, at['line'], at['column'], owner)] = resource_arguments
             calls.append((target_owner, target, owner, file, at['line'], at['column'],
-                          enclosing['line'], enclosing['column'], proved_arguments if proved_arguments is not None else
-                          scalar_arguments(node, parent, projected, codec, bindings, owner, aliases),
+                          enclosing['line'], enclosing['column'], ordinary_arguments,
                           receiver_kind, arity, argument_count(node)))
             if (receiver and arity is None and isinstance(target_owner, tuple) and
                     target_owner[0] in ('name', 'type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result')):
@@ -2331,9 +2353,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
 
         def nearest_exact_inherited_destination(caller, name, arguments, count, static_context, typed=False):
             # With an applicable most-derived source member group, deeper
-            # class overloads do not compete. Restrict this fallback to
-            # an exact positional, non-generic, accessible winner.
-            if (static_context or arguments is None or len(arguments) != count or any(getattr(arguments, 'names', ())) or
+            # class overloads do not compete. Keep the existing exact
+            # positional proof; typed calls can additionally use a known
+            # ordinary scalar-to-object vector with validated named slots.
+            named = any(getattr(arguments, 'names', ()))
+            if (static_context or arguments is None or len(arguments) != count or named and not typed or
                     any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
                 return None
             declaring = (bindings.method_owner(caller, name, methods, nonmethods, 'typed', nearest_known_group=True)
@@ -2342,6 +2366,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 return None
             candidates = []
             signatures = {}
+            override_candidate = False
             for target in methods.get((declaring, name), ()):
                 row = rows_by_owner[declaring][target]
                 key = declaring, row[2], row[3], row[4]
@@ -2359,9 +2384,23 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     return None
                 candidates.append(target)
                 signatures[target] = signature
+                override_candidate |= bool(info.get('override'))
             chosen = select_overload(arguments, candidates, signatures, require_scalar=True, bindings=bindings)
-            if chosen is not None and list(signatures[chosen][:len(arguments)]) == list(arguments):
-                return declaring
+            if chosen is not None:
+                signature = signatures[chosen]
+                if not named and list(signature[:len(arguments)]) == list(arguments):
+                    return declaring
+                # An override is associated with its original declaring
+                # group; it must not hide deeper exact overloads merely
+                # because its signature accepts a boxed scalar.
+                # Scalar binding does not yet model every constant or
+                # target-typed conversion. For nonidentity object boxing or
+                # optional named arguments, require a single nearest
+                # arity-compatible method, not merely a presumed best
+                # member in a competing overload group.
+                if (typed and len(candidates) == 1 and not override_candidate and
+                        typed_nearest_object_arguments_match(signature, arguments)):
+                    return declaring
             return None
 
         def inapplicable_source_groups_destination(caller, name, arguments, count, static_context):
@@ -2637,9 +2676,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if (not target_owner and arity is None and not is_base and count is not None and
                                 receiver_reference and bindings.resolve(receiver_reference) == receiver_owner and
                                 '<' not in receiver_reference[1] and not receiver_owner.startswith('file:')):
+                            nearest_arguments = (arguments if arguments is not None else
+                                                 nearest_using_arguments.get((file, line, column, owner)))
                             target_owner = nearest_exact_inherited_destination(
-                                receiver_owner, target, arguments, count, False, typed=True)
+                                receiver_owner, target, nearest_arguments, count, False, typed=True)
                             typed_nearest_exact = bool(target_owner)
+                            if typed_nearest_exact:
+                                arguments = nearest_arguments
                     if is_base and target_owner and (target_owner, target) not in methods:
                         lookup_mode = 'base'
                         target_owner = bindings.method_owner(owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
@@ -2678,7 +2721,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     # with one fully proved nominal positional argument can
                     # bind exactly; do not infer protected/private or unknown
                     # overload applicability from arity alone.
-                    typed_internal_exact = bool(arity is None and arguments and len(arguments) == 1 and
+                    # A proved effective method constraint is also a
+                    # reliable same-compilation receiver. Require an exact
+                    # own source signature group and positional arguments;
+                    # the overload selector below still proves applicability,
+                    # including omitted optional slots, without arity fallback.
+                    constrained_internal_exact = bool(
+                        constrained_type and receiver_reference and bindings.resolve(receiver_reference) == target_owner and
+                        arity is None and arguments is not None and
+                        not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
+                        not getattr(arguments, 'type_arguments', ()) and all(
+                            info.get('assembly_accessible') and not info.get('static') and
+                            (signature := all_signatures.get(info_key(i))) is not None and
+                            not signature.generic_arity and not signature.params and not any(signature.modes)
+                            for i, info in zip(targets, infos)))
+                    typed_internal_exact = constrained_internal_exact or bool(arity is None and arguments and len(arguments) == 1 and
                         arguments[0].startswith('@global::') and not any(c in arguments[0] for c in ('<', '!', '~', '?', chr(96))) and
                         bindings.resolve(('', arguments[0][1:])) in bindings.classes and
                         not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and

@@ -1,0 +1,47 @@
+namespace Demo {
+    public class Base {
+        public class Request {
+            public object Data { get; set; } // target:publicdata
+        }
+        internal class Payload {
+            public object Data { get; set; } // target:internaldata
+        }
+    }
+    public static class Ext {
+        public static string Serialize(this object value) => ""; // target:serialize
+        public static string Serialize(this string value) => "";
+    }
+    public class Intermediate : Base {}
+    public class Derived : Intermediate {
+        public void Run(object[] values) {
+            Request request = new Request();
+            request.Data = values; // write:publicdata
+            _ = request.Serialize(); // call:serialize
+            foreach (object value in values) {
+                Payload payload = new Payload();
+                payload.Data = value; // write:internaldata
+                _ = payload.Serialize(); // call:serialize
+            }
+        }
+    }
+    public class Nearer : Base {
+        public new class Request {
+            public object Data { get; set; } // target:neardata
+        }
+    }
+    public class NearerChild : Nearer {
+        public void Run(Request request) {
+            request.Data = null; // write:neardata
+            _ = request.Serialize(); // call:serialize
+        }
+    }
+    public class Other {
+        private class Request {
+            public object Data { get; set; } // target:otherdata
+        }
+        void Run(Request request) {
+            request.Data = null; // write:otherdata
+            _ = request.Serialize(); // call:serialize
+        }
+    }
+}

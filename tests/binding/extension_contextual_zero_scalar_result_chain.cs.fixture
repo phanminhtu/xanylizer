@@ -1,0 +1,18 @@
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace Demo {
+    class Reader {
+        bool DynamicOnly(dynamic row) => row.RoomID.TextValue().Present(); // skip
+        bool Run(IEnumerable<dynamic> rows) {
+            return rows.Any(row => ((object)row.RoomID).TextValue().Present()); // call:text,present
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string TextValue(this object value) => value?.ToString() ?? ""; // target:text
+        public static string TextValue(this object value, object fallback) => value?.ToString() ?? ""; // target:other
+        public static bool Present(this object value) => value!=null; // target:present
+    }
+}

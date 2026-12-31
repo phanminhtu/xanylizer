@@ -1,0 +1,31 @@
+using System;
+using System.ComponentModel;
+namespace N {
+    class Toolbar : Component {
+        public virtual void Show() {}
+        public object Show(int key, string column) => null;
+    }
+    class Dialog : Toolbar {
+        public object Show(int key, DateTime date, int hotel) => null;
+        public object Show(object A = null, object B = null) => null; // target:show
+    }
+    class Row {
+        public string ID { get; set; }
+    }
+    class Reader {
+        static void Run(Row row, object A = null, object B = null) {
+            Dialog dialog = new Dialog();
+            dialog.Show(4, row.ID); // call:show
+            using (Dialog other = new Dialog()) {
+                other.Show(A, B); // call:show
+                other.Show(B: B); // call:show
+                other.Show(A); // call:show
+            }
+            switch (1) {
+                case 1:
+                    using (Dialog resource = new Dialog()) { resource.Show(A, B); } // call:show
+                    break;
+            }
+        }
+    }
+}

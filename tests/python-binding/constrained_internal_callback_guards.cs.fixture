@@ -1,0 +1,36 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    interface Extra { }
+    class Parent {
+        internal string Query(bool flag, List<Uri> arguments = null) => ""; // target:query
+        private string Hidden(bool flag) => ""; // target:hidden
+        protected string Protected(bool flag) => ""; // target:protected
+        internal static string StaticMember(bool flag) => ""; // target:static
+    }
+    class Reader {
+        void Bad<T>(T item, dynamic unknown) where T : Parent {
+            _ = item.Query(1); // skip
+            _ = item.Query(unknown); // skip
+            _ = item.Hidden(true); // skip
+            _ = item.Protected(true); // skip
+            _ = item.StaticMember(true); // skip
+        }
+        void Mixed<T>(IEnumerable<T> list) where T : Parent {
+            list.Each(item => {
+                _ = item.Query(true); // skip
+                _ = item.Hidden(true); // skip
+            });
+        }
+        void ExtraConstraint<T>(T item) where T : Parent, Extra {
+            _ = item.Query(true); // skip
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Each<T>(this IEnumerable<T> items, Action<T> action) {}
+        public static void Each<T>(this T[] items, Action<T> action) {}
+    }
+}

@@ -451,6 +451,106 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
     return None
 
 
+def scoped_using_object_arguments(invocation, method, raw, codec, bindings, owner, aliases, receiver_reference):
+    """Prove only plain object method parameters on an exact using-resource receiver.
+
+    This vector is reserved for the deferred nearest typed source-group
+    proof; it is not a general scalar fallback for loops or using bodies.
+    """
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error:
+        return None
+    function = invocation.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    receiver, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+        return None
+    resource, current = None, invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'while_statement', 'do_statement',
+                            'catch_clause', 'query_expression'):
+            return None
+        if current.type == 'using_statement' and resource is None:
+            resource = current
+        current = current.parent
+    if current != method or resource is None:
+        return None
+    body = resource.child_by_field_name('body')
+    declaration = next((c for c in resource.named_children if c.type == 'variable_declaration'), None)
+    if not body or not body.start_byte <= invocation.start_byte < body.end_byte or not declaration:
+        return None
+    kind = declaration.child_by_field_name('type')
+    variables = [c for c in declaration.named_children if c.type == 'variable_declarator']
+    if not kind or kind.type == 'implicit_type' or len(variables) != 1:
+        return None
+    name = variables[0].child_by_field_name('name')
+    initializer = next((c for c in variables[0].named_children if c != name and c.type != 'comment'), None)
+    if (not name or text(name, raw, codec).removeprefix('@') != text(receiver, raw, codec).removeprefix('@') or
+            not initializer or initializer.type != 'object_creation_expression'):
+        return None
+    declared = bindings.reference(kind, owner, method, raw, codec, aliases or {})
+    created = bindings.reference(initializer.child_by_field_name('type'), owner, method, raw, codec, aliases or {})
+    receiver_owner = bindings.resolve(receiver_reference)
+    if (receiver_owner not in bindings.classes or bindings.type_parameters.get(receiver_owner) or
+            bindings.resolve(declared) != receiver_owner or bindings.resolve(created) != receiver_owner or
+            '<' in receiver_reference[1]):
+        return None
+    parameters = method.child_by_field_name('parameters')
+    object_parameters = set()
+    for parameter in parameters.named_children if parameters else ():
+        if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.named_children):
+            continue
+        pname, pkind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
+        if pname and pkind and pkind.type == 'predefined_type' and text(pkind, raw, codec) == 'object':
+            object_parameters.add(text(pname, raw, codec).removeprefix('@'))
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if not 1 <= len(rows) <= 2 or any(row.type != 'argument' for row in rows):
+        return None
+    for row in rows:
+        named = row.child_by_field_name('name')
+        operands = [c for c in row.children if c != named and c.type not in ('comment', ':')]
+        if (len(operands) != 1 or operands[0].type != 'identifier' or
+                text(operands[0], raw, codec).removeprefix('@') not in object_parameters):
+            return None
+
+    def operand_value(node):
+        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        return 'object' if reference and reference[1] == '#object' else None
+
+    values = positional_literal_arguments(invocation, raw, codec, scoped_value=operand_value, allow_named=True)
+    return values if values and all(value == 'object' for value in values) else None
+
+
+def typed_nearest_object_arguments_match(signature, arguments):
+    """Only identity/reference/boxing of static scalar values into object slots."""
+    if (not isinstance(signature, ScalarSignature) or not arguments or signature.generic_arity or
+            signature.params or any(signature.modes) or any(getattr(arguments, 'modes', ())) or
+            getattr(arguments, 'type_arguments', ()) or
+            any(type(value) is not str or value not in SCALAR_TYPES | {'object'} for value in arguments)):
+        return False
+    names = getattr(arguments, 'names', ()) or [None] * len(arguments)
+    if len(names) != len(arguments):
+        return False
+    positions, named_out_of_order = [], False
+    for i, name in enumerate(names):
+        if name:
+            if name not in signature.names:
+                return False
+            position = signature.names.index(name)
+            named_out_of_order |= position != i
+        else:
+            if named_out_of_order:
+                return False
+            position = i
+        if position in positions or position >= len(signature) or signature[position] != 'object':
+            return False
+        positions.append(position)
+    return all(optional or i in positions for i, optional in enumerate(signature.optional))
+
+
 def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Bind an explicit single caller slot without pretending it is a concrete type."""
     function = invocation.child_by_field_name('function')
@@ -762,9 +862,41 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         named = bool(bindings and owner and not contextual_pair and args and not has_out and
                      not generic_types and any(c.type == 'argument' and c.child_by_field_name('name')
                                                for c in args.named_children))
+        def scoped_external_enum(node):
+            if node.type != 'member_access_expression':
+                return None
+            qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+                return None
+            from csharp_receiver_binding import anonymous_shadows
+            spelling = text(qualifier, raw, codec).removeprefix('@')
+            names, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+            if (names is None or scoped is None or spelling in names or spelling in scoped or
+                    bindings.receiver(qualifier, method, owner, raw, codec, aliases or {}) or
+                    not bindings.unshadowed_qualifier(owner, spelling, require_type_name=False)):
+                return None
+            reference = bindings.reference(qualifier, owner, method, raw, codec, aliases or {})
+            kind = '@' + reference[1] if reference else None
+            name = text(member, raw, codec).removeprefix('@')
+            if kind and external_enum(kind, bindings) and name != 'value__' and name in bindings.external_types[kind[11:]][2]:
+                return kind
+            return None
+
         def scoped_named_value(node):
-            return scoped_value(node) or bindings.static_external_member_value(
-                node, method, owner, raw, codec, aliases or {})
+            value = (scoped_value(node) or bindings.static_external_member_value(
+                node, method, owner, raw, codec, aliases or {}) or scoped_external_enum(node))
+            if value or node.type != 'identifier':
+                return value
+            # A named argument to a proved external nominal receiver still
+            # participates in exact signature applicability. Its independent
+            # lexical declaration can prove a nominal value, even in a loop.
+            called = invocation.child_by_field_name('function')
+            instance = called.child_by_field_name('expression') if called and called.type == 'member_access_expression' else None
+            if not instance or instance.type != 'identifier':
+                return None
+            if exact_external_nominal(instance):
+                return exact_external_nominal(node)
+            return None
 
         # A single ordinary positional argument can carry an exact source
         # nominal type through using/loop scopes. Preserve the independent

@@ -1,0 +1,5 @@
+{
+    "System.ComponentModel.Component": ["class", ["System.Object"], [], ""],
+    "System.Object": ["class", [], [], ""],
+    "System.DateTime": ["struct", ["System.ValueType"], [], ""]
+}

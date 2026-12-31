@@ -96,7 +96,8 @@ def _valid_slots(row):
             return False
         if i == 25 and any(not (_slot(item) or _array(item, _slot)) for item in value.values()):
             return False
-        if i == 27 and any((not _generic(item) if name in ('Values', 'Keys', 'GetEnumerator') else
+        if i == 27 and any((item != ['System.Collections.Generic.KeyValuePair' + chr(96) + '2', [0, 1]]
+                            if name == 'ForeachCurrent' else not _generic(item) if name in ('Values', 'Keys', 'GetEnumerator') else
                             name not in ('TryGetValue', 'GetOrAdd') or item != [0, 1])
                            for name, item in value.items()):
             return False

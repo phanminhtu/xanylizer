@@ -1,0 +1,59 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Linq;
+using System.Data;
+using E;
+namespace N {
+    class Unrelated {
+        public List<T> ToList<T>() where T:class => new List<T>();
+    }
+    class Store {
+        public class Entry {
+            public Cookie Cookie { get; set; } // target:cookie
+        }
+        readonly ConcurrentDictionary<string,ConcurrentDictionary<string,ConcurrentDictionary<string,Entry>>> map = new();
+        void UserCalls(DataTable table, Type type, DataRow row) {
+            _ = table.ToList<Cookie>(); // call:customgeneric
+            _ = type.ToList(row); // call:customtyped
+        }
+        bool Ordered(List<Column> columns) {
+            var sorted = columns.OrderBy(c => c.Rank).ToList(); // read:rank
+            return sorted.FirstOrDefault(c => c.Name == "x") != null; // read:columnname
+        }
+        void Filter(List<Column> columns) {
+            var selected = columns.Where(c => c.Rank > 0).ToList(); // read:rank
+            foreach (var column in selected)
+                _ = column.Name; // read:columnname
+        }
+        void Clean() {
+            foreach (var domainKey in map.Keys.ToList()) {
+                if (!map.TryGetValue(domainKey, out var paths)) continue;
+                foreach (var pathKey in paths.Keys.ToList()) {
+                    if (!paths.TryGetValue(pathKey, out var names)) continue;
+                    foreach (var name in names.Keys.ToList())
+                        if (names.TryGetValue(name, out var entry)) {
+                            var cookie = entry.Cookie; // read:cookie
+                            if (cookie.Session && cookie.Expires <= DateTime.UtcNow) // read:session,expires
+                                continue;
+                        }
+                }
+            }
+        }
+    }
+    class Column {
+        public int Rank { get; set; } // target:rank
+        public string Name { get; set; } // target:columnname
+    }
+    class Cookie {
+        public bool Session { get; set; } // target:session
+        public DateTime Expires { get; set; } // target:expires
+    }
+}
+
+namespace E {
+    static class Extensions {
+        public static List<T> ToList<T>(this DataTable table) where T:class => new List<T>(); // target:customgeneric
+        public static object ToList(this Type type, DataRow row) => new object(); // target:customtyped
+    }
+}

@@ -1629,6 +1629,85 @@ class ScalarBindingTests(unittest.TestCase):
         extensions.methods['Apply'].append(row)
         self.assertIsNone(actual())
 
+    def test_source_this_func_getter_requires_exact_return_and_known_competitors(self):
+        from csharp_extension_binding import ExtensionBindings, zero_input_func_returns_type_parameter
+        raw = b"""using System;
+        class C {
+            int Own { get => this.Apply(() => Value); }
+            long Base { get => this.Apply(() => base.Position); }
+            byte[] Vector { get => this.Apply(() => { if (Bytes.Length == 0) Bytes = null; return Bytes; }); }
+            int Unknown { get => this.Apply(() => Missing); }
+            int MethodGroup { get => this.Apply(() => Work); }
+            int WrongType { get => this.Apply(() => Name); }
+            int Multiple { get => this.Apply(() => { if (Value == 0) return Value; return Value; }); }
+            int VoidBlock { get => this.Apply(() => { Work(); }); }
+            int InvalidLambda { get => this.Apply(x => Value); }
+            int Setter { set => this.Apply(() => Value); }
+            static int StaticGetter { get => this.Apply(() => Value); }
+        }"""
+        codec, tree = parse_source(raw)
+        members = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        calls = [member.child_by_field_name('accessors').named_children[0].child_by_field_name('body').named_children[0]
+                 for member in members]
+        action = ('class', ('System.MulticastDelegate',), frozenset({'Invoke'}), '',
+                  {}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                  None, frozenset(), None, None, {}, ())
+        stream = ('class', ('System.Object',), frozenset({'Position'}), '', {'Position': 'long'})
+        types = {'System.Object': ('class', (), frozenset(), ''), 'System.IO.Stream': stream,
+                 'System.Action': action}
+        bindings = ReceiverBindings(['C'], external_types=types)
+        bindings.classes.add('C')
+        bindings.kinds['C'] = 'class'
+        bindings.base_types.add('C')
+        bindings.bases['C'] = ('C', 'external::System.IO.Stream')
+        bindings.type_bases['C'] = [bindings.bases['C']]
+        for name, kind in [('Value','int'),('Bytes','byte[]'),('Name','string')]:
+            bindings.scalar_members['C',name] = (kind, False, True, True, True, False)
+        bindings.scalar_members['C','Work'] = None
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        formal = '@external::System.IO.Stream'
+        signature = ScalarSignature([formal, '@external::System.Action', 'bool'],
+                                    ['value','action','sync'], [False,False,True])
+        action_location = ('E.Ext','A.cs',1,1)
+        func_location = ('E.Ext','A.cs',2,1)
+        row = ('E', action_location, None, 2, False, None, True, formal, True, 1, signature)
+        func = ('E', func_location, None, 1, False, None, True, formal, False, 1, None)
+        extensions.methods['Apply'] = [row,func]
+        extensions.zero_input_func_shapes[func_location] = formal
+        def selected(call, member, namespaces={'E'}):
+            result = extensions.source_this_func_getter_call(call, member, 'C', raw, codec, bindings, aliases, namespaces)
+            return result[0][2] if result else None
+        def results():
+            return [selected(call, member) for call, member in zip(calls,members)]
+        self.assertEqual(results(), [None]*len(calls))  # input shape alone does not prove T return
+        extensions.zero_input_func_result_shapes[func_location] = formal
+        self.assertEqual(results(), [func_location]*3 + [None]*8)
+        self.assertIsNone(selected(calls[0], members[0], {'Unrelated'}))
+        bindings.scalar_members['C','Value'] = ('int',False,False,True,True,False)
+        self.assertIsNone(selected(calls[0],members[0]))
+        bindings.scalar_members['C','Value'] = ('int',False,True,True,True,False)
+        types['System.IO.Stream'] = ('class', ('System.Object',), frozenset({'Apply','Position'}), '', {'Position':'long'})
+        self.assertIsNone(selected(calls[0],members[0]))
+        types['System.IO.Stream'] = stream
+        bindings.type_bases['C'] = []
+        self.assertIsNone(selected(calls[0],members[0]))
+        bindings.type_bases['C'] = [bindings.bases['C']]
+        extensions.methods['Apply'].append(('E', ('E.Other','B.cs',1,1), None, 1, False, None,
+                                           True, formal, False, 1, None))
+        self.assertIsNone(selected(calls[0],members[0]))
+        extensions.methods['Apply'].pop()
+        # Source generic return slot must be exactly T and unconstrained.
+        declarations = b"""static class E {
+            static T Good<T>(System.Func<T> call) => call();
+            static int Wrong<T>(System.Func<T> call) => 0;
+            static T Constrained<T>(System.Func<T> call) where T : class => call();
+        }"""
+        code, shape_tree = parse_source(declarations)
+        rows = shape_tree.root_node.named_children[0].child_by_field_name('body').named_children
+        self.assertEqual([zero_input_func_returns_type_parameter(n,declarations,code) for n in rows],
+                         [True,False,False])
+
     def test_external_zero_action_this_requires_exact_signature_and_void_block(self):
         from csharp_extension_binding import ExtensionBindings
 
@@ -2044,16 +2123,16 @@ class ScalarBindingTests(unittest.TestCase):
         external['Lib.Base'] = metadata[:2] + (frozenset({'Metadata'}),) + metadata[3:]
         self.assertIsNone(actual(b))
 
-    def test_inherited_protected_nested_type_requires_known_class_path_and_nearest_visibility(self):
+    def test_inherited_visible_nested_type_requires_known_class_path_and_nearest_visibility(self):
         base, middle, child, unrelated = 'N.Base', 'N.Middle', 'N.Child', 'N.Other'
         nested, hidden = base + '+target', middle + '+target'
-        def binding(hiding=None, opaque=False):
+        def binding(hiding=None, opaque=False, visibility="protected"):
             types = [base, middle, child, unrelated, nested]
             if hiding is not None:
                 types.append(hidden)
             b = ReceiverBindings(types)
             b.add_type(base, 'class', None, None)
-            b.add_type(nested, 'struct', None, None, {'protected'})
+            b.add_type(nested, 'struct', None, None, {visibility})
             b.add_type(middle, 'class', True, (middle, 'external::Lib.Unknown') if opaque else (middle, 'global::N.Base'))
             b.add_type(child, 'class', True, (child, 'global::N.Middle'))
             b.add_type(unrelated, 'class', None, None)
@@ -2069,6 +2148,16 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(binding('protected').resolve((child, 'target')), hidden)
         self.assertIsNone(binding(opaque=True).resolve((child, 'target')))
         self.assertIsNone(binding(opaque=True).resolve((child, 'global::N.Base.target')))
+        for visibility in ("public", "internal"):
+            b = binding(visibility=visibility)
+            self.assertEqual(b.resolve((child, 'target')), nested)
+            self.assertEqual(b.resolve((child, 'global::N.Base.target')), nested)
+            self.assertIsNone(b.resolve((unrelated, 'target')))
+            self.assertIsNone(binding('private', visibility=visibility).resolve((child, 'target')))
+            self.assertIsNone(binding(opaque=True, visibility=visibility).resolve((child, 'target')))
+            self.assertEqual(binding('public', visibility=visibility).resolve((child, 'target')), hidden)
+            self.assertEqual(binding('internal', visibility=visibility).resolve((child, 'target')), hidden)
+        self.assertIsNone(binding(visibility='private').resolve((child, 'target')))
 
     def test_private_sibling_nested_lookup_requires_external_base_absence(self):
         outer = 'N.Outer'
@@ -2173,6 +2262,142 @@ class ScalarBindingTests(unittest.TestCase):
                     method = method.parent
                 result.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', source, codec, {}))
             self.assertEqual(result, [None, ('type', ('C', 'Item')), None])
+
+    def test_nominal_dictionary_local_proof_stays_in_declaring_switch_section(self):
+        raw = b"""using System.Collections.Generic;
+        class C {
+            void Run(int mode) {
+                switch (mode) {
+                    case 0:
+                        entries.Touch();
+                        Dictionary<string,string> entries = new Dictionary<string,string>();
+                        entries.Touch();
+                        var inferred = new Dictionary<string,string>();
+                        inferred.Touch();
+                        break;
+                    case 1:
+                        entries = new Dictionary<string,string>();
+                        entries.Touch();
+                        break;
+                    case 2: {
+                        Dictionary<string,string> nested = new Dictionary<string,string>();
+                        nested.Touch();
+                        break;
+                    }
+                    case 3: nested.Touch(); break;
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        bindings = ReceiverBindings(['C'], external_types={
+            dictionary: ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        })
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, actual = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type != 'invocation_expression':
+                continue
+            function = node.child_by_field_name('function')
+            if not function or function.type != 'member_access_expression':
+                continue
+            method = node.parent
+            while method.type != 'method_declaration':
+                method = method.parent
+            actual.append(bindings.declared_dictionary_reference(function.child_by_field_name('expression'),
+                                                                  method, 'C', raw, codec, aliases))
+        expected = ('C', 'external::' + dictionary + '<#string,#string>')
+        self.assertEqual(actual, [None, expected, None, None, expected, None])
+
+    def test_cross_switch_explicit_local_requires_dominating_assignment_and_no_shadows(self):
+        raw = b"""class Item {} class C { void Run(int flag, Item value) {
+            switch (flag) {
+            case 0: Item item = value; break;
+            case 1: { item = value; item.Touch(); } break;
+            case 2: { item.Touch(); } break;
+            case 3: { if (flag == 0) item = value; item.Touch(); } break;
+            case 4: { item = value; label: item.Touch(); } break;
+            case 5: { item = value; if (flag == 0) { item.Touch(); } } break;
+            case 6: { item = value; System.Action action = () => item.Touch(); } break;
+            case 7: { { item = value; } item.Touch(); } break;
+            case 8: { item.Touch(); item = value; } break;
+            case 9: { item += value; item.Touch(); } break;
+            }
+        }}"""
+        def results(source):
+            codec, tree = parse_source(source)
+            bindings = ReceiverBindings(['Item', 'C'])
+            bindings.kinds['Item'] = 'class'
+            pending, actual = [tree.root_node], []
+            while pending:
+                node = pending.pop()
+                pending.extend(reversed(node.named_children))
+                if node.type != 'invocation_expression':
+                    continue
+                function = node.child_by_field_name('function')
+                if function.type != 'member_access_expression':
+                    continue
+                method = node.parent
+                while method and method.type != 'method_declaration':
+                    method = method.parent
+                actual.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', source, codec, {}))
+            return actual
+        self.assertEqual(results(raw), [('type', ('C', 'Item'))] + [None] * 8)
+        self.assertEqual(results(raw.replace(b'Item item = value;', b'var item = new Item();')), [None] * 9)
+        duplicate = raw.replace(b'case 2: { item.Touch(); }', b'case 2: Item item = value;')
+        self.assertIsNone(results(duplicate)[0])
+        nested = raw.replace(b'case 0: Item item = value;', b'case 0: { Item item = value; }')
+        self.assertIsNone(results(nested)[0])
+        shadow = raw.replace(b'case 1: { item = value; item.Touch(); }',
+                             b'case 1: { foreach (Item item in new Item[0]) { item = value; item.Touch(); } }')
+        # The lexical foreach variable may bind on its own, but never as a
+        # cross-section declaration. An unrelated shadow still resolves its
+        # own exact type through receiver; no new cross-section proof needed.
+        self.assertEqual(results(shadow)[0], ('type', ('C', 'Item')))
+
+    def test_named_loop_external_nominal_and_enum_require_exact_lexical_types(self):
+        raw = b"""using System; using System.Collections; using System.IO;
+        class C {
+            void Good(IList row, Stream pen, int[] arr) {
+                foreach (var item in arr) row.Add(pen:pen, align:StringComparison.Ordinal);
+            }
+            void UnknownArgument(IList row, dynamic pen, int[] arr) {
+                foreach (var item in arr) row.Add(pen:pen, align:StringComparison.Ordinal);
+            }
+            void UnknownReceiver(dynamic row, Stream pen, int[] arr) {
+                foreach (var item in arr) row.Add(pen:pen, align:StringComparison.Ordinal);
+            }
+            void ShadowEnum(IList row, Stream pen, dynamic StringComparison, int[] arr) {
+                foreach (var item in arr) row.Add(pen:pen, align:StringComparison.Ordinal);
+            }
+            void MissingEnum(IList row, Stream pen, int[] arr) {
+                foreach (var item in arr) row.Add(pen:pen, align:StringComparison.Unknown);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C'], external_types={
+            'System.Object': ('class', (), frozenset(), ''),
+            'System.Collections.IList': ('interface', (), frozenset(), ''),
+            'System.IO.Stream': ('class', ('System.Object',), frozenset(), ''),
+            'System.StringComparison': ('struct', ('System.Enum',), frozenset({'Ordinal'}), ''),
+            'System.Enum': ('class', ('System.Object',), frozenset(), ''),
+        })
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, actual = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type != 'invocation_expression':
+                continue
+            method = node.parent
+            while method.type != 'method_declaration':
+                method = method.parent
+            actual.append(scalar_arguments(node, method, raw, codec, bindings, 'C', aliases))
+        self.assertEqual(actual, [['@external::System.IO.Stream', '@external::System.StringComparison']] + [None] * 4)
+        self.assertEqual(actual[0].names, ['pen', 'align'])
 
     def test_homogeneous_implicit_array_does_not_guess_common_type(self):
         raw = b"""class C { void Run(dynamic unknown) {
@@ -3028,6 +3253,80 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(actual(), [result, result, None, None, None])
         bindings.external_types.clear()
         self.assertEqual(actual(), [None] * 5)
+
+    def test_external_cast_from_unqualified_object_getter_requires_exact_readable_value(self):
+        raw = b"""using System.Collections;
+        class C {
+            void Run() { ((IList)DataSource).Render(); }
+            void Shadow(dynamic DataSource) { ((IList)DataSource).Render(); }
+            void StaticCall() { ((IList)Unknown).Render(); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        target = 'System.Collections.IList'
+        bindings = ReceiverBindings(['C'], external_types={target: ('interface', (), frozenset(), '')})
+        bindings.classes.add('C')
+        bindings.kinds['C'] = 'class'
+        aliases = bindings.aliases(tree, raw, codec)
+        key = 'C', 'DataSource'
+        def row(kind='object', readable=True):
+            return kind, False, readable, True, True, False
+        bindings.scalar_members[key] = row()
+        def results():
+            return [bindings.explicit_external_cast_reference(
+                method.child_by_field_name('body').named_children[0].named_children[0]
+                    .child_by_field_name('function').child_by_field_name('expression'),
+                method, 'C', raw, codec, aliases, object_only=True) for method in methods]
+        self.assertEqual(results(), [('C','external::'+target),None,None])
+        for unavailable in (row(kind='string'),row(readable=False),None):
+            bindings.scalar_members[key] = unavailable
+            self.assertEqual(results(), [None]*3)
+        bindings.scalar_members[key] = row()
+        bindings.external_types.clear()
+        self.assertEqual(results(), [None]*3)
+
+    def test_contextual_zero_scalar_result_requires_exact_receiver_and_unique_extension(self):
+        from csharp_extension_binding import ExtensionBindings, primitive_receiver
+        raw = b"""using E;
+            class C {
+                void Run() {
+                    Consume(row => ((object)row.Value).TextValue());
+                    Consume(row => row.Value.TextValue());
+                    Consume(row => ((object)row.Value).TextValue(row.Unknown));
+                }
+            }
+            namespace E {
+                static class Ext {
+                    public static string TextValue(this object value) => "";
+                    public static string TextValue(this object value, object extra) => "";
+                }
+            }"""
+        codec, tree = parse_source(raw)
+        caller = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        method = caller.child_by_field_name('body').named_children[0]
+        extension = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        declarations = extension.child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['C','E.Ext'])
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(declarations):
+            extensions.add_method('E.Ext','TextValue',('E.Ext','A.cs',i,1),declaration,
+                                  raw,codec,bindings,aliases)
+        calls = []
+        pending = [method]
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                name = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+                if name and raw[name.start_byte:name.end_byte] == b'TextValue':
+                    calls.append(node)
+            pending.extend(reversed(node.named_children))
+        def results():
+            return [primitive_receiver(node,method,'C',raw,codec,bindings,aliases,(extensions,{'E'})) for node in calls]
+        self.assertEqual(results(), ['string',None,None])
+        extensions.methods['TextValue'].append(extensions.methods['TextValue'][0])
+        self.assertEqual(results(), [None]*3)
 
     def test_source_enum_scalar_arguments_require_declared_constant_and_unshadowed_type(self):
         raw = b"""using Alias = Status;

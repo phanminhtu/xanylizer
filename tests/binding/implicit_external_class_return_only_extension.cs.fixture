@@ -1,0 +1,30 @@
+using System;
+using System.Data;
+namespace N {
+    class Parent {}
+    class Table {
+        public DataTable Datatable { get; } = new DataTable();
+    }
+    class Lists {
+        public static Lists Tables { get; } = new Lists();
+        public Table this[string key] => new Table();
+        public Table this[long key] => new Table();
+        public Table this[Type key] => new Table();
+        public Table this[Parent key] => new Table();
+    }
+    class Record { public string RoomID { get; set; } = ""; }
+    static class Ext {
+        public static string Lookup(this DataTable table, object id) => ""; // target:normal
+        public static T Lookup<T>(this DataTable table, object id, string column = "Name") => default(T);
+        public static U Lookup<T,U>(this DataTable table, T id, bool refresh = false) => default(U);
+    }
+    class Reader {
+        Record Register = new Record();
+        void Run(DataTable start) {
+            string room = Lists.Tables["Room"].Datatable.Lookup(Register.RoomID); // call:normal
+            for(int i=0; i<start.Rows.Count; i++) {
+                string value = Lists.Tables["Currency"].Datatable.Lookup(start.Rows[i]["Curr"]); // call:normal
+            }
+        }
+    }
+}

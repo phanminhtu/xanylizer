@@ -1,0 +1,127 @@
+{
+  "System.ComponentModel.IComponent": [
+    "interface",
+    [
+      "System.IDisposable"
+    ],
+    [],
+    ""
+  ],
+  "System.ComponentModel.IListSource": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.ComponentModel.ISupportInitialize": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.ComponentModel.ISupportInitializeNotification": [
+    "interface",
+    [
+      "System.ComponentModel.ISupportInitialize"
+    ],
+    [],
+    ""
+  ],
+  "System.ComponentModel.MarshalByValueComponent": [
+    "class",
+    [
+      "System.Object",
+      "System.ComponentModel.IComponent",
+      "System.IDisposable",
+      "System.IServiceProvider"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.ComponentModel.MarshalByValueComponent",
+      "System.ComponentModel.IListSource",
+      "System.ComponentModel.ISupportInitialize",
+      "System.ComponentModel.ISupportInitializeNotification",
+      "System.Runtime.Serialization.ISerializable",
+      "System.Xml.Serialization.IXmlSerializable"
+    ],
+    [
+      "Clear"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [
+      "Clear"
+    ],
+    null,
+    false,
+    []
+  ],
+  "System.IDisposable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.IServiceProvider": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ],
+  "System.Runtime.Serialization.ISerializable": [
+    "interface",
+    [],
+    [],
+    ""
+  ]
+}

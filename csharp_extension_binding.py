@@ -244,9 +244,12 @@ class ExtensionBindings:
         self.byte_vector_returns = set()
         self.func_selector_shapes = {}
         self.zero_input_func_shapes = {}
+        self.zero_input_func_result_shapes = {}
         self.enum_object_signatures = {}
         self.enum_receiver_signatures = {}
         self.extension_generic_arities = {}
+        self.implicit_zero_inapplicable = set()
+        self.return_only_generic = set()
         self.explicit_nominal_zero_shapes = {}
         self.constrained_sequence_enum_shapes = {}
 
@@ -312,6 +315,18 @@ class ExtensionBindings:
         by_reference = any(c.type == 'modifier' for row in rows[1:] for c in row.named_children)
         simple = base_simple and not generic and not params and not by_reference
         optional = [any(c.type == '=' for c in row.children) for row in rows[1:]]
+        if not method.has_error and 'static' in modifiers:
+            from csharp_scalar_binding import method_has_return_only_type_parameter
+            # Return types and constraints never participate in implicit
+            # method type inference. A required ordinary argument also
+            # excludes an argument-free call; leave params shapes opaque.
+            return_only = method_has_return_only_type_parameter(method, raw, codec)
+            if return_only:
+                self.return_only_generic.add(location)
+            params_opaque = params or any(c.type == 'params' or raw[c.start_byte:c.end_byte].decode(codec) == 'params'
+                                          for row in rows for c in row.children if c.type != 'comment')
+            if return_only or (not params_opaque and any(not item for item in optional)):
+                self.implicit_zero_inapplicable.add(location)
         supported = simple and not any(optional)
         namespace = owner.rpartition('.')[0]
         signature = []
@@ -389,6 +404,8 @@ class ExtensionBindings:
                 self.func_selector_shapes[location] = shape
             if zero_input_func_shape(method, raw, codec, bindings, owner, aliases, nominal):
                 self.zero_input_func_shapes[location] = nominal
+                if zero_input_func_returns_type_parameter(method, raw, codec):
+                    self.zero_input_func_result_shapes[location] = nominal
         result = primitive_type(method.child_by_field_name('returns'), raw, codec)
         if simple and full_signature and result:
             self.scalar_returns[location] = result
@@ -577,9 +594,14 @@ class ExtensionBindings:
                     candidates.append(row)
                 if len(candidates) != 1:
                     return None
-                expression, parameter, effective = opened
+                expression, parameter, effective, proved_calls = opened
                 if effective:
                     bindings.contextual_parameters[expression.id] = parameter, effective
+                    # Commit the inner argument proofs only after selecting
+                    # the outer Action<T> extension and validating all uses
+                    # of its constrained contextual parameter.
+                    bindings.proven_constrained_action_calls.update(
+                        (call_id, (effective, values)) for call_id, values in proved_calls.items())
                 return [(invocation, name, candidates[0][1])]
         interfaces = frozenset('System.Collections.Generic.' + name + chr(96) + '1' for name in
                                ('IEnumerable', 'IList', 'ICollection', 'IReadOnlyList', 'IReadOnlyCollection'))
@@ -691,6 +713,26 @@ class ExtensionBindings:
         if not any(row[1] in self.enumerable_actions for row in rows):
             return None
         reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+        if reference:
+            # A newly admitted direct switch-section dictionary callback
+            # requires complete lexical and CLI extension-name exclusion.
+            # Ordinary block/parameter/property contexts keep their existing
+            # proof; do not add a new global gate to unrelated cases.
+            from csharp_assembly_types import valid_extension_namespace
+            receiver_name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+            current = receiver.parent
+            while current and current != method:
+                if current.type == 'block' and bindings.local_declarations(current, raw, codec).get(receiver_name):
+                    break
+                if current.type == 'switch_section':
+                    if bindings.local_declarations(current, raw, codec).get(receiver_name) and (
+                            not self.global_scope_complete or not bindings.source_extension_inventory_complete or
+                            '' not in namespaces or any(not valid_extension_namespace(scope) for scope in namespaces) or
+                            any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                            not cli_extension_absent(spelling, bindings, namespaces)):
+                        return None
+                    break
+                current = current.parent
         element = bindings.dictionary_linq_element(reference, spelling, allow_nominal_slots=True)
         if not element:
             return None
@@ -883,6 +925,119 @@ class ExtensionBindings:
         if len(candidates) != 1 or not bindings.conversion_safe((actual, candidates[0][10][0])):
             return None
         return [(invocation, name, candidates[0][1])]
+
+    def source_this_func_getter_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Select a zero-input Func<T> on source this in an exact value getter."""
+        from csharp_receiver_binding import static_scope
+        if (not self.zero_input_func_result_shapes or self.static_import or not namespaces or invocation.has_error or
+                method.type != 'property_declaration' or owner not in bindings.classes or
+                owner in bindings.incomplete_type_bases or '+' in owner or chr(96) in owner or
+                static_scope(method, raw, codec)):
+            return None
+        arrow = invocation.parent
+        accessor = arrow.parent if arrow and arrow.type == 'arrow_expression_clause' else None
+        if (not accessor or accessor.type != 'accessor_declaration' or not accessor.parent or
+                accessor.parent.parent != method or not any(c.type == 'get' for c in accessor.children)):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'this' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces and
+                not (row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)))]
+        candidates = [row for row in rows if row[1] in self.zero_input_func_result_shapes]
+        if len(candidates) != 1 or not bindings.unshadowed_qualifier(owner, spelling, require_type_name=False):
+            return None
+        candidate = candidates[0]
+        formal = self.zero_input_func_result_shapes[candidate[1]]
+        actual = '@global::' + owner
+        if (not bindings.implicit_conversion(actual, formal) or not bindings.conversion_safe((actual, formal))):
+            return None
+        args = [c for c in arguments.named_children if c.type != 'comment']
+        if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+            return None
+        values = [c for c in args[0].children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'lambda_expression':
+            return None
+        expression = values[0]
+        parameters, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameters or parameters.type != 'parameter_list' or
+                any(c.type != 'comment' for c in parameters.named_children) or
+                not body or any(c.type in ('modifier', 'async') for c in expression.children)):
+            return None
+        if body.type == 'block':
+            statements = [c for c in body.named_children if c.type != 'comment']
+            final = statements[-1] if statements else None
+            if not final or final.type != 'return_statement' or final.has_error:
+                return None
+            # Require a single outer value return in the final statement.
+            # Nested function returns are not part of this lambda's result.
+            pending = [body]
+            while pending:
+                child = pending.pop()
+                if child.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+                    continue
+                if child.type in ('yield_statement', 'goto_statement', 'labeled_statement') or (
+                        child.type == 'return_statement' and child != final):
+                    return None
+                pending.extend(child.named_children)
+            children = [c for c in final.named_children if c.type != 'comment']
+            body = children[0] if len(children) == 1 else None
+        if not body or body.type not in ('identifier', 'member_access_expression') or body.has_error:
+            return None
+        expected = bindings.value_type(method.child_by_field_name('type'), raw, codec, owner, method, aliases)
+        # These exact scalar/reference/vector getter types carry no uncertain
+        # conversions or generic result slots.
+        if expected not in PRIMITIVES | {'byte[]'}:
+            return None
+        if body.type == 'member_access_expression':
+            receiver, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+            if not receiver or not member or member.type != 'identifier':
+                return None
+            if receiver.type == 'base':
+                # Start at the immediate base, not the hiding property on
+                # the owner. Complete external/source ancestry is required.
+                base = bindings.bases.get(owner)
+                name_value = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                if not base:
+                    return None
+                if base[1].startswith('external::'):
+                    info = bindings.external_types.get(base[1][10:])
+                    value = bindings.external_member(base, name_value) if (
+                        info and info[0] == 'class' and base[1][10:] not in bindings.types) else None
+                else:
+                    target = bindings.resolve(base, base=True)
+                    value = bindings.scalar_member(target, name_value, owner, False, base, base_access=True) if target else None
+                    if value is None and target:
+                        found = bindings.source_class_external_getter(target, name_value, owner)
+                        value = found[1][1:] if found and found[1].startswith('#') else None
+            elif receiver.type == 'this':
+                value = bindings.linq_source_member_value(body, method, owner, raw, codec, aliases)
+            else:
+                return None
+        else:
+            value = bindings.linq_source_member_value(body, method, owner, raw, codec, aliases)
+        if value != expected:
+            return None
+        # A member-value expression is not a void statement expression,
+        # and a single value return cannot convert to Action. Exclude only
+        # exact zero-input Action competitors with the same receiver and
+        # optional trailing arguments. Every other candidate is a blocker.
+        for row in rows:
+            if row is candidate:
+                continue
+            signature = row[10]
+            delegate = bindings.external_types.get('System.Action')
+            if (not signature or len(signature) < 2 or signature.params or signature.generic_arity or
+                    any(signature.modes) or signature[0] != formal or signature[1] != '@external::System.Action' or
+                    not all(signature.optional[2:]) or not delegate or delegate[0] != 'class' or
+                    tuple(delegate[1][:1]) != ('System.MulticastDelegate',) or 'System.Action' in bindings.types or
+                    len(delegate) <= 19 or delegate[19] is None or tuple(delegate[19]) != ()):
+                return None
+        return [(invocation, name, candidate[1])]
 
     def zero_action_this_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove a unique external-receiver extension with Action block and source this."""
@@ -1498,6 +1653,11 @@ class ExtensionBindings:
         for row in self.methods.get(name, ()):
             if row[0] not in namespaces:
                 continue
+            # This resolver handles only calls without explicit type arguments.
+            # A method parameter absent from every formal cannot be inferred,
+            # even when the receiver is a valid nominal class.
+            if row[1] in self.return_only_generic:
+                continue
             if row[1] in self.zero_input_func_shapes and count != 1:
                 continue
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
@@ -1846,6 +2006,18 @@ def zero_input_func_shape(method, raw, codec, bindings, owner, aliases, nominal)
                 tuple(info[1][:1]) == ('System.MulticastDelegate',) and func not in bindings.types)
 
 
+def zero_input_func_returns_type_parameter(method, raw, codec):
+    """The declared result must be the same single generic type as Func<T>."""
+    parameters = method.child_by_field_name('type_parameters')
+    items = [c for c in parameters.named_children if c.type == 'type_parameter'] if parameters else []
+    returns = method.child_by_field_name('returns')
+    name = items[0].child_by_field_name('name') if len(items) == 1 else None
+    return bool(name and returns and returns.type == 'identifier' and not method.has_error and
+                not any(c.type == 'type_parameter_constraints_clause' for c in method.named_children) and
+                raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') ==
+                raw[returns.start_byte:returns.end_byte].decode(codec).removeprefix('@'))
+
+
 def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal):
     """Known nominal receiver and one Func<TInput,TResult> per independent type parameter."""
     from csharp_receiver_binding import generic_parts
@@ -1956,7 +2128,7 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
             bindings.type_parameters.get(target) or key in bindings.members or key in bindings.nested_names or
             not rows or any(row is None or not row[2] and target != owner for row in rows) or
             not bindings.callback_group_safe(target, name, method)):
-        return False
+        return None
     def capture(part):
         if part.type != 'identifier' or raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') == parameter:
             return None
@@ -1972,9 +2144,10 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
 
     values = positional_literal_arguments(node, raw, codec, capture)
     if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
-        return False
+        return None
     signatures = {i: row[0] for i, row in enumerate(rows)}
-    return select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings) is not None
+    selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
+    return tuple(values) if selected is not None else None
 
 
 def open_enumerable_action(invocation, receiver, method, owner, raw, codec, bindings, aliases):
@@ -2006,7 +2179,7 @@ def open_enumerable_action(invocation, receiver, method, owner, raw, codec, bind
     # as an effective source receiver for the callback's inner references.
     # A forwarded Action<T> proves applicability without a closed type.
     forwarded = False
-    proved_receivers, parameter_uses = set(), set()
+    proved_receivers, parameter_uses, proved_calls = set(), set(), {}
     effective = (owner, element[1:]) if bound else None
     pending = [body]
     while pending:
@@ -2028,16 +2201,20 @@ def open_enumerable_action(invocation, receiver, method, owner, raw, codec, bind
                             raw[target.start_byte:target.end_byte].decode(codec).removeprefix('@') == parameter):
                         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
                         if (no_extension_alternative(name, bindings) and
-                                bindings.external_extension_safe((owner,'external::System.Object'), name) and
-                                constrained_action_member_call(node, name, effective, parameter, method, owner, raw, codec, bindings, aliases)):
-                            proved_receivers.add(target.id)
+                                bindings.external_extension_safe((owner,'external::System.Object'), name)):
+                            proved = constrained_action_member_call(node, name, effective, parameter,
+                                                                     method, owner, raw, codec, bindings, aliases)
+                            if proved is not None:
+                                proved_receivers.add(target.id)
+                                proved_calls[node.id] = proved
         if effective and node.type == 'member_access_expression' and array_lambda_member(
                 node, parameter, element, owner, raw, codec, bindings):
             proved_receivers.add(node.child_by_field_name('expression').id)
         pending.extend(node.named_children)
     if not forwarded and not proved_receivers:
         return None
-    return expression, parameter, effective if parameter_uses == proved_receivers else None
+    complete = parameter_uses == proved_receivers
+    return expression, parameter, effective if complete else None, proved_calls if complete else {}
 
 
 def generic_enumerable_action_shape(method, rows, raw, codec, bindings, owner, receiver_kind='IEnumerable'):
@@ -3549,6 +3726,13 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                 if actual or nominal and nominal[1].startswith('external::'):
                     from csharp_scalar_binding import scalar_arguments
                     values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+                    if (values is None and actual in PRIMITIVES and not node.has_error and
+                            not any(c.type != 'comment' for c in arguments.named_children)):
+                        # A scoped callback can prevent the regular argument
+                        # proof even when there are literally no arguments.
+                        # The already-proved primitive receiver and exact
+                        # zero-argument extension selection are unchanged.
+                        values = []
                     if values is not None:
                         location = (extensions.resolve(name(member), actual, len(values), namespaces, values,
                                                        bindings=bindings, require_applicable=True) if actual else

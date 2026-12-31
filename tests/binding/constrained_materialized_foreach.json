@@ -1,0 +1,12 @@
+{
+  "System.Object": ["class", [], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, [], null, null, {}, null, {}, {}, ["ToList"], {}, {}, {}, {"ToList": ["System.Linq", "ExCSS", "System.Windows.Documents.MsSpellCheckLib"]}, {}, {}, {"ToList": ["System.Linq|System.Linq.Enumerable|standard", "System.Linq|System.Linq.ParallelEnumerable|standard", "ExCSS|ExCSS.Extensions|?", "System.Windows.Documents.MsSpellCheckLib|System.Windows.Documents.MsSpellCheckLib.Extensions|?"], "Cast": []}],
+  "System.Linq.Enumerable": ["class", ["System.Object"], ["All", "Any", "Count", "First", "FirstOrDefault", "Last", "LastOrDefault", "LongCount", "OrderBy", "OrderByDescending", "Single", "SingleOrDefault", "ToList", "Where"], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Linq.ParallelQuery`1": ["class", ["System.Object"], [], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", ["System.Collections.IEnumerable"], ["GetEnumerator"], "", {}, {}, [], [null, []], {}, null, null, {}, [], ["System.Collections.Generic.IEnumerator`1", [0]]],
+  "System.Collections.Generic.List`1": ["class", ["System.Object", null, null, "System.Collections.IEnumerable", null, null, null, "System.Collections.ICollection", "System.Collections.IList"], ["Count", "GetEnumerator"], null, {}, {}, [], [null, [["System.Collections.Generic.ICollection`1", [0]], ["System.Collections.Generic.IEnumerable`1", [0]], ["System.Collections.Generic.IList`1", [0]], ["System.Collections.Generic.IReadOnlyCollection`1", [0]], ["System.Collections.Generic.IReadOnlyList`1", [0]]]], {}, null, null, {}, [], null, false, ["Enumerator"], null, 0],
+  "System.Collections.Generic.IEnumerator`1": ["interface", ["System.Collections.IEnumerator", "System.IDisposable"], ["Current"], "", {}, {}, [], [null, []], {"Current": 0}],
+  "System.Collections.IEnumerable": ["interface", [], ["GetEnumerator"], "", {}, {}, [], [null, []], {}, null, null, {}, ["GetEnumerator"]],
+  "System.Collections.IEnumerator": ["interface", [], ["Current"], "", {"Current": "object"}],
+  "System.IDisposable": ["interface", [], [], ""],
+  "System.Uri": ["class", ["System.Object"], [], ""]
+}

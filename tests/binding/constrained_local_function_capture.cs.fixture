@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+namespace N {
+    public class Parent {
+        internal string Query(bool flag, List<Uri> arguments = null) => ""; // target:query
+    }
+    static class Reader {
+        static void Run<T>(IEnumerable<T> list) where T : Parent {
+            try {
+                using (var resource = new MemoryStream()) {
+                    var parameters = new List<Uri>();
+                    void Append(T item, bool isDelete) {
+                        _ = item.Query(isDelete, parameters); // call:query
+                        if (parameters.Count > 0)
+                            _ = item.Query(isDelete, parameters); // call:query
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+}

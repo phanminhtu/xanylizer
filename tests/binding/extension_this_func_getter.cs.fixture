@@ -1,0 +1,29 @@
+using System;
+using System.IO;
+using E;
+namespace Demo {
+  class ControlLike : MemoryStream {
+    public new long Position {
+      get => this.RunSafe(() => base.Position); // call:func
+      set => this.RunSafe(() => { base.Position = value; }); // call:action
+    }
+    public string Caption { get; set; } = ""; // target:caption
+    public string Title {
+      get => this.RunSafe(() => Caption); // call:func
+      set => this.RunSafe(() => { Caption = value; }); // call:action
+    }
+    private byte[] backing = new byte[0]; // target:backing
+    public byte[] Data {
+      get => this.RunSafe(() => { // call:func
+        if (backing.Length == 0) backing = new byte[1];
+        return backing;
+      });
+    }
+  }
+}
+namespace E {
+  static class Extensions {
+    public static void RunSafe(this Stream stream, Action action, bool synchronous = false) => action(); // target:action
+    public static T RunSafe<T>(this Stream stream, Func<T> func) => func(); // target:func
+  }
+}

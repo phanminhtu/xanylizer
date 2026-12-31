@@ -97,6 +97,12 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(select_overload(['string'], [0, 1], {0: value, 1: None},
                                          require_scalar=True, bindings=bindings))
 
+    def test_typed_nearest_object_conversions_and_scoped_resource_guards(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/typed_nearest_object_using_guards.cs.fixture'), 10)
+
     def constrained(self, constraint, body, params=''):
         source = f"""namespace Sample {{ class Model {{}} interface IExtra {{}} class Reader {{
             void Run<T>({params}) {constraint} {{ {body} }}

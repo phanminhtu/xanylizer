@@ -1,0 +1,51 @@
+using System;
+using System.ComponentModel;
+namespace N {
+    class Toolbar : Component {
+        public virtual void Show() {}
+    }
+    class Dialog : Toolbar {
+        public object Show(object A = null, object B = null) => null; // target:show
+    }
+    class CallbackDialog : Toolbar {
+        public object Show(object A, object B = null) => null;
+        public object Show(Action A, object B = null) => null;
+    }
+    class Converted {
+        public static implicit operator Converted(int value) => new Converted();
+    }
+    class ConvertibleDialog : Toolbar {
+        public object Show(object A, object B = null) => null;
+        public object Show(Converted A, string B) => null;
+    }
+    class OverrideToolbar : Component {
+        public virtual object Show(object A, object B = null) => null;
+        public object Show(int A, string B) => null;
+    }
+    class OverrideDialog : OverrideToolbar {
+        public override object Show(object A, object B = null) => null;
+    }
+    enum Kind { Zero }
+    class EnumDialog : Toolbar {
+        public object Show(object A, object B = null) => null;
+        public object Show(Kind A, string B) => null;
+    }
+    class Reader {
+        void Run(Dialog dialog, CallbackDialog callback, ConvertibleDialog convertible,
+                 OverrideDialog overridden, EnumDialog enumDialog, object A, object B, dynamic unknown) {
+            dialog.Show(4, "ID"); // call:show
+            dialog.Show(unknown, "ID"); // skip
+            dialog.Show($"value {unknown}", "ID"); // skip
+            callback.Show(() => {}, B); // skip
+            convertible.Show(4, "ID"); // skip
+            overridden.Show(4, "ID"); // skip
+            enumDialog.Show(0, "ID"); // skip
+            using (Dialog other = new Dialog()) {
+                dialog.Show(A, B); // skip
+                object alias = A;
+                other.Show(alias, B); // skip
+                other.Show(unknown, B); // skip
+            }
+        }
+    }
+}

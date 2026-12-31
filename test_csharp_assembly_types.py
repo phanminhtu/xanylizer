@@ -437,7 +437,113 @@ def local_extension_marker_fixture(variant='static'):
     return data
 
 
+def concrete_dictionary_fixture(variant='exact'):
+    """Tiny CLI fixture for concrete nested enumerator return and Current."""
+    strings, blobs = bytearray(b'\0'), bytearray(b'\0')
+    def string(value):
+        if not value:
+            return 0
+        offset = len(strings)
+        strings.extend(value.encode() + b'\0')
+        return offset
+    def signature(value):
+        offset = len(blobs)
+        blobs.extend(bytes((len(value),)) + value)
+        return offset
+    generic = b'\x15\x11\x0d\x02\x13\x00\x13\x01'  # TypeRef 3, VAR0/VAR1
+    if variant == 'wrong_slots':
+        generic = generic[:-1] + b'\x00'
+    # TypeDef 3 is the Dictionary's nested Enumerator.
+    result = b'\x20\x00\x15\x11\x0c\x02\x13\x00\x13\x01'
+    if variant == 'wrong_enumerator':
+        result = result[:4] + b'\x0d' + result[5:]
+    if variant == 'reference_enumerator':
+        result = result[:3] + b'\x12' + result[4:]
+    methods = [(6, 'GetEnumerator', result),
+               (6, 'MoveNext', b'\x20\x00\x02' if variant != 'wrong_move' else b'\x20\x00\x08'),
+               (0x806 if variant != 'private_getter' else 0x801, 'get_Current', b'\x20\x00' + generic)]
+    type_rows = [('', '<Module>', 0, 0, 1),
+                 ('System.Collections.Generic', 'Dictionary' + chr(96) + '2', 1, 5, 1),
+                 ('', 'Enumerator', 2 if variant != 'private_nested' else 3, 9, 2)]
+    properties = [(3, 1)]
+    records = {
+        1: [struct.pack('<HHH', 0, string(name), string(ns)) for ns, name in (
+                ('System', 'Object'), ('System', 'ValueType'), ('System.Collections.Generic', 'KeyValuePair' + chr(96) + '2'))],
+        2: [struct.pack('<IHHHHH', flags, string(name), string(ns), base, 1, start)
+            for ns, name, flags, base, start in type_rows],
+        6: [struct.pack('<IHHHHH', 0, 0, flags, string(name), signature(sig), 1)
+            for flags, name, sig in methods],
+        21: [struct.pack('<HH', owner,start) for owner,start in properties],
+        23: [struct.pack('<HHH', 0, string('Current'), signature(b'\x28\x00' +
+                  (generic if variant != 'wrong_property' else generic[:-1] + b'\x00')))],
+        24: [struct.pack('<HHH', 2, 3 if variant != 'wrong_accessor' else 2, 3)],
+        41: [struct.pack('<HH', 3, 2 if variant != 'wrong_parent' else 1)],
+        42: [struct.pack('<HHHH', position, 0, owner << 1, string('T' + str(position)))
+             for owner,position in ((2,0),(2,1),(3,0),(3,1 if variant != 'wrong_arity' else 2))]
+    }
+    if variant == 'no_accessor':
+        del records[24]
+    tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1, sum(1 << tag for tag in records), 0))
+    for tag in sorted(records):
+        tables.extend(struct.pack('<I', len(records[tag])))
+    for tag in sorted(records):
+        tables.extend(b''.join(records[tag]))
+    version = b'v4.0.30319\0\0'
+    header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
+    header.extend(struct.pack('<HH', 0, 3))
+    start = len(header) + 12 + 20 + 16
+    header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
+    header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
+    header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blobs)) + b'#Blob\0\0\0')
+    metadata = header + tables + strings + blobs
+    data = bytearray(0x400 + len(metadata))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x14c, 1)
+    struct.pack_into('<H', data, 0x94, 224)
+    struct.pack_into('<I', data, 0x98, 0x10b)
+    struct.pack_into('<I', data, 0x98 + 92, 16)
+    struct.pack_into('<II', data, 0x98 + 96 + 14 * 8, 0x2000, 72)
+    struct.pack_into('<IIII', data, 0x98 + 224 + 8, len(data) - 0x200, 0x2000, len(data) - 0x200, 0x200)
+    struct.pack_into('<II', data, 0x208, 0x2200, len(metadata))
+    data[0x400:] = metadata
+    return data
+
+
 class AssemblyTypeTests(unittest.TestCase):
+    def test_concrete_dictionary_enumerator_requires_exact_nested_pattern(self):
+        from csharp_assembly_cache import AssemblyMetadataCache
+        definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        names = {'GetEnumerator', 'Current', 'Value'}
+        metadata = assembly_types(concrete_dictionary_fixture(), names)
+        self.assertEqual(metadata[definition][27], {'ForeachCurrent': (pair, (0, 1))})
+        for invalid in ('wrong_slots', 'wrong_enumerator', 'reference_enumerator',
+                        'wrong_move', 'private_getter', 'private_nested', 'wrong_parent',
+                        'wrong_arity', 'wrong_property', 'wrong_accessor', 'no_accessor'):
+            with self.subTest(invalid=invalid):
+                info = assembly_types(concrete_dictionary_fixture(invalid), names)[definition]
+                self.assertTrue(len(info) <= 27 or 'ForeachCurrent' not in info[27])
+        metadata[pair] = ('struct', ('System.ValueType',), frozenset({'Value'}), '', {}, {},
+                          (), (None, ()), {'Value': 1})
+        bindings = ReceiverBindings(['Demo.Entry'], external_types=metadata)
+        reference = ('Demo.C', 'external::' + definition + '<#int,global::Demo.Entry>')
+        expected = ('Demo.C', 'external::' + pair + '<#int,global::Demo.Entry>')
+        self.assertEqual(bindings.concrete_dictionary_foreach_reference(reference), expected)
+        self.assertEqual(bindings.key_value_pair_getter_reference(expected, 'Value'), ('Demo.C', 'global::Demo.Entry'))
+        self.assertIsNone(bindings.concrete_dictionary_foreach_reference(
+            ('Demo.C', 'external::' + definition + '<#int,!T>')))
+        info = metadata[definition]
+        metadata[definition] = info[:27] + ({'ForeachCurrent': (pair, (1, 0))},)
+        self.assertIsNone(bindings.concrete_dictionary_foreach_reference(reference))
+        metadata[definition] = info
+        import sqlite3
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, {definition: info}, set())
+            self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
+
     def test_external_nested_name_absence_requires_complete_cli_inventory(self):
         metadata = assembly_types(managed_fixture(nested_table=True), {'op_Implicit'})
         self.assertEqual(metadata['Example.Base'][15], frozenset({'Hidden'}))
@@ -1044,7 +1150,7 @@ class AssemblyTypeTests(unittest.TestCase):
         obj = types['System.Object']
         ref = ('N.C', 'external::System.Collections.Generic.ICollection' + chr(96) + '1<#string>')
         with patch.object(bindings, 'external_expression_reference', return_value=ref), patch.object(
-                bindings, 'linq_operation_available', return_value=True):
+                bindings, 'linq_framework_import_available', return_value=True):
             self.assertEqual(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}),
                              ('N.C', '#string'))
             for proof in (None, (), ('System.Linq.Enumerable', None),
@@ -1053,8 +1159,57 @@ class AssemblyTypeTests(unittest.TestCase):
                 types['System.Object'] = obj[:29] + ({'ToList': proof},)
                 self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
             types['System.Object'] = obj
+            scoped = list(obj)
+            scoped[26] = {'ToList': ('Outside', 'System.Linq')}
+            scoped[29] = {'ToList': ('Outside|Outside.Ext|?', 'System.Linq|System.Linq.Enumerable|standard',
+                                    'System.Linq|System.Linq.ParallelEnumerable|standard')}
+            scoped[22] = frozenset({'ToList'})
+            types['System.Object'] = tuple(scoped)
+            self.assertEqual(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}),
+                             ('N.C', '#string'))
+            scoped[26] = {'ToList': ('N', 'System.Linq')}
+            scoped[29] = {'ToList': ('N|N.Ext|?', 'System.Linq|System.Linq.Enumerable|standard',
+                                    'System.Linq|System.Linq.ParallelEnumerable|standard')}
+            types['System.Object'] = tuple(scoped)
+            self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
+            scoped[29] = {'ToList': (None, 'System.Linq|System.Linq.Enumerable|standard')}
+            types['System.Object'] = tuple(scoped)
+            self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
+            types['System.Object'] = obj
             types.pop('System.Linq.ParallelQuery' + chr(96) + '1')
             self.assertIsNone(bindings.linq_scalar_interface_list_element(call, method, 'N.C', raw, 'utf-8', {}))
+
+    def test_source_implicit_zero_extensions_exclude_only_proven_inapplicable_candidates(self):
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        from csharp_extension_binding import ExtensionBindings
+        parser = Parser(Language(tree_sitter_c_sharp.language()))
+        bindings = ReceiverBindings([])
+        extensions = bindings.extension_bindings = ExtensionBindings()
+        bindings.source_extension_names.add('ToList')
+
+        def add(namespace, signature, line):
+            raw = ('static class E { ' + signature + ' => null; }').encode()
+            tree = parser.parse(raw)
+            method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+            owner = namespace + '.E'
+            location = owner, 'Case.cs', line, 1
+            extensions.add_method(owner, 'ToList', location, method, raw, 'utf-8', bindings, {})
+            return location
+
+        first = add('Visible', 'public static object ToList<T>(this DataTable table) where T:class', 1)
+        second = add('Visible', 'public static object ToList(this Type type, DataRow row)', 2)
+        other = add('Outside', 'public static object ToList(this object value)', 3)
+        self.assertIn(first, extensions.implicit_zero_inapplicable)
+        self.assertIn(second, extensions.implicit_zero_inapplicable)
+        self.assertNotIn(other, extensions.implicit_zero_inapplicable)
+        self.assertTrue(bindings.source_implicit_zero_extension_absent('ToList', {'', 'Visible', 'System.Linq'}))
+        self.assertFalse(bindings.source_implicit_zero_extension_absent('ToList', {'', 'Visible', 'Outside', 'System.Linq'}))
+        third = add('Visible', 'public static object ToList<T>(this IEnumerable<T> value)', 4)
+        self.assertNotIn(third, extensions.implicit_zero_inapplicable)
+        self.assertFalse(bindings.source_implicit_zero_extension_absent('ToList', {'', 'Visible', 'System.Linq'}))
+        bindings.source_extension_inventory_complete = False
+        self.assertFalse(bindings.source_implicit_zero_extension_absent('ToList', {'', 'System.Linq'}))
 
     def test_embedded_foreach_if_out_declaration_is_true_branch_only(self):
         from tree_sitter import Language, Parser

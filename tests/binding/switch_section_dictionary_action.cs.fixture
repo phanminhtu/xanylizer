@@ -1,0 +1,36 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    public enum Mode { None, Title }
+    class Base {
+        protected IList text;
+    }
+    class C : Base {
+        void Run(int option) {
+            switch (option) {
+                case 1:
+                    Dictionary<string,string> entries = new Dictionary<string,string>();
+                    entries.Select(pair => text.Append(pair.Key, mode: Mode.Title)); // call:each,append
+                    entries.Select(pair => text.Append(pair.Value, mode: Mode.Title)); // call:each,append
+                    break;
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Select<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Select(this IEnumerable source, Action<object> action) {}
+        public static void Select<T>(this T[] source, Action<T> action) {}
+        public static void Select<T>(this List<T> source, Action<T> action) {}
+        public static void Select<T>(this HashSet<T> source, Action<T> action) {}
+        public static void Select<T>(this Queue<T> source, Action<T> action) {}
+        public static void Select<T>(this Stack<T> source, Action<T> action) {}
+        public static void Select<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> action) {}
+        public static void Select<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> action) {}
+        public static void Append(this IList text, string value, N.Mode mode = default) {} // target:append
+        public static void Append(this IList text, object value, N.Mode mode = default) {}
+    }
+}

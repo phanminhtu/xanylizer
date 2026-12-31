@@ -1,0 +1,20 @@
+using System;
+using System.Collections.Generic;
+namespace Demo {
+    class Item {
+        public object Data { get; set; } // target:data
+    }
+    static class Ext {
+        public static string Serialize(this object value) => ""; // target:serialize
+        public static string Serialize(this string value) => "";
+    }
+    class C {
+        void Run() {
+            Dictionary<DateTime, Item> map = new Dictionary<DateTime, Item>();
+            foreach (var entry in map) {
+                _ = entry.Value.Serialize(); // call:serialize
+                entry.Value.Data = null; // write:data
+            }
+        }
+    }
+}

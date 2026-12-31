@@ -1,0 +1,19 @@
+using System.Data;
+using E;
+namespace Demo {
+    class ComboLike {
+        public object DataSource { get; set; } // target:source
+        public void Clear() {
+            if (((DataTable)DataSource).Present()) // call:present
+                ((DataTable)DataSource).Clear(); // read:source
+        }
+        public void Local(object value) {
+            _ = ((DataTable)value).Present(); // call:present
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Present(this object value) => value != null; // target:present
+    }
+}

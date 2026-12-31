@@ -1,0 +1,26 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    public class Parent {
+        internal string Query(bool flag, List<Uri> arguments = null) => ""; // target:query
+    }
+    static class Reader {
+        static string Direct<T>(T item) where T : Parent => item.Query(true); // call:query
+        static void Read<T>(IEnumerable<T> list) where T : Parent {
+            list.Each(item => { // call:each
+                string query = item.Query(true); // call:query
+                _ = item.Query(false); // call:query
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Each<T>(this IEnumerable<T> items, Action<T> action) {} // target:each
+        public static void Each<T>(this T[] items, Action<T> action) {}
+        public static void Each<T>(this List<T> items, Action<T> action) {}
+        public static void Each(this IEnumerable items, Action<object> action) {}
+    }
+}

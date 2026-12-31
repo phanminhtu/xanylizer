@@ -453,7 +453,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                             extension_methods.record(*marker)
                             if marker[0] in extension_methods.exact_shapes:
                                 # This records a competitor, not an exact legacy overload.
-                                extension_methods.exact_shapes[marker[0]].append(None)
+                                # ToList can exclude it only when this exact declared
+                                # namespace is outside the lexical lookup scope.
+                                extension_methods.exact_shapes[marker[0]].append(
+                                    marker[1] + '|?|?' if marker[0] == 'ToList' and valid_extension_namespace(marker[1]) else None)
                         else:
                             extension_methods.add(marker[0])
             if parent_tag or not 1 <= row <= rows[6]:
@@ -703,9 +706,17 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         method = offsets[6] + (row - 1) * sizes[6]
                         proof = framework_static_signature(method, row)
                         grouped_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
+        elif name == 'ToList':
+            shape = None
+            if owner_index:
+                at = offsets[2] + (owner_index - 1) * sizes[2]
+                namespace = string(integer(at + 4 + string_size, string_size))
+                declaring = definitions[owner_index]
+                if valid_extension_namespace(namespace) and '|' not in declaring:
+                    proved = exact_tolist_shape(owner_index, row)
+                    shape = namespace + '|' + declaring + ('|standard' if proved == declaring else '|?')
         else:
-            shape = (exact_tolist_shape(owner_index, row) if name == 'ToList' else
-                     definitions[owner_index] if owner_index else None)
+            shape = definitions[owner_index] if owner_index else None
         extension_methods.exact_shapes[name].append(shape)
 
     def generic_ancestry(encoded):
@@ -1292,6 +1303,138 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if association & 1 and prop in property_rows:
                         property_accessors.setdefault(prop, {}).setdefault(flags, []).append(method_row)
 
+    def concrete_dictionary_current(outer):
+        """Prove Dictionary<K,V>'s actual nested struct foreach pattern."""
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        if (definitions[outer] != dictionary or details[outer][0] & 0x27 != 1 or
+                type_name(details[outer][1]) != 'System.Object' or
+                not {'GetEnumerator', 'Current'} <= set(member_names) or
+                not blobs or any(rows[index_] for index_ in (3, 5, 7, 19, 22))):
+            return None
+
+        children = {}
+        for j in range(rows[41]):
+            at = offsets[41] + j * sizes[41]
+            child = integer(at, index(2))
+            parent = integer(at + index(2), index(2))
+            if (not 1 <= child < len(definitions) or not 1 <= parent < len(definitions) or
+                    child == parent or child in children):
+                return None
+            children[child] = parent
+        nested = [child for child, parent in children.items()
+                  if parent == outer and definition_names[child] == 'Enumerator']
+        if len(nested) != 1 or outer in children:
+            return None
+        enumerator = nested[0]
+        if (definitions[enumerator] != 'Enumerator' or details[enumerator][0] & 0x27 != 2 or
+                type_name(details[enumerator][1]) != 'System.ValueType'):
+            return None
+
+        # The compiler-generated nested value type carries both enclosing
+        # generic parameters; a simple nested name does not encode its arity.
+        owner_width = coded(1, (2, 6))
+        def type_slots(owner):
+            return sorted(number('H', offsets[42] + j * sizes[42]) for j in range(rows[42])
+                          if integer(offsets[42] + j * sizes[42] + 4, owner_width) == owner << 1)
+        if type_slots(outer) != [0, 1] or type_slots(enumerator) != [0, 1]:
+            return None
+
+        # Examine all conflicting names on these two types, not just
+        # the member-name filtered external catalog.
+        def mapped_members(map_table, member_table, owner, name):
+            maps = []
+            for j in range(rows[map_table]):
+                at = offsets[map_table] + j * sizes[map_table]
+                maps.append((integer(at, index(2)), integer(at + index(2), index(member_table))))
+            if (len({parent for parent, _ in maps}) != len(maps) or
+                    any(not (1 <= parent <= rows[2] and 1 <= start <= rows[member_table] + 1)
+                        for parent, start in maps) or
+                    (rows[member_table] and (not maps or maps[0][1] != 1)) or
+                    any(a[1] > b[1] for a, b in zip(maps, maps[1:]))):
+                return None
+            for j, (parent, start) in enumerate(maps):
+                if parent == owner:
+                    end = maps[j + 1][1] if j + 1 < len(maps) else rows[member_table] + 1
+                    return [row for row in range(start, end) if string(integer(
+                        offsets[member_table] + (row - 1) * sizes[member_table] + 2, string_size)) == name]
+            return []
+
+        def find_method(owner, name, getter=False):
+            fields, methods = details[owner][2:]
+            end_fields, end_methods = (details[owner + 1][2:] if owner + 1 < len(details)
+                                       else (rows[4] + 1, rows[6] + 1))
+            if not (1 <= fields <= end_fields <= rows[4] + 1 and
+                    1 <= methods <= end_methods <= rows[6] + 1):
+                return None
+            if any(string(integer(offsets[4] + (row - 1) * sizes[4] + 2, string_size)) == name
+                   for row in range(fields, end_fields)):
+                return None
+            if any(parent == owner and definition_names[child].split(chr(96))[0] == name
+                   for child, parent in children.items()):
+                return None
+            if mapped_members(18, 20, owner, name) != []:
+                return None
+            actual = 'get_' + name if getter else name
+            found = []
+            for row in range(methods, end_methods):
+                at = offsets[6] + (row - 1) * sizes[6]
+                spelling = string(integer(at + 8, string_size))
+                if getter and spelling == name:
+                    return None
+                if spelling == actual:
+                    found.append((row, at))
+            if len(found) != 1:
+                return None
+            row, at = found[0]
+            flags = number('H', at + 6)
+            if flags & 7 != 6 or flags & 0x10 or bool(flags & 0x800) != getter:
+                return None
+            properties = mapped_members(21, 23, owner, name)
+            if properties is None:
+                return None
+            if getter:
+                if len(properties) != 1:
+                    return None
+                prop = properties[0]
+                if property_accessors.get(prop, {}) != {2: [row]}:
+                    return None
+                prop_at = offsets[23] + (prop - 1) * sizes[23]
+                return at, prop_at
+            return None if properties else at
+
+        def generic_pair_signature(at, signature_offset, convention, target, local=None):
+            value = integer(at + signature_offset, blob_size)
+            if not 0 < value < blobs_size:
+                return False
+            length, cursor = compressed(blobs + value, blobs + blobs_size)
+            end = cursor + length
+            if (end > blobs + blobs_size or cursor + 4 > end or
+                    number('B', cursor) != convention):
+                return False
+            count, cursor = compressed(cursor + 1, end)
+            if count or cursor + 2 > end or data[cursor:cursor + 2] != b'\x15\x11':
+                return False
+            encoded, cursor = compressed(cursor + 2, end)
+            if local is not None:
+                if encoded != local << 2:
+                    return False
+            elif type_name(encoded) != target:
+                return False
+            count, cursor = compressed(cursor, end)
+            return count == 2 and end - cursor == 4 and data[cursor:end] == b'\x13\x00\x13\x01'
+
+        get_enumerator = find_method(outer, 'GetEnumerator')
+        move_next = find_method(enumerator, 'MoveNext')
+        current = find_method(enumerator, 'Current', getter=True)
+        if (get_enumerator is None or move_next is None or current is None or
+                not generic_pair_signature(get_enumerator, 8 + string_size, 0x20, None, enumerator) or
+                method_signature(move_next, zero_only=True) != ('bool', ()) or
+                not generic_pair_signature(current[0], 8 + string_size, 0x20, pair) or
+                not generic_pair_signature(current[1], 2 + string_size, 0x28, pair)):
+            return None
+        return pair, (0, 1)
+
     result = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1655,6 +1798,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({name: proof},)
         verified_dictionary_projections = {}
+        if definitions[i] == 'System.Collections.Generic.Dictionary' + chr(96) + '2':
+            current = concrete_dictionary_current(i)
+            if current:
+                verified_dictionary_projections['ForeachCurrent'] = current
         for name, candidates in dictionary_projections.items():
             if name == 'GetOrAdd':
                 forms = [proof for _, proof in candidates]
