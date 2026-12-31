@@ -1,0 +1,19 @@
+using E;
+namespace N {
+    class Model {
+        private static int direct = "x".ConvertValue(); // call:text
+        private int other = (7).ConvertValue(); // call:number
+        private int first = "y".ConvertValue(), // call:text
+                    second = (8).ConvertValue(); // call:number
+        private static int configured = "z".ConvertValue(7); // call:configured
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ConvertValue(this string value) => 1; // target:text
+        public static int ConvertValue(this int value) => 2; // target:number
+        public static int ConvertValue(this object value) => 0;
+        public static int ConvertValue(this string value, int fallback) => fallback; // target:configured
+        public static int ConvertValue(this string value, string fallback) => 3;
+    }
+}

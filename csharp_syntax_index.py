@@ -938,8 +938,11 @@ def build_index(project, evaluated, replace=False):
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
                     'local_function_statement', 'property_declaration', 'accessor_declaration', 'global_statement'):
+                if (parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and
+                        parent.parent.parent.type == 'field_declaration'):
+                    break
                 parent = parent.parent
-            if parent and parent.type in ('property_declaration', 'accessor_declaration'):
+            if parent and parent.type in ('property_declaration', 'accessor_declaration', 'variable_declarator'):
                 context = member_context(node, types, projected, codec)
                 if not context:
                     continue
@@ -950,8 +953,9 @@ def build_index(project, evaluated, replace=False):
                 member = None
             else:
                 member = parent.child_by_field_name('name') if parent else None
+            field_initializer = bool(parent and parent.type == 'variable_declarator')
             if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
-                                                 'local_function_statement', 'property_declaration'):
+                                                 'local_function_statement', 'property_declaration', 'variable_declarator'):
                 if not (parent and parent.type == 'global_statement' and top_level(parent) and entry):
                     continue
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -965,7 +969,8 @@ def build_index(project, evaluated, replace=False):
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
-                array_count = declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
+                array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
+                               if not field_initializer else None)
                 if array_count is not None:
                     count, _, non_generic_safe = array_count
                     if owner not in extension_scopes:
@@ -993,8 +998,8 @@ def build_index(project, evaluated, replace=False):
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         count = argument_count(node)
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
-                        mode = 'extension'
-                        if values is None and count and arity is None:
+                        mode = 'strict_scalar_extension' if field_initializer else 'extension'
+                        if not field_initializer and values is None and count and arity is None:
                             context = node.parent
                             while context and context != parent and context.type not in (
                                     'lambda_expression', 'anonymous_method_expression',
@@ -1006,14 +1011,14 @@ def build_index(project, evaluated, replace=False):
                                         iteration[1][2] not in bindings.linq_methods):
                                     # Receiver and LINQ scope are known; do not infer a target
                                     # from arity when an argument cannot be proved.
-                                    mode = 'contextual_scalar_extension'
+                                    mode = 'strict_scalar_extension'
                                     values = contextual_scalar_arguments(node, parent, owner, projected, codec,
                                                                          bindings, aliases)
                         calls.append(((mode, (spelling, primitive, count, namespaces, values)),
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, argument_count(node)))
                         continue
-                if arity is None:
+                if arity is None and not field_initializer:
                     contextual = array_lambda_receiver(receiver, parent, owner, projected, codec,
                                                        bindings, aliases, array_lambda_cache)
                     if contextual:
@@ -1032,6 +1037,11 @@ def build_index(project, evaluated, replace=False):
                                               '.' + spelling, owner, file, at['line'], at['column'],
                                               enclosing['line'], enclosing['column'], None, receiver.type, None, len(values)))
                             continue
+            # Field initializers use the exact field owner and only proven
+            # scalar extension applicability; do not enter ordinary instance
+            # method/implicit-this fallback binding.
+            if field_initializer:
+                continue
             if receiver and receiver.type in ('parenthesized_expression', 'cast_expression', 'string_literal',
                     'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
@@ -1280,7 +1290,7 @@ def build_index(project, evaluated, replace=False):
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
-                                                                     'contextual_scalar_extension'):
+                                                                     'strict_scalar_extension'):
                 if target_owner[0] == 'array_lambda_extension':
                     outer, count, namespaces, safe, name, kind, values = target_owner[1]
                     location = (extensions.resolve(name, kind, len(values), namespaces, values, bindings=bindings,
@@ -1289,7 +1299,7 @@ def build_index(project, evaluated, replace=False):
                 else:
                     location = (extensions.resolve_array(*target_owner[1]) if target_owner[0] == 'array_extension'
                                 else extensions.resolve(*target_owner[1], bindings=bindings,
-                                                        require_applicable=target_owner[0] == 'contextual_scalar_extension'))
+                                                        require_applicable=target_owner[0] == 'strict_scalar_extension'))
                 if location:
                     target_owner, target_file, target_line, target_column = location
                     target_id = ids.get((target_owner, target_file, target_line, target_column))

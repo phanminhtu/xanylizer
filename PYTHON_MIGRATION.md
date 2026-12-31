@@ -860,6 +860,12 @@ project verification.
 
 ### Source type and overload binding
 
+A simple field initializer can bind a proven primitive source extension
+call, attributed to its exact variable declarator (including multiple
+fields in one declaration). Applicability must be verified even for a
+single overload; ordinary instance lookup, complex initializer and
+anonymous-function contexts are not inferred by this rule.
+
 The built-in string indexer with an exactly proven string receiver and
 one positional int key has char type for extension receivers and scalar
 overload arguments. Literal, scoped int local/parameter and readable

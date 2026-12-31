@@ -18,6 +18,45 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_field_initializer_extension_requires_exact_applicability_and_simple_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text("""using System;
+using E;
+namespace N {
+    class Model {
+        static object Unknown;
+        int good = "x".Only("y");
+        int wrong = "x".Only(1);
+        int unknown = "x".Only(Unknown);
+        int[] complex = { "x".Only("y") };
+        Func<string,int> callback = x => x.Only("y");
+        int ordinary = Build();
+        static int Build() => 0;
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Only(this string receiver, string key) => 1;
+    }
+}
+""", encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            def invocations(name):
+                rows = index.query('calls', 'N.Model.' + name, detail=True, limit=0)[0]['items']
+                return [r['member'] for r in rows if r['kind'] == 'SyntaxInvocation']
+            self.assertEqual(invocations('good'), ['E.Ext.Only'])
+            for field in ('wrong', 'unknown', 'complex', 'callback', 'ordinary'):
+                self.assertEqual(invocations(field), [], field)
+
     def test_linq_contextual_scalar_extension_requires_proven_applicability(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
