@@ -1,0 +1,23 @@
+using System;
+using E;
+namespace N {
+    class Item {
+        public DateTime Date { get; set; } // target:dateProperty
+    }
+    class C {
+        void Run(DateTime from, Item item) {
+            from.AddDays(1).Afternoon(); // call:afternoon
+            var later = from.AddDays(2.0);
+            later.Afternoon(); // call:afternoon
+            item.Date // read:dateProperty
+                .AddDays(1).Afternoon().Display(); // call:afternoon,display
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DateTime Afternoon(this DateTime value) => value; // target:afternoon
+        public static int Display(this DateTime value) => 0; // target:display
+        public static int Display(this object value) => 1;
+    }
+}

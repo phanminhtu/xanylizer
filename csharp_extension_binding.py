@@ -200,7 +200,7 @@ class ExtensionBindings:
             self.scalar_returns[location] = result
         elif simple and full_signature and bindings:
             value = bindings.value_type(method.child_by_field_name('returns'), raw, codec, owner, method, aliases or {})
-            if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] in ('class', 'interface'):
+            if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] in ('class', 'interface', 'struct'):
                 self.nominal_returns[location] = value
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,

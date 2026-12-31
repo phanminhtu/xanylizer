@@ -938,7 +938,12 @@ and uses the same strict identity/boxing rule. Nonnullable external
 struct receivers can select an exact nominal struct overload or verified
 boxing to its class base/Object, including named optional arguments.
 Complete ValueType/Enum-to-Object ancestry and member collision evidence
-are required; unproved competing interface boxing remains excluded.
+are required; unproved competing interface boxing remains excluded. A
+verified nominal instance method result (the observed DateTime.AddDays
+family) retains its exact type only with complete CLI signatures and a
+unique applicable positional scalar overload, including standard numeric
+widening. This supports direct and var extension receiver chains, including
+a subsequent source extension returning the same nominal struct.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited

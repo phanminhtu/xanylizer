@@ -1432,6 +1432,27 @@ class ReceiverBindings:
             return None
         return entry[0]
 
+    def external_nominal_method_result(self, reference, name, arguments):
+        """Exact nominal return and unique applicable positional scalar signature."""
+        from csharp_method_candidates import SCALAR_TYPES, WIDENING
+
+        if (not reference or not reference[1].startswith('external::') or arguments is None or
+                any(arg not in SCALAR_TYPES | {'object'} for arg in arguments)):
+            return None
+        typename = reference[1][10:]
+        info = self.external_types.get(typename)
+        if (not info or typename in self.types or info[0] not in ('class', 'struct') or name not in info[2] or len(info) < 12):
+            return None
+        entry = info[11].get(name)
+        if not entry or not entry[0].startswith('@external::'):
+            return None
+        target = entry[0][11:]
+        if target not in self.external_types or target in self.types:
+            return None
+        applicable = [signature for signature in entry[1] if len(signature) == len(arguments) and
+                      all(a == b or b in WIDENING.get(a, ()) for a, b in zip(arguments, signature))]
+        return (reference[0], entry[0][1:]) if len(applicable) == 1 else None
+
     def external_array_overloads(self, reference, name):
         """Find a visible external overload set with a common vector result."""
         if not reference or not reference[1].startswith('external::'):
@@ -1705,6 +1726,24 @@ class ReceiverBindings:
             inherited = self.inherited_external_getter_reference(node, method, owner, raw, codec)
             if inherited:
                 return inherited
+        if root is None and node.type == 'invocation_expression':
+            from csharp_scalar_binding import scalar_arguments
+            from csharp_extension_binding import contextual_scalar_arguments
+            function = node.child_by_field_name('function')
+            if function and function.type == 'member_access_expression':
+                receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+                if receiver and name and name.type == 'identifier' and raw[name.start_byte:name.end_byte].decode(codec) == 'AddDays':
+                    reference = self.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+                    if not reference or not reference[1].startswith('external::'):
+                        value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+                        reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+                    values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+                    if values is None and reference:
+                        values = contextual_scalar_arguments(node, method, owner, raw, codec, self, aliases)
+                    if (values is not None and not any(getattr(values, 'names', ())) and
+                            not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ())):
+                        return self.external_nominal_method_result(reference, 'AddDays', values)
+            return None
         if node.type == 'identifier':
             if root:
                 return root[1] if raw[node.start_byte:node.end_byte].decode(codec) == root[0] else None
@@ -1933,6 +1972,10 @@ class ReceiverBindings:
             return ('type', reference) if reference and self.resolve(reference) else None
         if node.type == 'invocation_expression':
             reference = self.key_value_pair_linq_result(node, method, owner, raw, codec, aliases)
+            function = node.child_by_field_name('function')
+            if not reference and function and function.type == 'member_access_expression' and text(
+                    function.child_by_field_name('name')) == 'AddDays':
+                reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)
             if reference:
                 return 'type', reference
             arguments = node.child_by_field_name('arguments')

@@ -385,9 +385,9 @@ def assembly_types(data, member_names=()):
                     if zero_arity.get(name, True):
                         zero_arity[name] = bool(method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) and
                                                 method_signature(at, zero_only=True))
-                    # Restrict additional decoding to observed scalar-result
+                    # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
-                    if name == 'ToString':
+                    if name in ('ToString', 'AddDays'):
                         scalar = (method_signature(at) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
                         scalar_overloads.setdefault(name, []).append(scalar)
@@ -435,7 +435,8 @@ def assembly_types(data, member_names=()):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          signatures[0][0] in ('string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char')}
+                          (signatures[0][0] in ('string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
+                           signatures[0][0].startswith('@external::'))}
         if scalar_methods:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None)

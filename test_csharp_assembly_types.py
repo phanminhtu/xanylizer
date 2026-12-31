@@ -83,6 +83,7 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             ])
         if scalar_methods:
             getters.extend([
+                (6, 'AddDays', b'\x20\x01\x12\x08\x0d'),
                 (6, 'ToString', b'\x20\x00\x0e'),
                 (6, 'ToString', b'\x20\x01\x0e\x0e'),
                 (6, 'ToString', b'\x20\x01\x0e\x12\x05'),
@@ -195,6 +196,25 @@ class AssemblyTypeTests(unittest.TestCase):
             self.assertEqual(ReceiverBindings.external_member_blocks(info, member, 1),
                              member not in ('Zero', 'NominalZero'))
         self.assertTrue(ReceiverBindings.external_member_blocks(info[:12], 'Zero', 1))
+
+    def test_external_nominal_method_result_requires_known_return_and_applicable_signature(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        types = assembly_types(managed_fixture(generic=True, scalar_methods=True), {'AddDays'})
+        reference = '', 'external::' + name
+        info = types[name]
+        self.assertEqual(info[11]['AddDays'], ('@external::Example.Base', (('double',),)))
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertEqual(bindings.external_nominal_method_result(reference, 'AddDays', ['int']),
+                         ('', 'external::Example.Base'))
+        self.assertEqual(bindings.external_nominal_method_result(reference, 'AddDays', ['double']),
+                         ('', 'external::Example.Base'))
+        self.assertIsNone(bindings.external_nominal_method_result(reference, 'AddDays', ['string']))
+        self.assertIsNone(bindings.external_nominal_method_result(reference, 'AddDays', []))
+        types[name] = info[:11] + ({'AddDays': ('@external::Example.Base', (('double',), ('long',)))},)
+        self.assertIsNone(bindings.external_nominal_method_result(reference, 'AddDays', ['int']))
+        types[name] = info
+        del types['Example.Base']
+        self.assertIsNone(bindings.external_nominal_method_result(reference, 'AddDays', ['int']))
 
     def test_external_scalar_method_requires_complete_exact_public_instance_overloads(self):
         name = 'Example.Generic' + chr(96) + '2'

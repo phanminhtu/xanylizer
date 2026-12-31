@@ -1,0 +1,54 @@
+{
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "AddDays"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {
+      "AddDays": [
+        "@external::System.DateTime",
+        [
+          [
+            "double"
+          ]
+        ]
+      ]
+    }
+  ],
+  "System.TimeSpan": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}
