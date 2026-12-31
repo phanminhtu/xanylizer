@@ -1,0 +1,30 @@
+using System;
+using System.ComponentModel;
+namespace N
+{
+    public class Parent : INotifyPropertyChanged, IDisposable
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+        public void Dispose() {}
+        protected void OnPropertyChanged(object value) {} // target:basechange
+    }
+    public class Factory<T> : Parent where T : class { }
+    public class Bag<T> : Factory<T> where T : class, new()
+    {
+        protected void OnPropertyChanged(string name) {} // target:change
+    }
+    public class Result : Bag<Result>
+    {
+        private string url;
+        public string Url // target:url
+        {
+            get => url;
+            set
+            {
+                url = value;
+                OnPropertyChanged( // call:change
+                    nameof(Url)); // read:url
+            }
+        }
+    }
+}

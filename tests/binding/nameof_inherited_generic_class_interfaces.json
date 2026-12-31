@@ -1,0 +1,5 @@
+{
+  "System.ComponentModel.INotifyPropertyChanged": ["interface", [], ["PropertyChanged"], ""],
+  "System.IDisposable": ["interface", [], ["Dispose"], ""],
+  "System.ComponentModel.PropertyChangedEventHandler": ["class", ["System.MulticastDelegate"], [], ""]
+}

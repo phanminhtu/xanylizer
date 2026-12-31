@@ -1823,6 +1823,20 @@ class ReceiverBindings:
             current = parent
         return found
 
+    def nearest_source_method_group(self, owner, name, methods, nonmethods):
+        """Find the first declared group along a proved direct source class path."""
+        current, seen = owner, set()
+        while current and current not in seen and current in self.classes:
+            seen.add(current)
+            if (current, name) in nonmethods or (current, name.removeprefix('.')) in self.nested_names:
+                return None
+            if (current, name) in methods:
+                return current
+            if current not in self.base_types:
+                return None
+            current = self.resolve(self.bases.get(current), base=True)
+        return None
+
     def method_owner(self, owner, name, methods, nonmethods, mode):
         """Find a source declaration when the remaining base cannot hide it."""
         chain, seen = [], set()

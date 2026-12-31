@@ -578,6 +578,19 @@ class ScalarBindingTests(unittest.TestCase):
         extensions.methods['Pick'].append(row(iface, 2))
         self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings))
 
+    def test_nearest_source_method_group_stops_on_hiding_or_unknown_base(self):
+        bindings = ReceiverBindings(['Root','Middle','Child'])
+        bindings.classes.update(('Root','Middle','Child'))
+        bindings.kinds.update({name:'class' for name in ('Root','Middle','Child')})
+        bindings.base_types.update(('Child','Middle'))
+        bindings.bases.update({'Child':('Child','Middle'),'Middle':('Middle','Root')})
+        methods = {('Root','.Change'):[0],('Middle','.Change'):[0]}
+        self.assertEqual(bindings.nearest_source_method_group('Child','.Change',methods,set()),'Middle')
+        self.assertIsNone(bindings.nearest_source_method_group('Child','.Change',methods,{('Child','.Change')}))
+        self.assertIsNone(bindings.nearest_source_method_group('Child','.Change',methods,{('Middle','.Change')}))
+        bindings.bases['Child'] = ('Child','Unknown')
+        self.assertIsNone(bindings.nearest_source_method_group('Child','.Change',methods,set()))
+
     def test_concurrent_bag_foreach_requires_exact_enumerator_and_current_slot(self):
         bag = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
         enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'

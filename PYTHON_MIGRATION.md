@@ -1537,3 +1537,12 @@ returning IEnumerator<T> and Current VAR slot evidence to infer the
 source element. The collection may be accessed on a local initialized
 from a verified unique method result. No unknown/generic element or
 unverified enumerator pattern is inferred.
+
+For an implicit/explicit-this instance call, the first proved inherited source
+method group can provide an exact positional accessible winner even when
+a deeper source class declares a same-name overload. Only known ordinary
+non-generic signatures with exact argument identity qualify; a hidden
+non-method, unknown nearer base, unsupported or ambiguous candidate,
+nonidentity-only nearer group or static context is not bypassed. This
+addresses inherited generic-class setter notification calls with nameof
+without assuming all overloads across the entire hierarchy form one group.

@@ -1658,6 +1658,37 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         def receiver_target(receiver, caller):
             return bindings.resolve(receiver_ref(receiver, caller)) if has_indexer(receiver) else bindings.resolve_receiver(receiver)
 
+        def nearest_exact_inherited_destination(caller, name, arguments, count, static_context):
+            # With an applicable most-derived source member group, deeper
+            # class overloads do not compete. Restrict this fallback to
+            # an exact positional, non-generic, accessible winner.
+            if (static_context or arguments is None or len(arguments) != count or any(getattr(arguments, 'names', ())) or
+                    any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+                return None
+            declaring = bindings.nearest_source_method_group(caller, name, methods, nonmethods)
+            if not declaring or declaring == caller:
+                return None
+            candidates = []
+            signatures = {}
+            for target in methods.get((declaring, name), ()):
+                row = rows_by_owner[declaring][target]
+                key = declaring, row[2], row[3], row[4]
+                info = method_info.get(key, {})
+                bounds = info.get('parameter_range')
+                if bounds and not bounds[0] <= count <= bounds[1]:
+                    continue
+                signature = all_signatures.get(key)
+                if (not info.get('supported') or not info.get('inherited') or info.get('static') or info.get('arity') or
+                        signature is None or signature.params or any(signature.modes) or
+                        any('!' in t or '~' in t or t.startswith('?') for t in signature)):
+                    return None
+                candidates.append(target)
+                signatures[target] = signature
+            chosen = select_overload(arguments, candidates, signatures, require_scalar=True, bindings=bindings)
+            if chosen is not None and list(signatures[chosen][:len(arguments)]) == list(arguments):
+                return declaring
+            return None
+
         edges = []
         same_name_call_sites = {(file, receiver[1][2][2], receiver[1][2][3], owner)
                                 for receiver, name, owner, file, *_ in accesses
@@ -1708,6 +1739,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if target_owner[0] == 'lookup':
                     owner_key, _, lookup_mode, static_context, *imports = target_owner[1]
                     target_owner = bindings.method_owner(owner_key, target, methods, nonmethods, lookup_mode)
+                    if not target_owner and lookup_mode in ('unqualified', 'this') and arity is None and count is not None:
+                        target_owner = nearest_exact_inherited_destination(owner_key, target, arguments, count, static_context)
                     if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
                             owner_key not in bindings.base_types and (owner_key, target) not in methods and
                             (owner_key, target) not in nonmethods and owner_key + '+' + target[1:] not in bindings.types):
