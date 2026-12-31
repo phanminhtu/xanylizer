@@ -345,6 +345,19 @@ def build_index(project, evaluated, replace=False):
             if node.type in containers:
                 pending.extend((child, owner) for child in node.named_children)
                 continue
+            if node.type == 'enum_declaration':
+                name = node.child_by_field_name('name')
+                target = declarations.get((file, name.start_byte)) if name else None
+                body = node.child_by_field_name('body')
+                if target and '+' not in target and not target.startswith('file:') and body and not node.has_error:
+                    names = [child.child_by_field_name('name') for child in body.named_children
+                             if child.type == 'enum_member_declaration']
+                    if all(names):
+                        values = [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names]
+                        if len(set(values)) == len(values):
+                            bindings.enum_members[target] = frozenset(values)
+                            bindings.kinds[target] = 'enum'
+                continue
             if node.type in type_nodes:
                 name = node.child_by_field_name('name')
                 owner = declarations.get((file, name.start_byte)) if name else None

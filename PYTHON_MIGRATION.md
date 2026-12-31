@@ -895,8 +895,11 @@ indexer signature records a single public instance getter returning one
 VAR and accepting one VAR. Closed nominal Dictionary declarations can
 substitute these positions when the scalar key type is exact; source
 getter chains or scalar results then bind without treating the legacy
-[key] value-only encoding as proof. Other key types and static collection
-members remain outside this initial rule. For an array extension lambda,
+[key] value-only encoding as proof. A simple unshadowed source enum qualifier can provide an exact enum constant
+key if the declaration prepass verifies the member and its nominal enum type.
+Unknown or shadowed names, other enum types, and numeric/unknown keys do not
+establish that conversion. Static collection members and other key expressions
+remain outside this rule. For an array extension lambda,
 a captured explicitly typed int/string parameter, local or instance member (or a verified
 getter on it) can serve as the index key only when that one-argument signature
 is known. This proves the competing Action<object> cannot index the parameter.

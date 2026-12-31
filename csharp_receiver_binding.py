@@ -339,6 +339,7 @@ class ReceiverBindings:
         self.global_static_import = False
         self.static_scopes = {}
         self.kinds = {}
+        self.enum_members = {}
         self.implicit_collections = implicit_collections
         self.global_collections = False
         self.global_var_alias = False
@@ -1031,12 +1032,31 @@ class ReceiverBindings:
         if result not in (0, 1) or parameter not in (0, 1):
             return None
         actual, value = parts[1][parameter], parts[1][result]
-        if actual != key or not key.startswith('#') or key[1:] not in SCALAR_TYPES | {'object'}:
+        if actual != key or not (key.startswith('#') and key[1:] in SCALAR_TYPES | {'object'} or
+                                 key.startswith('global::') and self.resolve((reference[0], key)) in self.enum_members):
             return None
         if value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}:
             return reference[0], value
         candidate = reference[0], value
         return candidate if value.startswith('global::') and self.resolve(candidate) else None
+
+    def source_enum_key_reference(self, node, method, owner, raw, codec, aliases):
+        """Prove a source enum constant from an unshadowed simple qualifier."""
+        if node.type != 'member_access_expression' or '+' in owner:
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        locals_, anonymous = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+        if (locals_ is None or anonymous is None or spelling in locals_ or spelling in anonymous or
+                self.receiver(qualifier, method, owner, raw, codec, aliases) or
+                not self.unshadowed_qualifier(owner, spelling)):
+            return None
+        reference = self.reference(qualifier, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        return 'global::' + target if target in self.enum_members and name in self.enum_members[target] else None
 
     def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
         """Keep the nominal Dictionary declaration without changing legacy [key] references."""
@@ -1171,7 +1191,7 @@ class ReceiverBindings:
                     return False
             elif (current, '.' + name) in methods or (current, '.' + name) in nonmethods:
                 return False
-            if current in self.base_types and not self.type_bases.get(current):
+            if current in self.incomplete_type_bases or current in self.base_types and not self.type_bases.get(current):
                 return False
             for base in self.type_bases.get(current, ()):
                 parent = self.resolve(base, base=True)

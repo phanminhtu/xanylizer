@@ -814,7 +814,9 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
             return None
         key = primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context)
         if dictionary:
-            return bindings.dictionary_indexer_reference(dictionary, '#' + key) if key else None
+            reference = '#' + key if key else bindings.source_enum_key_reference(
+                values[0], method, owner, raw, codec, aliases or {})
+            return bindings.dictionary_indexer_reference(dictionary, reference) if reference else None
         if key != 'int':
             return None
         collection = source_member_value(expression)

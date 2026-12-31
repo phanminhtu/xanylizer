@@ -1,0 +1,25 @@
+using System.Collections.Generic;
+using E;
+using S = N.Status;
+namespace N {
+    enum Status { Ready, Busy }
+    class Item { public string Name { get; set; } }
+    class Model {
+        void Run(Dictionary<Status,Item> values, Dictionary<Status,string> names, Dictionary<Status,int> numbers) {
+            values[Status.Ready].Name.Flag(); // call:text
+            values[Status.Busy].Name.Flag(); // call:text
+            values[S.Ready].Name.Flag(); // call:text
+            names[Status.Ready].Flag(); // call:text
+            numbers[Status.Busy].Flag(); // call:number
+            Dictionary<Status,Item> local = new Dictionary<Status,Item>();
+            local[Status.Ready].Name.Flag(); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}
