@@ -8,6 +8,10 @@ LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last',
                              'Where', 'Any', 'All', 'Count', 'LongCount'})
 LINQ_ORDERING = frozenset({'OrderBy', 'OrderByDescending'})
 LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList'}
+DICTIONARY_INDEXER_TYPES = frozenset({
+    'System.Collections.Generic.Dictionary' + chr(96) + '2',
+    'System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2',
+})
 SCOPED_EXPRESSIONS = {
     'lambda_expression', 'anonymous_method_expression', 'local_function_statement',
     'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'switch_statement',
@@ -586,6 +590,10 @@ class ReceiverBindings:
                         values = [self.reference(c, owner, context, raw, codec, aliases) for c in parts]
                         if all(value and scalar_or_tuple_slot(value[1]) for value in values):
                             return owner, 'external::' + nominal + '<' + ','.join(value[1] for value in values) + '>'
+                if spelling == 'ConcurrentDictionary' and spelling not in self.simple_type_names:
+                    value = self.external_value_type(node, raw, codec, owner, context, aliases)
+                    if value and value.startswith('@external::System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2<'):
+                        return owner, value[1:]
                 prefix = raw[node.start_byte:name.start_byte].decode(codec)
                 arities = {'List': 1, 'IList': 1, 'IReadOnlyList': 1, 'Dictionary': 2,
                            'IDictionary': 2, 'IReadOnlyDictionary': 2}
@@ -1018,12 +1026,14 @@ class ReceiverBindings:
         return True
 
     def dictionary_indexer_reference(self, reference, key):
-        """Substitute the verified VAR indexer signature on nominal Dictionary."""
+        """Substitute the verified VAR indexer signature on supported nominal dictionaries."""
         from csharp_method_candidates import SCALAR_TYPES
 
         parts = generic_parts(reference[1]) if reference else None
-        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
-        if not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2:
+        if not parts or not parts[0].startswith('external::') or len(parts[1]) != 2:
+            return None
+        dictionary = parts[0][10:]
+        if dictionary not in DICTIONARY_INDEXER_TYPES:
             return None
         info = self.external_types.get(dictionary)
         if not info or info[0] != 'class' or len(info) < 10 or not info[9] or len(info[9]) != 2:
@@ -1069,10 +1079,13 @@ class ReceiverBindings:
         return 'global::' + target if target in self.enum_members and name in self.enum_members[target] else None
 
     def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
-        """Keep the nominal Dictionary declaration without changing legacy [key] references."""
+        """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
-        prefix = '@external::System.Collections.Generic.Dictionary' + chr(96) + '2<'
+        def nominal(value):
+            parts = generic_parts(value) if value else None
+            return (parts and parts[0].startswith('@external::') and
+                    parts[0][11:] in DICTIONARY_INDEXER_TYPES and len(parts[1]) == 2)
         if node.type == 'member_access_expression':
             qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if not member or member.type != 'identifier':
@@ -1081,7 +1094,7 @@ class ReceiverBindings:
             target = self.resolve(reference)
             name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
             value = self.scalar_member(target, name, owner, True, reference) if target else None
-            return (owner, value[1:]) if value and value.startswith(prefix) else None
+            return (owner, value[1:]) if nominal(value) else None
         if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
@@ -1112,7 +1125,7 @@ class ReceiverBindings:
         if not kind or kind.type not in ('generic_name', 'qualified_name'):
             return None
         value = self.value_type(kind, raw, codec, owner, method, aliases)
-        if not value or not value.startswith(prefix):
+        if not nominal(value):
             return None
         root = self.receiver(node, method, owner, raw, codec, aliases)
         return (owner, value[1:]) if root and root[0] == 'type' and root[1] == self.reference(

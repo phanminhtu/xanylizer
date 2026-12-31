@@ -233,6 +233,20 @@ class AssemblyTypeTests(unittest.TestCase):
         bindings.external_types[dictionary] = info[:9]
         self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#int'))
 
+    def test_concurrent_dictionary_indexer_requires_nominal_exact_metadata(self):
+        tick = chr(96)
+        info = assembly_types(managed_fixture(generic=True, generic_indexer=True), {'Item'})['Example.Generic' + tick + '2']
+        concurrent = 'System.Collections.Concurrent.ConcurrentDictionary' + tick + '2'
+        fake = 'Example.ConcurrentDictionary' + tick + '2'
+        bindings = ReceiverBindings(['N.Entry'], external_types={concurrent: info, fake: info})
+        reference = ('N.Caller', 'external::' + concurrent + '<#string,global::N.Entry>')
+        self.assertEqual(bindings.dictionary_indexer_reference(reference, '#string'), ('N.Caller', 'global::N.Entry'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(reference, '#int'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(
+            ('N.Caller', 'external::' + fake + '<#string,global::N.Entry>'), '#string'))
+        bindings.external_types[concurrent] = info[:9]
+        self.assertIsNone(bindings.dictionary_indexer_reference(reference, '#string'))
+
     def test_generic_indexer_setter_requires_exact_void_var_signature(self):
         name = 'Example.Generic' + chr(96) + '2'
         info = assembly_types(managed_fixture(generic=True, generic_indexer=True, generic_setter=True), {'Item'})[name]

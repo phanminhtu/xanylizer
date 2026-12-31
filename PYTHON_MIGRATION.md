@@ -927,7 +927,7 @@ primitive. Other constructed getter results remain outside this proof.
 The CLI decoder also records exact supported indexer parameter signatures
 when all public getters have a common result. A separate exact generic
 indexer signature records a single public instance getter returning one
-VAR and accepting one VAR. Closed nominal Dictionary declarations can
+VAR and accepting one VAR. Closed nominal Dictionary and ConcurrentDictionary declarations can
 substitute these positions when the scalar key type is exact; source
 getter chains or scalar results then bind without treating the legacy
 [key] value-only encoding as proof. A simple unshadowed source enum qualifier can provide an exact enum constant
