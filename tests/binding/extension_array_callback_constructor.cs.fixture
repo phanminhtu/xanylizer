@@ -1,0 +1,22 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using E;
+namespace N {
+    class Reader {
+        void Raise(PropertyChangedEventArgs args) {} // target:raise
+        void Run(string[] properties) {
+            properties.Visit(p => { // call:array
+                Raise(new PropertyChangedEventArgs(p)); // call:raise
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

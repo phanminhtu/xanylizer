@@ -295,7 +295,7 @@ def assembly_types(data, member_names=()):
             slots.append(slot)
         return (name, tuple(slots)) if cursor == end else None
 
-    def method_signature(at, vector=False, zero_only=False):
+    def method_signature(at, vector=False, zero_only=False, allow_void=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
             return None
@@ -338,7 +338,11 @@ def assembly_types(data, member_names=()):
                         'System.Decimal': 'decimal'}.get(name, '@external::' + name if name else None)
             return None
 
-        element = read_type()
+        if allow_void and not vector and number('B', cursor) == 0x01:
+            cursor += 1
+            element = 'void'
+        else:
+            element = read_type()
         if not element:
             return None
         arguments = []
@@ -373,6 +377,8 @@ def assembly_types(data, member_names=()):
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
         zero_arity, non_method_names = {}, set()
         generic_enumerators = []
+        constructor_signatures = []
+        simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
@@ -395,6 +401,13 @@ def assembly_types(data, member_names=()):
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
+                if name == '.ctor' and simple_name in member_names and kind == 'class':
+                    # All declared constructors participate. A private,
+                    # unsupported or competing signature blocks a unique proof.
+                    constructor = (method_signature(at, allow_void=True)
+                                   if method_flags & 7 == 6 and method_flags & 0x1800 == 0x1800 and
+                                   not method_flags & 0x10 else None)
+                    constructor_signatures.append(constructor)
                 prefix, _, member = name.partition('_')
                 if prefix in ('get', 'set', 'add', 'remove') and member in member_names:
                     non_method_names.add(member)
@@ -514,6 +527,9 @@ def assembly_types(data, member_names=()):
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (
                 implicit_operator, frozenset(nested_names.get(i, ())))
+            if (len(constructor_signatures) == 1 and constructor_signatures[0] and
+                    constructor_signatures[0][0] == 'void' and len(constructor_signatures[0][1]) == 1):
+                result[definitions[i]] += (constructor_signatures[0][1][0],)
     return result
 
 

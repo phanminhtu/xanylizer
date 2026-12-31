@@ -1358,6 +1358,30 @@ def callback_requires_element(node, parameter, element, method, owner, raw, code
                 not bindings.implicit_conversion('object', formal))
 
 
+def constructor_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """Prove a direct constructor argument excludes the object callback."""
+    if node.type != 'object_creation_expression' or element == 'object' or node.has_error:
+        return False
+    kind, arguments = node.child_by_field_name('type'), node.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    if not kind or len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return False
+    values = [c for c in rows[0].children if c.type != 'comment']
+    if len(values) != 1 or values[0].type != 'identifier' or (
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    reference = bindings.reference(kind, owner, method, raw, codec, aliases)
+    if not reference or not reference[1].startswith('external::'):
+        return False
+    typename = reference[1][10:]
+    info = bindings.external_types.get(typename)
+    if not info or typename in bindings.types or info[0] != 'class' or len(info) <= 16:
+        return False
+    formal = info[16]
+    return bool(formal == element and bindings.conversion_safe((element,)) and
+                not bindings.implicit_conversion('object', formal))
+
+
 def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
@@ -1400,7 +1424,8 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
             return None  # Nested scopes require their own contextual analysis.
         if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
                 array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
-                callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings)):
+                callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
+                constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':

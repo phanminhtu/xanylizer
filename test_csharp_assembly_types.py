@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False, generic_enumerator=False, implicit_operator=False, nested_table=False, callback_ctor=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -118,6 +118,16 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
                 getters.append((6, 'GetEnumerator', signature))
             if generic_enumerator == 'property':
                 getters.append((0x806, 'get_GetEnumerator', b'\x20\x00\x13\x00'))
+        if callback_ctor:
+            data = b'\x20\x01\x01\x0e'
+            if callback_ctor == 'trailing':
+                data += b'\x08'
+            elif callback_ctor == 'nonvoid':
+                data = b'\x20\x01\x08\x0e'
+            flags = 0x1801 if callback_ctor == 'private' else 0x1816 if callback_ctor == 'static' else 0x1806
+            getters.append((flags, '.ctor', data))
+            if callback_ctor == 'ambiguous':
+                getters.append((0x1806, '.ctor', b'\x20\x01\x01\x1c'))
         if zero_methods:
             getters.extend([
                 (6, 'Zero', b'\x20\x00\x01'),
@@ -241,6 +251,17 @@ class AssemblyTypeTests(unittest.TestCase):
         missing.pop('Example.Base')
         self.assertFalse(ReceiverBindings([], external_types=missing).impossible_external_array_conversion(actual, 'byte[]'))
 
+
+    def test_constructor_callback_requires_exact_single_public_signature(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        member_names = {'op_Implicit', 'Generic'}
+        metadata = assembly_types(managed_fixture(generic=True, callback_ctor=True), member_names)
+        self.assertEqual(metadata[name][16], 'string')
+        for mode in ('trailing', 'nonvoid', 'private', 'static', 'ambiguous'):
+            metadata = assembly_types(managed_fixture(generic=True, callback_ctor=mode), member_names)
+            self.assertLess(len(metadata[name]), 17, mode)
+        self.assertLess(len(assembly_types(managed_fixture(generic=True, callback_ctor=True),
+                                          {'op_Implicit'})[name]), 17)
 
     def test_generic_enumerator_requires_exact_public_instance_zero_method(self):
         name = 'Example.Generic' + chr(96) + '2'
