@@ -218,8 +218,19 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
         if parent.type in ('class_declaration', 'struct_declaration', 'record_declaration',
                            'interface_declaration', 'attribute'):
             return None
+        if node.type == 'identifier' and parent.type == 'initializer_expression':
+            # In a collection/array initializer the values are ordinary
+            # lexical expressions. An object member assignment's RHS is too;
+            # its LHS belongs to the constructed object, never implicit this.
+            entry = node
+            while entry.parent != parent:
+                entry = entry.parent
+            if entry.type == 'assignment_expression':
+                left = entry.child_by_field_name('left')
+                if not left or left.start_byte <= node.start_byte < left.end_byte:
+                    return None
         if node.type == 'identifier' and parent.type in (
-                'initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
+                'with_expression', 'anonymous_object_creation_expression'):
             return None
         if parent.type == 'invocation_expression':
             function = parent.child_by_field_name('function')
@@ -1035,7 +1046,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',
                                     'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression',
-                                    'interpolation')
+                                    'interpolation', 'initializer_expression')
                 # A bare member used as a condition/governing expression has
                 # no intervening expression node. Accept only the operand role,
                 # never loop declarations, case patterns or statement bodies.

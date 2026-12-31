@@ -1330,3 +1330,11 @@ Synthetic 100,000-row text vs compressed DB comparison: exact 100 query
 rows equal, 96,096,256 → 72,634,368 bytes (-24.41%), 30-query median
 1.709 → 1.606 ms. This is an optional database size benchmark; measure
 actual STAR size separately.
+
+In method/accessor bodies, collection and array initializer elements and
+object initializer assignment right-hand sides are lexical expressions.
+Bare member reads and member receivers in these expressions use ordinary
+scope, type, visibility and static checks. The constructed object's
+assignment left-hand side remains separate, including nested member
+initializers; it never falls back to an implicit enclosing member.
+Anonymous and with-expression member labels retain the conservative boundary.

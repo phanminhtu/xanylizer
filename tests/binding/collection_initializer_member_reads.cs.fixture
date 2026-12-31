@@ -1,0 +1,42 @@
+using System.Collections.Generic;
+namespace Demo
+{
+    public class Item
+    {
+        public string Name { get; set; } // target:name
+        public List<object> Parts { get; } = new List<object>();
+    }
+    public class Owner
+    {
+        private Item Table = new Item(); // target:table
+        private int PrimValue = 1; // target:prime
+        private string Name = "owner"; // target:ownername
+
+        void Run()
+        {
+            var values = new List<object> {
+                Table.Name, // read:table,name
+                PrimValue, // read:prime
+                Name // read:ownername
+            };
+            var obj = new Item {
+                Name = // write:name
+                    Name // read:ownername
+            };
+            var nested = new Item {
+                Parts = {
+                    PrimValue // read:prime
+                }
+            };
+            var array = new[] {
+                PrimValue // read:prime
+            };
+        }
+        void Shadow(int PrimValue)
+        {
+            var values = new List<object> {
+                PrimValue // skip
+            };
+        }
+    }
+}
