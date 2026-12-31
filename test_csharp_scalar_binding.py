@@ -858,6 +858,47 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
 
+    def test_direct_field_delegate_context_requires_nominal_exact_parameters(self):
+        raw = b"""using System;
+        class C {
+            static Func<string,int> Good = (string value) => value.Flag();
+            static Action<string> Implicit = value => value.Flag();
+            static Func<string,int> Wrong = (int value) => value.Flag();
+            static Action<string> WrongCount = (x,y) => x.Flag();
+            static Action<string> Ref = (ref string value) => value.Flag();
+            static Custom<string> Unknown = value => value.Flag();
+            static Func<string,int> Nested = value => (() => value.Flag())();
+            static int Plain = 0;
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        fields = [n.named_children[-1].named_children[-1] for n in declaration.child_by_field_name('body').named_children]
+        tick = chr(96)
+        external = {
+            'System.Func' + tick + '2': ('class', ('System.MulticastDelegate',), frozenset(), ''),
+            'System.Action' + tick + '1': ('class', ('System.MulticastDelegate',), frozenset(), ''),
+        }
+        bindings = ReceiverBindings(['C'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def parameters(field):
+            expression = field.named_children[-1]
+            return bindings.field_delegate_parameters(field, expression, 'C', raw, codec, aliases)
+        self.assertEqual([parameters(field) for field in fields],
+                         [{'value': ('C', '#string')}, {'value': ('C', '#string')}, None, None, None, None,
+                          {'value': ('C', '#string')}, None])
+        nested = fields[6].named_children[-1].child_by_field_name('body')
+        pending = [nested]
+        while pending:
+            node = pending.pop()
+            if node.type == 'lambda_expression':
+                self.assertIsNone(bindings.field_lambda_context(node.child_by_field_name('body'), fields[6],
+                                                               'C', raw, codec, aliases))
+                break
+            pending.extend(node.named_children)
+        bindings.field_delegate_bindings.clear()
+        external['System.Func' + tick + '2'] = ('class', ('System.Object',), frozenset(), '')
+        self.assertIsNone(parameters(fields[0]))
+
     def test_string_indexer_char_requires_string_and_exact_int(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""class C {

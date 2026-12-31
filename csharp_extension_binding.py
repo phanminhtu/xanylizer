@@ -989,6 +989,10 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None
+    if node.type == 'identifier' and method.type == 'variable_declarator':
+        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        ref = bindings.receiver_reference(root, owner) if root else None
+        return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
         return None
     spelling = name(node)

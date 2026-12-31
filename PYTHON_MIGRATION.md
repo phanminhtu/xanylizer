@@ -864,7 +864,12 @@ A simple field initializer can bind a proven primitive source extension
 call, attributed to its exact variable declarator (including multiple
 fields in one declaration). Applicability must be verified even for a
 single overload; ordinary instance lookup, complex initializer and
-anonymous-function contexts are not inferred by this rule.
+anonymous-function contexts are not inferred by this rule. A direct field
+lambda initialized to a verified closed framework Action/Func can establish
+its positional input parameters, including typed, implicit single and
+parenthesized forms. The target delegate identity and arity, exact explicit
+parameter types, lexical lambda body and source read/extension applicability
+must all be established. Nested or unknown delegate contexts remain excluded.
 
 The built-in string indexer with an exactly proven string receiver and
 one positional int key has char type for extension receivers and scalar

@@ -288,6 +288,7 @@ class ReceiverBindings:
         self.types = set(types)
         self.external_types = external_types or {}
         self.block_locals = {}
+        self.field_delegate_bindings = {}
         self.qualified_types = {}
         for name in self.types:
             if '`' not in name and not name.startswith('file:'):
@@ -387,6 +388,7 @@ class ReceiverBindings:
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
         self.block_locals = {}
+        self.field_delegate_bindings = {}
         self.collection_scopes = set()
         self.linq_scopes = set()
         self.static_scopes = {}
@@ -1426,6 +1428,93 @@ class ReceiverBindings:
         iteration = self.linq_parameter(children[0], method, owner, raw, codec, aliases)
         return self.receiver_reference(iteration, owner) if iteration else None
 
+    def delegate_parameter_types(self, value, owner):
+        """Read the positional input slots of nominal framework Action/Func."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        parts = generic_parts(value) if value else None
+        if not parts or not parts[0].startswith('@external::'):
+            return None
+        definition, arguments = parts[0][11:], parts[1]
+        stem, _, arity = definition.rpartition(chr(96))
+        if stem not in ('System.Action', 'System.Func') or arity != str(len(arguments)):
+            return None
+        info = self.external_types.get(definition)
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.MulticastDelegate',) or
+                definition in self.types):
+            return None
+        for argument in arguments:
+            if argument.startswith('#') and argument[1:] in SCALAR_TYPES | {'object'}:
+                continue
+            if argument.startswith('global::') and self.resolve((owner, argument)):
+                continue
+            if argument.startswith('external::') and argument[10:] in self.external_types:
+                continue
+            return None
+        return arguments[:-1] if stem == 'System.Func' else arguments
+
+    def field_delegate_parameters(self, field, expression, owner, raw, codec, aliases):
+        """Prove a direct field delegate initializer's positional parameters."""
+        if expression in self.field_delegate_bindings:
+            return self.field_delegate_bindings[expression]
+        self.field_delegate_bindings[expression] = None
+        if (field.type != 'variable_declarator' or field.parent.type != 'variable_declaration' or
+                field.parent.parent.type != 'field_declaration' or expression.parent != field or
+                expression.type != 'lambda_expression' or expression.has_error):
+            return None
+        value = self.value_type(field.parent.child_by_field_name('type'), raw, codec, owner, field, aliases)
+        slots = self.delegate_parameter_types(value, owner)
+        parameters = expression.child_by_field_name('parameters')
+        if slots is None or not parameters:
+            return None
+        if parameters.type == 'implicit_parameter':
+            items = [parameters]
+        elif parameters.type == 'parameter_list':
+            items = [c for c in parameters.named_children if c.type != 'comment']
+        else:
+            return None
+        if len(items) != len(slots):
+            return None
+        result = {}
+        for item, slot in zip(items, slots):
+            if item.type == 'implicit_parameter':
+                name = item
+            elif item.type == 'parameter':
+                name = item.child_by_field_name('name')
+                declared = item.child_by_field_name('type')
+                if any(c.type == 'modifier' for c in item.named_children) or not name:
+                    return None
+                if declared:
+                    actual = self.value_type(declared, raw, codec, owner, field, aliases)
+                    canonical = (actual[1:] if actual and actual.startswith('@') else '#' + actual if actual else None)
+                    if canonical != slot:
+                        return None
+            else:
+                return None
+            spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+            if spelling == '_':
+                continue
+            if spelling in result:
+                return None
+            result[spelling] = (owner, slot)
+        self.field_delegate_bindings[expression] = result
+        return result
+
+    def field_lambda_context(self, node, field, owner, raw, codec, aliases):
+        """Only a proven direct field lambda body; never bypass nested scopes."""
+        current = node.parent
+        while current and current != field:
+            if current.type == 'lambda_expression':
+                body = current.child_by_field_name('body')
+                if not body or not body.start_byte <= node.start_byte < body.end_byte:
+                    return None
+                return self.field_delegate_parameters(field, current, owner, raw, codec, aliases)
+            if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                                'initializer_expression', 'with_expression', 'anonymous_object_creation_expression'):
+                return None
+            current = current.parent
+        return None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
@@ -1471,6 +1560,10 @@ class ReceiverBindings:
             return None
 
         name = text(node)
+        if method.type == 'variable_declarator':
+            parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
+            reference = parameters.get(name) if parameters is not None else None
+            return ('type', reference) if reference else None
         blocks, current = [], node
         while current != method:
             current = current.parent

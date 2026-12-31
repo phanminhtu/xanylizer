@@ -1,0 +1,22 @@
+using System;
+using E;
+namespace N {
+    class Editor { public string Text { get; set; } } // target:property
+    class Model {
+        private static Func<string,int> direct = (string value) => value.ConvertValue(); // call:text
+        private static Action<string> implicitOne = static value => value.ConvertValue(); // call:text
+        private static Action<int,string> implicitPair = static (i,s) => s.ConvertValue(); // call:text
+        private static Action<Editor,int> sourceMember = static (editor,i) => editor.Text.ConvertValue(); // call:text
+        private static Func<int,int> numeric = i => i.ConvertValue(); // call:number
+        private static Func<string,int> configured = value => value.ConvertValue(7); // call:configured
+        private static Action<Editor> reader = e => { var x = e.Text; }; // read:property
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ConvertValue(this string value) => 1; // target:text
+        public static int ConvertValue(this int value) => 2; // target:number
+        public static int ConvertValue(this object value) => 0;
+        public static int ConvertValue(this string value, int fallback) => fallback; // target:configured
+    }
+}

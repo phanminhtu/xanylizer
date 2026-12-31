@@ -186,7 +186,7 @@ def source_indexer_choice(rows, arguments, access, same_type):
     return match[0] if match else None
 
 
-def member_context(node, types, raw, codec):
+def member_context(node, types, raw, codec, bindings=None, aliases=None):
     parent, property_body = node.parent, False
     complex_initializer = False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
@@ -196,8 +196,13 @@ def member_context(node, types, raw, codec):
             # The exact variable (not the whole field declaration) owns its
             # initializer, including when the declaration has multiple fields.
             equals = next((c for c in parent.children if c.type == '='), None)
-            if not equals or node.start_byte < equals.end_byte or complex_initializer:
+            if not equals or node.start_byte < equals.end_byte:
                 return None
+            if complex_initializer:
+                owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+                if not bindings or not owners or bindings.field_lambda_context(
+                        node, parent, min(owners)[1], raw, codec, aliases or {}) is None:
+                    return None
             break
         if parent.type in ('accessor_declaration', 'arrow_expression_clause'):
             property_body = True
@@ -693,7 +698,7 @@ def build_index(project, evaluated, replace=False):
             if node.type == 'element_access_expression':
                 receiver = node.child_by_field_name('expression')
                 access = access_kind(node)
-                context = member_context(node, types, projected, codec) if receiver and access else None
+                context = member_context(node, types, projected, codec, bindings, aliases) if receiver and access else None
                 if context:
                     parent, owner, member = context
                     target = source_indexer_receiver(receiver, parent, owner, projected, codec, bindings, aliases)
@@ -791,7 +796,7 @@ def build_index(project, evaluated, replace=False):
                 access = access_kind(node)
                 is_call = parent_node.type == 'invocation_expression' and parent_node.child_by_field_name('function') == node
                 if receiver and receiver.type in ('this', 'base', 'identifier', 'member_access_expression', 'element_access_expression', 'invocation_expression') and name and name.type == 'identifier' and access and not is_call:
-                    context = member_context(node, types, projected, codec)
+                    context = member_context(node, types, projected, codec, bindings, aliases)
                     if context:
                         parent, owner, member = context
                         enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
@@ -879,7 +884,7 @@ def build_index(project, evaluated, replace=False):
                         parent_node.child_by_field_name('expression') == node)
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
-                    context = member_context(node, types, projected, codec)
+                    context = member_context(node, types, projected, codec, bindings, aliases)
                     if context:
                         parent, owner, member = context
                         if parent.id not in locals_by_method:
@@ -943,7 +948,7 @@ def build_index(project, evaluated, replace=False):
                     break
                 parent = parent.parent
             if parent and parent.type in ('property_declaration', 'accessor_declaration', 'variable_declarator'):
-                context = member_context(node, types, projected, codec)
+                context = member_context(node, types, projected, codec, bindings, aliases)
                 if not context:
                     continue
                 parent = context[0]
@@ -999,6 +1004,9 @@ def build_index(project, evaluated, replace=False):
                         count = argument_count(node)
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         mode = 'strict_scalar_extension' if field_initializer else 'extension'
+                        if field_initializer and values is None and arity is None and bindings.field_lambda_context(
+                                node, parent, owner, projected, codec, aliases) is not None:
+                            values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
                         if not field_initializer and values is None and count and arity is None:
                             context = node.parent
                             while context and context != parent and context.type not in (
