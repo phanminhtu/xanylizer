@@ -578,6 +578,24 @@ class ScalarBindingTests(unittest.TestCase):
         extensions.methods['Pick'].append(row(iface, 2))
         self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings))
 
+    def test_external_class_excludes_only_verified_enum_receiver_constraint(self):
+        from csharp_extension_binding import ExtensionBindings
+        actual = '@external::Lib.Row'
+        bindings = ReceiverBindings([], external_types={
+            'Lib.Row': ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        extensions = ExtensionBindings()
+        direct = ('E.Ext', 'A.cs', 1, 1)
+        other = ('Other.Ext', 'B.cs', 1, 1)
+        signature = ScalarSignature([actual, 'string'], ['row', 'key'], [False, False])
+        extensions.methods['Pick'] = [
+            ('E', direct, None, 1, True, ['string'], True, actual, True, 1, signature),
+            ('Other', other, 'generic', 1, False, None, False, None, False, 1, None)]
+        self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E', 'Other'}, ['string'], bindings))
+        extensions.enum_receiver_signatures[other] = ScalarSignature(['~0', '~0'], ['row', 'key'],
+            [False, False], generic_arity=1, constraints=[(0, '@external::System.Enum', False)])
+        self.assertEqual(extensions.resolve_external_class('Pick', actual, 1, {'E', 'Other'}, ['string'], bindings), direct)
+
     def test_nearest_source_method_group_stops_on_hiding_or_unknown_base(self):
         bindings = ReceiverBindings(['Root','Middle','Child'])
         bindings.classes.update(('Root','Middle','Child'))

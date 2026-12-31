@@ -110,6 +110,7 @@ class ExtensionBindings:
         self.nominal_returns = {}
         self.func_selector_shapes = {}
         self.enum_object_signatures = {}
+        self.enum_receiver_signatures = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -193,15 +194,18 @@ class ExtensionBindings:
                 full_signature[0] = receiver
         # A constrained object extension is a real competitor for an
         # inherited nominal receiver and an exact enum argument.
-        if (bindings and receiver == 'object' and generic and not params and not by_reference and
+        if (bindings and receiver in ('object', 'generic') and generic and not params and not by_reference and
                 modifiers & {'public', 'internal'} and 'static' in modifiers and '+' not in owner and chr(96) not in owner):
             from csharp_scalar_binding import scalar_signature
             constrained = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                            bindings=bindings, owner=owner, aliases=aliases, extension=True,
                                            allow_constraints=True)
-            if (constrained and list(constrained) == ['object', '~0'] and constrained.generic_arity == 1 and
-                    not any(constrained.optional) and constrained.constraints == [(0, '@external::System.Enum', False)]):
-                self.enum_object_signatures[location] = constrained
+            if (constrained and constrained.generic_arity == 1 and not any(constrained.optional) and
+                    constrained.constraints == [(0, '@external::System.Enum', False)]):
+                if list(constrained) == ['object', '~0']:
+                    self.enum_object_signatures[location] = constrained
+                elif list(constrained) == ['~0', '~0']:
+                    self.enum_receiver_signatures[location] = constrained
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
@@ -756,6 +760,11 @@ class ExtensionBindings:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
+            if kind == 'generic' and row[1] in self.enum_receiver_signatures and '@external::System.Enum' not in chain:
+                # An exact T receiver constrained to Enum cannot infer a
+                # valid T from a non-enum external class. It is not a
+                # competing member, including from an imported namespace.
+                continue
             if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_value_type(formal, bindings):
                 continue
             if kind != 'object':
