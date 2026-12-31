@@ -2391,6 +2391,27 @@ class ReceiverBindings:
         """Exact source indexer receiver from a local or a readable source member."""
         if node.type == 'this':
             return None if static_scope(method, raw, codec) else owner
+        if node.type in ('cast_expression', 'parenthesized_expression'):
+            # An explicit cast of an exactly declared object operand has
+            # a nominal static source receiver even inside a nested class.
+            # Keep the cast path separate from ordinary expression guessing.
+            cast = node
+            while cast.type == 'parenthesized_expression':
+                children = [c for c in cast.named_children if c.type != 'comment']
+                if len(children) != 1:
+                    return None
+                cast = children[0]
+            operand = cast.child_by_field_name('value') if cast.type == 'cast_expression' else None
+            if not operand or operand.type != 'identifier':
+                return None
+            root = self.receiver(operand, method, owner, raw, codec, aliases)
+            actual = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not actual or actual[1] != '#object':
+                return None
+            reference = self.explicit_source_cast_reference(cast, method, owner, raw, codec, aliases)
+            target = self.resolve(reference)
+            return (target if target in self.classes and not self.type_parameters.get(target) and
+                    target not in self.incomplete_type_bases else None)
         if node.type == 'identifier':
             root = self.receiver(node, method, owner, raw, codec, aliases)
             if root:
@@ -3198,6 +3219,38 @@ class ReceiverBindings:
                 not isinstance(proof[1], (tuple, list)) or operation in proof[1]):
             return None
         return name, parts[1][position]
+
+    def interface_dictionary_foreach_reference(self, reference):
+        """Exact IDictionary<K,V> foreach through CLI IEnumerable<KeyValuePair<K,V>>."""
+        prefix = 'System.Collections.Generic.'
+        dictionary, collection, enumerable, enumerator, pair = (
+            prefix + name + chr(96) + arity for name, arity in
+            (('IDictionary', '2'), ('ICollection', '1'), ('IEnumerable', '1'),
+             ('IEnumerator', '1'), ('KeyValuePair', '2')))
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2 or
+                not self.exact_closed_nominal_slot(reference[0], reference[1])):
+            return None
+        # Only the ordinary known interface chain may participate. A
+        # different declared enumeration method could hide the generic
+        # IEnumerable method; its projection alone would not prove foreach.
+        ancestry = self.framework_receiver_definitions(reference, None)
+        if ancestry != {dictionary, collection, enumerable, 'System.Collections.IEnumerable'}:
+            return None
+        if any('GetEnumerator' in self.external_types[name][2] for name in (dictionary, collection)):
+            return None
+        sequence = self.external_types[enumerable]
+        current = self.external_types.get(enumerator)
+        proof = sequence[13] if len(sequence) > 13 else None
+        if (not proof or proof[0] != enumerator or tuple(proof[1]) != (0,) or
+                'GetEnumerator' not in sequence[2] or not current or current[0] != 'interface' or
+                enumerator in self.types or len(current) < 9 or current[8].get('Current') != 0 or
+                'Current' not in current[2] or self.external_types.get(pair, (None,))[0] != 'struct' or
+                pair in self.types):
+            return None
+        element = self.dictionary_linq_element(reference, None, allow_nominal_slots=True)
+        expected = 'external::' + pair + '<' + ','.join(parts[1]) + '>'
+        return (reference[0], expected) if element == expected else None
 
     def concrete_dictionary_foreach_reference(self, reference):
         if not reference or not self.exact_closed_nominal_slot(reference[0], reference[1]):
@@ -6277,6 +6330,12 @@ class ReceiverBindings:
                         if element and self.exact_closed_nominal_slot(owner, element):
                             return 'type', (owner, element)
                         pair = self.concurrent_dictionary_foreach_reference(reference)
+                        if not pair and collection.type == 'identifier':
+                            dictionary = 'System.Collections.Generic.IDictionary' + chr(96) + '2'
+                            declared = self.declared_nominal_collection_reference(
+                                collection, method, owner, raw, codec, aliases, frozenset({dictionary}),
+                                foreach_collection=True)
+                            pair = self.interface_dictionary_foreach_reference(declared)
                         if (not pair and collection.type == 'identifier' and reference and
                                 reference[1].endswith('[key]')):
                             nominal_dictionary = self.declared_dictionary_reference(
