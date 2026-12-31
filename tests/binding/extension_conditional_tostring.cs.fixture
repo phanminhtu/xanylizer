@@ -1,0 +1,28 @@
+using System.Collections;
+using E;
+namespace N {
+    class C {
+        void Run(object item, string text, IList items, int index) {
+            var first = item?.ToString();
+            first.Flag(); // call:text
+            var second = text?.ToString();
+            second.Flag(); // call:text
+            var exact = items[index]?.ToString();
+            exact.Flag(); // call:text
+            for (int i=0;i<items.Count;i++) {
+                var value = items[i]?.ToString();
+                value.Flag(); // call:text
+            }
+            (item?.ToString()).Flag(); // call:text
+            Pick(item?.ToString()); // call:picktext
+        }
+        void Pick(string value) {} // target:picktext
+        void Pick(object value) {}
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

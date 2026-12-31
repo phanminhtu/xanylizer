@@ -878,6 +878,13 @@ source member in that verified nameof key retains its source read reference
 without implying instance evaluation in the static field. Other nested or
 unknown delegate contexts remain excluded.
 
+A null-conditional zero-argument ToString call preserves its string result
+when the receiver is an exactly known object or string, including an
+external IList-style indexer with a verified scalar key signature. The
+result may be used directly, via var, or as a scalar overload argument.
+Dynamic, source types with unproved ToString returns, unsupported arguments,
+unknown keys and incomplete indexer metadata remain unresolved.
+
 The built-in string indexer with an exactly proven string receiver and
 one positional int key has char type for extension receivers and scalar
 overload arguments. Literal, scoped int local/parameter and readable

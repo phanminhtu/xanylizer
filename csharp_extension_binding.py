@@ -796,6 +796,41 @@ def dictionary_element_reference(node, method, owner, raw, codec, bindings, alia
     return bindings.dictionary_indexer_reference(dictionary, reference) if reference else None
 
 
+def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Prove the nullable string result of an exact object/string ToString call."""
+    condition = node.child_by_field_name('condition')
+    children = [c for c in node.named_children if c != condition and c.type != 'comment']
+    if not condition or len(children) != 1 or children[0].type != 'invocation_expression':
+        return None
+    function, args = children[0].child_by_field_name('function'), children[0].child_by_field_name('arguments')
+    if not function or function.type != 'member_binding_expression' or not args or any(
+            c.type != 'comment' for c in args.named_children):
+        return None
+    name = function.child_by_field_name('name')
+    if not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ToString':
+        return None
+    if condition.type == 'identifier':
+        kind = primitive_receiver(condition, method, owner, raw, codec, bindings, aliases, extension_context)
+    elif condition.type == 'element_access_expression':
+        shape = indexer_key_expression(condition)
+        if not shape:
+            return None
+        expression, key_node = shape
+        root = bindings.receiver(expression, method, owner, raw, codec, aliases or {})
+        reference = root[1] if root and root[0] == 'type' else None
+        key = primitive_receiver(key_node, method, owner, raw, codec, bindings, aliases, extension_context)
+        if reference and reference[1].startswith('external::') and key in ('int', 'string'):
+            kind = bindings.external_indexer(reference, key)
+        else:
+            # A value-only [key]/[] reference does not prove an indexer.
+            bound = dictionary_element_reference(condition, method, owner, raw, codec, bindings,
+                                                 aliases or {}, extension_context)
+            kind = bound[1][1:] if bound and bound[1].startswith('#') else None
+    else:
+        return None
+    return 'string' if kind in ('object', 'string') else None
+
+
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
     from csharp_receiver_binding import local_names, possible_shadows, scalar_tuple_item, scope_shadows, static_scope
 
@@ -905,6 +940,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         from csharp_scalar_binding import numeric_expression_type
         return numeric_expression_type(node, lambda operand: primitive_receiver(
             operand, method, owner, raw, codec, bindings, aliases, extension_context))
+    if node.type == 'conditional_access_expression':
+        return conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases, extension_context)
     if node.type == 'invocation_expression':
         function = node.child_by_field_name('function')
         arguments = node.child_by_field_name('arguments')

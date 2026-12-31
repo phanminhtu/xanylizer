@@ -1,0 +1,1 @@
+{"System.Collections.IList":["interface",["System.Collections.ICollection","System.Collections.IEnumerable"],["Item"],"object",{}, {}, [["int"]]],"System.Collections.ICollection":["interface",["System.Collections.IEnumerable"],["Count"],""],"System.Collections.IEnumerable":["interface",[],[],""],"System.Object":["class",[],[], ""]}

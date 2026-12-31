@@ -962,6 +962,49 @@ class ScalarBindingTests(unittest.TestCase):
         external['System.Func' + tick + '2'] = ('class', ('System.Object',), frozenset(), '')
         self.assertIsNone(parameters(fields[0]))
 
+    def test_conditional_to_string_requires_exact_object_or_string_and_indexer(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""using System.Collections;
+        class C {
+            void Run(object item, string text, IList items, int index, long wide, dynamic dynamicItem,
+                     C custom, object[] array) {
+                (item?.ToString()).Flag();
+                (text?.ToString()).Flag();
+                (items[index]?.ToString()).Flag();
+                (items[wide]?.ToString()).Flag();
+                (items[index,index]?.ToString()).Flag();
+                (item?.ToString("x")).Flag();
+                (item?.GetType()).Flag();
+                (dynamicItem?.ToString()).Flag();
+                (custom?.ToString()).Flag();
+                (array[index]?.ToString()).Flag();
+                for(int i=0;i<items.Count;i++) {
+                    var value = items[i]?.ToString();
+                    value.Flag();
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        method = declaration.child_by_field_name('body').named_children[0]
+        name = 'System.Collections.IList'
+        info = ('interface', (), frozenset({'Item'}), 'object', {}, {}, (('int',),))
+        bindings = ReceiverBindings(['C'], external_types={name: info})
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function.type == 'member_access_expression':
+                    values.append(function.child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        def kinds():
+            return [primitive_receiver(node, method, 'C', raw, codec, bindings, aliases) for node in values]
+        self.assertEqual(kinds(), ['string'] * 3 + [None] * 7 + ['string'])
+        bindings.external_types[name] = info[:6]
+        self.assertEqual(kinds(), ['string'] * 2 + [None] * 9)
+
     def test_string_indexer_char_requires_string_and_exact_int(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""class C {
