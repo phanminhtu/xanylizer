@@ -9,6 +9,10 @@ namespace N
         {
             cell.Pick(Flag.Ready); // call:nominal
             other.Pick(Flag.Ready); // call:nominal
+            foreach (var ignored in new[] { 1, 2 })
+            {
+                cell.Pick(Flag.Ready); // call:nominal
+            }
         }
     }
     static class Ext

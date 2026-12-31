@@ -366,7 +366,13 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if literal_only:
         from csharp_extension_binding import captured_index_type
         def scoped_value(node):
-            return captured_index_type(node, method, owner, raw, codec, bindings, aliases or {})
+            kind = captured_index_type(node, method, owner, raw, codec, bindings, aliases or {})
+            if kind:
+                return kind
+            # A source enum constant is independent of loop variables only
+            # when its qualifier is proved not to be a shadowed value.
+            enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
+            return '@' + enum if enum else None
         return positional_literal_arguments(invocation, raw, codec,
                                            scoped_value if bindings and owner and not contextual_pair else None)
     if bindings is None:
