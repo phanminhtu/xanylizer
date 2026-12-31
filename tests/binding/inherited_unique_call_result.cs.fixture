@@ -1,0 +1,30 @@
+namespace Demo
+{
+    public class Result
+    {
+        public string Content { get; set; } = ""; // target:content
+        public void Touch() {} // target:touch
+    }
+    public static class Extensions
+    {
+        public static bool NotNull(this object value) => value != null; // target:notnull
+    }
+    public class Parent
+    {
+        public Result Request(string url = "", bool retry = true) => new Result(); // target:request
+        protected Result Read() => new Result(); // target:read
+    }
+    public class Child : Parent
+    {
+        public void Run()
+        {
+            var result = Request("x", retry: false); // call:request
+            _ = result.Content; // read:content
+            result.Touch(); // call:touch
+            _ = result.Content // read:content
+                .NotNull(); // call:notnull
+            var other = Read(); // call:read
+            _ = other.Content; // read:content
+        }
+    }
+}

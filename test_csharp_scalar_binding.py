@@ -58,6 +58,25 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(operand('class C { int Value; string M() => @nameof(Value); }'))
         self.assertIsNone(operand('class C { int Value; string M() => nameof(Value: Value); }'))
 
+    def test_inherited_call_result_proof_rejects_hiding_visibility_and_unknown_base(self):
+        bindings = ReceiverBindings(['Parent', 'Child', 'Result'])
+        bindings.classes.update(('Parent', 'Child', 'Result'))
+        bindings.kinds.update({'Parent': 'class', 'Child': 'class', 'Result': 'class'})
+        bindings.base_types.add('Child')
+        bindings.bases['Child'] = ('Child', 'Parent')
+        ref = ('Parent', 'Result')
+        bindings.add_method_return('Parent', 'Visible', ref, False, True, (0, 1), inherited=True)
+        bindings.add_method_return('Parent', 'Private', ref, False, True, (0, 1))
+        self.assertEqual(bindings.inherited_call_return('Child', 'Visible'), (ref, False, (0, 1)))
+        self.assertIsNone(bindings.inherited_call_return('Child', 'Private'))
+        bindings.scalar_members['Child', 'Visible'] = None
+        self.assertIsNone(bindings.inherited_call_return('Child', 'Visible'))
+        del bindings.scalar_members['Child', 'Visible']
+        bindings.add_method_return('Child', 'Visible', ref, False, True, (0, 1), inherited=True)
+        self.assertIsNone(bindings.inherited_call_return('Child', 'Visible'))
+        bindings.incomplete_type_bases.add('Child')
+        self.assertIsNone(bindings.inherited_call_return('Child', 'Visible'))
+
     def test_inherited_method_requires_external_base_name_evidence(self):
         external = {'Lib.Base': ('class', (), frozenset(), '')}
         bindings = ReceiverBindings(['N.Parent', 'N.Child'], external_types=external)

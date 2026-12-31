@@ -1394,3 +1394,13 @@ possibly applicable overloads block emission; an inaccessible winner is not
 replaced by another overload. The existing narrower this-initializer rule is
 unchanged. Named/ref/null initializer arguments and implicit/base metadata
 without source declarations remain outside this proof.
+
+For a var local initialized by an unqualified source method call or explicit
+this-call, a unique source method group can now supply its exact return type
+through a complete inheritance chain. The proof requires visibility from the
+derived class, valid static/instance context and arity, no competing method
+group/field/type, and no unknown external base that could hide the name.
+Unsubstituted inherited type parameters remain unsupported. This enables
+ordinary property reads, calls and extensions on the resulting local; it
+does not claim that an independently unsupported overload invocation has
+been semantically bound.

@@ -359,6 +359,7 @@ class ReceiverBindings:
         self.scalar_members = {}
         self.scalar_element_members = {}
         self.method_returns = {}
+        self.inherited_method_returns = set()
         self.static_sequence_returns = {}
         self.scalar_result_methods = {}
         self.source_indexers = {}
@@ -1666,10 +1667,42 @@ class ReceiverBindings:
                 self.base_types.remove(owner)
                 self.bases.pop(owner, None)
 
-    def add_method_return(self, owner, name, reference, static, supported, parameter_range):
+    def add_method_return(self, owner, name, reference, static, supported, parameter_range, inherited=False):
         key = owner, name
         self.method_returns[key] = ((reference, static, parameter_range)
                                     if supported and parameter_range and key not in self.method_returns else None)
+        if inherited and self.method_returns[key] is not None:
+            self.inherited_method_returns.add(key)
+        else:
+            self.inherited_method_returns.discard(key)
+
+    def inherited_call_return(self, owner, name):
+        """A unique source method group along an otherwise unshadowed class chain."""
+        current, seen, found = owner, set(), None
+        while current:
+            if current in seen or current not in self.classes or current in self.incomplete_type_bases:
+                return None
+            seen.add(current)
+            key = current, name
+            if key in self.method_returns:
+                entry = self.method_returns[key]
+                if found is not None or entry is None or (current != owner and key not in self.inherited_method_returns):
+                    return None
+                if current != owner and '!' in entry[0][1]:
+                    return None
+                found = entry
+            elif key in self.scalar_members or key in self.nested_names:
+                return None
+            if current not in self.base_types:
+                break
+            reference = self.bases.get(current)
+            parent = self.resolve(reference, base=True)
+            if not parent:
+                if reference and reference[1].startswith('external::') and self.external_extension_safe(reference, name):
+                    break
+                return None
+            current = parent
+        return found
 
     def method_owner(self, owner, name, methods, nonmethods, mode):
         """Find a source declaration when the remaining base cannot hide it."""
@@ -2729,8 +2762,9 @@ class ReceiverBindings:
             return None
         if kind == 'call_result':
             owner, name, explicit_this, static_context, count = value
-            entry = self.method_returns.get((owner, name))
-            if not entry or owner in self.base_types:
+            entry = (self.inherited_call_return(owner, name) if owner in self.base_types else
+                     self.method_returns.get((owner, name)))
+            if not entry:
                 return None
             reference, static, bounds = entry
             if explicit_this and static or static_context and not static or not bounds[0] <= count <= bounds[1]:

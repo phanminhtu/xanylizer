@@ -549,7 +549,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children))
                         bounds = parameter_range(node)
                         bindings.add_method_return(owner, spelling, reference, 'static' in modifiers,
-                                                   bool(supported), bounds)
+                                                   bool(supported), bounds, inherited=bool(
+                                                       modifiers & {'public', 'protected', 'internal'}) and
+                                                   'private' not in modifiers)
                         result_signature = (scalar_signature(node, projected, codec, bindings=bindings,
                                                              owner=owner, aliases=aliases)
                                             if primitive and supported and 'static' not in modifiers else None)
