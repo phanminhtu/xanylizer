@@ -675,6 +675,34 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_explicit_external_cast_requires_exact_target_and_known_reference_operand(self):
+        raw = b"""using System.Collections;
+        using Alias = System.Collections.IList;
+        class C {
+            void Run(object value, dynamic unknown, int number) {
+                ((IList)value).Render();
+                ((Alias)value).Render();
+                ((IList)unknown).Render();
+                ((IList)number).Render();
+                ((Missing)value).Render();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        name = 'System.Collections.IList'
+        bindings = ReceiverBindings(['C'], external_types={name: ('interface', (), frozenset(), '')})
+        aliases = bindings.aliases(tree, raw, codec)
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+
+        def actual():
+            return [bindings.explicit_external_cast_reference(node, method, 'C', raw, codec, aliases) for node in nodes]
+
+        result = 'C', 'external::' + name
+        self.assertEqual(actual(), [result, result, None, None, None])
+        bindings.external_types.clear()
+        self.assertEqual(actual(), [None] * 5)
+
     def test_source_enum_scalar_arguments_require_declared_constant_and_unshadowed_type(self):
         raw = b"""using Alias = Status;
         class C {

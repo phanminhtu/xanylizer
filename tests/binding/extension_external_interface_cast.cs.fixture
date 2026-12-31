@@ -1,0 +1,22 @@
+using System.Collections;
+using E;
+using ListAlias = System.Collections.IList;
+namespace N {
+    class C {
+        void Run(object value) {
+            ((IList)value).Render(); // call:render
+            ((ListAlias)value).Append(title: "x"); // call:list
+            ((ICollection)value).Append(title: "x"); // call:collection
+            var cast = (IList)value;
+            cast.Append(title: "x"); // call:list
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Render(this object value, string title = "", float size = 0) => 0; // target:render
+        public static int Append(this IList value, string title = "", float size = 0) => 1; // target:list
+        public static int Append(this ICollection value, string title = "", float size = 0) => 2; // target:collection
+        public static int Append(this object value, string title = "", float size = 0) => 0;
+    }
+}

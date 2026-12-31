@@ -1152,6 +1152,28 @@ class ReceiverBindings:
         return self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                           DICTIONARY_INDEXER_TYPES)
 
+    def explicit_external_cast_reference(self, node, method, owner, raw, codec, aliases):
+        """Prove the nominal static type of a simple explicit external reference cast."""
+        while node and node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if len(children) != 1:
+                return None
+            node = children[0]
+        if not node or node.type != 'cast_expression' or node.has_error:
+            return None
+        kind, value = node.child_by_field_name('type'), node.child_by_field_name('value')
+        if not kind or not value or value.type != 'identifier':
+            return None
+        root = self.receiver(value, method, owner, raw, codec, aliases)
+        operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not operand or not (operand[1] == '#object' or self.reference_type('@' + operand[1])):
+            return None
+        target = self.value_type(kind, raw, codec, owner, method, aliases)
+        if (not target or not target.startswith('@external::') or
+                self.external_types.get(target[11:], (None,))[0] not in ('class', 'interface')):
+            return None
+        return owner, target[1:]
+
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
         from csharp_scalar_binding import scalar_arguments

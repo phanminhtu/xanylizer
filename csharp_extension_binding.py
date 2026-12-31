@@ -385,6 +385,11 @@ class ExtensionBindings:
         value = self.nominal_returns.get(location)
         return (owner, value[1:]) if value else None
 
+    def resolve_external_nominal(self, name, actual, count, namespaces, arguments, bindings):
+        resolver = (self.resolve_external_interface if bindings.external_types.get(actual[11:], (None,))[0] == 'interface'
+                    else self.resolve_external_class)
+        return resolver(name, actual, count, namespaces, arguments, bindings)
+
     def resolve_external_interface(self, name, actual, count, namespaces, arguments, bindings):
         """Select exact/base-interface or object extensions, including named optional arguments."""
         from csharp_scalar_binding import ScalarArguments, select_overload

@@ -1108,6 +1108,9 @@ def build_index(project, evaluated, replace=False):
                     nominal_result = (extensions.nominal_result_reference(
                         receiver, parent, owner, projected, codec, bindings, aliases, extension_scopes[owner])
                         if spelling in extensions.methods and receiver.type in ('identifier', 'invocation_expression') else None)
+                    if not nominal_result and spelling in extensions.methods and receiver.type in (
+                            'parenthesized_expression', 'cast_expression'):
+                        nominal_result = bindings.explicit_external_cast_reference(receiver, parent, owner, projected, codec, aliases)
                     if nominal_result:
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         at = source_position(raw, name, codec, file)
@@ -1393,7 +1396,7 @@ def build_index(project, evaluated, replace=False):
                     location = target_owner[1]
                 elif target_owner[0] == 'nominal_result_extension':
                     name, actual, count, namespaces, arguments = target_owner[1]
-                    location = extensions.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
+                    location = extensions.resolve_external_nominal(name, actual, count, namespaces, arguments, bindings)
                 elif target_owner[0] == 'sequence_extension':
                     location = extensions.resolve_string_sequence(*target_owner[1], bindings)
                 elif target_owner[0] == 'array_lambda_extension':

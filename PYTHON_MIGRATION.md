@@ -938,7 +938,10 @@ ancestry and Object member evidence, all competing applicable signatures,
 and a unique overload selected by the scalar argument rules. A source enum
 constant passed as a scalar argument retains its exact enum type only when
 the qualifier (including an alias) and member are verified against the
-source declaration prepass and lexical shadows are excluded. A typed local or
+source declaration prepass and lexical shadows are excluded. An explicit
+parenthesized cast of a proven reference-typed identifier to an exact
+external class/interface identity can also provide a nominal extension
+receiver; unknown/dynamic operands and missing target metadata do not. A typed local or
 parameter with an exact source class can also supply a primitive result
 from a selected instance method overload. The declaration prepass records
 the competing scalar-return signatures, and the resolver requires a complete
