@@ -956,6 +956,37 @@ namespace E {
         self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
                                                 ['string'], 1, False))
 
+    def test_array_callback_argument_uses_unique_source_method_not_shadows(self):
+        from csharp_extension_binding import callback_requires_element
+        raw = b"""class C {
+            void Run(string[] a) { a.Visit(x => Consume(x)); }
+            void Shadow(string[] a) {
+                System.Action<string> Consume = x => {};
+                a.Visit(x => Consume(x));
+            }
+            void Unknown(string[] a) { a.Visit(x => Overloaded(x)); }
+        }"""
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C'])
+        bindings.kinds['C'] = 'class'
+        bindings.classes.add('C')
+        bindings.callback_parameters[('C', 'Consume')] = ('string', False)
+        bindings.callback_parameters[('C', 'Overloaded')] = None
+        pending, result = [tree.root_node], []
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed(node.named_children))
+            if node.type != 'invocation_expression':
+                continue
+            function = node.child_by_field_name('function')
+            if function.type != 'identifier':
+                continue
+            method = node.parent
+            while method.type != 'method_declaration':
+                method = method.parent
+            result.append(callback_requires_element(node, 'x', 'string', method, 'C', raw, codec, bindings))
+        self.assertEqual(result, [True, False, False])
+
     def test_generic_array_action_object_overload_requires_context(self):
         from csharp_extension_binding import ExtensionBindings
         raw = b"""static class Ext {

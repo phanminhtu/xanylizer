@@ -1,0 +1,31 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N
+{
+    class Reader
+    {
+        void Run(string[] names, Entry[] entries)
+        {
+            names.Visit(name => { // call:array
+                Console.WriteLine(Read(name));
+            });
+            entries.Visit(entry => { // call:array
+                Add(entry);
+            });
+        }
+        string Read(string name) => name;
+        void Add(Entry entry) {}
+    }
+    class Entry {}
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

@@ -1230,6 +1230,30 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
     return element_value
 
 
+def callback_requires_element(node, parameter, element, method, owner, raw, codec, bindings):
+    """Prove the lambda's direct method argument excludes Action<object>."""
+    if node.type != 'invocation_expression' or element == 'object':
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'identifier' or not arguments:
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return False
+    values = [c for c in rows[0].children if c.type != 'comment']
+    if len(values) != 1 or values[0].type != 'identifier' or (
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+    lexical, anonymous = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+    if lexical is None or anonymous is None or spelling in lexical or spelling in anonymous:
+        return False
+    formal = bindings.exact_callback_parameter(owner, spelling, method, raw, codec)
+    return bool(formal == element and bindings.conversion_safe((element,)) and
+                not bindings.implicit_conversion('object', formal))
+
+
 def declared_array_call(invocation, receiver, method, owner, raw, codec, bindings, aliases):
     element_value = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
     if not element_value:
@@ -1266,7 +1290,8 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
             return None  # Nested scopes require their own contextual analysis.
         if (array_lambda_indexer(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
-                array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings)):
+                array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
+                callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True
         if (node.type == 'return_statement' and node.named_children) or node.type == 'yield_statement':

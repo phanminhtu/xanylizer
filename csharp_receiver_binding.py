@@ -364,6 +364,7 @@ class ReceiverBindings:
         self.inherited_method_returns = set()
         self.static_sequence_returns = {}
         self.scalar_result_methods = {}
+        self.callback_parameters = {}
         self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
@@ -1718,6 +1719,34 @@ class ReceiverBindings:
                 elif (require_type_name and name not in self.simple_type_names) or not self.external_extension_safe(base, name):
                     return False
         return True
+
+    def exact_callback_parameter(self, owner, name, method, raw, codec):
+        """A unique same-class method whose base lookup cannot add candidates."""
+        row = self.callback_parameters.get((owner, name))
+        if not row or owner not in self.classes or (static_scope(method, raw, codec) and not row[1]):
+            return None
+        # Reject an unknown base/member group. Source classes with no explicit
+        # base still inherit Object, whose existing members cannot prove this.
+        from csharp_extension_binding import OBJECT_MEMBERS
+        if name in OBJECT_MEMBERS or self.static_imports(method):
+            return None
+        pending, seen = [owner], set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if (current != owner and (current, name) in self.scalar_members or
+                    current in self.incomplete_type_bases or
+                    current in self.base_types and not self.type_bases.get(current)):
+                return None
+            for base in self.type_bases.get(current, ()):
+                parent = self.resolve(base, base=True)
+                if parent:
+                    pending.append(parent)
+                elif not self.external_extension_safe(base, name):
+                    return None
+        return row[0]
 
     def simple_nameof_operand(self, invocation, method, owner, raw, codec):
         """Prove the contextual operator, not a user-defined method/delegate."""

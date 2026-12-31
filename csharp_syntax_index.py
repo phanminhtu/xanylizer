@@ -584,6 +584,20 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 not any(result_signature.modes)):
                             result_row = result_signature, primitive, assembly_accessible(modifiers)
                         bindings.scalar_result_methods.setdefault((owner, spelling), []).append(result_row)
+                        # Preserve a unique simple one-argument method declaration
+                        # for contextual Action<T> applicability proof. Every
+                        # duplicate/unsupported method remains a blocker.
+                        callback = None
+                        if bounds == (1, 1) and not any(c.type in ('type_parameter_list',
+                                'explicit_interface_specifier') for c in node.named_children):
+                            sig = scalar_signature(node, projected, codec, allow_static=True,
+                                                   bindings=bindings, owner=owner, aliases=aliases)
+                            if sig and len(sig) == 1 and not sig.params and not any(sig.modes) and not any(sig.optional):
+                                callback = sig[0], 'static' in modifiers
+                        callback_key = owner, spelling
+                        bindings.callback_parameters[callback_key] = (
+                            callback if callback_key not in bindings.callback_parameters else None)
+
                         if (supported and bounds == (0, 0) and 'static' in modifiers and
                                 returns.type in ('generic_name', 'qualified_name') and
                                 bindings.method_returns.get((owner, spelling))):
