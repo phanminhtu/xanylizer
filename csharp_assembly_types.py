@@ -216,8 +216,8 @@ def assembly_types(data, member_names=()):
                 name, '@external::' + name if name else None)
         return None
 
-    def generic_getter_signature(at, arity, parameters):
-        """Exact instance getter returning a VAR with zero or one VAR arguments."""
+    def generic_accessor_signature(at, arity, parameters, setter=False):
+        """Exact instance getter VAR or void setter, with positional VAR arguments."""
         if not blobs or not arity:
             return None
         value = integer(at + 8 + string_size, blob_size)
@@ -230,8 +230,12 @@ def assembly_types(data, member_names=()):
         count, cursor = compressed(cursor + 1, end)
         if count != parameters:
             return None
+        if setter:
+            if cursor >= end or number('B', cursor) != 0x01:  # VOID
+                return None
+            cursor += 1
         positions = []
-        for _ in range(count + 1):
+        for _ in range(count + (0 if setter else 1)):
             if cursor >= end or number('B', cursor) != 0x13:
                 return None
             position, cursor = compressed(cursor + 1, end)
@@ -312,7 +316,7 @@ def assembly_types(data, member_names=()):
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
-        generic_getters, generic_indexers, direct_names = {}, [], set()
+        generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -334,13 +338,16 @@ def assembly_types(data, member_names=()):
                 method_flags = number('H', at + 6)
                 if arity and name == 'Item':
                     direct_names.add(name)
-                if arity and name.startswith('get_'):
+                if arity and (name.startswith('get_') or name == 'set_Item'):
                     public_instance = method_flags & 7 == 6 and method_flags & 0x800 and not method_flags & 0x10
                     if name == 'get_Item':
-                        signature = generic_getter_signature(at, arity, 1) if public_instance else None
+                        signature = generic_accessor_signature(at, arity, 1) if public_instance else None
                         generic_indexers.append(signature)
+                    elif name == 'set_Item':
+                        signature = generic_accessor_signature(at, arity, 2, setter=True) if public_instance else None
+                        generic_setters.append(signature)
                     elif name[4:] in member_names:
-                        signature = generic_getter_signature(at, arity, 0) if public_instance else None
+                        signature = generic_accessor_signature(at, arity, 0) if public_instance else None
                         generic_getters.setdefault(name[4:], []).append(signature[0] if signature else None)
                 if (name == 'get_Item' and method_flags & 7 == 6 and
                         method_flags & 0x800 and not method_flags & 0x10):
@@ -390,6 +397,10 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_indexers[0],)
+        if len(generic_setters) == 1 and generic_setters[0] is not None and 'Item' not in direct_names:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None)
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_setters[0],)
     return result
 
 

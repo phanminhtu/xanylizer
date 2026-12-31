@@ -858,6 +858,69 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
 
+    def test_dictionary_field_delegate_lambda_requires_exact_initializer_and_setter(self):
+        raw = b"""using System;
+        using System.Collections.Generic;
+        class C {
+            static Dictionary<string,Action<C,int,Editor>> Good = new() {
+                ["x"] = static (model,i,editor) => editor.Text.Flag(),
+                [nameof(Good)] = static (model,i,editor) => editor.Text.Flag()
+            };
+            static Dictionary<string,Action<C,int,Editor>> WrongKey = new() { [1] = (c,i,e) => e.Text.Flag() };
+            static Dictionary<string,Action<C,int,Editor>> CollectionAdd = new() { { "x", (c,i,e) => e.Text.Flag() } };
+            static Dictionary<string,Action<C,int,Editor>> Explicit = new Dictionary<string,Action<C,int,Editor>>() {
+                ["x"] = (c,i,e) => e.Text.Flag()
+            };
+            static Dictionary<string,Action<C,int,Editor>> WrongType = new Dictionary<string,Action<Editor,int,C>>() {
+                ["x"] = (e,i,c) => e.Text.Flag()
+            };
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        fields = [n.named_children[-1].named_children[-1] for n in declaration.child_by_field_name('body').named_children]
+        tick = chr(96)
+        dictionary = 'System.Collections.Generic.Dictionary' + tick + '2'
+        info = ('class', ('System.Object',), frozenset({'Item'}), None, {}, {}, (), (None, ()), {}, (1, 0), (0, 1))
+        external = {
+            dictionary: info,
+            'System.Action' + tick + '3': ('class', ('System.MulticastDelegate',), frozenset(), ''),
+        }
+        bindings = ReceiverBindings(['C', 'Editor'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def contexts():
+            output = []
+            for field in fields:
+                pending = [field]
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'lambda_expression':
+                        output.append(bindings.field_delegate_parameters(field, node, 'C', raw, codec, aliases))
+                    pending.extend(reversed(node.named_children))
+            return output
+        model = {'model': ('C', 'global::C'), 'i': ('C', '#int'), 'editor': ('C', 'global::Editor')}
+        short = {'c': ('C', 'global::C'), 'i': ('C', '#int'), 'e': ('C', 'global::Editor')}
+        self.assertEqual(contexts(), [model, model, None, None, short, None])
+        bindings.field_delegate_bindings.clear()
+        external[dictionary] = info[:10]
+        self.assertEqual(contexts(), [None] * 6)
+        bindings.field_delegate_bindings.clear()
+        external[dictionary] = info[:10] + ((1, 0),)
+        self.assertEqual(contexts(), [None] * 6)
+        bindings.field_delegate_bindings.clear()
+        external[dictionary] = info
+        bindings.scalar_members[('C', 'nameof')] = None
+        self.assertEqual(contexts(), [model, None, None, None, short, None])
+        del bindings.scalar_members[('C', 'nameof')]
+        bindings.base_types.add('C')
+        bindings.type_bases['C'] = [('C', 'external::Lib.Base')]
+        external['Lib.Base'] = ('class', ('System.Object',), frozenset(), '')
+        external['System.Object'] = ('class', (), frozenset(), '')
+        bindings.field_delegate_bindings.clear()
+        self.assertEqual(contexts(), [model, model, None, None, short, None])
+        external['Lib.Base'] = ('class', ('System.Object',), frozenset({'nameof'}), '')
+        bindings.field_delegate_bindings.clear()
+        self.assertEqual(contexts(), [model, None, None, None, short, None])
+
     def test_direct_field_delegate_context_requires_nominal_exact_parameters(self):
         raw = b"""using System;
         class C {

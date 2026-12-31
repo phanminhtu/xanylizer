@@ -1202,7 +1202,7 @@ class ReceiverBindings:
             spelling = info[1][0] if info[0] == 'class' and info[1] else None
         return None
 
-    def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None):
+    def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None, require_type_name=True):
         """Check inherited members, using the declaration prepass when needed."""
         pending, seen = [owner], set()
         while pending:
@@ -1221,7 +1221,7 @@ class ReceiverBindings:
                 parent = self.resolve(base, base=True)
                 if parent:
                     pending.append(parent)
-                elif name not in self.simple_type_names or not self.external_extension_safe(base, name):
+                elif (require_type_name and name not in self.simple_type_names) or not self.external_extension_safe(base, name):
                     return False
         return True
 
@@ -1453,16 +1453,70 @@ class ReceiverBindings:
             return None
         return arguments[:-1] if stem == 'System.Func' else arguments
 
+    def dictionary_initializer_delegate_value(self, field, expression, value, owner, raw, codec, aliases):
+        """Prove a lambda assigned to an exact nominal Dictionary string indexer."""
+        parts = generic_parts(value) if value else None
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        if not parts or parts[0] != '@external::' + dictionary or len(parts[1]) != 2 or parts[1][0] != '#string':
+            return None
+        info = self.external_types.get(dictionary)
+        if (not info or info[0] != 'class' or len(info) < 11 or
+                not info[9] or not info[10] or tuple(info[9]) != (1, 0) or tuple(info[10]) != (0, 1)):
+            return None
+        assignment = expression.parent
+        if (not assignment or assignment.type != 'assignment_expression' or
+                assignment.child_by_field_name('right') != expression):
+            return None
+        operator, left = assignment.child_by_field_name('operator'), assignment.child_by_field_name('left')
+        if not operator or operator.type != '=' or not left or left.type != 'element_binding_expression':
+            return None
+        initializer = assignment.parent
+        creation = initializer.parent if initializer and initializer.type == 'initializer_expression' else None
+        if not creation or creation.parent != field:
+            return None
+        if creation.type == 'object_creation_expression':
+            if self.value_type(creation.child_by_field_name('type'), raw, codec, owner, field, aliases) != value:
+                return None
+        elif creation.type != 'implicit_object_creation_expression':
+            return None
+        args = [c for c in left.named_children if c.type != 'comment']
+        if len(args) != 1 or args[0].type != 'argument' or args[0].child_by_field_name('name'):
+            return None
+        children = [c for c in args[0].children if c.type != 'comment']
+        if len(children) != 1 or not children[0].is_named:
+            return None
+        key = children[0]
+        if key.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+            if raw[key.start_byte:key.end_byte].decode(codec).lower().endswith('u8'):
+                return None
+        elif key.type == 'invocation_expression':
+            function, arguments = key.child_by_field_name('function'), key.child_by_field_name('arguments')
+            if (not function or function.type != 'identifier' or raw[function.start_byte:function.end_byte].decode(codec) != 'nameof' or
+                    not arguments or self.static_imports(field) or not self.unshadowed_qualifier(
+                        owner, 'nameof', require_type_name=False)):
+                return None
+            items = [c for c in arguments.named_children if c.type != 'comment']
+            if len(items) != 1 or items[0].type != 'argument' or items[0].child_by_field_name('name'):
+                return None
+            names = [c for c in items[0].children if c.type != 'comment']
+            if len(names) != 1 or names[0].type not in ('identifier', 'member_access_expression'):
+                return None
+        else:
+            return None
+        return '@' + parts[1][1] if parts[1][1].startswith('external::') else None
+
     def field_delegate_parameters(self, field, expression, owner, raw, codec, aliases):
-        """Prove a direct field delegate initializer's positional parameters."""
+        """Prove positional delegate parameters in a supported field initializer."""
         if expression in self.field_delegate_bindings:
             return self.field_delegate_bindings[expression]
         self.field_delegate_bindings[expression] = None
         if (field.type != 'variable_declarator' or field.parent.type != 'variable_declaration' or
-                field.parent.parent.type != 'field_declaration' or expression.parent != field or
+                field.parent.parent.type != 'field_declaration' or
                 expression.type != 'lambda_expression' or expression.has_error):
             return None
         value = self.value_type(field.parent.child_by_field_name('type'), raw, codec, owner, field, aliases)
+        if expression.parent != field:
+            value = self.dictionary_initializer_delegate_value(field, expression, value, owner, raw, codec, aliases)
         slots = self.delegate_parameter_types(value, owner)
         parameters = expression.child_by_field_name('parameters')
         if slots is None or not parameters:
@@ -1501,7 +1555,7 @@ class ReceiverBindings:
         return result
 
     def field_lambda_context(self, node, field, owner, raw, codec, aliases):
-        """Only a proven direct field lambda body; never bypass nested scopes."""
+        """Only a proven field lambda body; never bypass nested scopes."""
         current = node.parent
         while current and current != field:
             if current.type == 'lambda_expression':

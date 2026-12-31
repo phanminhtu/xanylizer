@@ -869,7 +869,12 @@ lambda initialized to a verified closed framework Action/Func can establish
 its positional input parameters, including typed, implicit single and
 parenthesized forms. The target delegate identity and arity, exact explicit
 parameter types, lexical lambda body and source read/extension applicability
-must all be established. Nested or unknown delegate contexts remain excluded.
+must all be established. A lambda assigned to the string-keyed indexer in
+a field's exact nominal Dictionary initializer can use the same delegate
+proof when both matching generic getter and void setter VAR signatures
+are verified, the creation type matches the field, and its one key is
+a string literal or an unshadowed nameof expression. Other nested or
+unknown delegate contexts remain excluded.
 
 The built-in string indexer with an exactly proven string receiver and
 one positional int key has char type for extension receivers and scalar

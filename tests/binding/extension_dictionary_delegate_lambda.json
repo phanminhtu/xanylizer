@@ -1,0 +1,94 @@
+{
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    null,
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "System.Action`3": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.IO.FileInfo": [
+    "class",
+    [
+      "System.IO.FileSystemInfo"
+    ],
+    [
+      "Name"
+    ],
+    "",
+    {
+      "Name": "string"
+    }
+  ],
+  "System.IO.FileSystemInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Name"
+    ],
+    "",
+    {
+      "Name": "string"
+    }
+  ],
+  "System.Exception": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}
