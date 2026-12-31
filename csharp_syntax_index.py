@@ -577,6 +577,7 @@ def build_index(project, evaluated, replace=False):
         top_shadows = None
         extension_scopes = {}
         array_lambda_cache = {}
+        selector_bound = set()
 
         def receiver_shadows(parent, owner):
             names = possible_shadows(parent, projected, codec, ignore_receivers=True)
@@ -969,7 +970,7 @@ def build_index(project, evaluated, replace=False):
                             accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier, imports)),
                                              spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
-            if node.type != 'invocation_expression':
+            if node.type != 'invocation_expression' or node.id in selector_bound:
                 continue
             function = node.child_by_field_name('function')
             if not function or function.type not in ('identifier', 'generic_name', 'member_access_expression'):
@@ -1022,6 +1023,21 @@ def build_index(project, evaluated, replace=False):
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
+                if arity is None and not field_initializer:
+                    if owner not in extension_scopes:
+                        extension_scopes[owner] = visible_namespaces(owner, tree.root_node, projected, codec, extensions.imports)
+                    selected = extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                             extension_scopes[owner])
+                    if selected:
+                        enclosing = source_position(raw, member, codec, file)
+                        for call, identifier, location in selected:
+                            at = source_position(raw, identifier, codec, file)
+                            selector_bound.add(call.id)
+                            calls.append((('verified_selector_extension', location), '.' + projected[
+                                          identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@'),
+                                          owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                          None, receiver.type, None, argument_count(call)))
+                        continue
                 array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases)
                                if not field_initializer else None)
                 if array_count is not None:
@@ -1370,8 +1386,10 @@ def build_index(project, evaluated, replace=False):
         value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
-                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension'):
-                if target_owner[0] == 'nominal_result_extension':
+                                                                     'strict_scalar_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension'):
+                if target_owner[0] == 'verified_selector_extension':
+                    location = target_owner[1]
+                elif target_owner[0] == 'nominal_result_extension':
                     name, actual, count, namespaces, arguments = target_owner[1]
                     location = extensions.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
                 elif target_owner[0] == 'sequence_extension':

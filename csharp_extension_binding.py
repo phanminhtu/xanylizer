@@ -77,6 +77,7 @@ class ExtensionBindings:
         self.array_shapes = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
+        self.func_selector_shapes = {}
 
     def global_import(self, spelling):
         imported = namespace_import(spelling) if re.match(r'global\s+using\b', spelling) else None
@@ -163,6 +164,10 @@ class ExtensionBindings:
         shape = generic_array_shape(method, rows, raw, codec, bindings, owner, aliases)
         if shape:
             self.array_shapes[location] = shape
+        if base_simple and nominal and generic and not params and not by_reference and not any(optional):
+            shape = generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal)
+            if shape:
+                self.func_selector_shapes[location] = shape
         result = primitive_type(method.child_by_field_name('returns'), raw, codec)
         if simple and full_signature and result:
             self.scalar_returns[location] = result
@@ -233,6 +238,90 @@ class ExtensionBindings:
         exact = [row[1] for row, receiver in possible if receiver == 'array']
         return exact[0] if len(exact) == 1 else None
 
+
+    def func_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Prove every generic Func selector before emitting either outer or inner calls."""
+        if (not self.func_selector_shapes or self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.func_selector_shapes for row in rows):
+            return None
+        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        if not reference or not reference[1].startswith('external::'):
+            return None
+        actual = '@' + reference[1]
+        chain, current = set(), actual
+        while current not in chain:
+            info = bindings.external_types.get(current[11:])
+            if not info or info[0] != 'class' or spelling in info[2] or current[11:] in bindings.types:
+                return None
+            chain.add(current)
+            if current == '@external::System.Object':
+                break
+            if not info[1] or not info[1][0]:
+                return None
+            current = '@external::' + info[1][0]
+        else:
+            return None
+        candidates = []
+        for row in rows:
+            formal = row[7]
+            if (not formal or not formal.startswith('@external::') or
+                    bindings.external_types.get(formal[11:], (None,))[0] != 'class'):
+                return None
+            if formal not in chain:
+                continue
+            shape = self.func_selector_shapes.get(row[1])
+            if not shape or formal != actual:
+                return None
+            candidates.append((row[1], shape))
+        if len(candidates) != 1:
+            return None
+        location, inputs = candidates[0]
+        args = [c for c in arguments.named_children if c.type != 'comment']
+        if len(args) != len(inputs):
+            return None
+        inner_calls = []
+        for argument, input_type in zip(args, inputs):
+            if argument.type != 'argument' or argument.child_by_field_name('name'):
+                return None
+            children = [c for c in argument.children if c.type != 'comment']
+            if len(children) != 1 or children[0].type != 'lambda_expression':
+                return None
+            expression = children[0]
+            parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+            if (not parameter or parameter.type != 'implicit_parameter' or not body or
+                    body.type != 'invocation_expression'):
+                return None
+            parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec)
+            selector = body.child_by_field_name('function')
+            if not selector or selector.type != 'member_access_expression':
+                return None
+            value, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
+            if not value or not inner_name or inner_name.type != 'identifier':
+                return None
+            bound = bindings.external_expression_reference(value, method, owner, raw, codec, aliases,
+                                                           root=(parameter_name, (owner, input_type)))
+            primitive = bound[1][1:] if bound and bound[1].startswith('#') else None
+            if primitive not in PRIMITIVES:
+                return None
+            values = contextual_scalar_arguments(body, method, owner, raw, codec, bindings, aliases)
+            if values is None:
+                return None
+            target = self.resolve(raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@'),
+                                  primitive, len(values), namespaces, values, bindings=bindings, require_applicable=True)
+            if self.scalar_returns.get(target) not in PRIMITIVES:
+                return None
+            inner_calls.append((body, inner_name, target))
+        return [(invocation, name, location), *inner_calls]
 
     def nominal_result_reference(self, node, method, owner, raw, codec, bindings, aliases, namespaces, depth=0):
         """Preserve a verified nominal source extension result, directly or through var."""
@@ -457,6 +546,36 @@ class ExtensionBindings:
         accepts_optional = row[8] and row[9] <= count <= arity
         return location if (supported and arity == count or accepts_optional) and (
             kind in (receiver, 'object', 'generic')) else None
+
+
+def generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal):
+    """Known nominal receiver and one Func<TInput,TResult> per independent type parameter."""
+    from csharp_receiver_binding import generic_parts
+    from csharp_scalar_binding import scalar_signature
+
+    signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                 bindings=bindings, owner=owner, aliases=aliases, extension=True)
+    if (not signature or signature[0] != nominal or not signature.generic_arity or
+            signature.generic_arity != len(signature) - 1 or signature.params or
+            any(signature.modes) or any(signature.optional)):
+        return None
+    func = 'System.Func' + chr(96) + '2'
+    info = bindings.external_types.get(func)
+    if not info or info[0] != 'class' or info[1][:1] != ('System.MulticastDelegate',) or func in bindings.types:
+        return None
+    inputs, slots = [], []
+    for value in signature[1:]:
+        parts = generic_parts(value)
+        if not parts or parts[0] != '@external::' + func or len(parts[1]) != 2:
+            return None
+        input_type, result = parts[1]
+        if (not input_type.startswith('external::') or
+                bindings.external_types.get(input_type[10:], (None,))[0] != 'class' or
+                not re.fullmatch(r'#~[0-9]+', result)):
+            return None
+        inputs.append(input_type)
+        slots.append(int(result[2:]))
+    return tuple(inputs) if sorted(slots) == list(range(signature.generic_arity)) else None
 
 
 def generic_array_shape(method, rows, raw, codec, bindings, owner, aliases):

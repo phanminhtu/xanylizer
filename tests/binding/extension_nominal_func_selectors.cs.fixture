@@ -1,0 +1,20 @@
+using System;
+using System.Collections.Concurrent;
+using System.Data;
+using E;
+namespace N {
+    class C {
+        void Run(DataTable table, DataView view) {
+            table.Map(row => row["key"].ReadText(), row => row["value"].ReadNumber()); // call:mapTable,text,number
+            view.Map(row => row["key"].ReadText(), row => row["value"].ReadNumber()); // call:mapView,text,number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static ConcurrentDictionary<TKey, TValue> Map<TKey, TValue>(this DataTable table, Func<DataRowView, TKey> key, Func<DataRowView, TValue> value) => new(); // target:mapTable
+        public static ConcurrentDictionary<TKey, TValue> Map<TKey, TValue>(this DataView view, Func<DataRowView, TKey> key, Func<DataRowView, TValue> value) => new(); // target:mapView
+        public static string ReadText(this object value) => ""; // target:text
+        public static int ReadNumber(this object value) => 0; // target:number
+    }
+}

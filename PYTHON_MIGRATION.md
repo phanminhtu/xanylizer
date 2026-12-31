@@ -950,6 +950,16 @@ and ordinary indexer reads/writes, rather than using a value-only encoding.
 The selected source indexer result can expose an exact readable instance
 property of known external type for a nominal extension receiver, and
 continue through that extension's verified nominal return.
+For a known external nominal receiver, a source generic extension can
+also receive one expression-bodied implicit Func<TInput,TResult> selector
+per independent unconstrained method type parameter. The declaration
+must verify the framework delegate identity and exact external input type.
+The resolver requires a unique compatible receiver overload, a complete
+external class ancestry, and an applicable scalar-return source extension
+on each selector's exact contextual indexer/getter. Both generic result
+types must be proven before recording any of the involved source calls.
+Unknown competitors, missing signatures, ambiguous results and unsupported
+lambda bodies do not establish the contextual binding.
 Public external
 indexers with a consistent return type and public instance property getters
 can bind receiver chains, including through inherited library properties. Supported numeric, bool and char

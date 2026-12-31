@@ -675,6 +675,62 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_nominal_func_selectors_require_complete_overload_and_both_results(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System;
+        using System.Data;
+        class C {
+            void Run(DataTable table, DataView view) {
+                table.Map(row => row["x"].Text(), row => row["y"].Number());
+                table.Map(row => row["x"].Text(), row => row[1].Number());
+                table.Map(row => row["x"].Text(), row => row["y"].Unknown());
+            }
+        }
+        static class Ext {
+            public static object Map<K,V>(this DataTable table, Func<DataRowView,K> key, Func<DataRowView,V> value) => null;
+            public static object Map<K,V>(this DataView view, Func<DataRowView,K> key, Func<DataRowView,V> value) => null;
+            public static string Text(this object value) => "";
+            public static int Number(this object value) => 0;
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        table, view, row = ('System.Data.' + name for name in ('DataTable', 'DataView', 'DataRowView'))
+        obj = 'System.Object'
+        info = ('class', (obj,), frozenset(), '')
+        row_info = ('class', (obj,), frozenset(), 'object', {}, {}, (('string',),))
+        func = 'System.Func' + chr(96) + '2'
+        external = {table: info, view: info, row: row_info, obj: ('class', (), frozenset(), ''),
+                    func: ('class', ('System.MulticastDelegate',), frozenset(), '')}
+        bindings = ReceiverBindings(['C', 'Ext'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            name = declaration.child_by_field_name('name')
+            spelling = raw[name.start_byte:name.end_byte].decode(codec)
+            extensions.add_method('Ext', spelling, ('Ext', 'fixture', i, 1), declaration, raw, codec, bindings, aliases)
+        calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
+        expected = [('Ext', 'fixture', n, 1) for n in (0, 2, 3)]
+
+        def actual():
+            result = [extensions.func_selector_call(call, method, 'C', raw, codec, bindings, aliases, {''})
+                      for call in calls]
+            return [[item[2] for item in group] if group else None for group in result]
+
+        self.assertEqual(actual(), [expected, None, None])
+        external[row] = row_info[:6] + ((('string',), ('int',)),)
+        self.assertEqual(actual(), [expected, expected, None])
+        external[row] = row_info
+        external[table] = ('class', (obj,), frozenset({'Map'}), '')
+        self.assertEqual(actual(), [None] * 3)
+        external[table] = info
+        extensions.methods['Map'].append(extensions.methods['Map'][0])
+        self.assertEqual(actual(), [None] * 3)
+        extensions.methods['Map'].pop()
+        del external[obj]
+        self.assertEqual(actual(), [None] * 3)
+
     def test_nominal_source_extension_result_requires_verified_overload_and_var_scope(self):
         from csharp_extension_binding import ExtensionBindings
 
