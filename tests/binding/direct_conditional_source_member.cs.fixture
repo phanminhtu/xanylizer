@@ -10,6 +10,7 @@ namespace Demo
         {
             _ = item?.Name; // read:name
             item?.Touch(); // call:touch
+            _ = item?.Child; // read:child
             Child?.Touch(); // call:touch
             _ = Child?.Name; // read:child,name
             _ = this.Child?.Name; // read:child,name

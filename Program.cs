@@ -288,7 +288,16 @@ static async Task<int> Run(string[] args)
                     var expression = node.AncestorsAndSelf().OfType<ExpressionSyntax>().FirstOrDefault() ?? node;
                     if (expression.Parent is MemberAccessExpressionSyntax access && access.Name == expression)
                         expression = access;
+                    else if (expression.Parent is MemberBindingExpressionSyntax binding && binding.Name == expression)
+                        expression = binding;
                     var operation = model.GetOperation(expression);
+                    if (operation == null && expression is MemberBindingExpressionSyntax)
+                    {
+                        if (expression.Parent is InvocationExpressionSyntax conditionalCall && conditionalCall.Expression == expression)
+                            operation = model.GetOperation(conditionalCall);
+                        else if (expression.Parent is ConditionalAccessExpressionSyntax conditional && conditional.WhenNotNull == expression)
+                            operation = (model.GetOperation(conditional) as IConditionalAccessOperation)?.WhenNotNull;
+                    }
                     string kind = GetKind(operation);
                     references.Add(new { Definition = group.Definition.ToDisplayString(),
                         Location = GetLocation(reference.Location, root),
@@ -678,7 +687,16 @@ static int ExportIndex(Compilation compilation, string root, string projectPath,
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
             if (node is not (SimpleNameSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax or ElementAccessExpressionSyntax or ConstructorInitializerSyntax or AttributeSyntax)) continue;
+            var expression = node;
+            if (node.Parent is MemberAccessExpressionSyntax access && access.Name == node) expression = access;
+            else if (node.Parent is MemberBindingExpressionSyntax binding && binding.Name == node) expression = binding;
             var info = model.GetSymbolInfo(node);
+            if (info.Symbol == null && expression is MemberBindingExpressionSyntax)
+            {
+                info = model.GetSymbolInfo(expression);
+                if (info.Symbol == null && expression.Parent is InvocationExpressionSyntax conditionalCall && conditionalCall.Expression == expression)
+                    info = model.GetSymbolInfo(conditionalCall);
+            }
             var symbol = info.Symbol;
             if (symbol == null)
             {
@@ -694,9 +712,14 @@ static int ExportIndex(Compilation compilation, string root, string projectPath,
             if (!SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) &&
                 (symbol is not (IMethodSymbol or IPropertySymbol) || symbol.ContainingAssembly == null)) continue;
             if (symbol is IMethodSymbol method && method.ReducedFrom != null) symbol = method.ReducedFrom;
-            var expression = node;
-            if (node.Parent is MemberAccessExpressionSyntax access && access.Name == node) expression = access;
             var operation = model.GetOperation(expression);
+            if (operation == null && expression is MemberBindingExpressionSyntax)
+            {
+                if (expression.Parent is InvocationExpressionSyntax conditionalInvocation && conditionalInvocation.Expression == expression)
+                    operation = model.GetOperation(conditionalInvocation);
+                else if (expression.Parent is ConditionalAccessExpressionSyntax conditional && conditional.WhenNotNull == expression)
+                    operation = (model.GetOperation(conditional) as IConditionalAccessOperation)?.WhenNotNull;
+            }
             string kind = GetKind(operation);
             if (operation == null && expression.Parent is InvocationExpressionSyntax invocation && invocation.Expression == expression) kind = "Invocation";
             var owner = model.GetEnclosingSymbol(node.SpanStart);
