@@ -605,6 +605,64 @@ def concrete_dictionary_fixture(variant='exact'):
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_inherited_same_name_point_to_client_requires_exact_nominal_call(self):
+        import json
+        import runpy
+        from csharp_syntax import parse_source
+        root = Path(__file__).parent
+        fixture = root / 'tests/python-binding/inherited_same_name_external_point_to_client.cs.fixture'
+        self.assertEqual(runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case'](fixture), 4)
+        raw = json.loads(fixture.with_suffix('').with_suffix('.json').read_text())
+        metadata = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                    for name, (kind, bases, members, indexer, *rest) in raw.items()}
+        bindings = ReceiverBindings(['Demo.Group', 'Demo.Caller'], external_types=metadata)
+        bindings.add_type('Demo.Group', 'class', True, ('Demo.Group', 'external::System.Windows.Forms.GroupBox'))
+        bindings.add_type('Demo.Caller', 'class', True, ('Demo.Caller', 'external::System.Windows.Forms.UserControl'))
+        point = '@external::System.Drawing.Point'
+        self.assertTrue(bindings.source_class_point_to_client_value_read('Demo.Group', 'PointToClient', point))
+        self.assertFalse(bindings.source_class_point_to_client_value_read('Demo.Group', 'PointToClient', '@external::System.Drawing.Size'))
+        self.assertFalse(bindings.source_class_point_to_client_value_read('Demo.Group', 'PointToClient', None))
+        control = 'System.Windows.Forms.Control'
+        exact = metadata[control]
+        metadata[control] = exact[:11] + ({},) + exact[12:]
+        self.assertFalse(bindings.source_class_point_to_client_value_read('Demo.Group', 'PointToClient', point))
+        metadata[control] = exact
+        bindings.method_returns['Demo.Group', 'PointToClient'] = None
+        self.assertFalse(bindings.source_class_point_to_client_value_read('Demo.Group', 'PointToClient', point))
+        # A same-name local/parameter can't be treated as the static Cursor type.
+        source = b'class Caller { void Run(object Cursor) { X.PointToClient(Cursor.Position); } }'
+        codec, tree = parse_source(source)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        invocation = method.child_by_field_name('body').named_children[0].named_children[0]
+        self.assertIsNone(bindings.point_to_client_argument(invocation, method, 'Demo.Caller', source, codec, {}))
+
+    def test_source_class_external_nested_getter_read_requires_exact_property_metadata(self):
+        import json
+        raw = json.loads((Path(__file__).parent / 'tests/binding/inherited_same_name_external_nested_getter.json').read_text())
+        metadata = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                    for name, (kind, bases, members, indexer, *rest) in raw.items()}
+        source = 'Demo.Entries'
+        child, parent = ('System.Collections.Specialized.' + name for name in
+                         ('NameValueCollection', 'NameObjectCollectionBase'))
+        bindings = ReceiverBindings([source], external_types=metadata)
+        bindings.add_type(source, 'class', True, (source, 'external::' + child))
+        self.assertTrue(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+        self.assertIsNone(bindings.source_class_external_getter(source, 'Keys', source))
+        row = metadata[parent]
+        metadata[parent] = row[:24]
+        self.assertFalse(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+        metadata[parent] = row
+        bindings.method_returns[source, 'Keys'] = None
+        self.assertFalse(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+        del bindings.method_returns[source, 'Keys']
+        bindings.incomplete_type_bases.add(source)
+        self.assertFalse(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+        bindings.incomplete_type_bases.clear()
+        metadata[child] = ('class', (parent,), frozenset({'Keys'}), '')
+        self.assertFalse(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+        del metadata[child]
+        self.assertFalse(bindings.source_class_external_nominal_getter_exists(source, 'Keys'))
+
     def test_concrete_dictionary_projection_requires_exact_nested_class_and_slot(self):
         from csharp_assembly_cache import AssemblyMetadataCache
         from csharp_syntax import parse_source

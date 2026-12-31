@@ -3765,6 +3765,89 @@ class ReceiverBindings:
             current = self.resolve(base, base=True)
         return None
 
+    def source_class_external_member_info(self, current, name):
+        """Nearest unhidden CLI member declaration through a source class chain."""
+        seen = set()
+        while current and current not in seen and current in self.classes:
+            if (current in self.incomplete_type_bases or (current, name) in self.scalar_members or
+                    (current, name) in self.members or (current, name) in self.method_returns or
+                    (current, name) in self.nested_names or current not in self.base_types):
+                return None
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                target = base[1][10:]
+                while target and target not in seen:
+                    seen.add(target)
+                    info = self.external_types.get(target)
+                    if not info or target in self.types or info[0] != 'class':
+                        return None
+                    if name in info[2]:
+                        return target, info
+                    target = info[1][0] if info[1] else None
+                return None
+            current = self.resolve(base, base=True)
+        return None
+
+    def source_class_external_nominal_getter_exists(self, current, name):
+        """Prove only an inherited instance property read, not its return type."""
+        found = self.source_class_external_member_info(current, name)
+        if not found:
+            return False
+        _, info = found
+        # Exact PropertyMap/MethodSemantics proof of a unique public
+        # instance nominal getter. Its nested return may be absent from
+        # the public type catalog; do not infer that return type.
+        value = info[24].get(name) if len(info) > 24 and info[24] else None
+        return bool(value and value.startswith('@external::') and len(info) > 4 and info[4].get(name) == value)
+
+    def source_class_point_to_client_value_read(self, current, name, argument):
+        point = '@external::System.Drawing.Point'
+        if (name != 'PointToClient' or argument != point or 'System.Drawing.Point' in self.types or
+                self.external_types.get('System.Drawing.Point', (None,))[0] != 'struct'):
+            return False
+        found = self.source_class_external_member_info(current, name)
+        if not found or found[0] != 'System.Windows.Forms.Control':
+            return False
+        info = found[1]
+        shape = info[11].get(name) if len(info) > 11 and info[11] else None
+        return bool(shape and shape[0] == point and tuple(tuple(row) for row in shape[1]) == ((point,),))
+
+    def point_to_client_argument(self, invocation, method, owner, raw, codec, aliases):
+        """One exact Cursor.Position point, including a same-name inherited Cursor getter."""
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        if len(rows) != 1 or rows[0].type != 'argument' or invocation.has_error:
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        value = values[0] if len(values) == 1 else None
+        if not value or value.type != 'member_access_expression':
+            return None
+        point = '@external::System.Drawing.Point'
+        if self.static_external_member_value(value, method, owner, raw, codec, aliases) == point:
+            return point
+        receiver, member = value.child_by_field_name('expression'), value.child_by_field_name('name')
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[receiver.start_byte:receiver.end_byte].decode(codec) != 'Cursor' or
+                raw[member.start_byte:member.end_byte].decode(codec) != 'Position' or
+                static_scope(method, raw, codec)):
+            return None
+        names, scoped = local_names(method, raw, codec), anonymous_shadows(receiver, method, raw, codec)
+        cursor = 'System.Windows.Forms.Cursor'
+        ref = self.reference(receiver, owner, method, raw, codec, aliases)
+        inherited = self.source_class_external_getter(owner, 'Cursor', owner)
+        info = self.external_types.get(cursor)
+        if (names is None or scoped is None or 'Cursor' in names or 'Cursor' in scoped or
+                not ref or ref[1] not in ('external::' + cursor, 'global::' + cursor) or
+                inherited != (owner, 'external::' + cursor) or
+                not self.source_class_external_nominal_getter_exists(owner, 'Cursor') or cursor in self.types or not info or
+                info[0] != 'class' or 'Position' not in info[2] or len(info) <= 21 or
+                info[21].get('Position') != point):
+            return None
+        return point
+
     def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
         """Infer a known external value, optionally rooted in a contextual parameter."""
         from csharp_extension_binding import PRIMITIVES, captured_index_type

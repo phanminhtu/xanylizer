@@ -1731,13 +1731,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     part = next((c for c in part.named_children if c.type == 'identifier'), None)
                                 if part and part.type == 'identifier':
                                     location = source_position(raw, part, codec, file)
-                                    qualifier = (projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@'),
-                                                 called, location['line'], location['column'],
-                                                 bindings.reference(node, owner, parent, projected, codec, aliases), call_count)
+                                    qualifier_name = projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@')
+                                    point_argument = (bindings.point_to_client_argument(parent_node.parent, parent, owner, projected, codec, aliases)
+                                                      if called and call_count == 1 and qualifier_name == 'PointToClient' else None)
+                                    qualifier = (qualifier_name, called, location['line'], location['column'],
+                                                 bindings.reference(node, owner, parent, projected, codec, aliases), call_count,
+                                                 point_argument)
                                 else:
-                                    qualifier = (None, False, 0, 0, None, None)
+                                    qualifier = (None, False, 0, 0, None, None, None)
                             elif parent_node.type == 'member_access_expression':
-                                qualifier = (None, False, 0, 0, None, None)
+                                qualifier = (None, False, 0, 0, None, None, None)
                             imports = bindings.static_imports(parent)
                             if constant_case:
                                 constant_case_sites.add((owner, file, at['line'], at['column']))
@@ -3072,7 +3075,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if unqualified and receiver[1][2]:
                 reference = bindings.members.get(key)
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
-                    member_name, called, member_line, member_column, type_reference, call_count = receiver[1][2]
+                    member_name, called, member_line, member_column, type_reference, call_count, point_argument = receiver[1][2]
                     same = same_name_instance_type(owner, name, type_reference)
                     # An exact public instance getter, event or zero-argument
                     # method requires the source value. Static/unknown members
@@ -3083,13 +3086,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if not same or not member_name:
                             continue
                         if called:
-                            if (file, member_line, member_column, owner) not in value_call_sites:
+                            if ((file, member_line, member_column, owner) not in value_call_sites and
+                                    not bindings.source_class_point_to_client_value_read(same, member_name, point_argument)):
                                 continue
                         else:
                             declaring = bindings.member_owner(same, '.' + member_name, methods, nonmethods)
                             if not (bindings.instance_accessible((declaring, member_name), owner, same) or
                                     bindings.instance_accessible((declaring, member_name), owner, same, write=True) or
-                                    not declaring and bindings.source_class_external_getter(same, member_name, owner)):
+                                    not declaring and (bindings.source_class_external_getter(same, member_name, owner) or
+                                                       bindings.source_class_external_nominal_getter_exists(same, member_name))):
                                 continue
             readable = bindings.instance_accessible(key, owner, receiver_owner, base_access=receiver[0] == 'base')
             writable = bindings.instance_accessible(key, owner, receiver_owner, write=True,

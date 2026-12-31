@@ -1,0 +1,15 @@
+using System;
+using System.Collections.Specialized;
+namespace Demo {
+    public class Entries : NameValueCollection {}
+    public class Base {
+        protected Entries Entries = new Entries(); // target:entries
+    }
+    public class Caller : Base {
+        public int Run() {
+            Func<int> get = () => Entries.Keys.Count; // read:entries
+            return Entries.Keys.Count + get(); // read:entries
+        }
+        public int Shadow(Entries Entries) => Entries.Keys.Count; // skip
+    }
+}
