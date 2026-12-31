@@ -1511,3 +1511,11 @@ argument types (including zero arguments). Unknown names, ref/named/generic
 arguments, and unproved anonymous/local-function boundaries remain outside
 this fallback. A separately proved nominal receiver therefore retains
 correct external extension overload selection for literal keys inside loops.
+
+After proving a complete non-generic external class-base chain, external
+extension overload selection excludes unrelated known source nominal
+receivers, unrelated constructed/external class receivers and external
+value-type receivers. Receiver conversions for extension invocation are
+identity/reference/boxing, not user-defined conversions. An external
+interface candidate remains conservative without an exact interface proof;
+duplicate source/metadata type identity also blocks exclusion.

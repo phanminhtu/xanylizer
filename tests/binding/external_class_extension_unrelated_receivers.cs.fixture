@@ -1,0 +1,30 @@
+using System;
+using System.Text;
+using System.Collections.Generic;
+using E;
+namespace N
+{
+    public class Local {}
+    public interface LocalInterface {}
+    class Reader
+    {
+        void Run(StringBuilder row)
+        {
+            row.Pick("Name"); // call:text
+            row.Pick(1); // call:number
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Pick(this StringBuilder row, string key) {} // target:text
+        public static void Pick(this StringBuilder row, int key) {} // target:number
+        public static void Pick(this List<string> row, string key) {}
+        public static void Pick(this N.Local row, string key) {}
+        public static void Pick(this N.LocalInterface row, string key) {}
+        public static void Pick(this DateTime row, string key) {}
+        public static void Pick(this object row, string key) {}
+    }
+}

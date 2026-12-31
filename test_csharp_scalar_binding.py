@@ -560,6 +560,24 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.scalar_members['C', 'fields'] = ('@external::System.Collections.Generic.List`1<external::Lib.Item>', False, True, False, False, False)
         self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
 
+    def test_external_class_extension_keeps_unproved_interface_candidate(self):
+        from csharp_extension_binding import ExtensionBindings
+        actual = '@external::Lib.Row'
+        iface = '@external::Lib.Interface'
+        bindings = ReceiverBindings([], external_types={
+            'Lib.Row': ('class', ('System.Object',), frozenset(), ''),
+            'Lib.Interface': ('interface', (), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        extensions = ExtensionBindings()
+        def row(formal, line):
+            signature = ScalarSignature([formal, 'string'], ['row', 'key'], [False, False])
+            return ('E', ('E.Ext', 'A.cs', line, 1), None, 1, True, ['string'], True, formal, True, 1, signature)
+        extensions.methods['Pick'] = [row(actual, 1)]
+        self.assertEqual(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings),
+                         ('E.Ext', 'A.cs', 1, 1))
+        extensions.methods['Pick'].append(row(iface, 2))
+        self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings))
+
     def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
         raw = b"""class C { void Run(int[] items) {
             foreach (int item in items) {

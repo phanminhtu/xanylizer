@@ -682,10 +682,29 @@ class ExtensionBindings:
             if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_value_type(formal, bindings):
                 continue
             if kind != 'object':
-                if not formal or not formal.startswith('@external::'):
+                if not formal:
                     return None
-                if bindings.external_types.get(formal[11:], (None,))[0] != 'class':
+                if formal.startswith('@global::'):
+                    # An already compiled external class cannot implement
+                    # or derive from a new source type in this compilation.
+                    source = bindings.resolve(('', formal[1:]))
+                    if (source and source.replace('+', '.') not in bindings.external_types and
+                            bindings.kinds.get(source) in ('class', 'interface', 'struct', 'record')):
+                        continue
                     return None
+                if not formal.startswith('@external::'):
+                    return None
+                from csharp_receiver_binding import generic_parts
+                constructed = generic_parts(formal[11:])
+                definition = constructed[0] if constructed else formal[11:]
+                kind_of_formal = bindings.external_types.get(definition, (None,))[0]
+                if kind_of_formal == 'struct':
+                    continue  # No reference/boxing conversion from class to struct.
+                if kind_of_formal != 'class':
+                    return None
+                # The exact receiver's complete non-generic base-class
+                # chain was proved above, so constructed/unrelated classes
+                # cannot be receiver-conversion candidates.
                 if formal not in chain:
                     continue
             signature = row[10]
