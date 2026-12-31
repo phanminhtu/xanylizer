@@ -1,0 +1,4 @@
+{
+  "System.Linq.Enumerable": ["class", [], ["FirstOrDefault", "First", "Last", "LastOrDefault", "Single", "SingleOrDefault", "Where", "Any", "All", "Count", "LongCount"], ""],
+  "System.Collections.Generic.List`1": ["class", [], ["Count"], ""]
+}

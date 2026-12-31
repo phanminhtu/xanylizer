@@ -4,6 +4,9 @@ from functools import lru_cache, wraps
 
 GLOBAL_TYPE = re.compile(r'global::([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\Z')
 SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
+LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last', 'SingleOrDefault', 'Single',
+                             'Where', 'Any', 'All', 'Count', 'LongCount'})
+LINQ_OPERATIONS = LINQ_PREDICATES | {'Select', 'GroupBy'}
 SCOPED_EXPRESSIONS = {
     'lambda_expression', 'anonymous_method_expression', 'local_function_statement',
     'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'switch_statement',
@@ -1335,6 +1338,53 @@ class ReceiverBindings:
         ref = self.reference(kind, owner, method, raw, codec, aliases)
         return ('type', ref) if ref else None
 
+    def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation):
+        """Prove the nominal array/List declaration, not just the [] reference suffix."""
+        if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        current, kind = node.parent, None
+        while current != method:
+            if not current or current.type in SCOPED_EXPRESSIONS:
+                return None
+            if current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    statement, declaration, _, _ = entry
+                    if (statement.end_byte > node.start_byte or
+                            any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                        return None
+                    kind = declaration.child_by_field_name('type')
+                    break
+            current = current.parent
+        if kind is None:
+            parameters = method.child_by_field_name('parameters')
+            matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                       (name := p.child_by_field_name('name')) and
+                       raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
+            if len(matches) != 1:
+                return None
+            kind = matches[0].child_by_field_name('type')
+        value = self.value_type(kind, raw, codec, owner, method, aliases)
+        if not value or not kind:
+            return None
+        if kind.type == 'array_type':
+            if not value.endswith('[]') or value[:-2].endswith('[]'):
+                return None
+            array = self.external_types.get('System.Array')
+            if array and operation in array[2]:
+                return None
+        else:
+            parts = generic_parts(value)
+            typename = 'System.Collections.Generic.List' + chr(96) + '1'
+            info = self.external_types.get(typename)
+            if not parts or parts[0] != '@external::' + typename or not info or operation in info[2]:
+                return None
+        root = self.receiver(node, method, owner, raw, codec, aliases)
+        if not root or root[0] != 'type' or root[1] != self.reference(kind, owner, method, raw, codec, aliases):
+            return None
+        return root
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -1348,15 +1398,25 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection or collection.type != 'identifier':
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
-        if operation not in ('Select', 'GroupBy'):
+        if operation not in LINQ_OPERATIONS:
             return None
         scope, imported = expression, self.implicit_collections or self.global_linq
+        static_import = self.global_static_import
         while scope:
             imported = imported or scope.id in self.linq_scopes
+            static_import = static_import or scope.id in self.static_scopes
             scope = scope.parent
         if not imported:
             return None
-        root = self.receiver(collection, method, owner, raw, codec, aliases)
+        if operation in LINQ_PREDICATES:
+            enumerable = self.external_types.get('System.Linq.Enumerable')
+            if (static_import or operation in self.linq_methods or 'System.Linq.Enumerable' in self.types or
+                    not enumerable or enumerable[0] != 'class' or operation not in enumerable[2] or
+                    argument.child_by_field_name('name')):
+                return None
+            root = self.declared_linq_collection(collection, method, owner, raw, codec, aliases, operation)
+        else:
+            root = self.receiver(collection, method, owner, raw, codec, aliases)
         reference = self.receiver_reference(root, owner) if root else None
         return ('linq_iteration', (root, owner, operation)) if reference and reference[1].endswith('[]') else None
 

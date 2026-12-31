@@ -1,0 +1,33 @@
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; }
+    }
+    class Reader {
+        void Run(List<Item> items, Item[] array, string[] labels) {
+            items.FirstOrDefault(x => x.Name.Flag()); // call:text
+            array.FirstOrDefault(x => x.Name.Flag()); // call:text
+            items.First(x => x.Name.Flag()); // call:text
+            array.Last(x => x.Name.Flag()); // call:text
+            items.LastOrDefault(x => x.Name.Flag()); // call:text
+            items.Single(x => x.Name.Flag()); // call:text
+            array.SingleOrDefault(x => x.Name.Flag()); // call:text
+            items.Where(x => x.Name.Flag()); // call:text
+            array.Any(x => x.Name.Flag()); // call:text
+            items.All(x => x.Name.Flag()); // call:text
+            array.Count(x => x.Name.Flag()); // call:text
+            array.LongCount(x => x.Name.Flag()); // call:text
+            labels.FirstOrDefault(x => x.Flag()); // call:text
+            List<Item> local = items;
+            local.FirstOrDefault(x => { return x.Name.Flag(); }); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false; // target:object
+    }
+}

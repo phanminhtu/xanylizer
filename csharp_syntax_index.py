@@ -14,7 +14,7 @@ from csharp_assembly_types import reference_types
 from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
-from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
+from csharp_receiver_binding import (LINQ_OPERATIONS, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, static_scope)
 from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
@@ -389,6 +389,8 @@ def build_index(project, evaluated, replace=False):
                     bindings.scalar_members.setdefault((owner, spelling), None)
                     bindings.scalar_element_members.pop((owner, spelling), None)
                     if node.type == 'method_declaration':
+                        if spelling in LINQ_OPERATIONS:
+                            bindings.linq_methods.add(spelling)
                         parameters = node.child_by_field_name('parameters')
                         first = next((c for c in parameters.named_children if c.type == 'parameter'), None) if parameters else None
                         if first and any(c.type == 'modifier' and projected[c.start_byte:c.end_byte].decode(codec) == 'this'
@@ -712,8 +714,6 @@ def build_index(project, evaluated, replace=False):
                 name = node.child_by_field_name('name')
                 if name:
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                    if spelling in ('Select', 'GroupBy'):
-                        bindings.linq_methods.add(spelling)
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 if name and owners:
                     at = source_position(raw, name, codec, file)

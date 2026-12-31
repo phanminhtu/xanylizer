@@ -670,6 +670,14 @@ type is a key-value pair. Dictionary indexing still uses the value type.
 Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
 can infer the element type when LINQ is imported. Source methods with either
 name disable that inference for the corresponding operation.
+Single-parameter LINQ predicates for First/Last/Single (and OrDefault),
+Where, Any, All, Count and LongCount can also infer the element of an
+explicitly declared array or nominal List<T>. The framework operation must
+exist in reference metadata and System.Linq must be in scope. Competing
+source method names, receiver member names, static imports, unverified
+collections, named arguments and implicit collection declarations are
+conservative blockers. The declaration prepass records source operation
+names independently of Compile item order.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

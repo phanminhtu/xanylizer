@@ -483,6 +483,53 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.linq_methods.add('Select')
         self.assertIsNone(primitive_receiver(receiver, method, 'Reader', raw, codec, bindings, aliases))
 
+    def test_linq_predicate_requires_nominal_collection_and_framework_method(self):
+        raw = b'''using System.Linq;
+        using System.Collections.Generic;
+        class Reader {
+            void Run(List<Item> items, Item[] array, Dictionary<int, Item> map,
+                     IList<Item> list, Custom custom) {
+                items.FirstOrDefault(x => x.Name.Flag());
+                array.FirstOrDefault(x => x.Name.Flag());
+                map.FirstOrDefault(x => x.Name.Flag());
+                list.FirstOrDefault(x => x.Name.Flag());
+                custom.FirstOrDefault(x => x.Name.Flag());
+                var alias = items;
+                alias.FirstOrDefault(x => x.Name.Flag());
+                items.Count(x => x.Name.Flag());
+                array.Count(x => x.Name.Flag());
+                array.FirstOrDefault(predicate: x => x.Name.Flag());
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        pending, lambdas, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'lambda_expression':
+                lambdas.append(node)
+            pending.extend(reversed(node.named_children))
+        external = {
+            'System.Linq.Enumerable': ('class', (), frozenset({'FirstOrDefault', 'Count'}), ''),
+            'System.Collections.Generic.List'+chr(96)+'1': ('class', (), frozenset({'Count'}), ''),
+            'System.Collections.Generic.Dictionary'+chr(96)+'2': ('class', (), frozenset(), ''),
+            'System.Collections.Generic.IList'+chr(96)+'1': ('interface', (), frozenset(), ''),
+        }
+        bindings = ReceiverBindings(['Reader', 'Item', 'Custom'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        def inferred():
+            return [bool(bindings.linq_parameter(node, method, 'Reader', raw, codec, aliases)) for node in lambdas]
+        self.assertEqual(inferred(), [True, True, False, False, False, False, False, True, False])
+        bindings.linq_methods.add('FirstOrDefault')
+        self.assertEqual(inferred(), [False] * 7 + [True, False])
+        bindings.linq_methods.clear()
+        bindings.global_static_import = True
+        self.assertEqual(inferred(), [False] * 9)
+        bindings.global_static_import = False
+        del bindings.external_types['System.Linq.Enumerable']
+        self.assertEqual(inferred(), [False] * 9)
+
     def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {
