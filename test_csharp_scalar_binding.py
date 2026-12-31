@@ -1147,6 +1147,51 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.types.add(collection)
         self.assertFalse(bindings.implicit_conversion(source, target))
 
+    def test_foreach_nested_nominal_list_requires_readable_members_and_complete_ancestry(self):
+        raw = b"""using System.Collections.Generic;
+        class C {
+            void Run(Root root) {
+                foreach (var item in root.Details.Items) {
+                    item.ToString();
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        collection = 'System.Collections.Generic.List' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        info = ('class', ('System.Object', None), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),)))
+        external = {collection: info, enumerable: ('interface', (), frozenset(), ''), 'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['C', 'Root', 'Detail', 'Item'], external_types=external)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name: 'class' for name in bindings.types})
+        details = ('@global::Detail', False, True, True, True, False)
+        items = ('@external::' + collection + '<global::Item>', False, True, True, True, False)
+        bindings.scalar_members.update({('Root','Details'): details, ('Detail','Items'): items})
+        aliases = bindings.aliases(tree, raw, codec)
+        loop = method.child_by_field_name('body').named_children[0]
+        invocation = loop.child_by_field_name('body').named_children[0].named_children[0]
+        receiver = invocation.child_by_field_name('function').child_by_field_name('expression')
+
+        def actual():
+            return bindings.receiver(receiver, method, 'C', raw, codec, aliases)
+
+        self.assertEqual(actual(), ('type', ('C', 'global::Item')))
+        bindings.global_var_alias = True
+        self.assertIsNone(actual())
+        bindings.global_var_alias = False
+        bindings.scalar_members[('Root','Details')] = ('@global::Detail', False, False, False, False, False)
+        self.assertIsNone(actual())
+        bindings.scalar_members[('Root','Details')] = details
+        bindings.scalar_members[('Detail','Items')] = ('@external::' + collection + '<global::Item>', True, True, True, True, False)
+        self.assertIsNone(actual())
+        bindings.scalar_members[('Detail','Items')] = items
+        external[collection] = info[:7] + ((None, ()),)
+        self.assertIsNone(actual())
+        external[collection] = info
+        del external[enumerable]
+        self.assertIsNone(actual())
+
     def test_dictionary_action_context_requires_exact_pair_and_applicable_captured_call(self):
         from csharp_extension_binding import ExtensionBindings
 

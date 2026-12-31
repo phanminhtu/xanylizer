@@ -921,7 +921,10 @@ an exact nominal List<string>/HashSet<string> return. This preserves the
 closed return type separately from legacy array-shaped references, both for
 the immediate receiver and a single local var initialized from that call.
 Competing declarations, missing metadata, unknown bases, shadows and a
-non-implicit var type do not establish this result.
+non-implicit var type do not establish this result. The same exact nominal
+enumerable ancestry proof can supply the source-class element of
+foreach(var item in root.Nested.List), when the member chain is readable
+and the loop variable's lexical scope and implicit var are verified.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited

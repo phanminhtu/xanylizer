@@ -1,0 +1,30 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public decimal Amount { get; set; } // target:amount
+    }
+    class Detail {
+        public List<Item> Items { get; } = new(); // target:items
+    }
+    class Root {
+        public Detail Details { get; } = new(); // target:details
+    }
+    class C {
+        void Run(Root root) {
+            foreach (var item in root.Details.Items) { // read:details,items
+                item.Name // read:name
+                    .ConvertValue(); // call:text
+                item.Amount // read:amount
+                    .ConvertValue(); // call:object
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ConvertValue(this string value) => 0; // target:text
+        public static int ConvertValue(this object value) => 1; // target:object
+    }
+}

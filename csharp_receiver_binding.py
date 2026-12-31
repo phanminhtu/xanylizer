@@ -946,46 +946,50 @@ class ReceiverBindings:
 
     def string_collection_enumerable(self, source, operation=None):
         """Prove a supported closed string collection -> IEnumerable<string> conversion."""
+        return self.nominal_sequence_element(source, operation) == '#string'
+
+    def nominal_sequence_element(self, source, operation=None):
+        """Prove the unique element of a nominal closed List/HashSet from CLI ancestry."""
         prefix = 'System.Collections.Generic.'
         enumerable = prefix + 'IEnumerable' + chr(96) + '1'
         parts = generic_parts(source) if source else None
-        if not parts or not parts[0].startswith('@external::') or parts[1] != ['#string']:
-            return False
+        if not parts or not parts[0].startswith('@external::') or len(parts[1]) != 1:
+            return None
         collection = parts[0][11:]
         if collection not in STRING_COLLECTION_TYPES:
-            return False
+            return None
         info = self.external_types.get(collection)
         obj = self.external_types.get('System.Object')
         if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
                 not obj or obj[0] != 'class' or operation in obj[2] or len(info) < 8 or info[7][0]):
-            return False
+            return None
         pending, seen, elements = [(collection, (0,))], set(), set()
         while pending:
             name, arguments = pending.pop()
             if (name, arguments) in seen:
                 continue
             if len(seen) >= 64:
-                return False
+                return None
             seen.add((name, arguments))
             info = self.external_types.get(name)
             if (not info or info[0] != ('class' if name == collection else 'interface') or
                     name in self.types or operation in info[2]):
-                return False
+                return None
             if name == enumerable:
                 if len(arguments) != 1:
-                    return False
+                    return None
                 elements.add(arguments[0])
                 continue
             generic = info[7][1] if len(info) >= 8 else ()
             nominal = info[1][1:] if name == collection else info[1]
             if sum(base is None for base in nominal) != len(generic):
-                return False
+                return None
             for parent, positions in generic:
                 if any(not isinstance(index, int) or not 0 <= index < len(arguments) for index in positions):
-                    return False
+                    return None
                 pending.append((parent, tuple(arguments[index] for index in positions)))
             pending.extend((name, ()) for name in nominal if name is not None)
-        return elements == {0}
+        return parts[1][0] if elements == {0} else None
 
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import WIDENING
@@ -1971,6 +1975,11 @@ class ReceiverBindings:
                     collection = current.child_by_field_name('right')
                     if not collection:
                         return None
+                    if collection.type == 'member_access_expression':
+                        nominal = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+                        element = self.nominal_sequence_element(nominal)
+                        if element and element.startswith('global::') and self.resolve((owner, element)):
+                            return 'type', (owner, element)
                     root = self.receiver(collection, method, owner, raw, codec, aliases)
                     if not root and collection.type == 'identifier':
                         names = local_names(method, raw, codec)
