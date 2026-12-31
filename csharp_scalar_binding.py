@@ -409,6 +409,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     kind = '@' + reference[1]
                     if external_enum(kind, bindings) and spelling != 'value__' and spelling in info[2]:
                         return kind
+                if target in bindings.enum_members:
+                    source_enum = bindings.source_enum_key_reference(node, method, owner, raw, codec, aliases or {})
+                    return '@' + source_enum if source_enum else None
                 return bindings.scalar_member(target, spelling, owner, True, reference) if target else None
             return bindings.scalar_member(target, spelling, owner, False, reference,
                                           base_access=receiver.type == 'base') if target else None

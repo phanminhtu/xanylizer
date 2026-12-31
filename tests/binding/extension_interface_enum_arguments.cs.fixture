@@ -1,0 +1,29 @@
+using System.Collections;
+using System.Text;
+using E;
+using ModeAlias = N.Mode;
+namespace N {
+    public enum Mode {
+        Default,
+        Title // target:title
+    }
+    class C {
+        void Run(IList list) {
+            list.Render( // call:render
+                mode: Mode.Title, // read:title
+                size: 10);
+            list.Render( // call:render
+                size: 20, mode: ModeAlias.Title, // read:title
+                style: new StringBuilder("x"));
+            list.Append( // call:append
+                mode: Mode.Title); // read:title
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Render(this object value, string title = "", float size = 0, N.Mode mode = default, StringBuilder style = null) => 0; // target:render
+        public static int Append(this IList value, N.Mode mode = default, float size = 0) => 1; // target:append
+        public static int Append(this IList value, string mode = null) => 2;
+    }
+}

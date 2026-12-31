@@ -675,6 +675,35 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_source_enum_scalar_arguments_require_declared_constant_and_unshadowed_type(self):
+        raw = b"""using Alias = Status;
+        class C {
+            void Run() {
+                Pick(Status.Ready);
+                Pick(Alias.Ready);
+                Pick(Status.Missing);
+                Pick(Other.Ready);
+            }
+            void Shadow(Fake Status) { Pick(Status.Ready); }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[-1].child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['C', 'Status', 'Other', 'Fake'])
+        bindings.classes.update({'C', 'Fake'})
+        bindings.kinds.update({'C': 'class', 'Fake': 'class', 'Status': 'enum', 'Other': 'enum'})
+        bindings.enum_members.update({'Status': frozenset({'Ready'}), 'Other': frozenset({'Ready'})})
+        bindings.scalar_members[('Fake', 'Ready')] = ('int', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+
+        def actual(method):
+            return [scalar_arguments(s.named_children[0], method, raw, codec, bindings, 'C', aliases)
+                    for s in method.child_by_field_name('body').named_children]
+
+        self.assertEqual(actual(methods[0]), [['@global::Status'], ['@global::Status'], None, ['@global::Other']])
+        self.assertEqual(actual(methods[1]), [['int']])
+        bindings.scalar_members[('C', 'Status')] = None
+        self.assertEqual(actual(methods[0]), [None, ['@global::Status'], None, ['@global::Other']])
+
     def test_external_interface_named_extensions_require_complete_ancestry_and_applicability(self):
         from csharp_extension_binding import ExtensionBindings
 
