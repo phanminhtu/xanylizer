@@ -643,11 +643,20 @@ class ReceiverBindings:
             underlying = node.child_by_field_name('type')
             if underlying and underlying.type == 'predefined_type':
                 spelling = raw[underlying.start_byte:underlying.end_byte].decode(codec)
+                if spelling in ('string', 'object'):
+                    return owner, '#' + spelling
                 if spelling in SCALAR_TYPES - {'string'}:
                     return owner, '#' + spelling + '?'
             elif underlying and underlying.type != 'nullable_type':
+                reference = self.reference(underlying, owner, context, raw, codec, aliases)
+                if reference and '!' not in reference[1]:
+                    target = self.resolve(reference)
+                    if reference[1].endswith('[]') or self.kinds.get(target) in ('class', 'interface', 'record'):
+                        return reference
                 value = self.value_type(underlying, raw, codec, owner, context, aliases)
                 if value and value.startswith('@external::'):
+                    if self.reference_type(value):
+                        return owner, value[1:]
                     nullable = '@external::System.Nullable' + chr(96) + '1<' + value[1:] + '>'
                     if self.external_nullable_underlying(nullable):
                         return owner, nullable[1:]
@@ -991,7 +1000,8 @@ class ReceiverBindings:
         if not reference or '!' in reference[1]:
             return None
         spelling = reference[1]
-        if spelling.startswith('#') and spelling.endswith('?'):
+        if spelling.startswith('#') and (spelling.endswith('?') or
+                node.type == 'nullable_type' and spelling in ('#string', '#object')):
             return spelling[1:]
         if spelling.startswith('external::'):
             return '@' + spelling

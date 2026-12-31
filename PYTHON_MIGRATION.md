@@ -1411,3 +1411,11 @@ parameters or ordinary local declarations. The exact local-function
 boundary is accepted; captured outer names are not reinterpreted as
 implicit instance members. Existing overload and extension scope checks
 remain in force.
+
+Nullable reference annotations do not change the nominal static receiver
+type. A source class/interface/record, known external reference type, array,
+or built-in string/object now retains its underlying reference for nullable
+annotations; nullable value types retain their separate existing handling.
+Unresolved generic parameters and unproved source structs are not stripped.
+This fixes member chains through nullable reference-typed source properties,
+typed parameters and string/object extension receiver declarations.

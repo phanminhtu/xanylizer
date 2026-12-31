@@ -1274,6 +1274,12 @@ def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings,
 def primitive_type(node, raw, codec):
     if not node:
         return None
+    if node.type == 'nullable_type':
+        underlying = node.child_by_field_name('type')
+        if underlying and underlying.type == 'predefined_type':
+            spelling = raw[underlying.start_byte:underlying.end_byte].decode(codec)
+            return spelling if spelling in ('string', 'object') else None
+        return None
     spelling = raw[node.start_byte:node.end_byte].decode(codec)
     return spelling if node.type == 'predefined_type' and spelling in PRIMITIVES else None
 

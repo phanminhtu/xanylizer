@@ -1,0 +1,24 @@
+#nullable enable
+namespace Demo
+{
+    public class Engine
+    {
+        public Engine? ChildRecords { get; private set; } // target:child
+        public int Items { get; set; } // target:items
+        public string? Label { get; set; } // target:label
+        public class Descriptor
+        {
+            public int Read(object component) =>
+                ((Engine)component).ChildRecords.Items; // read:child,items
+        }
+        public bool Known(string? text)
+        {
+            return text.NotNull(); // call:notnull
+        }
+        public int Read(Engine? other) => other.Items; // read:items
+    }
+    public static class Extensions
+    {
+        public static bool NotNull(this object? value) => value != null; // target:notnull
+    }
+}
