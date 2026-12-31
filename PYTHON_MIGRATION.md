@@ -1214,3 +1214,14 @@ unqualified inherited protected field in a closed generic base can be
 resolved even when its declaration file is processed later; source member
 lookup and lexical shadow/visibility checks still decide identity. The
 two-file fixture checks both Compile orders (including a shadowing parameter).
+
+The C# invocation pass now rejects qualified call names absent from the
+complete source method/extension declaration prepass before receiver and
+extension probing. Unknown signatures are still present as candidate names;
+unqualified local functions retain their existing lookup. This is only a
+source-reference candidate filter, not an assertion that an external method
+does not exist. The synthetic `tools/benchmark-csharp-index.py BASELINE`
+compares published shard digests as well as timing: 576 source calls and
+2,016 external calls, five alternating builds each, identical shards,
+1.056 s → 0.695 s median (34.25% less time). Real-project build timing
+must be remeasured separately.

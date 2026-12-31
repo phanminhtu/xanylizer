@@ -542,6 +542,10 @@ def build_index(project, evaluated, replace=False):
     extension_declarations.clear()
     declared_value_names = {name for _, name in bindings.scalar_members}
     enum_value_names = {name for members in bindings.enum_members.values() for name in members}
+    # The declaration prepass includes unsupported method signatures as names.
+    # A qualified invocation cannot hit a source method or extension with any
+    # other name. Unqualified calls can still address local functions.
+    source_call_names = {name for _, name in bindings.method_returns} | set(extensions.methods)
 
     for entry in catalog['files']:
         file = entry['file']
@@ -1029,6 +1033,8 @@ def build_index(project, evaluated, replace=False):
                     'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
+                continue
+            if receiver is not None and projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') not in source_call_names:
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',

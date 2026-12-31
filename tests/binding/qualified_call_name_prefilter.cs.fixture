@@ -1,0 +1,25 @@
+namespace Demo
+{
+    class Worker
+    {
+        public void Touch() { } // target:touch
+        public void Trim() { } // target:trim
+    }
+    static class TextExtensions
+    {
+        public static string Custom(this string value) => value; // target:custom
+    }
+    class Reader
+    {
+        void Run(Worker worker, string text)
+        {
+            worker.Touch(); // call:touch
+            worker.Trim(); // call:trim
+            text.Trim(); // skip
+            text.ToUpper(); // skip
+            text.Custom(); // call:custom
+            void Local() { } // target:local
+            Local(); // call:local
+        }
+    }
+}
