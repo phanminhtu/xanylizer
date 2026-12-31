@@ -1,0 +1,37 @@
+namespace Demo
+{
+    public class Owner
+    {
+        public bool Enabled;
+        public int State { get; set; } // target:state
+        public int[] Items { get; set; } = new int[0]; // target:items
+        public object Gate { get; set; } = new object(); // target:gate
+        public bool Active { get; set; } // target:active
+
+        void Test()
+        {
+            if (Active) { } // read:active
+            while (Active) { break; } // read:active
+            do { } while (Active); // read:active
+            for (; Active;) { break; } // read:active
+            switch (State) { default: break; } // read:state
+            foreach (var item in Items) { } // read:items
+            lock (Gate) { } // read:gate
+            int result = State switch { 0 => 1, _ => 2 }; // read:state
+        }
+
+        void Shadow(bool Active, int State, int[] Items, object Gate)
+        {
+            if (Active) { } // skip
+            switch (State) { default: break; } // skip
+            foreach (var item in Items) { } // skip
+            lock (Gate) { } // skip
+            int result = State switch { 0 => 1, _ => 2 }; // skip
+        }
+
+        void ForeachName()
+        {
+            foreach (var State in Items) { } // read:items
+        }
+    }
+}

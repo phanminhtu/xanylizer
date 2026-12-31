@@ -950,7 +950,17 @@ def build_index(project, evaluated, replace=False):
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',
                                     'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression',
                                     'interpolation')
-                role = (parent_node.type in expression_roles or
+                # A bare member used as a condition/governing expression has
+                # no intervening expression node. Accept only the operand role,
+                # never loop declarations, case patterns or statement bodies.
+                control_operand = (
+                    parent_node.type in ('if_statement', 'while_statement', 'do_statement', 'for_statement') and
+                    parent_node.child_by_field_name('condition') == node or
+                    parent_node.type == 'switch_statement' and parent_node.child_by_field_name('value') == node or
+                    parent_node.type == 'foreach_statement' and parent_node.child_by_field_name('right') == node or
+                    parent_node.type in ('lock_statement', 'switch_expression') and
+                    next((c for c in parent_node.named_children if c.type != 'comment'), None) == node)
+                role = (parent_node.type in expression_roles or control_operand or
                         parent_node.type == 'property_declaration' and parent_node.child_by_field_name('value') == node or
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)

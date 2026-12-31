@@ -1190,3 +1190,10 @@ Ordinary source field/property setter and visibility checks still apply,
 including hidden members in derived classes. Nested member/collection
 initializers, target-typed new, and init-only setters remain outside this
 first proof; unsupported forms never fall back to an implicit this write.
+
+Bare source-member reads used directly as if/while/do/for conditions,
+switch governing values, foreach collection expressions, or lock operands
+now enter the existing unqualified member resolver. Match only the actual
+operand, never loop variables, declarations, patterns or statement bodies.
+The ordinary lexical shadow, static context, visibility and inherited member
+checks still apply.
