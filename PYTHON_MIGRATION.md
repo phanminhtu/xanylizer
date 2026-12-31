@@ -675,7 +675,11 @@ member-name collisions block inference. For a verified KeyValuePair element, Fir
 with exactly one implicit positional predicate lambda also preserve that
 struct result, so direct Key/Value access or a var holding the result can
 bind the metadata getter. Other LINQ result shapes and ordinary dictionary
-foreach remain unresolved.
+foreach remain unresolved. A closed source class with a single fully known
+source base/interface chain ending at that verified IDictionary can use the
+same predicate and element-result rules. Source generic parameters are
+substituted through the chain; missing base-list entries, competing bases,
+cycles and member collisions prevent inference.
 Single-parameter `Select` and `GroupBy` lambdas over known arrays or lists
 can infer the element type when LINQ is imported. Source methods with either
 name disable that inference for the corresponding operation.

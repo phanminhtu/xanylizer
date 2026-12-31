@@ -1,0 +1,42 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using E;
+namespace N {
+    abstract class Map<K,V> : IDictionary<K,V> {
+        public abstract V this[K key] { get; set; }
+        public abstract ICollection<K> Keys { get; }
+        public abstract ICollection<V> Values { get; }
+        public abstract int Count { get; }
+        public abstract bool IsReadOnly { get; }
+        public abstract void Add(K key, V value);
+        public abstract bool ContainsKey(K key);
+        public abstract bool Remove(K key);
+        public abstract bool TryGetValue(K key, out V value);
+        public abstract void Add(KeyValuePair<K,V> item);
+        public abstract void Clear();
+        public abstract bool Contains(KeyValuePair<K,V> item);
+        public abstract void CopyTo(KeyValuePair<K,V>[] array, int arrayIndex);
+        public abstract bool Remove(KeyValuePair<K,V> item);
+        public abstract IEnumerator<KeyValuePair<K,V>> GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => throw new System.NotImplementedException();
+    }
+    abstract class Swapped<V,K> : Map<K,V> {}
+    class Model {
+        void Run(Map<string,int> map, Swapped<string,int> swapped) {
+            map.Any(x => x.Key.Flag()); // call:text
+            map.Any(x => x.Value.Flag()); // call:number
+            var item = map.FirstOrDefault(x => x.Value == 1);
+            item.Key.Flag(); // call:text
+            swapped.FirstOrDefault(x => x.Key == 1).Value.Flag(); // call:text
+            swapped.FirstOrDefault(x => x.Key == 1).Key.Flag(); // call:number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}

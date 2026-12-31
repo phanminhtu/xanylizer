@@ -660,6 +660,39 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.dictionary_linq_element(ref, 'Any'))
 
+    def test_source_dictionary_linq_element_requires_complete_source_chain(self):
+        tick = chr(96)
+        prefix = 'System.Collections.Generic.'
+        dictionary, enumerable, pair = (prefix + name + tick + arity for name, arity in
+            (('IDictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
+        external = {
+            dictionary: ('interface', (None,), frozenset(), '', {}, {}, (),
+                         (None, ((enumerable, ((pair, (0, 1)),)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            pair: ('struct', ('System.ValueType',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        }
+        source, derived = 'N.Map' + tick + '2', 'N.Reversed' + tick + '2'
+        bindings = ReceiverBindings([source, derived], external_types=external)
+        bindings.classes.update((source, derived))
+        bindings.type_parameters.update({source: ('K', 'V'), derived: ('V', 'K')})
+        bindings.type_bases.update({source: [(source, 'external::' + dictionary + '<!K,!V>')],
+                                    derived: [(derived, 'global::' + source + '<!K,!V>')]})
+        reference = ('N.Caller', 'global::' + derived + '<#string,#int>')
+        self.assertEqual(bindings.source_dictionary_linq_element(reference, 'Any'),
+                         'external::' + pair + '<#int,#string>')
+        bindings.incomplete_type_bases.add(source)
+        self.assertIsNone(bindings.source_dictionary_linq_element(reference, 'Any'))
+        bindings.incomplete_type_bases.clear()
+        bindings.type_bases[source].append((source, 'external::Unknown'))
+        self.assertIsNone(bindings.source_dictionary_linq_element(reference, 'Any'))
+        bindings.type_bases[source].pop()
+        bindings.scalar_members[(source, 'Any')] = None
+        self.assertIsNone(bindings.source_dictionary_linq_element(reference, 'Any'))
+        del bindings.scalar_members[(source, 'Any')]
+        bindings.type_bases[source] = [(source, 'global::' + derived + '<!V,!K>')]
+        self.assertIsNone(bindings.source_dictionary_linq_element(reference, 'Any'))
+
     def test_key_value_pair_linq_result_requires_verified_element_predicate(self):
         raw = b"""using System.Collections.Generic;
         using System.Linq;

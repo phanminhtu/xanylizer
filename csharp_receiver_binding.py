@@ -326,6 +326,7 @@ class ReceiverBindings:
         self.scoped_types = {}
         self.type_parameters = {}
         self.type_bases = {}
+        self.incomplete_type_bases = set()
         self.user_conversions = set()
         self.namespaces = set()
         for name in self.types | self.external_types.keys():
@@ -1524,7 +1525,7 @@ class ReceiverBindings:
         seen = set()
         while reference and reference[1].startswith('global::'):
             owner = self.resolve(reference)
-            if (not owner or owner in seen or owner not in self.classes or
+            if (not owner or owner in seen or owner not in self.classes or owner in self.incomplete_type_bases or
                     (owner, operation) in self.scalar_members or (owner, operation) in self.nested_names):
                 return None
             seen.add(owner)
@@ -1575,6 +1576,24 @@ class ReceiverBindings:
                 pending.append((parent, tuple(arguments[index] for index in positions)))
         element = parts[1][1]
         return element if elements == {1} and (element.startswith('#') or self.resolve(('', element))) else None
+
+    def source_dictionary_linq_element(self, reference, operation):
+        """Prove a closed source class's single complete base/interface chain."""
+        obj = self.external_types.get('System.Object')
+        if not obj or obj[0] != 'class' or operation in obj[2]:
+            return None
+        seen = set()
+        while reference and reference[1].startswith('global::'):
+            owner = self.resolve(reference)
+            if (not owner or owner in seen or owner not in self.classes or owner in self.incomplete_type_bases or
+                    (owner, operation) in self.scalar_members or (owner, operation) in self.nested_names):
+                return None
+            seen.add(owner)
+            bases = self.type_bases.get(owner, ())
+            if len(bases) != 1:
+                return None
+            reference = self.substitute(reference, bases[0])
+        return self.dictionary_linq_element(reference, operation)
 
     def dictionary_linq_element(self, reference, operation):
         """Prove the element of a closed nominal IDictionary from CLI ancestry."""
@@ -1718,7 +1737,8 @@ class ReceiverBindings:
                 root = self.receiver(node, method, owner, raw, codec, aliases)
                 if not root or root[0] != 'type' or root[1] != self.reference(kind, owner, method, raw, codec, aliases):
                     return None
-                element = self.keyed_collection_element(root[1], operation)
+                element = (self.keyed_collection_element(root[1], operation) or
+                           self.source_dictionary_linq_element(root[1], operation))
                 return ('type', (owner, element + '[]')) if element else None
             dictionary = '@external::System.Collections.Generic.IDictionary' + chr(96) + '2'
             if parts and parts[0] == dictionary:

@@ -379,6 +379,8 @@ def build_index(project, evaluated, replace=False):
                             ref = owner, value[1:]
                         if ref:
                             bases.append(ref)
+                        else:
+                            bindings.incomplete_type_bases.add(owner)
                 pending.extend((child, owner) for child in node.named_children if child.type == 'declaration_list')
                 continue
             if not owner:
