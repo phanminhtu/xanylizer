@@ -850,12 +850,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if shape:
                         synthetic, properties = shape
                         enclosing = source_position(raw, member, codec, file)
-                        for spelling, _, anchor in properties:
+                        for spelling, _, anchor, explicit in properties:
                             at = source_position(raw, anchor, codec, file)
                             location = file, at['line'], at['column']
                             anonymous_declarations.setdefault(synthetic, {}).setdefault('.' + spelling, set()).add(location)
-                            anonymous_writes.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
-                                                     enclosing['line'], enclosing['column']))
+                            # Roslyn treats projected names as declarations,
+                            # not anonymous member writes (the source read is separate).
+                            if explicit:
+                                anonymous_writes.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
+                                                         enclosing['line'], enclosing['column']))
             if node.type in ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 base_list = next((c for c in node.named_children if c.type == 'base_list'), None)

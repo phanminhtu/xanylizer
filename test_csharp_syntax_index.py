@@ -116,7 +116,7 @@ class SyntaxIndexTests(unittest.TestCase):
             for target in (owner + '.Id', owner + '.label'):
                 result = index.findusage(target)
                 self.assertEqual(result['status'], 'found')
-                self.assertEqual([x['kind'] for x in result['items']], ['SyntaxWrite', 'SyntaxWrite'])
+                self.assertEqual([x['kind'] for x in result['items']], ['SyntaxWrite'])
             source = index.findusage('N.Entry.Id')
             self.assertEqual([x['kind'] for x in source['items']], ['SyntaxRead'])
 

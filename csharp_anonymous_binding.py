@@ -91,10 +91,13 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
             break
         if len(part) == 3 and part[0].type == 'identifier' and part[1].type == '=' and part[2].is_named:
             anchor, expression = part[0], part[2]
+            explicit = True
         elif len(part) == 1 and part[0].type == 'identifier':
             anchor = expression = part[0]
+            explicit = False
         elif len(part) == 1 and part[0].type == 'member_access_expression':
             expression = part[0]
+            explicit = False
             anchor = expression.child_by_field_name('name')
             if not anchor or anchor.type != 'identifier':
                 return None
@@ -105,9 +108,9 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
         if not name or name in names or not value:
             return None
         names.add(name)
-        properties.append((name, value, anchor))
+        properties.append((name, value, anchor, explicit))
         part = []
-    key = ('<anonymous type: ' + ', '.join(kind + ' ' + name for name, kind, _ in properties) + '>'
+    key = ('<anonymous type: ' + ', '.join(kind + ' ' + name for name, kind, _, _ in properties) + '>'
            if properties else '<empty anonymous type>')
     result = key, tuple(properties)
     cache[node.id] = result
