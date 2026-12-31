@@ -8,6 +8,35 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_final_type_cache_uses_fixed_catalog_and_file_alias_scope(self):
+        # Negative type resolution before the declaration prepass is complete
+        # must not become permanent. Per-file references cannot retain aliases.
+        bindings = ReceiverBindings(['N.C', 'N.First', 'N.Second'])
+        self.assertIsNone(bindings.resolve(('N.C', 'Later')))
+        bindings.types.add('N.Later')
+        self.assertEqual(bindings.resolve(('N.C', 'Later')), 'N.Later')
+        bindings.enable_final_type_cache()
+        self.assertEqual(bindings.resolve(('N.C', 'Later')), 'N.Later')
+        self.assertEqual(bindings.resolve(('N.C', 'Later')), 'N.Later')
+        self.assertEqual(len(bindings.final_type_resolutions), 1)
+        for target in ('First', 'Second'):
+            raw = f'using Alias = global::N.{target}; namespace N {{ class C {{ Alias value; }} }}'.encode()
+            codec, tree = parse_source(raw)
+            aliases = bindings.aliases(tree, raw, codec)
+            self.assertFalse(bindings.file_type_references)
+            pending, field = [tree.root_node], None
+            while pending:
+                node = pending.pop()
+                if node.type == 'variable_declaration':
+                    field = node
+                    break
+                pending.extend(node.named_children)
+            kind = field.child_by_field_name('type')
+            for _ in range(2):
+                self.assertEqual(bindings.reference(kind, 'N.C', field, raw, codec, aliases),
+                                 ('N.C', 'global::N.' + target))
+            self.assertEqual(len(bindings.file_type_references), 1)
+
     def test_primitive_local_function_does_not_reinterpret_outer_capture(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'class C { int outer; void M(string outer) { void Local(int own) { own.F(); outer.F(); } } }'

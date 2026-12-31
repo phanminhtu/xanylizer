@@ -770,6 +770,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     # A qualified invocation cannot hit a source method or extension with any
     # other name. Unqualified calls can still address local functions.
     source_call_names = {name for _, name in bindings.method_returns} | set(extensions.methods)
+    bindings.enable_final_type_cache()
 
     for entry in catalog['files']:
         file = entry['file']

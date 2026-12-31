@@ -353,6 +353,8 @@ class ReceiverBindings:
         self.inferred_out_values = {}
         self.extension_bindings = None
         self.generic_result_cache = {}
+        self.final_type_resolutions = None
+        self.file_type_references = None
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.contextual_event_parameters = {}
@@ -508,8 +510,20 @@ class ReceiverBindings:
                 return None
             namespace = namespace.rpartition('.')[0]
 
+    def enable_final_type_cache(self):
+        """Enable memoization only once all type declarations/bases are collected.
+
+        Resolution depends on the fixed source and external type catalog. The
+        per-file syntax-reference cache is cleared with aliases; contextual
+        receiver values and member bindings remain uncached.
+        """
+        self.final_type_resolutions = {}
+        self.file_type_references = {}
+
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
+        if self.file_type_references is not None:
+            self.file_type_references.clear()
         self.block_locals = {}
         self.block_out_locals = {}
         self.inferred_out_values = {}
@@ -701,6 +715,16 @@ class ReceiverBindings:
         return '@' + underlying
 
     def reference(self, node, owner, context, raw, codec, aliases):
+        if self.file_type_references is None or node is None or context is None:
+            return self._reference(node, owner, context, raw, codec, aliases)
+        key = (node.id, owner, context.id)
+        if key not in self.file_type_references:
+            if len(self.file_type_references) >= 65536:
+                self.file_type_references.clear()
+            self.file_type_references[key] = self._reference(node, owner, context, raw, codec, aliases)
+        return self.file_type_references[key]
+
+    def _reference(self, node, owner, context, raw, codec, aliases):
         if node and node.type == 'tuple_type':
             return scalar_tuple_reference(node, owner, raw, codec)
         if node and node.type == 'predefined_type':
@@ -827,6 +851,16 @@ class ReceiverBindings:
         return owner, spelling
 
     def resolve(self, reference, base=False):
+        if self.final_type_resolutions is None or not reference:
+            return self._resolve(reference, base)
+        key = (tuple(reference), base)
+        if key not in self.final_type_resolutions:
+            if len(self.final_type_resolutions) >= 65536:
+                self.final_type_resolutions.clear()
+            self.final_type_resolutions[key] = self._resolve(reference, base)
+        return self.final_type_resolutions[key]
+
+    def _resolve(self, reference, base=False):
         if not reference:
             return None
         owner, spelling = reference
