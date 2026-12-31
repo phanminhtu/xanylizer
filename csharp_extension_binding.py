@@ -291,7 +291,7 @@ class ExtensionBindings:
 
 
     def enumerable_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Match a directly declared IEnumerable<T> and a proven Action<T>."""
+        """Match exact IEnumerable<T> or proved source keyed collection with Action<T>."""
         from csharp_receiver_binding import generic_parts
 
         if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error):
@@ -312,13 +312,25 @@ class ExtensionBindings:
         reference = bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec,
                                                                     aliases, frozenset({definition}), allow_nominal=True)
         parts = generic_parts(reference[1]) if reference else None
-        if not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1:
-            return None
+        if parts and parts[0] == 'external::' + definition and len(parts[1]) == 1:
+            slot = parts[1][0]
+        else:
+            # The custom source class must have a complete closed
+            # KeyedCollection<TKey,TItem> path and no same-named instance
+            # member. Both the declaration and generic CLI interface slots
+            # determine its element type, not the legacy collection suffix.
+            root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+            source = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not source or not source[1].startswith('global::'):
+                value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+                source = (owner, value[1:]) if value and value.startswith('@global::') else None
+            slot = bindings.keyed_collection_element(source, spelling) if source else None
+            if not slot or slot == '#object':
+                return None
         if (bindings.external_types.get(definition, (None,))[0] != 'interface' or
                 definition in bindings.types or not bindings.external_extension_safe(
                     (owner, 'external::' + definition), spelling)):
             return None
-        slot = parts[1][0]
         element = slot[1:] if slot.startswith('#') else '@' + slot
         if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot))):
             return None
@@ -333,7 +345,9 @@ class ExtensionBindings:
             if not candidate or candidate[1] != 1:
                 return None
             if candidate[0] in ('array', 'concrete_collection'):
-                continue  # No conversion from the exact interface to these types.
+                # Neither this interface nor the verified KeyedCollection
+                # ancestry has a reference conversion to these concrete types.
+                continue
             if candidate[0] == 'object_sequence':
                 # For T=object this competitor is applicable, but the
                 # generic interface has identity receiver conversion.

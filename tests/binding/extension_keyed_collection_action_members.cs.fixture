@@ -1,0 +1,48 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using E;
+namespace N
+{
+    class Column
+    {
+        public string Name { get; set; } // target:name
+        public bool Active { get; set; } // target:active
+    }
+    class Columns<T> : KeyedCollection<long,T>
+    {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    class Table
+    {
+        public Columns<Column> ListColumns { get; } = new Columns<Column>();
+    }
+    class Reader
+    {
+        public Table Table { get; } = new Table();
+        void Run()
+        {
+            Table.ListColumns.Visit(col => { // call:enumerable
+                if (!col.Active) return; // read:active
+                _ = col.Name; // read:name
+            });
+        }
+        void Local(Columns<Column> columns)
+        {
+            columns.Visit(col => { // call:enumerable
+                _ = col.Name; // read:name
+            });
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+        public static void Visit<T>(this List<T> values, Action<T> action) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:enumerable
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}
