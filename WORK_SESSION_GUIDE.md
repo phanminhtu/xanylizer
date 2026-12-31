@@ -136,8 +136,8 @@ python xanylizer.py index Xanylizer.csproj --engine python --replace --model-cac
 
 Kiểm tra hits/misses trong manifest. File không đổi được dùng lại declaration
 model; file thay đổi hoặc projection thay đổi chỉ làm mất hiệu lực model
-tương ứng. Binding vẫn chạy toàn project. Chưa bật mặc định vì benchmark
-nhỏ chưa cho thấy giảm thời gian; đo trên project thật trước khi dùng rộng.
+tương ứng. Binding vẫn chạy toàn project. STAR đo cache warm 36,73s so với
+cold 40,21s, 283 file dùng lại và exact shard parity. Vẫn là tùy chọn.
 
 Nếu cần tìm ứng viên chưa bind bằng Python mà không dùng Roslyn, tạo sidecar
 SQLite từ index Python mới, còn fresh và có DefineConstants:
@@ -147,6 +147,19 @@ python xanylizer.py candidate-build analysis-out/python-syntax/index.json --outp
 python xanylizer.py candidate-query analysis-out/candidates.sqlite --name NotNull --binding-status unbound_candidate --operation Invocation --limit 10
 python xanylizer.py candidate-query analysis-out/candidates.sqlite --identifier '^Name$' --statement foreach_statement --type-mode implicit
 ~~~
+
+Sau khi index Python đã cập nhật, dùng DB cũ làm cache chỉ đọc:
+
+~~~powershell
+python xanylizer.py candidate-build analysis-out/python-syntax/index.json --output analysis-out/candidates-new.sqlite --previous analysis-out/candidates.sqlite
+~~~
+
+Giữ cả hai file đến khi xác minh DB mới. `file_model_reuse` cho biết file hit/miss.
+Chỉ dùng lại dữ liệu file khi hash source, target đã bind, danh mục tên, define
+và phiên bản parser/tool đều khớp; đổi kiểu/khai báo khiến target ở file không
+đổi khác đi thì file đó vẫn được parse lại. Đây là incremental candidate model,
+không phải incremental semantic binding. DB cũ chưa có fingerprint sẽ tự
+build lại đầy đủ. DB mới nên nằm trong analysis-out hoặc ngoài repo.
 
 File SQLite là snapshot tùy chọn, không ghi đè index và không đọc lại source
 khi query. unbound_candidate chỉ là ứng viên cú pháp; có thể là method ngoài

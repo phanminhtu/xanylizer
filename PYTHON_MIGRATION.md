@@ -1304,7 +1304,7 @@ database with 100 exact-name candidates, exact rows matched a loaded flat
 scan and SQLite used candidate_name index; 30-query median open+query
 4.744 ms vs flat loaded scan 185.282 ms. This speed is a synthetic lookup
 benchmark, not full real-project candidate database build performance.
-Per-file incremental invalidation is still future work.
+Per-file candidate row reuse is described below; semantic binding invalidation remains future work.
 
 
 An opt-in SQLite per-file syntax declaration model cache is now available via
@@ -1350,3 +1350,15 @@ member, local/delegate, static import, or unresolved base. Its operand may
 reference an ordinary unshadowed source field/property even from static
 code. The existing access and visibility checks apply. Qualified and
 otherwise complex nameof operands need separate proof.
+
+Optional `candidate-build ... --previous OLD.sqlite --output NEW.sqlite`
+reuses complete per-file candidate rows from a read-only SQLite snapshot.
+Global discovery names, defines, project identity and parser/module version
+must match. Each per-file key includes the exact raw source hash and complete
+ordered inferred target evidence from the fresh Python index; unchanged
+source whose references changed due to a different declaration is not reused.
+Exact row count/checksum protects against corruption. Legacy DBs, incompatible
+context or corrupt individual rows are rebuilt. New file order and row IDs
+match a clean build; the old DB is never modified. Final source/index status
+is checked before marking the new snapshot complete. Candidate rows and
+target IDs are still Python inferred, not a proof of full semantic coverage.

@@ -6,12 +6,14 @@ facet queries independent of C# source reads and compilation.
 """
 import argparse
 from collections import defaultdict, Counter
-from contextlib import closing
+from contextlib import closing, ExitStack
 import hashlib
+from importlib.metadata import version
 import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import zlib
 
 from csharp_preprocessor import preprocess
@@ -23,6 +25,7 @@ from query_index import Index
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE file_models (file TEXT PRIMARY KEY, cache_key TEXT NOT NULL, row_count INTEGER NOT NULL, digest TEXT NOT NULL);
 CREATE TABLE candidates (
     id INTEGER PRIMARY KEY, file TEXT NOT NULL, line INTEGER NOT NULL, column_no INTEGER NOT NULL,
     operation TEXT NOT NULL, name TEXT, binding_status TEXT NOT NULL,
@@ -37,9 +40,9 @@ CREATE INDEX candidate_file ON candidates(file, line, column_no);
 CREATE INDEX candidate_operation ON candidates(operation, form, argument_count);
 CREATE INDEX candidate_type ON candidates(declared_type, type_mode, type_category);
 """
-INSERT = ("INSERT INTO candidates(file,line,column_no,operation,name,binding_status,anchor,form,expression_kind,"
-          "argument_count,statement_kind,scopes,block_count,declared_type,type_mode,type_category,type_evidence,payload)"
-          " VALUES(" + ",".join("?" for _ in range(18)) + ")")
+COLUMNS = ("file,line,column_no,operation,name,binding_status,anchor,form,expression_kind,"
+           "argument_count,statement_kind,scopes,block_count,declared_type,type_mode,type_category,type_evidence,payload")
+INSERT = "INSERT INTO candidates(" + COLUMNS + ") VALUES(" + ",".join("?" for _ in range(18)) + ")"
 
 
 def key_name(name):
@@ -109,7 +112,7 @@ EXPRESSION_ROLES = {'argument', 'assignment_expression', 'binary_expression', 'p
                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',
                     'element_access_expression', 'throw_statement', 'checked_expression', 'cast_expression',
-                    'interpolation', 'yield_statement'}
+                    'interpolation', 'yield_statement', 'initializer_expression'}
 
 
 def bare_value_role(node):
@@ -209,7 +212,78 @@ def decode_payload(value):
     return json.loads(zlib.decompress(value) if isinstance(value, bytes) else value)
 
 
-def build(path, output, unbound_only=False):
+def stable_digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':'),
+                                    sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def candidate_engine():
+    root = Path(__file__).resolve().parent
+    return stable_digest({
+        'python': list(sys.version_info[:3]),
+        'parsers': [version('tree-sitter'), version('tree-sitter-c-sharp')],
+        'modules': {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                    for name in ('csharp_candidate_index.py', 'csharp_structural_index.py',
+                                 'csharp_syntax.py', 'csharp_preprocessor.py', 'query_index.py')},
+    })
+
+
+def file_cache_key(source_digest, bound):
+    # The complete ordered inferred targets are part of the cache identity.
+    # A changed declaration can alter a reference in an unchanged source file.
+    return stable_digest([source_digest, [[list(key), targets] for key, targets in sorted(bound.items())]])
+
+
+def row_digest(rows):
+    digest = hashlib.sha256()
+    for row in rows:
+        header = json.dumps(row[:-1], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        payload = row[-1]
+        for part in (header, payload):
+            digest.update(len(part).to_bytes(8, 'big'))
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def reusable_rows(previous, file, key):
+    if previous is None:
+        return None
+    try:
+        entry = previous.execute('SELECT row_count,digest FROM file_models WHERE file=? AND cache_key=?',
+                                 (file, key)).fetchone()
+        if entry is None:
+            return None
+        rows = previous.execute('SELECT ' + COLUMNS + ' FROM candidates WHERE file=? ORDER BY id', (file,)).fetchall()
+        if len(rows) != entry[0] or row_digest(rows) != entry[1]:
+            return None
+        return rows, entry[1]
+    except (sqlite3.Error, TypeError, ValueError):
+        # An invalid prior file model is never trusted as binding evidence.
+        return None
+
+
+def previous_candidates(stack, previous, context, project_key):
+    if previous is None:
+        return None
+    path = Path(previous).resolve(strict=True)
+    con = stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)))
+    try:
+        con.execute('PRAGMA query_only=ON')
+        con.execute('PRAGMA trusted_schema=OFF')
+        # Keep a read snapshot across metadata and row checks.
+        con.execute('BEGIN')
+        meta = {key: json.loads(value) for key, value in con.execute('SELECT key,value FROM meta')}
+    except (sqlite3.Error, ValueError):
+        return None
+    if (meta.get('format') != 2 or not meta.get('complete') or
+            meta.get('model') != 'PythonStructuralCandidates' or meta.get('candidate_context') != context):
+        return None
+    if meta.get('project_key') != project_key:
+        return None
+    return con
+
+
+def build(path, output, unbound_only=False, previous=None):
     index = Index(path)
     data = index.data
     if data.get('Format') != 2 or data.get('Engine') != 'PythonTreeSitter':
@@ -225,13 +299,19 @@ def build(path, output, unbound_only=False):
         raise ValueError('Output must be a new non-symlink file.')
     root = (index.path.parent / data['SourceRoot']).resolve()
     methods, values, bound = indexed_targets(index)
+    context = stable_digest([candidate_engine(), symbols, sorted(methods), sorted(values), unbound_only])
+    project_key = stable_digest([str(root), data['Project']])
     counts = Counter()
+    reuse = {'hits': 0, 'misses': 0}
     # Fail rather than overwrite an existing DB; remove only this incomplete
     # output if any source/projection/database operation fails.
     with output.open('xb'):
         pass
     try:
-        with closing(sqlite3.connect(output)) as con, con:
+        with ExitStack() as stack:
+            prior = previous_candidates(stack, previous, context, project_key)
+            con = stack.enter_context(closing(sqlite3.connect(output)))
+            stack.enter_context(con)
             con.executescript(SCHEMA)
             for file, digest in sorted(data['PythonSyntaxSources'].items()):
                 source = (root / file).resolve()
@@ -240,19 +320,29 @@ def build(path, output, unbound_only=False):
                 raw = source.read_bytes()
                 if hashlib.sha256(raw).hexdigest() != digest:
                     raise ValueError('Source changed: ' + file)
-                def rows():
-                    for row in discover(raw, file, symbols, methods, values, bound.pop(file, {}), unbound_only):
-                        counts[row['binding_status']] += 1
-                        yield db_row(row)
-                con.executemany(INSERT, rows())
-            if index._stamp() != index.stamp:
-                raise ValueError('Index changed during candidate build.')
+                targets = bound.pop(file, {})
+                key = file_cache_key(digest, targets)
+                cached = reusable_rows(prior, file, key)
+                if cached is None:
+                    reuse['misses'] += 1
+                    rows = [db_row(row) for row in discover(raw, file, symbols, methods, values, targets, unbound_only)]
+                    checksum = row_digest(rows)
+                else:
+                    reuse['hits'] += 1
+                    rows, checksum = cached
+                counts.update(row[5] for row in rows)
+                con.executemany(INSERT, rows)
+                con.execute('INSERT INTO file_models VALUES(?,?,?,?)', (file, key, len(rows), checksum))
+            if index._stamp() != index.stamp or not index.query('status')['fresh']:
+                raise ValueError('Index or source changed during candidate build.')
             con.executescript(INDEXES)
             meta = {'format': 2, 'model': 'PythonStructuralCandidates', 'payload_codec': 'zlib-1',
                     'source_commit': data.get('SourceCommit'), 'source_fingerprint': data['SourceFingerprint'],
                     'index_digest': index.manifest_digest, 'source_freshness': 'verified_at_build',
                     'preprocessor_symbols': symbols, 'files': len(data['PythonSyntaxSources']),
-                    'counts': dict(counts), 'unbound_only': unbound_only, 'complete': True}
+                    'counts': dict(counts), 'unbound_only': unbound_only, 'complete': True,
+                    'project_key': project_key, 'candidate_context': context,
+                    'file_model_reuse': reuse}
             con.executemany('INSERT INTO meta VALUES(?,?)', ((k,json.dumps(v)) for k,v in meta.items()))
         return {**meta, 'path': str(output), 'total': sum(counts.values())}
     except BaseException:
@@ -317,6 +407,7 @@ if __name__ == '__main__':
     commands=parser.add_subparsers(dest='command',required=True)
     b=commands.add_parser('build');b.add_argument('path');b.add_argument('--output',required=True)
     b.add_argument('--unbound-only',action='store_true')
+    b.add_argument('--previous', help='Reuse exact unchanged file candidate rows from a prior database (read-only)')
     q=commands.add_parser('query');q.add_argument('path')
     q.add_argument('--name',help='Exact member spelling (indexed)')
     q.add_argument('--identifier',help='Regex over candidate member name')

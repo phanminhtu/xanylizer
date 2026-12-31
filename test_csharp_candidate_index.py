@@ -121,6 +121,73 @@ class Reader {
                 build(index_path, root / 'analysis-out/stale.sqlite')
             self.assertFalse((root / 'analysis-out/stale.sqlite').exists())
 
+    def test_incremental_candidates_require_source_and_bound_target_parity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+            a, b, c = [root / name for name in ('A.cs', 'B.cs', 'C.cs')]
+            a.write_text('class BaseA { public int Name; } class BaseB { public int Name; } class Item : BaseA {}')
+            b.write_text('class Reader { int Run(Item item) => item.Name; }')
+            c.write_text('class Stable { int Value; int Read() => Value; }')
+            def git(*args):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            def commit():
+                git('add', '.')
+                git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            git('init', '-q')
+            commit()
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': f.name} for f in (a,b,c)]}}), encoding='utf-8')
+            index = build_index(project, evidence)
+            output = root / 'analysis-out'
+            old = output / 'old.sqlite'
+            first = build(index, old)
+            self.assertEqual(first['file_model_reuse'], {'hits': 0, 'misses': 3})
+            self.assertEqual(query(old, name='Name')['items'][0]['targets'][0]['owner'], 'BaseA')
+            original_rows = query(old, limit=0)['items']
+            original_bytes = old.read_bytes()
+
+            same = output / 'same.sqlite'
+            with patch('csharp_candidate_index.discover', side_effect=AssertionError('unchanged file reparsed')):
+                result = build(index, same, previous=old)
+            self.assertEqual(result['file_model_reuse'], {'hits': 3, 'misses': 0})
+            self.assertEqual(query(same, limit=0)['items'], original_rows)
+            self.assertEqual(old.read_bytes(), original_bytes)
+
+            # Same source and same global names in B.cs, but a different
+            # target ID after Item's base changes. Only C.cs is reusable.
+            a.write_text(a.read_text().replace('Item : BaseA', 'Item : BaseB'))
+            commit()
+            index = build_index(project, evidence, replace=True)
+            changed = output / 'changed.sqlite'
+            result = build(index, changed, previous=same)
+            self.assertEqual(result['file_model_reuse'], {'hits': 1, 'misses': 2})
+            self.assertEqual(query(changed, name='Name')['items'][0]['targets'][0]['owner'], 'BaseB')
+            fresh = output / 'fresh.sqlite'
+            build(index, fresh)
+            self.assertEqual(query(changed, limit=0)['items'], query(fresh, limit=0)['items'])
+            self.assertEqual(query(changed, limit=0)['groups'], query(fresh, limit=0)['groups'])
+
+            # A corrupted row in C.cs must be reparsed without touching
+            # verified files, including when the source itself is unchanged.
+            with closing(sqlite3.connect(changed)) as con, con:
+                con.execute("UPDATE candidates SET payload=X'0102' WHERE file='C.cs'")
+            repaired = output / 'repaired.sqlite'
+            result = build(index, repaired, previous=changed)
+            self.assertEqual(result['file_model_reuse'], {'hits': 2, 'misses': 1})
+            self.assertEqual(query(repaired, limit=0)['items'], query(fresh, limit=0)['items'])
+
+            # Candidate discovery depends on the global name inventory.
+            a.write_text(a.read_text().replace('public int Name;', 'public int Name; public int Extra;', 1))
+            commit()
+            index = build_index(project, evidence, replace=True)
+            new_names = output / 'new-names.sqlite'
+            result = build(index, new_names, previous=repaired)
+            self.assertEqual(result['file_model_reuse'], {'hits': 0, 'misses': 3})
+
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
                          'Requires built Xanylizer DLL')
     def test_packaged_python_command_routing(self):
