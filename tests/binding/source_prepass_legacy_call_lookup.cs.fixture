@@ -1,0 +1,28 @@
+using System;
+using System.Collections.ObjectModel;
+namespace N
+{
+    class Worker
+    {
+        internal void Build() {} // target:build
+    }
+    class Items<T> : KeyedCollection<long,T>
+    {
+        protected override long GetKeyForItem(T item) => 0;
+        public void Visit(Action<T> action) {} // target:visit
+    }
+    class Table
+    {
+        public Items<Worker> ListColumns { get; } = new Items<Worker>();
+    }
+    class Reader
+    {
+        Worker worker = new Worker();
+        public Table Table { get; } = new Table();
+        void Run()
+        {
+            worker.Build(); // call:build
+            Table.ListColumns.Visit(item => {}); // call:visit
+        }
+    }
+}
