@@ -1757,7 +1757,7 @@ class Unknown : System.Exception {
             self.assertEqual(calls('N.StaticCaller.Run'), ['N.Util.S', 'N.Util.S', 'N.Util.S'])
             self.assertEqual(calls('N.StaticCaller.Shadow'), [])
             self.assertEqual(calls('N.Unknown.Run'), ['N.Unknown.Num', 'N.Unknown.Num', 'N.Unknown.Own', 'N.Unknown.Unsupported'])
-            self.assertEqual(calls('N.Unknown.GenericRun'), ['N.Unknown.Gen'] * 3 + ['N.Unknown.Generic'])
+            self.assertEqual(calls('N.Unknown.GenericRun'), ['N.Unknown.Constraint'] + ['N.Unknown.Gen'] * 3 + ['N.Unknown.Generic'])
 
     def test_syntax_index_dependencies_are_packaged(self):
         root = Path(__file__).resolve().parent

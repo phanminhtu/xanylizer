@@ -3057,6 +3057,15 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.user_conversions.add('N.Connection')
         self.assertFalse(incompatible_leading_argument(['string'], connection, bindings))
 
+    def test_reference_constraint_requires_verified_reference_type(self):
+        bindings = ReceiverBindings(['N.Child', 'N.Value', 'N.Interface'])
+        bindings.kinds.update({'N.Child': 'class', 'N.Value': 'struct', 'N.Interface': 'interface'})
+        signature = ScalarSignature(['~0'], ['value'], [False], 1, constraints=[(0, 'class', False)])
+        for actual in ('string', 'object', '@global::N.Child', '@global::N.Interface', '@global::N.Value[]'):
+            self.assertTrue(constraints_satisfied(signature, {0: actual}, bindings), actual)
+        for actual in ('int', 'null', '@global::N.Value', '@global::N.Unknown', '@external::Unknown'):
+            self.assertFalse(constraints_satisfied(signature, {0: actual}, bindings), actual)
+
     def test_constructor_constraint_requires_public_concrete_source_type(self):
         bindings = ReceiverBindings(['N.Child'])
         signature = ScalarSignature(['~0'], ['value'], [False], 1, constraints=[(0, None, True)])

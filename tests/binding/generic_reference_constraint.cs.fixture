@@ -1,0 +1,14 @@
+namespace N {
+    class Item { public Item() {} }
+    class Reader {
+        T Pick<T>(int key) where T : class => default; // target:number
+        T Pick<T>(string key) where T : class => default; // target:text
+        T Create<T>() where T : class, new() => new T(); // target:create
+        void Run() {
+            Pick<Item>(42); // call:number
+            this.Pick<string>("x"); // call:text
+            Pick<Item[]>(3); // call:number
+            Create<Item>(); // call:create
+        }
+    }
+}

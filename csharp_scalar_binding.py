@@ -104,7 +104,17 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
         base, constructor = None, False
         for item in children[1:]:
             parts = item.named_children
-            if item.type != 'type_parameter_constraint' or len(parts) != 1:
+            if item.type != 'type_parameter_constraint':
+                return None
+            # Tree-sitter represents the reference-type constraint as an
+            # unnamed class token, not a type node. Keep it distinct from
+            # a nominal base constraint and prove the substituted type.
+            if not parts and [c.type for c in item.children if c.type != 'comment'] == ['class']:
+                if base:
+                    return None
+                base = 'class'
+                continue
+            if len(parts) != 1:
                 return None
             if parts[0].type == 'constructor_constraint':
                 constructor = True
@@ -681,7 +691,9 @@ def constraints_satisfied(signature, inferred, bindings):
         actual = inferred.get(index)
         if not actual:
             return False
-        if base and not (bindings.implicit_conversion(actual, base) or
+        if base == 'class' and not bindings.reference_type(actual):
+            return False
+        if base and base != 'class' and not (bindings.implicit_conversion(actual, base) or
                          base == '@external::System.Enum' and known_enum(actual, bindings)):
             if not actual.startswith('@global::'):
                 return False
