@@ -792,22 +792,23 @@ class ScalarBindingTests(unittest.TestCase):
             case 1: item.Touch(); break;
             }
         }}"""
-        codec, tree = parse_source(raw)
-        bindings = ReceiverBindings(['Item', 'C'])
-        pending, result = [tree.root_node], []
-        while pending:
-            node = pending.pop()
-            pending.extend(reversed(node.named_children))
-            if node.type != 'invocation_expression':
-                continue
-            function = node.child_by_field_name('function')
-            if function.type != 'member_access_expression':
-                continue
-            method = node.parent
-            while method.type != 'method_declaration':
-                method = method.parent
-            result.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', raw, codec, {}))
-        self.assertEqual(result, [None, ('type', ('C', 'Item')), None])
+        for source in (raw, raw.replace(b'Item item =', b'var item =')):
+            codec, tree = parse_source(source)
+            bindings = ReceiverBindings(['Item', 'C'])
+            pending, result = [tree.root_node], []
+            while pending:
+                node = pending.pop()
+                pending.extend(reversed(node.named_children))
+                if node.type != 'invocation_expression':
+                    continue
+                function = node.child_by_field_name('function')
+                if function.type != 'member_access_expression':
+                    continue
+                method = node.parent
+                while method.type != 'method_declaration':
+                    method = method.parent
+                result.append(bindings.receiver(function.child_by_field_name('expression'), method, 'C', source, codec, {}))
+            self.assertEqual(result, [None, ('type', ('C', 'Item')), None])
 
     def test_homogeneous_implicit_array_does_not_guess_common_type(self):
         raw = b"""class C { void Run(dynamic unknown) {

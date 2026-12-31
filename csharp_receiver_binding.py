@@ -2859,16 +2859,28 @@ class ReceiverBindings:
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
             elif current.type == 'switch_section':
-                # A direct explicit local in this case section has a known
-                # declared type after its statement. Other case/pattern
+                # A direct typed local in this case section has a known
+                # type after its statement. Other case/pattern
                 # declarations remain conservative switch-wide blockers.
                 entry = self.local_declarations(current, raw, codec).get(name)
                 if entry and not any(name in self.local_declarations(b, raw, codec) for b in blocks):
-                    statement, declaration, _, _ = entry
+                    statement, declaration, variables, variable = entry
                     kind = declaration.child_by_field_name('type')
-                    if (statement.end_byte > node.start_byte or not kind or kind.type == 'implicit_type' or
+                    if (statement.end_byte > node.start_byte or not kind or
                             any(c.type not in ('variable_declaration', ';') for c in statement.children)):
                         return None
+                    if kind.type == 'implicit_type':
+                        # Match the ordinary block's exact new/cast local proof,
+                        # but retain the switch section's lifetime boundary.
+                        if (len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values())):
+                            return None
+                        variable_name = variable.child_by_field_name('name')
+                        initializer = next((c for c in variable.named_children
+                                            if c != variable_name and c.type != 'comment'), None)
+                        if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
+                            return None
+                        kind = initializer.child_by_field_name('type')
                     reference = self.reference(kind, owner, method, raw, codec, aliases)
                     return ('type', reference) if reference else None
             elif current.type == 'switch_statement':

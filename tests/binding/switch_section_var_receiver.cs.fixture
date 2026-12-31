@@ -1,0 +1,28 @@
+using E;
+namespace N {
+    class Record {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Reader {
+        void Run(int choice, object value) {
+            switch (choice) {
+                case 0:
+                    var record = new Record();
+                    if (record.Name.HasValue()) // call:has
+                        record.Touch(); // call:touch
+                    break;
+                case 1:
+                    var converted = (Record)value;
+                    converted.Name = "a"; // write:name
+                    converted.Touch(); // call:touch
+                    break;
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool HasValue(this object value) => value != null; // target:has
+    }
+}
