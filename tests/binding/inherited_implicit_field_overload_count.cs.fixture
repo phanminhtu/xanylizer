@@ -1,0 +1,17 @@
+namespace N
+{
+    class Sql
+    {
+        public void List(string table, string column, object value) {} // target:list
+        public void List(System.Action action) {}
+    }
+    class Dal : Sql {}
+    class Form
+    {
+        Dal data = new Dal();
+        void Run()
+        {
+            data.List("Employer", "Position", "2"); // call:list
+        }
+    }
+}

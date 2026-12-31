@@ -1863,6 +1863,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     target_owner = None
                             else:
                                 target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
+                                # Resolve inherited groups before filtering arity and
+                                # applicability. The previous late lookup skipped
+                                # parameter bounds and retained unrelated overloads.
+                                if target_owner and (target_owner, target) not in methods:
+                                    lookup_mode = 'typed'
+                                    target_owner = bindings.method_owner(target_owner, target, methods, nonmethods, lookup_mode)
                         else:
                             target_owner = (bindings.resolve(reference) if bindings.unshadowed_qualifier(
                                 owner_key, spelling, methods, nonmethods) else None)
