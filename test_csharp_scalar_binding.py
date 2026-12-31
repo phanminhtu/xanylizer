@@ -3034,6 +3034,35 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.source_extension_inventory_complete = False
         self.assertFalse(no_extension_alternative('Delete', bindings))
 
+    def test_static_source_import_requires_unique_complete_extension_free_class(self):
+        from csharp_extension_binding import ExtensionBindings, nested_static_extension_import
+        owner = 'Library.Helper'
+        bindings = ReceiverBindings([owner])
+        bindings.classes.add(owner)
+        bindings.extension_bindings = ExtensionBindings()
+        call = lambda: nested_static_extension_import('using static Library.Helper;', '', bindings)
+        self.assertTrue(call())
+        bindings.extension_bindings.extension_declaring_types.add(owner)
+        self.assertFalse(call())
+        bindings.extension_bindings.extension_declaring_types.clear()
+        bindings.source_extension_inventory_complete = False
+        self.assertFalse(call())
+        bindings.source_extension_inventory_complete = True
+        bindings.base_types.add(owner)
+        self.assertFalse(call())
+        bindings.base_types.clear()
+        bindings.incomplete_type_bases.add(owner)
+        self.assertFalse(call())
+        bindings.incomplete_type_bases.clear()
+        bindings.external_types[owner] = ('class', (), frozenset(), '')
+        self.assertFalse(call())
+        del bindings.external_types[owner]
+        bindings.namespaces.add(owner)
+        self.assertFalse(call())
+        bindings.namespaces.remove(owner)
+        self.assertFalse(nested_static_extension_import('using static Library.Helper;', 'N', bindings))
+        self.assertTrue(nested_static_extension_import('using static global::Library.Helper;', 'N', bindings))
+
     def test_extension_import_scope_is_lexical_and_nested_static_type_is_safe(self):
         from csharp_extension_binding import visible_namespaces
         def scopes(source, owner='N.C', nested=True):

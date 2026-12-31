@@ -68,7 +68,7 @@ def namespace_import(spelling):
 
 
 def nested_static_extension_import(spelling, namespace, bindings):
-    """A verified nested type cannot declare C# extension methods."""
+    """Prove a static import contributes no extension methods."""
     match = re.fullmatch(r'(?:global\s+)?using\s+static\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\s*;',
                          spelling)
     if not match:
@@ -85,7 +85,20 @@ def nested_static_extension_import(spelling, namespace, bindings):
     external = bool(info and len(info) > 15 and child in info[15] and parent not in bindings.qualified_types)
     if external:
         return not source
-    return len(source) == 1 and '+' in next(iter(source))
+    if len(source) != 1:
+        return False
+    owner = next(iter(source))
+    if '+' in owner:
+        return True
+    # A root/global-qualified static import of a uniquely resolved source
+    # class contributes no extension candidates when the complete declaration
+    # inventory proves that it has none. Keep inherited, incomplete and
+    # external type imports opaque; nested imports retain their old proof.
+    extensions = bindings.extension_bindings
+    return bool(owner == qualified and owner in bindings.classes and
+                owner not in bindings.base_types and owner not in bindings.incomplete_type_bases and
+                bindings.source_extension_inventory_complete and extensions is not None and
+                owner not in extensions.extension_declaring_types)
 
 
 def lexical_extension_namespace(spelling, namespace, bindings):
@@ -236,6 +249,7 @@ class ExtensionBindings:
         self.static_import = False
         self.global_scope_complete = True
         self.methods = {}
+        self.extension_declaring_types = set()
         self.array_shapes = {}
         self.enumerable_actions = set()
         self.hashset_actions = set()
@@ -274,6 +288,7 @@ class ExtensionBindings:
         if not rows or rows[0].type != 'parameter' or not any(c.type == 'modifier' and
                 raw[c.start_byte:c.end_byte].decode(codec) == 'this' for c in rows[0].named_children):
             return
+        self.extension_declaring_types.add(owner)
         receiver_node = rows[0].child_by_field_name('type')
         receiver = primitive_type(receiver_node, raw, codec)
         type_parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)

@@ -1,0 +1,22 @@
+using System;
+using E;
+using static Library.Helper;
+namespace Library {
+    public class Helper {
+        public class Nested { }
+        public static int Get() => 1;
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ToInt(this object value) => 1; // target:boxed
+        public static int ToInt(this object value, object fallback = null) => 2;
+        public static int ToInt(this DateTime value) => 0;
+    }
+}
+namespace N {
+    class Reader {
+        int Run(string value) => value.Substring(1).ToInt(); // call:boxed
+        int Direct(string value) => value.ToInt(); // call:boxed
+    }
+}
