@@ -1498,3 +1498,9 @@ classes. Unproved nested namespace imports/static using and file-local
 owners remain conservative. This removes the explicit nested-owner gate
 that had kept actual MultiBankImport Regex extension calls unbound even
 after its alias was resolved.
+
+A declared dynamic identifier explicitly cast to a known source nominal type
+also has that static result receiver type (for example
+`((DataEngine)parent).ChildRecords`). Require the contextual dynamic
+spelling, no known source/external type shadow, and the exact cast target;
+bare dynamic receivers remain unbound.

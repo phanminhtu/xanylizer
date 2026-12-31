@@ -1,0 +1,18 @@
+namespace Demo
+{
+    public class Data
+    {
+        public Data Child { get; set; } // target:child
+        public int Value { get; set; } // target:value
+        public void Touch() {} // target:touch
+    }
+    public class Reader
+    {
+        public void Read(dynamic parent)
+        {
+            _ = ((Data)parent).Child.Value; // read:child,value
+            ((Data)parent).Touch(); // call:touch
+            parent.Touch(); // skip
+        }
+    }
+}

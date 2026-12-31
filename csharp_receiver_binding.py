@@ -1321,7 +1321,11 @@ class ReceiverBindings:
             return None
         root = self.receiver(value, method, owner, raw, codec, aliases)
         operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
-        if not operand or not (operand[1] == '#object' or self.reference_type('@' + operand[1])):
+        # An explicit nominal cast makes even a declared dynamic operand's
+        # *result* statically typed. Do not infer a bare dynamic receiver.
+        dynamic = (operand and operand[1] == 'dynamic' and 'dynamic' not in self.simple_type_names and
+                   not self.scoped_type('dynamic', owner, method, external=True))
+        if not operand or not (dynamic or operand[1] == '#object' or self.reference_type('@' + operand[1])):
             return None
         reference = self.reference(kind, owner, method, raw, codec, aliases)
         target = self.resolve(reference)
