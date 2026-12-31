@@ -6,7 +6,7 @@ from pathlib import Path
 
 from csharp_index_evidence import compiler_evidence, verify_compiler_source
 from csharp_preprocessor import preprocess, symbol_names
-from csharp_syntax import TYPE_KINDS, analyze
+from csharp_syntax import TYPE_KINDS, analyze, parse_source
 from project_evidence import local_path, msbuild_evidence
 
 
@@ -14,7 +14,7 @@ def identifier(name):
     return '.'.join(part.removeprefix('@') for part in name.split('.'))
 
 
-def type_catalog(project, evaluated, root=None, configured=False, index=None, projections=None):
+def type_catalog(project, evaluated, root=None, configured=False, index=None, projections=None, models=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
     if not project.is_relative_to(root) or not project.is_file():
@@ -53,7 +53,12 @@ def type_catalog(project, evaluated, root=None, configured=False, index=None, pr
                 verify_compiler_source(path, raw, sources)
                 verified_sources += 1
             projected, projection = preprocess(raw, symbols) if configured else (raw, None)
-            syntax = analyze(projected)
+            if models is not None:
+                parsed = parse_source(projected)
+                syntax = analyze(projected, parsed)
+                models.remember(file, projected, parsed, syntax)
+            else:
+                syntax = analyze(projected)
             if projections is not None:
                 projections[file] = projected
         except (OSError, ValueError) as error:

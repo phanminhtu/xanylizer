@@ -16,7 +16,7 @@ from csharp_scalar_binding import (incompatible_leading_argument, scalar_argumen
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows, source_indexer_match, static_scope)
-from csharp_syntax import TYPE_KINDS, analyze, parse_source, source_position
+from csharp_syntax import TYPE_KINDS, FileSyntaxCache, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
 
@@ -297,7 +297,8 @@ def build_index(project, evaluated, replace=False):
     dirty = bool(git('status', '--porcelain', '--untracked-files=normal', '--', '.',
                      ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md'))
     projections = {}
-    catalog = type_catalog(project, evaluated, configured=True, projections=projections)
+    models = FileSyntaxCache()
+    catalog = type_catalog(project, evaluated, configured=True, projections=projections, models=models)
     if catalog['issues'] or any(t['conflict'] for t in catalog['types']):
         raise ValueError('Catalog contains issues or conflicting type declarations: ' +
                          json.dumps(catalog['issues'][:5], ensure_ascii=False))
@@ -344,7 +345,8 @@ def build_index(project, evaluated, replace=False):
         if not re.search(r'\bglobal\s+using\s+', raw.decode(codec)):
             continue
         projected = projections[entry['file']]
-        codec, tree = parse_source(projected)
+        cached = models.get(entry['file'], projected)
+        codec, tree = cached[0] if cached is not None else parse_source(projected)
         bindings.global_imports(tree, projected, codec)
         for node in tree.root_node.named_children:
             if node.type == 'using_directive':
@@ -363,7 +365,8 @@ def build_index(project, evaluated, replace=False):
     for entry in catalog['files']:
         file = entry['file']
         projected = projections[file]
-        codec, tree = parse_source(projected)
+        cached = models.get(file, projected)
+        codec, tree = cached[0] if cached is not None else parse_source(projected)
         aliases = bindings.aliases(tree, projected, codec)
         indexer_raw = None
         pending = [(tree.root_node, None)]
@@ -557,8 +560,12 @@ def build_index(project, evaluated, replace=False):
             raise ValueError('Source changed: ' + file)
         sources[file] = entry['sha256']
         projected = projections.pop(file)
-        parsed = parse_source(projected)
-        syntax = analyze(projected, parsed)
+        cached = models.get(file, projected, release=True)
+        if cached is not None:
+            parsed, syntax = cached
+        else:
+            parsed = parse_source(projected)
+            syntax = analyze(projected, parsed)
         codec = syntax['encoding']
         types = []
         for d in syntax['declarations']:

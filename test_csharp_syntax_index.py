@@ -11,13 +11,55 @@ import xml.etree.ElementTree as ET
 
 from csharp_syntax_index import build_index
 from csharp_receiver_binding import ReceiverBindings
-from csharp_syntax import parse_source
+from csharp_syntax import FileSyntaxCache, analyze, parse_source
 from query_index import Index
 
 
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_file_syntax_cache_is_bounded_and_projection_specific(self):
+        raw = b'class C {}'
+        parsed = parse_source(raw)
+        syntax = analyze(raw, parsed)
+        cache = FileSyntaxCache(budget=4096)
+        cache.remember('C.cs', raw, parsed, syntax)
+        self.assertEqual(cache.get('C.cs', raw), (parsed, syntax))
+        cache.remember('Other.cs', raw, parsed, syntax)
+        self.assertIsNone(cache.get('Other.cs', raw))
+        with self.assertRaisesRegex(ValueError, 'projection changed'):
+            cache.get('C.cs', raw + b' ')
+        self.assertEqual(cache.get('C.cs', raw, release=True), (parsed, syntax))
+        self.assertEqual(cache.used, 0)
+        self.assertIsNone(cache.get('C.cs', raw))
+
+    def test_reuse_file_syntax_model_across_index_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text('global using System; class A { void Run(B b) { b.Touch(); } }', encoding='utf-8')
+            (root / 'B.cs').write_text('class B { public void Touch() {} }', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': f} for f in ('A.cs', 'B.cs')]}}),
+                              encoding='utf-8')
+            with patch('csharp_type_catalog.parse_source', wraps=parse_source) as catalog_parse, \
+                    patch('csharp_syntax_index.parse_source', wraps=parse_source) as bind_parse:
+                index = Index(build_index(project, export))
+                self.assertEqual(catalog_parse.call_count, 2)
+                self.assertEqual(bind_parse.call_count, 0)
+                expected = index.data['Types']
+                self.assertEqual(index.findusage('B.Touch', limit=0)['total'], 1)
+            with patch('csharp_syntax_index.FileSyntaxCache', return_value=FileSyntaxCache(budget=0)), \
+                    patch('csharp_syntax_index.parse_source', wraps=parse_source) as bind_parse:
+                index = Index(build_index(project, export, replace=True))
+                self.assertGreaterEqual(bind_parse.call_count, 4)
+                self.assertEqual(index.data['Types'], expected)
+
     def test_unqualified_source_member_names_are_file_order_independent(self):
         reader = '''namespace N;
 class Entry : RootList<Entry> {

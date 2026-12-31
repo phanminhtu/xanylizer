@@ -64,6 +64,46 @@ def source_position(raw, node, codec, file):
     return {'file': file, 'line': node.start_point.row + 1, 'column': len(prefix.encode('utf-16-le')) // 2 + 1}
 
 
+
+class FileSyntaxCache:
+    """Bounded per-build cache of immutable projected file syntax models.
+
+    Charge an estimated memory weight for tree bytes and declarations. Do not
+    retain every tree for very large projects; reuse the retained models across
+    declaration, import and binding passes, then release each file's model.
+    """
+
+    def __init__(self, budget=128 * 1024 * 1024):
+        if budget < 0:
+            raise ValueError('Syntax cache budget must be non-negative.')
+        self.budget = budget
+        self.used = 0
+        self.entries = {}
+
+    def remember(self, file, projected, parsed, syntax):
+        if file in self.entries:
+            raise ValueError('Duplicate syntax model: ' + file)
+        weight = max(4096, len(projected) * 8 + len(syntax['declarations']) * 1024)
+        if weight > self.budget - self.used:
+            return
+        self.entries[file] = (projected, parsed, syntax, weight)
+        self.used += weight
+
+    def get(self, file, projected, release=False):
+        entry = self.entries.get(file)
+        if entry is None:
+            return None
+        source, parsed, syntax, weight = entry
+        # Models are valid only for the exact immutable projection passed
+        # through the catalog; never reuse a same-path changed source.
+        if source is not projected:
+            raise ValueError('Syntax projection changed: ' + file)
+        if release:
+            del self.entries[file]
+            self.used -= weight
+        return parsed, syntax
+
+
 def analyze(raw, parsed=None):
     """Return source-byte spans with exclusive ends. Accept UTF-8 and BOM-marked UTF-16."""
     codec, tree = parsed if parsed is not None else parse_source(raw)

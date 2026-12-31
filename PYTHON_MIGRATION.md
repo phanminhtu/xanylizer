@@ -1225,3 +1225,14 @@ compares published shard digests as well as timing: 576 source calls and
 2,016 external calls, five alternating builds each, identical shards,
 1.056 s → 0.695 s median (34.25% less time). Real-project build timing
 must be remeasured separately.
+
+Within a build, retain an immutable per-file syntax model from the configured
+catalog and reuse its parsed tree and declaration analysis for global imports,
+source declaration prepass and binding. The cache uses a 128 MiB estimated
+weight budget (projected bytes and declaration count); oversized/unretained
+files fall back to normal parsing. Release each model after binding. This
+is a bounded in-memory build cache, not a persisted incremental index or
+a semantic binding cache. The cache-disabled and enabled builds publish
+identical shard digests. A 1,296-source-call/4,536-external-call synthetic
+comparison against the candidate-prefilter baseline (5 alternating builds)
+measured 1.314 s → 0.999 s median (23.94% less time), identical shards.
