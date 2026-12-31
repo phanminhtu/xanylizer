@@ -971,7 +971,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
 
     from csharp_receiver_binding import ReceiverBindings, local_names, scalar_tuple_item, static_scope
 
-    blocks, switch_names, current = [], set(), invocation
+    blocks, switch_names, switch_sections, current = [], set(), [], invocation
     setter_value = False
     proved_context = False
     literal_only = False
@@ -1015,6 +1015,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if (method.type in ('property_declaration', 'indexer_declaration') and current.type == 'accessor_declaration' and
                 any(c.type in ('set', 'init') for c in current.children)):
             setter_value = True
+        if current.type == 'switch_section':
+            switch_sections.append(current)
         if current.type == 'switch_statement':
             names = local_names(current, raw, codec)
             if names is None:
@@ -1328,6 +1330,62 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if bindings is None:
         bindings = ReceiverBindings(())
 
+    def switch_params_array(node, argument):
+        # A direct typed vector local is known in its own case, not in a
+        # sibling case. Restrict the new proof to a final positional argument
+        # of an explicitly generic qualified call; normal overload selection
+        # still checks the formal array and all competitors.
+        if (not owner or len(switch_sections) != 1 or node.type != 'identifier' or
+                argument.type != 'argument' or argument.parent is None or
+                invocation.type != 'invocation_expression'):
+            return None
+        function = invocation.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        arguments = invocation.child_by_field_name('arguments')
+        items = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+        if (not member or member.type != 'generic_name' or len(items) < 2 or items[-1] != argument or
+                any(c.type != 'argument' or c.child_by_field_name('name') or
+                    any(x.type in ('ref', 'out', 'in') for x in c.children) for c in items)):
+            return None
+        spelling = text(node, raw, codec).removeprefix('@')
+        section = switch_sections[0]
+        if (spelling not in switch_names or spelling in parameter_names or section.has_error or
+                any(spelling in bindings.local_declarations(block, raw, codec) for block in blocks)):
+            return None
+        entry = bindings.local_declarations(section, raw, codec).get(spelling)
+        if not entry:
+            return None
+        statement, declaration, variables, variable = entry
+        kind = declaration.child_by_field_name('type')
+        name = variable.child_by_field_name('name')
+        if (not kind or kind.type != 'array_type' or len(variables) != 1 or
+                statement.end_byte > invocation.start_byte or
+                any(c.type not in ('variable_declaration', ';') for c in statement.children) or
+                not any(c != name and c.type != 'comment' for c in variable.named_children)):
+            return None
+        # Opaque scopes or additional same-name declarations anywhere in the
+        # switch cannot borrow the case-local proof.
+        if not section.parent or section.parent.type != 'switch_body':
+            return None
+        for sibling in section.parent.named_children:
+            if sibling.type != 'switch_section':
+                continue
+            for child in sibling.named_children:
+                if child == statement:
+                    continue
+                names = local_names(child, raw, codec)
+                if names is None or spelling in names:
+                    return None
+        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if (not value or not value.startswith('@external::') or not value.endswith('[]') or
+                any(c in value[:-2] for c in ('[', '<', '!', '?', '~', chr(96)))):
+            return None
+        element = value[11:-2]
+        if element in bindings.types or bindings.external_types.get(element, (None,))[0] != 'class':
+            return None
+        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        return value if root and root[0] == 'type' and root[1][1] == value[1:] else None
+
     def identifier_type(spelling):
         if contextual_pair and spelling == contextual_pair[1]:
             return None
@@ -1600,6 +1658,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     for c in arguments.named_children) and exact_tuple_out_call(
                         arguments, invocation.child_by_field_name('function'))
     result, names, modes = [], [], []
+    proved_switch_array = False
     for argument in arguments.named_children:
         if argument.type == 'comment':
             continue
@@ -1622,6 +1681,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             kind = '@' + reference[1] if reference else None
         else:
             kind = expression(operand)
+            if kind is None and not mode and switch_sections:
+                kind = switch_params_array(operand, argument)
+                proved_switch_array = kind is not None
         if kind is None:
             return None
         result.append(kind)
@@ -1641,6 +1703,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not value:
                 return None
             type_arguments.append(value)
+    if proved_switch_array:
+        values = ScalarArguments(result, names, type_arguments, modes)
+        values.switch_params_array = True
+        return values
     return ScalarArguments(result, names, type_arguments, modes) if any(names) or type_arguments or any(modes) else result
 
 
@@ -2109,6 +2175,15 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'switch_params_array', False):
+        # Retain the normal-form restriction after the usual complete group
+        # selection; do not introduce new expanded or conversion guesses.
+        ordinary = ScalarArguments(arguments, arguments.names, arguments.type_arguments, arguments.modes)
+        selected = select_overload(ordinary, targets, signatures, require_scalar, bindings, receiver, declaring)
+        signature = signatures.get(selected)
+        return selected if (isinstance(signature, ScalarSignature) and signature.params and
+                            signature.generic_arity == len(arguments.type_arguments) and
+                            list(signature) == list(arguments)) else None
     if getattr(arguments, 'caller_generic_constraint', None):
         if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values()
                                                                        for t in sig or ())]):

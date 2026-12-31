@@ -1,0 +1,24 @@
+using System.Text;
+namespace Sample {
+    class Server {
+        public object Scalar(string query, params StringBuilder[] values) => null; // target:ordinary
+    }
+    class Sql : Server {
+        public T Scalar<T>(string query, params StringBuilder[] values) => default; // target:generic
+    }
+    class Dal : Sql {}
+    class Reader {
+        void Run(Dal dal, int mode, bool condition) {
+            switch (mode) {
+                case 0:
+                    StringBuilder[] StringBuilder = {new StringBuilder("value")};
+                    if (condition && dal.Scalar<int>("query", StringBuilder) > 0) {} // call:generic
+                    break;
+                case 1:
+                    System.Text.StringBuilder[] other = {};
+                    dal.Scalar<int>("query", other); // call:generic
+                    break;
+            }
+        }
+    }
+}

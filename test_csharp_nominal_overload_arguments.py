@@ -136,5 +136,42 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(self.constrained('where T : Model', 'T item = default; System.Action a = () => item.Fill();'))
 
 
+    def test_switch_params_array_requires_earlier_explicit_same_section_vector(self):
+        metadata = {'System.Text.StringBuilder': ('class', ('System.Object',), frozenset(), ''),
+                    'System.Object': ('class', (), frozenset(), '')}
+        template = """using System.Text; namespace Sample { class Reader {
+            void Run(Reader receiver, int mode) { switch (mode) { BODY } }
+        } }"""
+        def infer(body):
+            bindings, method, call, raw, codec, aliases = self.parse_case(template.replace('BODY', body), metadata)
+            return scalar_arguments(call, method, raw, codec, bindings, 'Sample.Reader', aliases)
+        call = 'receiver.Fill<int>("query", values);'
+        positive = 'case 0: StringBuilder[] values = {}; ' + call + ' break;'
+        args = infer(positive)
+        self.assertEqual(args, ['string', '@external::System.Text.StringBuilder[]'])
+        self.assertTrue(args.switch_params_array)
+        from csharp_scalar_binding import ScalarSignature, select_overload
+        bindings = ReceiverBindings((), external_types=metadata)
+        exact = ScalarSignature(list(args), ['query', 'parameters'], [False, True], generic_arity=1, params=True)
+        self.assertEqual(select_overload(args, [1], {1: exact}, bindings=bindings), 1)
+        nonparams = ScalarSignature(list(args), ['query', 'parameters'], [False, False], generic_arity=1)
+        self.assertIsNone(select_overload(args, [1], {1: nonparams}, bindings=bindings))
+        for body in (
+            'case 0: ' + call + ' StringBuilder[] values = {}; break;',
+            'case 0: StringBuilder[] values = {}; break; case 1: ' + call + ' break;',
+            positive.replace('StringBuilder[]', 'var'),
+            positive.replace('StringBuilder[]', 'MissingType[]'),
+            positive.replace('StringBuilder[]', 'StringBuilder[][]'),
+            positive.replace('StringBuilder[]', 'StringBuilder[,]'),
+            positive.replace('StringBuilder[] values = {}', 'StringBuilder[] values'),
+            positive.replace('("query", values)', '("query", parameters: values)'),
+            positive.replace('("query", values)', '("query", ref values)'),
+            positive.replace('Fill<int>', 'Fill'),
+            positive.replace(call, 'System.Action action = () => ' + call),
+        ):
+            with self.subTest(body=body):
+                self.assertIsNone(infer(body))
+
+
 if __name__ == '__main__':
     unittest.main()
