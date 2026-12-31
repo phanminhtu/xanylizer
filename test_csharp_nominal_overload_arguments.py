@@ -136,5 +136,39 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         self.assertIsNone(self.constrained('where T : Model', 'T item = default; System.Action a = () => item.Fill();'))
 
 
+    def test_open_caller_inherited_single_argument_requires_exact_closed_receiver_path(self):
+        from csharp_scalar_binding import ScalarArguments, ScalarSignature, select_open_caller_single_argument
+        kinds = {name: 'class' for name in ('N.Base', 'N.Source', 'N.Derived', 'N.Unrelated', 'N.Filter')}
+        bindings = ReceiverBindings(kinds)
+        bindings.kinds.update(kinds)
+        bindings.classes.update(kinds)
+        bindings.base_types.update(('N.Derived', 'N.Source'))
+        bindings.bases.update({'N.Derived': ('N.Derived', 'global::N.Source'),
+                               'N.Source': ('N.Source', 'global::N.Base')})
+        args = ScalarArguments(['@global::N.Filter'], [None], ('!caller',))
+        args.caller_generic_target = 'N.Derived'
+        args.caller_generic_constraint = (0, 'class', False)
+        signature = ScalarSignature(list(args), ['filter'], [True], generic_arity=1,
+                                    constraints=[args.caller_generic_constraint])
+        receiver = ('N.Derived', 'global::N.Derived')
+        def choose(declaring='N.Source', ref=receiver, rows=None):
+            rows = rows if rows is not None else {1: signature}
+            return select_open_caller_single_argument(args, list(rows), rows, declaring, bindings, ref)
+        self.assertEqual(choose(), 1)
+        self.assertIsNone(choose(ref=None))
+        self.assertIsNone(choose(ref=('N.Unrelated', 'global::N.Unrelated')))
+        self.assertIsNone(choose('N.Unrelated'))
+        self.assertIsNone(choose(rows={1: signature, 2: None}))
+        self.assertIsNone(choose(rows={1: signature, 2: signature}))
+        bindings.incomplete_type_bases.add('N.Base')
+        self.assertIsNone(choose())
+        bindings.incomplete_type_bases.clear()
+        bindings.type_parameters['N.Base'] = ('T',)
+        self.assertIsNone(choose())
+        bindings.type_parameters.clear()
+        bindings.bases['N.Source'] = ('N.Source', 'global::N.Unknown')
+        self.assertIsNone(choose())
+
+
 if __name__ == '__main__':
     unittest.main()
