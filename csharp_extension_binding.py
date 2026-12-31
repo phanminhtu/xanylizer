@@ -1430,7 +1430,7 @@ def dictionary_element_reference(node, method, owner, raw, codec, bindings, alia
 
 
 def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliases, extension_context):
-    """Prove the nullable string result of an exact object/string ToString call."""
+    """Prove a conditional ToString result from a scalar or exact CLI signature."""
     condition = node.child_by_field_name('condition')
     children = [c for c in node.named_children if c != condition and c.type != 'comment']
     if not condition or len(children) != 1 or children[0].type != 'invocation_expression':
@@ -1442,8 +1442,14 @@ def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliase
     name = function.child_by_field_name('name')
     if not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ToString':
         return None
-    if condition.type == 'identifier':
+    reference = None
+    if condition.type in ('identifier', 'member_access_expression'):
         kind = primitive_receiver(condition, method, owner, raw, codec, bindings, aliases, extension_context)
+        if kind not in ('object', 'string'):
+            reference = bindings.external_expression_reference(condition, method, owner, raw, codec, aliases or {})
+            if not reference or not reference[1].startswith('external::'):
+                value = bindings.linq_source_member_value(condition, method, owner, raw, codec, aliases or {})
+                reference = (owner, value[1:]) if value and value.startswith('@external::') else None
     elif condition.type == 'element_access_expression':
         shape = indexer_key_expression(condition)
         if not shape:
@@ -1461,7 +1467,14 @@ def conditional_to_string_type(node, method, owner, raw, codec, bindings, aliase
             kind = bound[1][1:] if bound and bound[1].startswith('#') else None
     else:
         return None
-    return 'string' if kind in ('object', 'string') else None
+    if kind in ('object', 'string'):
+        return 'string'
+    # Only the exact static instance signature may establish a nominal
+    # result. An absent or unknown overload set cannot imply ToString.
+    if condition.type in ('identifier', 'member_access_expression') and reference:
+        if bindings.external_scalar_method_result(reference, 'ToString', []) == 'string':
+            return 'string'
+    return None
 
 
 def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):

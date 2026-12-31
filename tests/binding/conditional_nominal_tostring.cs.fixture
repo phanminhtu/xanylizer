@@ -1,0 +1,27 @@
+using System;
+namespace N
+{
+    class Response
+    {
+        public Uri Location {get;set;}
+        public string Value {get;set;}
+    }
+    class Reader
+    {
+        private Response response = new Response();
+        void Run(Uri uri)
+        {
+            var address = response.Location?.ToString();
+            address.Flag(); // call:text
+            var direct = uri?.ToString();
+            direct.Flag(); // call:text
+            var scalar = response.Value?.ToString();
+            scalar.Flag(); // call:text
+        }
+    }
+    static class Extensions
+    {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

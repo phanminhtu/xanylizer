@@ -1,0 +1,4 @@
+{
+ "System.Uri": ["class", ["System.Object"], ["ToString"], "", {}, {}, [], [null, []], {}, null, null, {"ToString": ["string", [[]]]}],
+ "System.Object": ["class", [], ["ToString"], ""]
+}
