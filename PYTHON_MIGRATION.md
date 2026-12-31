@@ -1144,3 +1144,31 @@ unsupported conversions remain unresolved.
 Source-defined implicit conversions, complex inference, external member
 signatures and unsupported signatures remain unresolved. The index continues to report
 `complete: false`; Roslyn remains the default for semantic operations.
+
+
+## Python search model (FindUsage and structural candidates)
+
+The long-term goal is a prebuilt Python declaration/scope/type/reference model:
+AI resolves an exact member by qualified name/signature or snapshot-local ID,
+then reads paged usages without opening C# files or invoking a compiler. A
+persistent model should eventually invalidate only affected files and dependent
+bindings. Roslyn remains the comparison oracle until Python is verified.
+
+First phase: `python xanylizer.py findusage TARGET --path INDEX` reads one
+verified target shard. New Python manifests declare target-sorted references so
+FindUsage can binary-search the target ordinal; older manifests retain bounded
+in-process postings. Ambiguous overloads must be selected explicitly. The
+result describes the published snapshot and marks source freshness unverified.
+Use `tools/benchmark-findusage.py INDEX TARGET` to compare legacy refs and
+FindUsage positions and cold/warm median query latency. In a synthetic
+1,000-type / 100,000-reference test with 100 target references, positions were
+identical: warm medians 24.363 vs 0.029 ms; cold medians 255.021 vs 169.247 ms
+(100 warm / 7 cold iterations). This is a lookup microbenchmark, not STAR
+indexing performance or semantic recall.
+
+Next phase: group actual Roslyn comparison misses by Argument, Expression,
+Identifier, Statement, and Type facets. Evidence should preserve lexical
+scope and declared/implicit type distinctions, but structural matching alone
+must never claim semantic identity. Cache compact structural position evidence,
+not duplicate complete ASTs. Use the resulting groups for isolated regression
+fixtures and future declaration/type binding caches.

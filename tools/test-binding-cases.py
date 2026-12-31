@@ -71,8 +71,17 @@ def run_case(case, roslyn_dll=None):
         else:
             index = Index(build_index(project, evidence))
         actual = {}
-        for _, path, _, _, _, digest, *_ in index.data['Types']:
+        for owner, path, _, _, _, digest, *_ in index.data['Types']:
             shard = index.verified_shard((index.path.parent / path).resolve(), digest)
+            by_target = {}
+            for target, file_id, line, column, _, kind in shard['References']:
+                if target is not None and target >= 0:
+                    by_target.setdefault(target, []).append((shard['Files'][file_id], line, column, index.data['Kinds'][kind]))
+            for target, positions in by_target.items():
+                result = index.findusage(owner + '#' + str(target), limit=0)
+                found = [(item['file'], item['line'], item['column'], item['kind']) for item in result['items']]
+                if result['status'] != 'found' or found != positions:
+                    raise ValueError('FindUsage disagrees with target positions: ' + owner + '#' + str(target))
             for target, file_id, line, _, _, kind in shard['References']:
                 kind = index.data['Kinds'][kind]
                 if target < 0 or kind not in KINDS.values() or shard['Files'][file_id] != 'Case.cs':

@@ -58,6 +58,7 @@ commands = {
     'deepfull': 'deepfull.py',
     'index-all': 'index_all.py',
     'query': 'query_index.py',
+    'findusage': 'query_index.py',
     'context': 'context_index.py',
     'capabilities': 'context_index.py',
     'replace': 'replace_pattern.py',
@@ -122,4 +123,6 @@ if __name__ == '__main__':
         sys.exit(0)
     if command == 'capabilities':
         sys.argv.insert(1, '--capabilities')
+    if command == 'findusage':
+        sys.argv.insert(1, 'findusage')
     runpy.run_path(str(Path(__file__).with_name(commands[command])), run_name='__main__')

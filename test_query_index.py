@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from query_index import Index, query_index, query_strings, PATHS_SOURCE
 
@@ -51,6 +52,71 @@ class QueryIndexTests(unittest.TestCase):
 
     def query(self, command, target='', **kwargs):
         return query_index(self.path, command, target, **kwargs)
+
+    def test_findusage_exact_postings_and_cli(self):
+        index = Index(self.path)
+        first = index.findusage('Star.A.P')
+        self.assertEqual(first['status'], 'found')
+        self.assertEqual(first['total'], 2)
+        self.assertEqual(first['kinds'], {'Read': 1, 'Write': 1})
+        self.assertEqual(first['items'][1]['member'], 'Star.B.Use()')
+        self.assertEqual(first['source_freshness'], 'unverified')
+        self.assertEqual(first['index_digest'], hashlib.sha256(self.path.read_bytes()).hexdigest())
+        with patch.object(Path, 'open', side_effect=AssertionError('unexpected file read')):
+            write = index.findusage('Star.A#1', kind='Write')
+            self.assertEqual(write['total'], 1)
+            self.assertEqual(write['items'][0]['file'], 'b.cs')
+            self.assertEqual(index.findusage('Star.A.P', limit=1, offset=1)['items'], first['items'][1:])
+        self.assertEqual(index.verified_shard.cache_info().misses, 1)
+        self.assertGreater(index.usage_shard.cache_info().hits, 0)
+        self.assertEqual(index.query('findusage', 'Star.A.Run()')['total'], 0)
+        self.assertEqual(index.findusage('A.P')['status'], 'not_found')
+        self.assertEqual(index.findusage('Star.A.p')['status'], 'not_found')
+        self.assertEqual(index.findusage('Star.A.Nested')['total'], 1)
+        self.assertEqual(self.query('findusage', 'Star.A.P', kind='Read')['total'], 1)
+        command = [sys.executable, str(Path(__file__).with_name('xanylizer.py')), 'findusage',
+                   'Star.A.P', '--path', str(self.path), '--kind', 'Read']
+        self.assertEqual(json.loads(subprocess.check_output(command))['total'], 1)
+
+    def test_findusage_python_reference_kind_aliases(self):
+        self.data.update(Engine='PythonTreeSitter', AnalysisLevel='Syntax',
+                         Kinds=['Unknown', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite', 'SyntaxInvocation'],
+                         ReferenceOrder='target')
+        self.save()
+        index = Index(self.path)
+        result = index.findusage('Star.A.P', kind='Write')
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['reference_confidence'], 'inferred')
+        self.assertEqual(result['items'][0]['kind'], 'SyntaxWrite')
+        self.assertEqual(result['items'][0]['operation'], 'Write')
+        self.assertEqual(index.findusage('Star.A.P', kind='SyntaxRead')['total'], 1)
+
+    def test_findusage_overload_ambiguity_and_integrity(self):
+        path = self.folder / 'types/a.json'
+        shard = json.loads(path.read_bytes())
+        shard['Members'].append(['.Run(int)', 'Method', [[0, 9, 1]]])
+        shard['References'].append([3, 1, 10, 5, -1, 4])
+        raw = json.dumps(shard).encode()
+        path.write_bytes(raw)
+        self.entries[0][5] = hashlib.sha256(raw).hexdigest()
+        self.save()
+        index = Index(self.path)
+        ambiguous = index.findusage('Star.A.Run')
+        self.assertEqual(ambiguous['status'], 'ambiguous')
+        self.assertEqual(ambiguous['candidate_count'], 2)
+        self.assertEqual(ambiguous['items'], [])
+        self.assertEqual(index.findusage('Star.A.Run(int)')['total'], 1)
+        self.assertEqual(index.findusage('Star.A.Run()')['total'], 0)
+        self.assertEqual(index.findusage('Star.A#999')['status'], 'not_found')
+        with self.assertRaisesRegex(ValueError, 'Unknown reference kind'):
+            index.findusage('Star.A.P', kind='bad')
+        with self.path.open('a') as stream:
+            stream.write(' ')
+        with self.assertRaisesRegex(ValueError, 'Reopen'):
+            index.findusage('Star.A.P')
+        path.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'Shard hash mismatch'):
+            Index(self.path).findusage('Star.A.P')
 
     def test_index_session_reuses_shards(self):
         session = Index(self.path)

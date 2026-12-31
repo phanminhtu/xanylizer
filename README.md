@@ -397,6 +397,27 @@ commit and diagnostics. A local manifest must match its SHA-256. Always check so
 freshness separately for current counts or edits. A page alone describes a snapshot.
 Repeated queries in one Python process cache up to 16 pages, invalidated on file changes.
 
+### Python FindUsage (exact indexed symbol)
+
+```sh
+python xanylizer.py findusage 'Star.Connection.xColumn.Name' --path analysis-out/python-syntax/index.json
+python xanylizer.py findusage 'Star.Connection.xColumn.Name' --kind Write --limit 20 --path analysis-out/python-syntax/index.json
+python query_index.py findusage 'Namespace.Type.Method(int)' --path analysis-out/python-syntax/index.json
+```
+
+Use the exact qualified name/signature as stored in the index, or its snapshot-local
+`Type#number`. Ambiguous overloads return candidate IDs, without merging usages.
+`--kind Read/Write/ReadWrite/Invocation` accepts matching Python and Roslyn kind
+names; the output preserves the original kind and a normalized operation. A resolved
+symbol with zero indexed references is different from `not_found`. Positions are
+paged with `--limit` and `--offset` (zero limit means all). FindUsage only opens the
+manifest and the hash-verified owning type shard; it does not open C# source or run
+Roslyn. The Python API `Index(path).findusage(target)` caches bounded per-type
+postings for repeated queries in a long-lived agent process. The response includes
+the index digest, commit, analysis level and unverified source freshness. Python
+inferred references may still be incomplete; check `status` before trusting the
+current source, and reopen the session after rebuilding the index.
+
 Roslyn remains the semantic engine. From the repository root:
 
     python ./query_index.py status

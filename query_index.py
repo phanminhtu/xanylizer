@@ -2,6 +2,7 @@ import argparse
 import sys
 import unicodedata
 import hashlib
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
@@ -634,9 +635,13 @@ class Index:
     def __init__(self, path='analysis-out/index.json'):
         self.path = Path(path).resolve()
         self.stamp = self._stamp()
-        self.data = json.loads(self.path.read_text(encoding='utf-8-sig'))
+        raw = self.path.read_bytes()
+        self.data = json.loads(raw.decode('utf-8-sig'))
+        self.manifest_digest = hashlib.sha256(raw).hexdigest()
         self.read_shard = lru_cache(maxsize=32)(self._read_shard)
         self.verified_shard = lru_cache(maxsize=8)(self._verified_shard)
+        self.type_entries = {row[0]: row for row in self.data.get('Types', [])} if self.data.get('Format') == 2 else {}
+        self.usage_shard = lru_cache(maxsize=8)(self._usage_shard)
 
     def _stamp(self):
         stat = self.path.stat()
@@ -653,12 +658,123 @@ class Index:
             raise ValueError('Shard hash mismatch: ' + str(path))
         return json.loads(raw)
 
+    def _usage_shard(self, owner):
+        entry = self.type_entries[owner]
+        path = (self.path.parent / entry[1]).resolve()
+        if not path.is_relative_to(self.path.parent):
+            raise ValueError('Shard is outside the index directory.')
+        shard = self.verified_shard(path, entry[5])
+        if shard['Type'] != owner:
+            raise ValueError('Shard type mismatch.')
+        names, stems, postings = defaultdict(list), defaultdict(list), defaultdict(list)
+        for i, row in enumerate(shard['Members']):
+            name = owner + row[0] if row[0].startswith('.') else row[0]
+            names[name].append(i)
+            stems[name.partition('(')[0]].append(i)
+        if self.data.get('ReferenceOrder') == 'target':
+            # New Python indexes publish references sorted by target ordinal.
+            # Avoid constructing postings for every other symbol on a cold lookup.
+            postings = None
+        else:
+            for row in shard['References']:
+                if row[0] is not None and row[0] >= 0:
+                    postings[row[0]].append(row)
+        return shard, names, stems, postings
+
+    def findusage(self, target, limit=20, offset=0, kind=None):
+        """Find exact symbol usages in the published index; never read source or invoke Roslyn.
+
+        A full qualified member name without a signature returns overload candidates,
+        not a combined or guessed answer. Type#number is local to this snapshot.
+        """
+        if self._stamp() != self.stamp:
+            raise ValueError('Index changed. Reopen the index session.')
+        if self.data.get('Format') != 2 or not target or min(limit, offset) < 0:
+            raise ValueError('V2 index, exact qualified target and non-negative paging required.')
+        kinds = self.data['Kinds']
+        def operation(value):
+            return value.removeprefix('Syntax')
+        accepted = {k for k in kinds if not kind or k.casefold() == kind.casefold()
+                    or operation(k).casefold() == kind.casefold()}
+        if kind and not accepted:
+            raise ValueError('Unknown reference kind: ' + kind)
+        # Match only fully qualified names. Locate the owning type by dictionary lookup,
+        # not by scanning every type/shard or guessing from an unqualified short name.
+        number = None
+        if '#' in target:
+            owner, _, suffix = target.rpartition('#')
+            if not owner or not suffix.isdigit():
+                raise ValueError('V2 symbol ID must be Type#number')
+            number = int(suffix)
+        else:
+            owner = target.partition('(')[0]
+            while owner and owner not in self.type_entries:
+                owner = owner.rpartition('.')[0]
+        result = {'target': target, 'engine': self.data.get('Engine', 'Roslyn'),
+                  'analysis_level': self.data.get('AnalysisLevel', 'Semantic'),
+                  'source_commit': self.data.get('SourceCommit'),
+                  'source_fingerprint': self.data.get('SourceFingerprint'),
+                  'source_freshness': 'unverified',
+                  'index_digest': self.manifest_digest,
+                  'reference_confidence': {'Syntax': 'inferred', 'Hybrid': 'mixed_by_kind',
+                                           'Semantic': 'semantic'}.get(self.data.get('AnalysisLevel', 'Semantic'), 'indexed'),
+                  'revision': self.data.get('Revision', 0)}
+        if owner not in self.type_entries:
+            return {**result, 'status': 'not_found', 'total': 0, 'items': []}
+        shard, names, stems, postings = self.usage_shard(owner)
+        members = shard['Members']
+
+        def describe(i):
+            row = members[i]
+            return {'id': owner + '#' + str(i), 'symbol': owner + row[0] if row[0].startswith('.') else row[0],
+                    'kind': row[1], 'declarations': [[shard['Files'][f], ln, col] for f, ln, col in row[2]]}
+
+        if number is not None:
+            ids = [number] if number < len(members) else []
+        elif '(' in target:
+            ids = names.get(target, [])
+        else:
+            ids = stems.get(target, [])
+        if not ids:
+            return {**result, 'status': 'not_found', 'total': 0, 'items': []}
+        if len(ids) > 1:
+            return {**result, 'status': 'ambiguous', 'total': None, 'items': [],
+                    'candidate_count': len(ids), 'candidates': [describe(i) for i in ids]}
+        i = ids[0]
+        if postings is None:
+            references = shard['References']
+            key = lambda row: -1 if row[0] is None else row[0]
+            rows = references[bisect_left(references, i, key=key):bisect_right(references, i, key=key)]
+        else:
+            rows = postings.get(i, ())
+        counts = Counter(kinds[row[5]] for row in rows)
+        selected = [row for row in rows if kinds[row[5]] in accepted]
+        page = selected[offset:offset + limit] if limit else selected[offset:]
+
+        def endpoint(n):
+            if n is None:
+                return None
+            if n >= 0:
+                name = members[n][0]
+                return owner + name if name.startswith('.') else name
+            row = shard['Foreign'][-1 - n]
+            cls = shard['Types'][row[0]]
+            return cls + row[1] if row[1].startswith('.') else row[1]
+
+        return {**result, 'status': 'found', 'symbol': describe(i),
+                'total': len(selected), 'kinds': dict(counts), 'offset': offset,
+                'items': [{'file': shard['Files'][fid], 'line': ln, 'column': col,
+                           'member': endpoint(oid), 'kind': kinds[kid], 'operation': operation(kinds[kid])}
+                          for _, fid, ln, col, oid, kid in page]}
+
     def query(self, command='stats', target='', limit=20, offset=0, detail=False,
               group='member', kind=None, transitive=False, include_interfaces=False):
         if self._stamp() != self.stamp:
             raise ValueError('Index changed. Reopen the index session.')
         if limit < 0 or offset < 0:
             raise ValueError('Limit and offset must be non-negative.')
+        if command == 'findusage':
+            return self.findusage(target, limit, offset, kind)
         if command == 'source':
             return self.source(target, limit=limit, offset=offset)
         if command == 'dependencies':
@@ -802,8 +918,8 @@ class Index:
 
 def query_index(path, command='stats', target='', limit=20, offset=0, detail=False,
                 group='member', kind=None, transitive=False, include_interfaces=False):
-    if command in ('source', 'dependencies'):
-        return Index(path).query(command, target, limit=limit, offset=offset)
+    if command in ('source', 'dependencies', 'findusage'):
+        return Index(path).query(command, target, limit=limit, offset=offset, kind=kind)
     if command == 'lookup':
         return lookup(path, target, limit, offset, detail, kind)
     if command == 'status' and not Path(path).is_file():
@@ -917,7 +1033,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Query STAR semantic index without printing raw index data.')
-    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings', 'at'])
+    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings', 'at', 'findusage'])
     parser.add_argument('target', nargs='?', default='')
     parser.add_argument('--path', default='analysis-out/index.json')
     parser.add_argument('--limit', type=int, default=20)
@@ -980,6 +1096,11 @@ if __name__ == '__main__':
         try:
             result = lookup(args.path, args.target, args.limit, args.offset, args.detail, args.kind, args.extension, args.vi)
         except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.command == 'findusage':
+        try:
+            result = Index(args.path).findusage(args.target, args.limit, args.offset, args.kind)
+        except (OSError, ValueError, KeyError, IndexError) as error:
             parser.error(str(error))
     elif args.command == 'at':
         try:

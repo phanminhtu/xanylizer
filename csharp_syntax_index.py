@@ -1780,6 +1780,7 @@ def build_index(project, evaluated, replace=False):
             'SourceRoot': os.path.relpath(root, output).replace('\\', '/'),
             'SourceCommit': commit, 'SourceFingerprint': fingerprint, 'IsDirty': dirty,
             'Project': project.name, 'Engine': 'PythonTreeSitter', 'AnalysisLevel': 'Syntax',
+            'ReferenceOrder': 'target',
             'Scope': 'Evaluated Compile list and DefineConstants. Source type, inheritance, member and overload candidates with restricted external type metadata. Full C# semantic binding is not guaranteed.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
             'PythonSyntaxSources': sources, 'ReferenceAssemblies': reference_hashes,
