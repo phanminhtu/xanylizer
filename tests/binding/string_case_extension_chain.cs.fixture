@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Other { public int ToLower() => 1; } // target:other
+    class Reader {
+        void Run(string main, Other other) {
+            main.Has("x"); // call:text
+            main.ToLower().Has("x"); // call:text
+            main.ToUpperInvariant().Has("x"); // call:text
+            main.ToLowerInvariant().Has("x", StringComparison.Ordinal); // call:text
+            other.ToLower().Choose(); // call:other,number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Has(this string value, string part, StringComparison comparison = StringComparison.Ordinal) => true; // target:text
+        public static bool Has(this string value, IEnumerable<string> parts, StringComparison comparison = StringComparison.Ordinal) => false;
+        public static bool Has(this IEnumerable<string> value, string part, StringComparison comparison = StringComparison.Ordinal) => false;
+        public static bool Has(this IEnumerable<string> value, IEnumerable<string> parts, StringComparison comparison = StringComparison.Ordinal) => false;
+        public static bool Has(this object value, object part, StringComparison comparison = StringComparison.Ordinal) => false;
+        public static bool Choose(this int value) => true; // target:number
+        public static bool Choose(this string value) => false;
+    }
+}

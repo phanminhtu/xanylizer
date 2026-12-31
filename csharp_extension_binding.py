@@ -14,6 +14,8 @@ ToString ToUpper ToUpperInvariant ToUpperOrdinal Trim TrimEnd TrimStart TryCopyT
 """.split())
 STRING_RESULT_ARGUMENTS = {
     'Trim': {()},
+    'ToLower': {()}, 'ToLowerInvariant': {()},
+    'ToUpper': {()}, 'ToUpperInvariant': {()},
     'Substring': {('int',), ('int', 'int')},
     'Replace': {('string', 'string'), ('char', 'char')},
 }
