@@ -260,6 +260,54 @@ def numeric_expression_type(node, operand_type, allow_string=False):
     return max((left, right), key=order.index)
 
 
+def positional_literal_arguments(invocation, raw, codec):
+    """Argument types independent of the surrounding lexical scope."""
+    function = invocation.child_by_field_name('function')
+    if function and function.type in ('member_access_expression', 'member_binding_expression'):
+        function = function.child_by_field_name('name')
+    if function and function.type == 'generic_name':
+        return None
+    arguments = (invocation.child_by_field_name('subscript') if invocation.type == 'element_access_expression'
+                 else next((c for c in invocation.named_children if c.type == 'argument_list'), None)
+                 if invocation.type == 'constructor_initializer' else invocation.child_by_field_name('arguments'))
+    if not arguments:
+        return None
+
+    def literal(node):
+        if node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            return literal(children[0]) if len(children) == 1 else None
+        if node.type == 'prefix_unary_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if (node.children[0].type in ('+', '-') and len(children) == 1 and
+                    children[0].type in ('integer_literal', 'real_literal')):
+                return literal(children[0])
+            return None
+        if node.type == 'null_literal':
+            return 'null'
+        spelling = text(node, raw, codec)
+        if node.type in ('integer_literal', 'real_literal'):
+            return numeric_literal_type(node.type, spelling)
+        kind = {'string_literal': 'string', 'verbatim_string_literal': 'string', 'raw_string_literal': 'string',
+                'boolean_literal': 'bool', 'character_literal': 'char'}.get(node.type)
+        return None if kind == 'string' and spelling.lower().endswith('u8') else kind
+
+    result = []
+    for argument in arguments.named_children:
+        if argument.type == 'comment':
+            continue
+        if argument.type != 'argument' or argument.child_by_field_name('name'):
+            return None
+        children = [c for c in argument.children if c.type != 'comment']
+        if len(children) != 1 or not children[0].is_named:
+            return None
+        kind = literal(children[0])
+        if kind is None:
+            return None
+        result.append(kind)
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None):
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
@@ -281,6 +329,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     blocks, switch_names, current = [], set(), invocation
     setter_value = False
     proved_context = False
+    literal_only = False
     while current != method:
         current = current.parent
         if current == method and current.type == 'local_function_statement':
@@ -289,9 +338,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             proved_context = True
             continue
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
-                'local_function_statement', 'for_statement', 'foreach_statement', 'using_statement',
-                'catch_clause'):
+                'local_function_statement'):
             return None
+        if current.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
+            literal_only = True
         if (method.type in ('property_declaration', 'indexer_declaration') and current.type == 'accessor_declaration' and
                 any(c.type in ('set', 'init') for c in current.children)):
             setter_value = True
@@ -304,6 +354,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             blocks.append(current)
     if contextual_pair and not proved_context:
         return None
+    if literal_only:
+        return positional_literal_arguments(invocation, raw, codec)
     if bindings is None:
         bindings = ReceiverBindings(())
 

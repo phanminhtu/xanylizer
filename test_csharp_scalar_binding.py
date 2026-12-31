@@ -560,6 +560,26 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.scalar_members['C', 'fields'] = ('@external::System.Collections.Generic.List`1<external::Lib.Item>', False, True, False, False, False)
         self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
 
+    def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
+        raw = b"""class C { void Run(int[] items) {
+            foreach (int item in items) {
+                F("x"); F(item); F(value: "x"); F<int>(1);
+                System.Action a = () => { for(int i=0;i<1;i++) F("nested"); };
+            }
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method = [tree.root_node], [], None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
+                         [['string'], None, None, None, None])
+
     def test_contextual_string_results_retain_exact_positional_signature(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""class Reader {

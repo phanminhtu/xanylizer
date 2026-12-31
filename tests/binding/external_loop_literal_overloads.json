@@ -1,0 +1,5 @@
+{
+  "System.Text.StringBuilder": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""],
+  "System.IO.Stream": ["class", ["System.Object"], [], ""]
+}

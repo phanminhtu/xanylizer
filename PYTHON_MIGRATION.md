@@ -1504,3 +1504,10 @@ also has that static result receiver type (for example
 `((DataEngine)parent).ChildRecords`). Require the contextual dynamic
 spelling, no known source/external type shadow, and the exact cast target;
 bare dynamic receivers remain unbound.
+
+When the ordinary scalar argument walk encounters a for/foreach/using/catch
+scope, an independent positional literal proof still supplies exact scalar
+argument types (including zero arguments). Unknown names, ref/named/generic
+arguments, and unproved anonymous/local-function boundaries remain outside
+this fallback. A separately proved nominal receiver therefore retains
+correct external extension overload selection for literal keys inside loops.

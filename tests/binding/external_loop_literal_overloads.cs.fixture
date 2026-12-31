@@ -1,0 +1,33 @@
+using System.Text;
+using System.Collections.Generic;
+using E;
+namespace N
+{
+    class Reader
+    {
+        void Run(StringBuilder[] rows)
+        {
+            for (int i = 0; i < rows.Length; i++)
+            {
+                StringBuilder row = rows[i];
+                row.Pick("Name"); // call:text
+                row.Pick(1); // call:number
+            }
+            foreach (StringBuilder row in rows)
+            {
+                row.Pick("Code"); // call:text
+                row.Pick(2); // call:number
+            }
+        }
+    }
+}
+namespace E
+{
+    static class Extensions
+    {
+        public static void Pick(this StringBuilder row, string key) {} // target:text
+        public static void Pick(this StringBuilder row, int key) {} // target:number
+        public static void Pick(this System.IO.Stream row, string key) {}
+        public static void Pick(this object row, string key) {}
+    }
+}
