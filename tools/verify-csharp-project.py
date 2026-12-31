@@ -38,6 +38,8 @@ def main():
     parser.add_argument('--dll', type=Path, required=True)
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--memory', action='store_true', help='Measure Python index allocations')
+    parser.add_argument('--model-cache', type=Path,
+                        help='Reuse validated Python syntax declaration and CLR metadata models in an external SQLite file; all semantic bindings are rebuilt.')
     parser.add_argument('--require-complete', action='store_true', help='Fail on any missed invocation or member access')
     args = parser.parse_args()
     tool_root = Path(__file__).resolve().parent.parent
@@ -46,6 +48,9 @@ def main():
     root = project.parent
     if not project.is_file() or project.suffix.lower() != '.csproj':
         parser.error('A C# project file is required.')
+    model_cache = args.model_cache.absolute() if args.model_cache else None
+    if model_cache is not None and (model_cache.is_symlink() or model_cache.resolve().is_relative_to(root)):
+        parser.error('Keep the model cache outside the project checkout, and do not use a symbolic link.')
     output = root / 'analysis-out'
     if output.exists():
         parser.error('analysis-out already exists. Run in a clean checkout to preserve existing indexes.')
@@ -95,7 +100,7 @@ def main():
             tracemalloc.start()
         started = time.perf_counter()
         try:
-            syntax = Index(build_index(project, evaluated))
+            syntax = Index(build_index(project, evaluated, model_cache=model_cache))
             syntax_seconds = time.perf_counter() - started
             peak_bytes = tracemalloc.get_traced_memory()[1] if args.memory else None
         finally:
@@ -119,6 +124,10 @@ def main():
                    'compiler_inputs': inputs,
                    'roslyn_cli_seconds': round(roslyn_seconds, 3),
                    'python_build_index_seconds': round(syntax_seconds, 3), 'peak_python_bytes': peak_bytes}
+        if model_cache is not None:
+            summary['python_model_cache'] = syntax.data['PythonFileModelCache']
+            if 'PythonAssemblyMetadataCache' in syntax.data:
+                summary['python_assembly_metadata_cache'] = syntax.data['PythonAssemblyMetadataCache']
         (output / 'csharp-verification-summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         print(json.dumps(summary, ensure_ascii=False))
         if any(kind != 'matched' for kind in edges['counts']):

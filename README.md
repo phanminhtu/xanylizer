@@ -469,6 +469,19 @@ Keep this derived cache local and trusted, like the existing syntax-model
 database. Its payload digest detects accidental corruption, not adversarial
 forgery of a valid payload; do not reuse someone else's cache database.
 
+The optional whole-project verifier can use the same model cache across
+repeated checks of the same local checkout:
+
+```sh
+python tools/verify-csharp-project.py --dll bin/Release/net9.0/Xanylizer.dll --project MyProject.csproj --model-cache ../my-project-models.sqlite
+```
+
+Use a cache file outside the target project checkout, since the verifier still
+requires a clean checkout and a new `analysis-out` directory. Each verification
+still rebuilds the Python semantic references and runs Roslyn independently.
+The summary reports Python syntax/assembly cache counters and Python build time
+when this option is used. Omit it for the original uncached verification.
+
 
 ### Python-only structural candidate database (no Roslyn query/build)
 
