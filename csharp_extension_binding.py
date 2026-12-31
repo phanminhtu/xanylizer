@@ -31,9 +31,11 @@ EXTERNAL_PRIMITIVES = {
 STRING_SEQUENCE = '@external::System.Collections.Generic.IEnumerable`1<#string>'
 
 
-def incompatible_string_sequence(source, target):
+def incompatible_string_sequence(source, target, bindings=None):
     # String implements IEnumerable<char>, which cannot vary to IEnumerable<string>.
-    return (source, target) in (('string', STRING_SEQUENCE), (STRING_SEQUENCE, 'string'))
+    # A verified nominal HashSet<string> is also unrelated to sealed string.
+    return ((source, target) in (('string', STRING_SEQUENCE), (STRING_SEQUENCE, 'string')) or
+            target == 'string' and bindings and bindings.hashset_string_enumerable(source))
 
 
 def namespace_import(spelling):
@@ -270,10 +272,10 @@ class ExtensionBindings:
                     formal not in EXTERNAL_PRIMITIVES and
                     bindings.external_types.get(formal[11:], (None,))[0] == 'struct'):
                 return True
-            if incompatible_string_sequence(receiver, row[7]):
+            if incompatible_string_sequence(receiver, row[7], bindings):
                 return True
             if not named and arguments is not None and row[10] and any(
-                    incompatible_string_sequence(a, t) for a, t in zip(arguments, row[10][1:])):
+                    incompatible_string_sequence(a, t, bindings) for a, t in zip(arguments, row[10][1:])):
                 return True
             if receiver != 'boxed' or not source_type or not bindings or not row[6]:
                 return False
@@ -308,7 +310,7 @@ class ExtensionBindings:
             if (not actual_receiver or arguments is None or named or explicit or by_reference or special or
                     len({row[0] for row in matches}) != 1 or not all(
                         row[10] and row[2] in (receiver, 'object') and
-                        all(t in PRIMITIVES or bindings and external_enum(t, bindings)
+                        all(t in PRIMITIVES or bindings and (external_enum(t, bindings) or t == STRING_SEQUENCE)
                             for t in row[10]) for row in matches)):
                 return None
             signatures = {i: row[10] for i, row in enumerate(matches)}

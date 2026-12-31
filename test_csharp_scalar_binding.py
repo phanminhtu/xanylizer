@@ -632,6 +632,37 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_hashset_string_enumerable_requires_complete_nominal_generic_ancestry(self):
+        prefix = 'System.Collections.Generic.'
+        tick = chr(96)
+        collection, intermediate, enumerable = (prefix + name + tick + '1' for name in
+                                               ('HashSet', 'ICollection', 'IEnumerable'))
+        original = ('class', ('System.Object', None, None), frozenset(), '', {}, {}, (),
+                    (None, ((intermediate, (0,)), (enumerable, (0,)))))
+        external = {
+            collection: original,
+            intermediate: ('interface', (None,), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),))),
+            enumerable: ('interface', (), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        }
+        bindings = ReceiverBindings([], external_types=external)
+        source = '@external::' + collection + '<#string>'
+        target = '@external::' + enumerable + '<#string>'
+        self.assertTrue(bindings.implicit_conversion(source, target))
+        self.assertFalse(bindings.implicit_conversion(source.replace('#string', '#int'), target))
+        self.assertFalse(bindings.implicit_conversion(source.replace('HashSet', 'FakeHashSet'), target))
+        self.assertFalse(bindings.implicit_conversion(source, 'string'))
+        external[collection] = original[:7] + ((None, ((intermediate, (0,)),)),)
+        self.assertFalse(bindings.implicit_conversion(source, target))
+        external[collection] = original[:7] + ((None, ((intermediate, (0,)), (enumerable, (1,)))),)
+        self.assertFalse(bindings.implicit_conversion(source, target))
+        external[collection] = original
+        del external[intermediate]
+        self.assertFalse(bindings.implicit_conversion(source, target))
+        external[intermediate] = ('interface', (None,), frozenset(), '', {}, {}, (), (None, ((enumerable, (0,)),)))
+        bindings.types.add(collection)
+        self.assertFalse(bindings.implicit_conversion(source, target))
+
     def test_dictionary_linq_element_requires_unambiguous_key_value_pair_ancestry(self):
         tick = chr(96)
         prefix = 'System.Collections.Generic.'

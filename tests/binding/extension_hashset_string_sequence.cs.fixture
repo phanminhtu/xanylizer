@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Model {
+        private HashSet<string> words = new HashSet<string>();
+        void Run(string text, HashSet<string> other) {
+            text.Check(words); // call:sequence
+            text.Check(other); // call:sequence
+            text.Check(other).AsText(); // call:sequence,flag
+            text.Check("literal"); // call:text
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Check(this string value, string key, StringComparison mode = StringComparison.Ordinal) => true; // target:text
+        public static bool Check(this string value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => true; // target:sequence
+        public static bool Check(this object value, object key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, string key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static bool Check(this IEnumerable<string> value, IEnumerable<string> key, StringComparison mode = StringComparison.Ordinal) => false;
+        public static string AsText(this bool value) => ""; // target:flag
+        public static string AsText(this object value) => "";
+    }
+}

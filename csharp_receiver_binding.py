@@ -920,9 +920,49 @@ class ReceiverBindings:
         spelling = reference[1] if reference[1].startswith('global::') else 'global::' + target.replace('+', '.')
         return '@' + spelling
 
+    def hashset_string_enumerable(self, source):
+        """Prove the exact HashSet<string> -> IEnumerable<string> framework conversion."""
+        prefix = 'System.Collections.Generic.'
+        collection, enumerable = (prefix + name + chr(96) + '1' for name in ('HashSet', 'IEnumerable'))
+        if source != '@external::' + collection + '<#string>':
+            return False
+        info = self.external_types.get(collection)
+        obj = self.external_types.get('System.Object')
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
+                not obj or obj[0] != 'class' or len(info) < 8 or info[7][0]):
+            return False
+        pending, seen, elements = [(collection, (0,))], set(), set()
+        while pending:
+            name, arguments = pending.pop()
+            if (name, arguments) in seen:
+                continue
+            if len(seen) >= 64:
+                return False
+            seen.add((name, arguments))
+            info = self.external_types.get(name)
+            if not info or info[0] != ('class' if name == collection else 'interface') or name in self.types:
+                return False
+            if name == enumerable:
+                if len(arguments) != 1:
+                    return False
+                elements.add(arguments[0])
+                continue
+            generic = info[7][1] if len(info) >= 8 else ()
+            nominal = info[1][1:] if name == collection else info[1]
+            if sum(base is None for base in nominal) != len(generic):
+                return False
+            for parent, positions in generic:
+                if any(not isinstance(index, int) or not 0 <= index < len(arguments) for index in positions):
+                    return False
+                pending.append((parent, tuple(arguments[index] for index in positions)))
+            pending.extend((name, ()) for name in nominal if name is not None)
+        return elements == {0}
+
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import WIDENING
         if source == target or target in WIDENING.get(source, ()):
+            return True
+        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.hashset_string_enumerable(source):
             return True
         if target == 'object':
             return source != 'void'

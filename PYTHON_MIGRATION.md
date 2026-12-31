@@ -906,6 +906,13 @@ unknown or inferred-name literal elements, deconstruction, and tuple-returning
 collection operations remain unresolved; arbitrary ItemN members are not
 assumed to be tuples.
 
+For a nominal HashSet<string> argument, exact external generic ancestry
+can establish its IEnumerable<string> reference conversion. This allows a
+source string extension's sequence overload to win over object while
+excluding the incompatible string argument overload. Missing TypeSpec
+mappings, unknown/competing ancestry and other generic types do not
+establish this conversion.
+
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited
 member chains, and restricted overload selection for known types. Supported
