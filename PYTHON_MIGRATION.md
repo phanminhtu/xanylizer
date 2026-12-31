@@ -862,6 +862,10 @@ with that name can compete. Simple scalar arguments select among known class
 and object overloads; unrelated external classes are excluded by the proven
 class chain. Unknown/interface or generic competitors, incomplete ancestry
 and unsupported argument shapes remain unresolved.
+This nominal receiver proof also applies directly to a verified external
+getter/indexer chain rooted in an explicitly known local or parameter, without
+requiring an intermediate variable. The same class ancestry, member collision
+and argument checks apply to the result; missing metadata never establishes it.
 An unsupported generic overload can be excluded when a type parameter occurs
 only inside a verified external generic class and its positional argument is
 a scalar or null. Named arguments, by-reference arguments and explicit type

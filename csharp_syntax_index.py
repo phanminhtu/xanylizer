@@ -1043,6 +1043,11 @@ def build_index(project, evaluated, replace=False):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if (not target_owner and bindings.external_types and
+                        receiver.type in ('member_access_expression', 'element_access_expression')):
+                    reference = bindings.external_expression_reference(receiver, parent, owner, projected, codec, aliases)
+                    if reference and reference[1].startswith('external::'):
+                        target_owner = ('type', reference)
                 if not target_owner and receiver.type == 'element_access_expression':
                     target_owner = element_target(receiver, parent, owner)
                 elif not target_owner and receiver.type == 'identifier':

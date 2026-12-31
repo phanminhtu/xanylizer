@@ -60,6 +60,56 @@ namespace E {
             calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
             self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'], ['E.Ext.ToDecimal'] * 2)
 
+    def test_nominal_external_chain_requires_getter_and_exact_indexer_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # Negative cases deliberately include syntax-only invalid keys.
+            (root / 'A.cs').write_text('''using Lib;
+using E;
+namespace N {
+    class Caller {
+        void Run(Table table, object unknown, int index) {
+            table.Rows[index].ConvertValue();
+            table.Rows[unknown].ConvertValue();
+            table.Rows[0L].ConvertValue();
+            table.Legacy[0].ConvertValue();
+            table.Missing[0].ConvertValue();
+            table.Mixed[0].ConvertValue();
+            table.Rows[index].Collision();
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void ConvertValue(this Row value) {}
+        public static void Collision(this Row value) {}
+    }
+}
+''', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {
+                'System.Object': ('class', (), frozenset(), ''),
+                'Lib.Table': ('class', ('System.Object',), frozenset({'Rows', 'Legacy', 'Missing', 'Mixed'}),
+                              '', {'Rows': '@external::Lib.Rows', 'Legacy': '@external::Lib.Legacy',
+                                   'Mixed': '@external::Lib.Mixed'}),
+                'Lib.Rows': ('class', ('System.Object',), frozenset(), '@external::Lib.Row', {}, {}, (('int',),)),
+                'Lib.Legacy': ('class', ('System.Object',), frozenset(), '@external::Lib.Row'),
+                'Lib.Mixed': ('class', ('System.Object',), frozenset(), None, {}, {}, (('int',),)),
+                'Lib.Row': ('class', ('System.Object',), frozenset({'Collision'}), ''),
+            }
+            with patch('csharp_syntax_index.reference_types', return_value=(external, {})):
+                index = Index(build_index(project, export))
+            calls = index.query('calls', 'N.Caller.Run', detail=True, limit=0)[0]['items']
+            self.assertEqual([r['member'] for r in calls if r['kind'] == 'SyntaxInvocation'],
+                             ['E.Ext.ConvertValue'])
+
     def test_assignment_receiver_does_not_override_unknown_shadow(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
