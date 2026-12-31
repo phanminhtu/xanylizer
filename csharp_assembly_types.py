@@ -244,7 +244,7 @@ def assembly_types(data, member_names=()):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
-    def method_signature(at, vector=False):
+    def method_signature(at, vector=False, zero_only=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
             return None
@@ -259,8 +259,10 @@ def assembly_types(data, member_names=()):
         if number('B', cursor) != 0x20:
             return None
         count, cursor = compressed(cursor + 1, end)
-        if count > 32 or cursor >= end:
+        if count > 32 or zero_only and count or cursor >= end:
             return None
+        if zero_only and number('B', cursor) == 0x01:  # exact void return
+            return ('void', ()) if cursor + 1 == end else None
         if vector:
             if number('B', cursor) != 0x1d:
                 return None
@@ -318,6 +320,7 @@ def assembly_types(data, member_names=()):
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
         generic_getters, generic_indexers, generic_setters, direct_names = {}, [], [], set()
         getter_counts, scalar_getters, scalar_overloads = {}, {}, {}
+        zero_arity, non_method_names = {}, set()
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -333,10 +336,14 @@ def assembly_types(data, member_names=()):
                 if name in member_names:
                     names.add(name)
                     direct_names.add(name)
+                    non_method_names.add(name)
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                prefix, _, member = name.partition('_')
+                if prefix in ('get', 'set', 'add', 'remove') and member in member_names:
+                    non_method_names.add(member)
                 if name.startswith('get_') and name[4:] in member_names:
                     getter_counts[name[4:]] = getter_counts.get(name[4:], 0) + 1
                 if arity and name == 'Item':
@@ -372,6 +379,12 @@ def assembly_types(data, member_names=()):
                     signature = (method_signature(at, vector=True) if method_flags & 7 == 6 and
                                  not method_flags & (0x10 | 0x800) else None)
                     overloads.setdefault(name, []).append(signature)
+                    # A nonzero argument count can exclude a same-name
+                    # instance member only if every declaration is an exact
+                    # public instance zero-parameter method.
+                    if zero_arity.get(name, True):
+                        zero_arity[name] = bool(method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) and
+                                                method_signature(at, zero_only=True))
                     # Restrict additional decoding to observed scalar-result
                     # method families; keep other metadata payloads unchanged.
                     if name == 'ToString':
@@ -427,6 +440,11 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (scalar_methods,)
+        zero_methods = frozenset(name for name, proven in zero_arity.items() if proven and name not in non_method_names)
+        if zero_methods:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (zero_methods,)
     return result
 
 

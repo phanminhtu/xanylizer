@@ -1584,14 +1584,21 @@ def build_index(project, evaluated, replace=False):
             else:
                 source_type = receiver_target(receiver, owner)
                 hierarchy = bindings.source_hierarchy(source_type) if source_type else None
+                strict_collision = False
                 if hierarchy:
                     if (bindings.kinds.get(source_type) not in ('class', 'struct', 'interface', 'record') or
                             any((parent, target) in methods or (parent, target) in nonmethods for parent in hierarchy)):
                         continue
                 elif not bindings.external_extension_safe(reference, target[1:]):
-                    continue
-                location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
-                                              source_type, bindings, external_reference=reference if not source_type else None)
+                    if not bindings.external_extension_safe(reference, target[1:], count):
+                        continue
+                    strict_collision = True
+                if strict_collision:
+                    actual = '@external::' + reference[1].split('::', 1)[1]
+                    location = extensions.resolve_external_nominal(target[1:], actual, count, namespaces, arguments, bindings)
+                else:
+                    location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
+                                                  source_type, bindings, external_reference=reference if not source_type else None)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))

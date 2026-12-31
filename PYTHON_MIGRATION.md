@@ -935,7 +935,11 @@ source methods returning a known type in receiver chains. A nominal external
 interface receiver can select exact/base-interface or object source extension
 overloads with named and optional arguments. This requires complete interface
 ancestry and Object member evidence, all competing applicable signatures,
-and a unique overload selected by the scalar argument rules. A source enum
+and a unique overload selected by the scalar argument rules. A same-name
+external instance member remains a blocker unless CLI metadata proves every
+declaration of that name is an exact zero-parameter public instance method
+and the invocation supplies at least one argument. Such a call then requires
+strict nominal extension applicability; the count alone never selects it. A source enum
 constant passed as a scalar argument retains its exact enum type only when
 the qualifier (including an alias) and member are verified against the
 source declaration prepass and lexical shadows are excluded. An explicit

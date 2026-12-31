@@ -399,7 +399,7 @@ class ExtensionBindings:
                 any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
             return None
         obj = bindings.external_types.get('System.Object')
-        if not obj or obj[0] != 'class' or name in obj[2]:
+        if not obj or obj[0] != 'class' or bindings.external_member_blocks(obj, name, count):
             return None
         pending, chain = [actual], set()
         while pending:
@@ -407,7 +407,7 @@ class ExtensionBindings:
             if current in chain:
                 continue
             info = bindings.external_types.get(current[11:])
-            if (not info or info[0] != 'interface' or current[11:] in bindings.types or name in info[2] or
+            if (not info or info[0] != 'interface' or current[11:] in bindings.types or bindings.external_member_blocks(info, name, count) or
                     any(base is None for base in info[1])):
                 return None
             chain.add(current)
@@ -453,7 +453,7 @@ class ExtensionBindings:
         chain, current = set(), actual
         while current and current not in chain:
             info = bindings.external_types.get(current[11:])
-            if not info or info[0] != 'class' or name in info[2]:
+            if not info or info[0] != 'class' or bindings.external_member_blocks(info, name, count):
                 return None
             chain.add(current)
             if current == '@external::System.Object':

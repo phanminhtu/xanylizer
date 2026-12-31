@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False, generic_setter=False, numeric_getters=False, scalar_methods=False, zero_methods=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -97,6 +97,18 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             if scalar_methods in variants:
                 flags, data = variants[scalar_methods]
                 getters.append((flags, 'ToString', data))
+        if zero_methods:
+            getters.extend([
+                (6, 'Zero', b'\x20\x00\x01'),
+                (6, 'NominalZero', b'\x20\x00\x12\x05'),
+                (6, 'MixedZero', b'\x20\x00\x01'),
+                (6, 'MixedZero', b'\x20\x01\x01\x08'),
+                (0x16, 'StaticZero', b'\x00\x00\x01'),
+                (1, 'PrivateZero', b'\x20\x00\x01'),
+                (6, 'TrailingZero', b'\x20\x00\x01\x08'),
+                (6, 'PropertyCollision', b'\x20\x00\x01'),
+                (0x806, 'get_PropertyCollision', b'\x20\x00\x08'),
+            ])
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
                                        4 + bool(nested_ancestry) + bool(numeric_getters), 8, 9 + len(getters), 2, 3))
     else:
@@ -172,6 +184,18 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_zero_arity_method_collision_requires_complete_exact_overload_set(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        methods = {'Zero', 'NominalZero', 'MixedZero', 'StaticZero', 'PrivateZero', 'TrailingZero', 'PropertyCollision'}
+        types = assembly_types(managed_fixture(generic=True, zero_methods=True), methods)
+        info = types[name]
+        self.assertEqual(info[12], frozenset({'Zero', 'NominalZero'}))
+        for member in methods:
+            self.assertTrue(ReceiverBindings.external_member_blocks(info, member, 0))
+            self.assertEqual(ReceiverBindings.external_member_blocks(info, member, 1),
+                             member not in ('Zero', 'NominalZero'))
+        self.assertTrue(ReceiverBindings.external_member_blocks(info[:12], 'Zero', 1))
+
     def test_external_scalar_method_requires_complete_exact_public_instance_overloads(self):
         name = 'Example.Generic' + chr(96) + '2'
         types = assembly_types(managed_fixture(generic=True, scalar_methods=True), {'ToString'})

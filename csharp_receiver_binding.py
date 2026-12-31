@@ -1070,7 +1070,11 @@ class ReceiverBindings:
                 pending.append(parent)
         return seen
 
-    def external_extension_safe(self, reference, name):
+    @staticmethod
+    def external_member_blocks(info, name, count=None):
+        return name in info[2] and not (count and len(info) > 12 and name in info[12])
+
+    def external_extension_safe(self, reference, name, count=None):
         if not reference:
             return False
         spelling = reference[1]
@@ -1088,7 +1092,7 @@ class ReceiverBindings:
             if current in seen:
                 continue
             info = self.external_types.get(current)
-            if not info or name in info[2]:
+            if not info or self.external_member_blocks(info, name, count):
                 return False
             seen.add(current)
             pending.extend(info[1][:1] if info[0] in ('class', 'struct') else info[1])

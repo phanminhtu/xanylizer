@@ -1,0 +1,47 @@
+{
+  "System.Collections.IList": [
+    "interface",
+    [
+      "System.Collections.ICollection",
+      "System.Collections.IEnumerable"
+    ],
+    [
+      "Clear"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [
+      "Clear"
+    ]
+  ],
+  "System.Collections.ICollection": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}
