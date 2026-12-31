@@ -366,6 +366,7 @@ class ReceiverBindings:
         self.static_sequence_returns = {}
         self.scalar_result_methods = {}
         self.callback_parameters = {}
+        self.source_action_methods = {}
         self.source_indexers = {}
         self.public_members = set()
         self.instance_members = set()
@@ -2202,6 +2203,72 @@ class ReceiverBindings:
                     self.resolve((reference[0], reference[1][:-2]))):
                 return reference[0], reference[1][:-2]
         return None
+
+    def add_source_action_method(self, owner, name, node, raw, codec, aliases, bounds, accessible):
+        """Record only a unique own instance Action<T> signature."""
+        key = owner, name
+        row = None
+        modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in node.named_children if c.type == 'modifier'}
+        parameters = node.child_by_field_name('parameters')
+        items = [c for c in parameters.named_children if c.type == 'parameter'] if parameters else []
+        if (bounds == (1, 1) and len(items) == 1 and 'static' not in modifiers and
+                not any(c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children) and
+                not any(c.type in ('modifier', '=') for c in items[0].children)):
+            kind = items[0].child_by_field_name('type')
+            value = (self.external_value_type(kind, raw, codec, owner, node, aliases, allow_open=True)
+                     if kind and kind.type in ('generic_name', 'qualified_name') else None)
+            parts = generic_parts(value) if value else None
+            action = 'System.Action' + chr(96) + '1'
+            info = self.external_types.get(action)
+            if (parts and parts[0] == '@external::' + action and len(parts[1]) == 1 and
+                    info and info[0] == 'class' and info[1][:1] == ('System.MulticastDelegate',) and action not in self.types):
+                row = parts[1][0], accessible
+        self.source_action_methods[key] = row if key not in self.source_action_methods else None
+
+    def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
+        """Bind one implicit callback parameter of a proved own source method."""
+        from csharp_extension_binding import lambda_action_shape
+
+        if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration'):
+            return False
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments or invocation.has_error:
+            return False
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or not name or name.type != 'identifier':
+            return False
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [c for c in arguments.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return False
+        values = [c for c in rows[0].children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'lambda_expression':
+            return False
+        parameter = values[0].child_by_field_name('parameters')
+        if not parameter or parameter.type != 'implicit_parameter':
+            return False
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        target = self.resolve(reference)
+        if not target:
+            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, nominal[1:]) if nominal and nominal.startswith('@global::') else None
+            target = self.resolve(reference)
+        if target not in self.classes or target in self.incomplete_type_bases:
+            return False
+        row = self.source_action_methods.get((target, spelling))
+        if not row or (target != owner and not row[1]) or (target, spelling) in self.nested_names or (target, spelling) in self.members:
+            return False
+        bound = self.substitute(reference, (target, row[0]))
+        if not bound or not bound[1].startswith('global::') or not self.resolve(bound):
+            return False
+        element = '@' + bound[1]
+        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, self, aliases)
+        if not shape or shape[0] != 1 or not shape[2]:
+            return False
+        spelling = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        self.contextual_parameters[values[0].id] = spelling, bound
+        return True
 
     def delegate_parameter_types(self, value, owner):
         """Read the positional input slots of nominal framework Action/Func."""

@@ -625,6 +625,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         callback_key = owner, spelling
                         bindings.callback_parameters[callback_key] = (
                             callback if callback_key not in bindings.callback_parameters else None)
+                        bindings.add_source_action_method(owner, spelling, node, projected, codec, aliases,
+                                                          bounds, assembly_accessible(modifiers))
 
                         if (supported and bounds == (0, 0) and 'static' in modifiers and
                                 returns.type in ('generic_name', 'qualified_name') and
@@ -1305,7 +1307,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
-            if receiver and receiver.type in (
+            source_action = (receiver is not None and arity is None and not field_initializer and
+                             bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
+            if not source_action and receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',

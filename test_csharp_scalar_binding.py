@@ -560,6 +560,27 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.scalar_members['C', 'fields'] = ('@external::System.Collections.Generic.List`1<external::Lib.Item>', False, True, False, False, False)
         self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
 
+    def test_source_instance_action_signature_rejects_duplicate_overloads(self):
+        raw = b"""using System; class Vec<T> {
+            public void Visit(Action<T> action) {}
+            public void Visit(Action<object> action) {}
+        }"""
+        codec, tree = parse_source(raw)
+        owner = 'Vec' + chr(96) + '1'
+        action = 'System.Action' + chr(96) + '1'
+        bindings = ReceiverBindings([owner], external_types={
+            action: ('class', ('System.MulticastDelegate',), frozenset(), '')})
+        bindings.classes.add(owner)
+        bindings.kinds[owner] = 'class'
+        bindings.type_parameters[owner] = ('T',)
+        declaration = tree.root_node.named_children[-1]
+        aliases = bindings.aliases(tree, raw, codec)
+        first, second = declaration.child_by_field_name('body').named_children
+        bindings.add_source_action_method(owner, 'Visit', first, raw, codec, aliases, (1,1), True)
+        self.assertEqual(bindings.source_action_methods[(owner,'Visit')], ('!T', True))
+        bindings.add_source_action_method(owner, 'Visit', second, raw, codec, aliases, (1,1), True)
+        self.assertIsNone(bindings.source_action_methods[(owner,'Visit')])
+
     def test_typeof_array_result_requires_exact_cli_type_and_signature(self):
         from csharp_extension_binding import external_array_invocation
         raw = b"class C<T> { void Run() { var items = typeof(T).GetProperties(); } }"
