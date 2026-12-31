@@ -930,7 +930,11 @@ explicit declaration or readable source member. It can select an exact
 nullable receiver or an object boxing overload, never an implicit unwrapping
 to the underlying scalar. Supported lifted scalar argument conversions are
 separate from extension receiver applicability. Unknown competing receiver
-types and unsupported argument shapes block the nullable binding.
+types and unsupported argument shapes block the nullable binding. A nullable
+external struct such as DateTime? additionally requires exact CLI metadata
+for the framework Nullable<T> struct and its underlying value type. It
+retains the closed nominal identity (including an underlying type alias)
+and uses the same strict identity/boxing rule.
 
 The Python index resolves source types through scoped namespace imports and
 supports closed source generic types, their member substitutions, inherited

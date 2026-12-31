@@ -581,6 +581,22 @@ class ReceiverBindings:
         spelling = re.sub(r'!([A-Za-z_]\w*)', replace, reference[1])
         return None if missing else (receiver[0], spelling)
 
+    def external_nullable_underlying(self, value):
+        """Return the exact external value type of a verified closed Nullable<T>."""
+        parts = generic_parts(value) if value else None
+        name = 'System.Nullable' + chr(96) + '1'
+        if not parts or parts[0] != '@external::' + name or len(parts[1]) != 1:
+            return None
+        underlying = parts[1][0]
+        if not underlying.startswith('external::'):
+            return None
+        info, element = self.external_types.get(name), self.external_types.get(underlying[10:])
+        if (not info or info[0] != 'struct' or info[1][:1] != ('System.ValueType',) or name in self.types or
+                not element or element[0] != 'struct' or element[1][:1] not in (('System.ValueType',), ('System.Enum',)) or
+                underlying[10:] in self.types or underlying[10:] == name):
+            return None
+        return '@' + underlying
+
     def reference(self, node, owner, context, raw, codec, aliases):
         if node and node.type == 'tuple_type':
             return scalar_tuple_reference(node, owner, raw, codec)
@@ -595,6 +611,12 @@ class ReceiverBindings:
                 spelling = raw[underlying.start_byte:underlying.end_byte].decode(codec)
                 if spelling in SCALAR_TYPES - {'string'}:
                     return owner, '#' + spelling + '?'
+            elif underlying and underlying.type != 'nullable_type':
+                value = self.value_type(underlying, raw, codec, owner, context, aliases)
+                if value and value.startswith('@external::'):
+                    nullable = '@external::System.Nullable' + chr(96) + '1<' + value[1:] + '>'
+                    if self.external_nullable_underlying(nullable):
+                        return owner, nullable[1:]
             return None
         if node and node.type in ('generic_name', 'qualified_name'):
             constructed = self.constructed_reference(node, owner, context, raw, codec, aliases)
@@ -1000,6 +1022,9 @@ class ReceiverBindings:
         if target.endswith('?') and target[:-1] in SCALAR_TYPES - {'string'}:
             underlying = source[:-1] if source.endswith('?') else source
             return source == 'null' or underlying == target[:-1] or target[:-1] in WIDENING.get(underlying, ())
+        if target.startswith('@external::System.Nullable' + chr(96) + '1<'):
+            underlying = self.external_nullable_underlying(target)
+            return bool(underlying and source in ('null', underlying))
         if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.string_collection_enumerable(source):
             return True
         if target == 'object':

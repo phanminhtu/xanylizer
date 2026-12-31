@@ -1,0 +1,37 @@
+using System;
+using System.Collections.Generic;
+using E;
+using DateAlias = System.DateTime;
+namespace N {
+    class Item {
+        public DateTime? Date { get; set; } // target:date
+    }
+    class Detail {
+        public List<Item> Items { get; } = new();
+    }
+    class Root {
+        public Detail Details { get; } = new();
+    }
+    class C {
+        void Run(Root root, DateTime? date, DateAlias? alias) {
+            date.ReadDate("format"); // call:object
+            date.Exact(); // call:nullable
+            alias.ReadDate(); // call:object
+            foreach (var item in root.Details.Items) {
+                item.Date // read:date
+                    .ReadDate("format"); // call:object
+                item.Date.Exact(); // call:nullable
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int ReadDate(this object value, object format = null) => 0; // target:object
+        public static int ReadDate(this string value, string format) => 1;
+        public static int ReadDate(this DateTime value, string format) => 2;
+        public static int Exact(this DateTime? value) => 0; // target:nullable
+        public static int Exact(this DateTime value) => 1;
+        public static int Exact(this object value) => 2;
+    }
+}

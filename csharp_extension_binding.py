@@ -35,17 +35,21 @@ def nullable_primitive_type(value):
     return bool(value and value.endswith('?') and value[:-1] in SCALAR_TYPES - {'string'})
 
 
+def nullable_value_type(value, bindings):
+    return nullable_primitive_type(value) or bool(bindings and bindings.external_nullable_underlying(value))
+
+
 def nullable_receiver(node, method, owner, raw, codec, bindings, aliases):
-    """Retain an exact nullable primitive receiver rather than its underlying value."""
+    """Retain an exact nullable receiver rather than its underlying value."""
     if node.type == 'identifier':
         root = bindings.receiver(node, method, owner, raw, codec, aliases)
         reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
         if reference:
-            value = reference[1][1:] if reference[1].startswith('#') else None
-            return value if nullable_primitive_type(value) else None
+            value = reference[1][1:] if reference[1].startswith('#') else '@' + reference[1]
+            return value if nullable_value_type(value, bindings) else None
     if node.type in ('identifier', 'member_access_expression'):
         value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases)
-        return value if nullable_primitive_type(value) else None
+        return value if nullable_value_type(value, bindings) else None
     return None
 
 
@@ -136,7 +140,7 @@ class ExtensionBindings:
         sequence = (receiver_type if bindings and receiver_type == STRING_SEQUENCE and
                     bindings.external_types.get('System.Collections.Generic.IEnumerable' + chr(96) + '1', (None,))[0] == 'interface'
                     else None)
-        nullable = receiver_type if nullable_primitive_type(receiver_type) else None
+        nullable = receiver_type if nullable_value_type(receiver_type, bindings) else None
         signature_receiver = receiver or nominal or sequence or nullable
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
         base_simple = (signature_receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
@@ -498,7 +502,7 @@ class ExtensionBindings:
         """A nullable extension receiver permits exact identity or boxing, not unwrapping."""
         from csharp_scalar_binding import ScalarArguments, select_overload
 
-        if (not nullable_primitive_type(actual) or self.static_import or not namespaces or arguments is None or
+        if (not nullable_value_type(actual, bindings) or self.static_import or not namespaces or arguments is None or
                 name in OBJECT_MEMBERS | {'Value', 'HasValue', 'GetValueOrDefault'} or
                 any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
             return None
@@ -510,7 +514,10 @@ class ExtensionBindings:
                 continue
             kind, formal = row[2], row[7]
             if (kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or
-                    nullable_primitive_type(formal) and formal != actual):
+                    nullable_value_type(formal, bindings) and formal != actual):
+                continue
+            if (formal != actual and formal and formal.startswith('@external::') and
+                    bindings.external_types.get(formal[11:], (None,))[0] == 'struct'):
                 continue
             if kind != 'object' and formal != actual:
                 return None
@@ -559,7 +566,7 @@ class ExtensionBindings:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
-            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_primitive_type(formal):
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_value_type(formal, bindings):
                 continue
             if kind != 'object':
                 if not formal or not formal.startswith('@external::'):
@@ -611,7 +618,7 @@ class ExtensionBindings:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
             kind, formal = row[2], row[7]
-            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_primitive_type(formal):
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]') or nullable_value_type(formal, bindings):
                 continue
             if kind != 'object':
                 if not formal or not formal.startswith('@external::'):
@@ -662,7 +669,7 @@ class ExtensionBindings:
             # Extension receivers require identity, reference or boxing conversion.
             # A verified non-primitive value type cannot receive a primitive value.
             formal = row[7]
-            if receiver in PRIMITIVES and nullable_primitive_type(formal):
+            if receiver in PRIMITIVES and nullable_value_type(formal, bindings):
                 return True
             if (receiver in PRIMITIVES and bindings and formal and formal.startswith('@external::') and
                     formal not in EXTERNAL_PRIMITIVES and

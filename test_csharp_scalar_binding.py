@@ -1147,6 +1147,62 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.types.add(collection)
         self.assertFalse(bindings.implicit_conversion(source, target))
 
+    def test_external_nullable_struct_requires_framework_nullable_and_exact_value_type(self):
+        from csharp_extension_binding import ExtensionBindings, nullable_receiver
+
+        raw = b"""using System;
+        using Alias = System.DateTime;
+        class Item { }
+        class C {
+            void Run(Item item, DateTime? date, Alias? alias, DateTime value) {
+                date.ReadDate();
+                alias.ReadDate();
+                item.Date.ReadDate();
+                value.ReadDate();
+            }
+        }
+        static class Ext {
+            public static int ReadDate(this object value, string format = "") => 0;
+            public static int ReadDate(this DateTime value, string format = "") => 1;
+            public static int Exact(this DateTime? value) => 2;
+            public static int Exact(this object value) => 0;
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        date, nullable = 'System.DateTime', 'System.Nullable' + chr(96) + '1'
+        info = ('struct', ('System.ValueType',), frozenset(), '')
+        external = {date: info, nullable: info}
+        bindings = ReceiverBindings(['Item','C','Ext'], external_types=external)
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({name:'class' for name in bindings.types})
+        canonical = '@external::' + nullable + '<external::' + date + '>'
+        bindings.scalar_members[('Item','Date')] = (canonical, False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            name = declaration.child_by_field_name('name')
+            spelling = raw[name.start_byte:name.end_byte].decode(codec)
+            extensions.add_method('Ext', spelling, ('Ext','fixture',i,1), declaration, raw, codec, bindings, aliases)
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+
+        def actual():
+            return [nullable_receiver(n, method, 'C', raw, codec, bindings, aliases) for n in nodes]
+
+        self.assertEqual(actual(), [canonical, canonical, canonical, None])
+        self.assertEqual(extensions.resolve_nullable('ReadDate',canonical,0,{''},[],bindings), ('Ext','fixture',0,1))
+        self.assertEqual(extensions.resolve_nullable('Exact',canonical,0,{''},[],bindings), ('Ext','fixture',2,1))
+        self.assertTrue(bindings.implicit_conversion('@external::' + date, canonical))
+        self.assertTrue(bindings.implicit_conversion(canonical, 'object'))
+        self.assertTrue(bindings.implicit_conversion('null', canonical))
+        self.assertFalse(bindings.implicit_conversion(canonical, '@external::' + date))
+        external[date] = ('class', ('System.Object',), frozenset(), '')
+        self.assertEqual(actual(), [None] * 4)
+        external[date] = info
+        del external[nullable]
+        self.assertEqual(actual(), [None] * 4)
+
     def test_nullable_primitive_receiver_requires_identity_or_boxing_not_unwrap(self):
         from csharp_extension_binding import ExtensionBindings, nullable_receiver
 
