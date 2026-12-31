@@ -1,0 +1,27 @@
+using System.Collections;
+using System.Text;
+using E;
+namespace N {
+    public enum Mode {
+        Default,
+        Title // target:title
+    }
+    class C {
+        void Run(IList row, object value) {
+            row.MakeCell(style: new StringBuilder("x")) // call:cell
+                .Render( // call:render
+                    mode: Mode.Title); // read:title
+            var cell = row.MakeCell(style: new StringBuilder()); // call:cell
+            cell.Render(mode: Mode.Title); // call:render
+            ((IList)value).MakeCell(style: new StringBuilder()) // call:cell
+                .Render(mode: Mode.Title); // call:render
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static ICollection MakeCell(this IList row, float size = 0, StringBuilder style = null) => row; // target:cell
+        public static ICollection MakeCell(this ICollection row, float size = 0, StringBuilder style = null) => row;
+        public static int Render(this object value, string title = "", N.Mode mode = default) => 0; // target:render
+    }
+}

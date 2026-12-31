@@ -948,10 +948,11 @@ the competing scalar-return signatures, and the resolver requires a complete
 accessible, non-generic positional scalar overload set, no unresolved class
 base and a unique applicable winner; both direct and var extension receivers
 use the selected return type. For source extension methods with a verified
-full scalar signature and nominal external class return, nested calls can
+full scalar signature and nominal external class/interface return, nested calls can
 also retain the type of a uniquely selected extension result, directly or
-through a single local var. The strict nominal class overload resolver
-checks the complete external class ancestry and instance-member collisions
+through a single local var, including named optional calls on an interface
+or an exact explicit reference cast. The strict nominal overload resolver
+checks the complete external class/interface ancestry and instance-member collisions
 before each selection. An exact readable source indexer on a typed
 local/parameter or an unshadowed accessible source static property can also
 return the source receiver for this method selection. Indexer declarations

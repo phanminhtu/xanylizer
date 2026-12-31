@@ -675,6 +675,51 @@ class ScalarBindingTests(unittest.TestCase):
         del external[collection]
         self.assertIsNone(bindings.declared_string_sequence_reference(values[0], method, 'C', raw, codec, aliases))
 
+    def test_nominal_interface_extension_result_requires_named_signature_and_known_ancestry(self):
+        from csharp_extension_binding import ExtensionBindings
+
+        raw = b"""using System.Collections;
+        class C {
+            void Run(IList list, object value) {
+                list.Make(size: 2).Render();
+                ((IList)value).Make(size: 2).Render();
+                list.Make(missing: 2).Render();
+            }
+        }
+        static class Ext {
+            public static ICollection Make(this IList list, int size = 0) => list;
+            public static ICollection Make(this ICollection list, int size = 0) => list;
+        }"""
+        codec, tree = parse_source(raw)
+        caller, extension = tree.root_node.named_children[-2:]
+        method = caller.child_by_field_name('body').named_children[0]
+        lst, collection = ('System.Collections.' + t for t in ('IList', 'ICollection'))
+        lst_info = ('interface', (collection,), frozenset(), '')
+        external = {lst: lst_info, collection: ('interface', (), frozenset(), ''),
+                    'System.Object': ('class', (), frozenset(), '')}
+        bindings = ReceiverBindings(['C', 'Ext'], external_types=external)
+        aliases = bindings.aliases(tree, raw, codec)
+        extensions = ExtensionBindings()
+        for i, declaration in enumerate(extension.child_by_field_name('body').named_children):
+            extensions.add_method('Ext', 'Make', ('Ext', 'fixture', i, 1), declaration, raw, codec, bindings, aliases)
+        nodes = [s.named_children[0].child_by_field_name('function').child_by_field_name('expression')
+                 for s in method.child_by_field_name('body').named_children]
+        result = 'C', 'external::' + collection
+
+        def actual():
+            return [extensions.nominal_result_reference(node, method, 'C', raw, codec, bindings, aliases, {''})
+                    for node in nodes]
+
+        self.assertEqual(actual(), [result, result, None])
+        external[lst] = ('interface', (collection,), frozenset({'Make'}), '')
+        self.assertEqual(actual(), [None] * 3)
+        external[lst] = lst_info
+        extensions.methods['Make'].append(extensions.methods['Make'][0])
+        self.assertEqual(actual(), [None] * 3)
+        extensions.methods['Make'].pop()
+        del external[collection]
+        self.assertEqual(actual(), [None] * 3)
+
     def test_explicit_external_cast_requires_exact_target_and_known_reference_operand(self):
         raw = b"""using System.Collections;
         using Alias = System.Collections.IList;

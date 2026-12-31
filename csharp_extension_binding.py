@@ -174,7 +174,7 @@ class ExtensionBindings:
             self.scalar_returns[location] = result
         elif simple and full_signature and bindings:
             value = bindings.value_type(method.child_by_field_name('returns'), raw, codec, owner, method, aliases or {})
-            if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] == 'class':
+            if value and value.startswith('@external::') and bindings.external_types.get(value[11:], (None,))[0] in ('class', 'interface'):
                 self.nominal_returns[location] = value
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
@@ -375,13 +375,14 @@ class ExtensionBindings:
         if not any(row[1] in self.nominal_returns for row in self.methods.get(spelling, ())):
             return None
         ref = (self.nominal_result_reference(receiver, method, owner, raw, codec, bindings, aliases, namespaces, depth + 1) or
-               bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
+               bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases) or
+               bindings.explicit_external_cast_reference(receiver, method, owner, raw, codec, aliases))
         if not ref or not ref[1].startswith('external::'):
             return None
         arguments = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
         if arguments is None:
             return None
-        location = self.resolve_external_class(spelling, '@' + ref[1], len(arguments), namespaces, arguments, bindings)
+        location = self.resolve_external_nominal(spelling, '@' + ref[1], len(arguments), namespaces, arguments, bindings)
         value = self.nominal_returns.get(location)
         return (owner, value[1:]) if value else None
 
