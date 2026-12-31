@@ -324,6 +324,11 @@ namespace N {
             bad = deepcopy(external)
             bad['System.DateTime'][11]['ToString'] = ('string', ((),))
             self.assertIsNone(run(bad))
+            # The exact visible String Count receiver cannot be
+            # excluded if its CLR identity/kind is unavailable.
+            bad = deepcopy(external)
+            bad.pop('System.String')
+            self.assertIsNone(run(bad))
             bad = deepcopy(external)
             bad['System.Linq.Enumerable'][34].pop('OrderBy')
             self.assertEqual(run(bad), (('SyntaxWrite',), ('SyntaxWrite',)))
@@ -348,6 +353,8 @@ namespace N {
                 (source.replace('x => x.Date', 'x => x.Count'), (('SyntaxWrite',), ('SyntaxWrite', 'SyntaxRead'))),
                 (source.replace('x => x.Date', 'x => x.Date.Trim()'), (('SyntaxWrite',), ('SyntaxWrite',))),
                 (source + '\nnamespace N { static class Rival { public static int Count<T>(this System.Linq.IGrouping<string,T> g) => 0; } }', None),
+                (source + '\nnamespace N { static class Rival { public static int Count(this object g) => 0; } }', None),
+                (source + '\nnamespace N { static class Rival { public static int Count(this System.Collections.Generic.IEnumerable<System.Data.DataRow> g) => 0; } }', None),
                 (source + '\nnamespace N { static class Rival { public static int OrderBy<T>(this System.Collections.Generic.IEnumerable<T> s, System.Func<T,string> f) => 0; } }',
                  (('SyntaxWrite',), ('SyntaxWrite',))),
             )

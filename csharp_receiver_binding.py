@@ -6579,13 +6579,53 @@ class ReceiverBindings:
                 'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
                 operation in enumerable[2])
 
-    def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31):
+    def source_grouped_count_extensions_absent(self, reference, namespaces):
+        """Exclude the exact visible scalar/DataTable Count receivers on IGrouping."""
+        from csharp_assembly_types import valid_extension_namespace
+        tick = chr(96)
+        grouping = 'System.Linq.IGrouping' + tick + '2'
+        expected = 'external::' + grouping + '<#string,external::System.Data.DataRow>'
+        extensions = self.extension_bindings
+        if (not reference or reference[1] != expected or
+                not self.framework_receiver_definitions(reference, 'Count') or
+                self.external_types.get(grouping, (None,))[0] != 'interface' or
+                grouping in self.types or not namespaces or not self.source_extension_inventory_complete or
+                not extensions or not extensions.global_scope_complete or extensions.static_import):
+            return False
+        rows = extensions.methods.get('Count', ())
+        if 'Count' in self.source_extension_names and not rows:
+            return False
+        # The receiver is an exact interface. It cannot implicitly
+        # reference/box-convert to String or DataTable, and extension
+        # receiver conversions never use user-defined conversions.
+        for row in rows:
+            if not valid_extension_namespace(row[0]):
+                return False
+            if row[0] not in namespaces:
+                continue
+            if row[2] == 'string' and row[7] in (None, '@external::System.String'):
+                definition = 'System.String'
+            elif row[7] == '@external::System.Data.DataTable' and row[2] is None:
+                definition = 'System.Data.DataTable'
+            else:
+                return False
+            if (definition in self.types or
+                    self.external_types.get(definition, (None,))[0] != 'class'):
+                return False
+        return True
+
+    def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
+                                       grouped_count_reference=None):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
         if (not isinstance(namespaces, (set, frozenset)) or '' not in namespaces or
                 any(not valid_extension_namespace(namespace) for namespace in namespaces) or
-                not self.source_extension_inventory_complete or name in self.source_extension_names):
+                not self.source_extension_inventory_complete):
+            return None
+        if name in self.source_extension_names and not (
+                name == 'Count' and grouped_count_reference is not None and
+                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces)):
             return None
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
@@ -6885,7 +6925,8 @@ class ReceiverBindings:
             'System.MemoryExtensions': tuple((1, '#int', (source, value)) for source in (span, readonly_span)
                                              for value in ('$0', readonly_span)),
         }
-        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected, metadata_slot=34)
+        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected,
+                                                         metadata_slot=34, grouped_count_reference=reference)
         return bool(candidates and 'System.Linq.Enumerable' in candidates)
 
     def framework_grouped_anonymous_values(self, node, method, owner, raw, codec, aliases, namespaces):
