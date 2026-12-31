@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Root : IDisposable { public void Dispose() {} }
+    class Factory<T> : Root where T : class, new() {}
+    class Bag<T> : Factory<T> where T : class, new() {
+        protected T currentItem;
+        public T Current {
+            get {
+                if (currentItem != null) Check(currentItem); // call:generic
+                return currentItem;
+            }
+        }
+        public void Check<T>(T value) {} // target:generic
+        public void Add(List<object> items) {
+            foreach (var item in items) {
+                if (item is T value) {
+                    Check(value); // call:generic
+                }
+            }
+        }
+        public void Load(List<object> items) {
+            foreach (var item in items) {
+                currentItem = new T();
+                Check(currentItem); // call:generic
+            }
+        }
+    }
+}

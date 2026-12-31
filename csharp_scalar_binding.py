@@ -940,6 +940,100 @@ def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owne
     return values
 
 
+def inferred_class_slot_signature(signature):
+    return (isinstance(signature, ScalarSignature) and signature.generic_arity == 1 and
+            list(signature) == ['~0'] and not signature.constraints and not signature.params and
+            not any(signature.modes) and not any(signature.optional))
+
+
+def inferred_class_slot_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """A class slot can supply a distinct inferred unconstrained method slot."""
+    from csharp_receiver_binding import local_names, static_scope
+    slots = bindings.type_parameters.get(owner, ())
+    function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (owner not in bindings.classes or '+' in owner or len(slots) != 1 or
+            not function or function.type != 'identifier' or not arguments or
+            invocation.type != 'invocation_expression' or invocation.has_error or method.has_error or
+            method.type not in ('method_declaration', 'property_declaration') or
+            any(c.type == 'type_parameter_list' for c in method.named_children) or
+            static_scope(method, raw, codec) or bindings.static_imports(method)):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'labeled_statement'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument':
+        return None
+    parts = [c for c in rows[0].children if c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'identifier':
+        return None
+    operand = parts[0]
+    spelling = text(operand, raw, codec).removeprefix('@')
+    name = text(function, raw, codec).removeprefix('@')
+    shadows = local_names(method, raw, codec)
+    if shadows is None or name in shadows:
+        return None
+    group = bindings.generic_source_methods.get((owner, name), ())
+    if len(group) != 1 or len(bindings.nominal_result_methods.get((owner, name), ())) != 1:
+        return None
+    arity, bounds, signature, _, public, static = group[0]
+    if (arity != 1 or bounds != (1, 1) or not public or static or
+            not inferred_class_slot_signature(signature)):
+        return None
+    # A generic source base may end at a known interface-only declaration.
+    # Do not interpret that interface as a source class or guess an unknown
+    # base; the ordinary method-owner pass still proves the unique group.
+    current, seen = owner, set()
+    while current:
+        if current in seen or current not in bindings.classes or current in bindings.incomplete_type_bases:
+            return None
+        seen.add(current)
+        key = current, name
+        if current != owner and (key in bindings.nominal_result_methods or key in bindings.generic_source_methods or
+                                 key in bindings.scalar_members or key in bindings.nested_names):
+            return None
+        if current not in bindings.base_types:
+            break
+        base = bindings.bases.get(current)
+        parent = bindings.resolve(base, base=True)
+        if bindings.kinds.get(parent) == 'interface':
+            break
+        if not parent:
+            if (base and base[1].startswith('external::') and
+                    bindings.external_types.get(base[1][10:], (None,))[0] == 'interface' and
+                    bindings.external_extension_safe(base, name)):
+                break
+            return None
+        current = parent
+    slot = '!' + slots[0]
+    expected = owner, slot
+    pattern = bindings.positive_pattern_kind(operand, method, raw, codec)
+    if pattern:
+        reference = bindings.reference(pattern, owner, method, raw, codec, aliases or {})
+    else:
+        # Only an exact own instance declaration, with the existing lexical
+        # member proof. Never infer from a generic-looking field spelling.
+        if (spelling in shadows or bindings.receiver(operand, method, owner, raw, codec, aliases or {}) or
+                not bindings.implicit_member(operand, method, owner, raw, codec, shadows)):
+            return None
+        member = bindings.scalar_members.get((owner, spelling))
+        # Open class slots are retained as symbolic scalar-member evidence,
+        # not as resolvable receiver references.
+        if not member or member[:3] != (slot, False, True):
+            return None
+        reference = expected
+    if reference != expected:
+        return None
+    result = ScalarArguments([slot], [None])
+    result.inferred_class_slot_owner = owner
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and contextual_pair is None and inferred_out is None:
         proved = bindings.proven_nominal_arguments.get(invocation.id)
@@ -948,6 +1042,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
                 invocation, method, raw, codec, bindings, owner, aliases))) is not None):
         return open_values
     parameters = method.child_by_field_name('parameters')
@@ -2217,6 +2312,17 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if hasattr(arguments, 'inferred_class_slot_owner'):
+        # Method type inference maps the exact caller class slot to a
+        # distinct method slot. Only one unconstrained own generic method
+        # with one plain identity formal qualifies; no overload guessing.
+        if (not bindings or declaring != arguments.inferred_class_slot_owner or len(targets) != 1 or
+                declaring not in bindings.classes or len(arguments) != 1 or
+                bindings.type_parameters.get(declaring, ()) != (arguments[0][1:],) or
+                any(arguments.names) or any(arguments.modes) or arguments.type_arguments):
+            return None
+        signature = signatures.get(targets[0])
+        return targets[0] if inferred_class_slot_signature(signature) else None
     if getattr(arguments, 'switch_params_array', False):
         # Retain the normal-form restriction after the usual complete group
         # selection; do not introduce new expanded or conversion guesses.
