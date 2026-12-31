@@ -2062,6 +2062,10 @@ class ReceiverBindings:
             elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
+            elif current.type == 'switch_statement':
+                names = local_names(current, raw, codec)
+                if names is None or name in names:
+                    return None
             elif current.type in SCOPED_EXPRESSIONS:
                 return None
             if current.type == 'block':
@@ -2467,6 +2471,10 @@ class ReceiverBindings:
                     return None
             elif current.type in ('for_statement', 'using_statement', 'catch_clause'):
                 if scope_shadows(current, name, raw, codec) is not False:
+                    return None
+            elif current.type == 'switch_statement':
+                names = local_names(current, raw, codec)
+                if names is None or name in names:
                     return None
             elif current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
                 return None

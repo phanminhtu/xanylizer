@@ -598,6 +598,11 @@ implicit setter parameter `value` is treated as a possible shadow.
 Unqualified accesses in simple class methods and constructors are considered
 when no parameter or local declaration can shadow the name. Loop variables,
 catch variables and declaration patterns are included in the shadow check.
+Source member receivers may also cross a switch when the declaration
+inventory proves the switch does not introduce a possible same-name shadow.
+Typed outer locals/parameters and implicit instance fields use the same
+scope guard; the prepass can supply a known source field's member type before
+the ordinary reference maps are populated.
 Own instance members of structs and records are also considered, including
 supported positional record properties.
 Query expressions and complex patterns conservatively mark their identifiers

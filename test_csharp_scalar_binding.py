@@ -256,6 +256,53 @@ class ScalarBindingTests(unittest.TestCase):
             external['Lib.Rows'] = result
             self.assertEqual(refs(), [None] * 5)
 
+    def test_source_receiver_only_crosses_switch_without_possible_shadow(self):
+        raw = b"""class C {
+            void Run(int kind, Item parameter) {
+                Item item = new Item();
+                switch (kind) {
+                    case 0:
+                        item.Name.Use();
+                        parameter.Name.Use();
+                        model.Name.Use();
+                        break;
+                }
+            }
+            void Shadow(object kind) {
+                switch (kind) {
+                    case Item model:
+                        model.Name.Use();
+                        break;
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['C', 'Item'])
+        bindings.classes.update(bindings.types)
+        bindings.kinds.update({'C':'class','Item':'class'})
+        bindings.scalar_members[('C','model')] = ('@global::Item', False, True, True, True, False)
+        aliases = bindings.aliases(tree, raw, codec)
+
+        def receivers(method):
+            pending, result = [method], []
+            while pending:
+                node = pending.pop()
+                if node.type == 'member_access_expression':
+                    name = node.child_by_field_name('name')
+                    if name and raw[name.start_byte:name.end_byte] == b'Name':
+                        result.append(node.child_by_field_name('expression'))
+                pending.extend(reversed(node.named_children))
+            return result
+
+        item, parameter, model = receivers(methods[0])
+        self.assertEqual(bindings.resolve_receiver(bindings.receiver(item, methods[0], 'C', raw, codec, aliases)), 'Item')
+        self.assertEqual(bindings.resolve_receiver(bindings.receiver(parameter, methods[0], 'C', raw, codec, aliases)), 'Item')
+        self.assertEqual(bindings.implicit_member(model, methods[0], 'C', raw, codec, set()), ('member', ('C','model')))
+        shadow = receivers(methods[1])[0]
+        self.assertIsNone(bindings.receiver(shadow, methods[1], 'C', raw, codec, aliases))
+        self.assertIsNone(bindings.implicit_member(shadow, methods[1], 'C', raw, codec, set()))
+
     def test_switch_arguments_do_not_bind_shadowed_members(self):
         raw = b'''class A {
             bool Add;

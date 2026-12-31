@@ -1,0 +1,35 @@
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Save(ref string result) {} // target:save
+    }
+    class C {
+        private Item model = new(); // target:model
+        void Run(int type, Item parameter) {
+            string result = "";
+            Item item = new();
+            switch(type) {
+                case 0:
+                    item.Name = "x"; // write:name
+                    item.Save(ref result); // call:save
+                    parameter.Name // read:name
+                        .Use(); // call:use
+                    model // read:model
+                        .Name // read:name
+                        .Use(); // call:use
+                    break;
+                default:
+                    item.Name // read:name
+                        .Use(); // call:use
+                    break;
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static int Use(this string value) => 0; // target:use
+        public static int Use(this object value) => 1;
+    }
+}

@@ -1581,6 +1581,8 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
             ref = source_collection_element(receiver)
             if ref:
                 kind = bindings.scalar_member(bindings.resolve(ref), name(field), owner, False, ref)
+        if not kind and receiver.type == 'identifier' and root and root[0] == 'member':
+            kind = source_member_value(node)
         if not kind:
             kind = bindings.external_member(reference(receiver), name(field))
         return kind if kind in PRIMITIVES else None
