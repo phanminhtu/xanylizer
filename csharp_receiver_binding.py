@@ -1042,7 +1042,8 @@ class ReceiverBindings:
 
     def source_enum_key_reference(self, node, method, owner, raw, codec, aliases):
         """Prove a source enum constant from an unshadowed simple qualifier."""
-        if node.type != 'member_access_expression' or '+' in owner:
+        if (node.type != 'member_access_expression' or '+' in owner or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
             return None
         qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
         if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':

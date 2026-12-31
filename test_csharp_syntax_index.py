@@ -1065,7 +1065,8 @@ record Pair(int Number) {
             self.assertCountEqual([(r['member'], r['kind']) for r in caller],
                                   [('N.StaticMembers.Value', 'SyntaxReadWrite'), ('N.StaticMembers.Limit', 'SyntaxRead')])
             choice = index.query('calls', 'N.ChoiceOwner.Read', detail=True, limit=0)[0]['items']
-            self.assertEqual([(r['member'], r['kind']) for r in choice], [('N.ChoiceOwner.Choice', 'SyntaxRead')])
+            self.assertCountEqual([(r['member'], r['kind']) for r in choice],
+                                  [('N.ChoiceOwner.Choice', 'SyntaxRead'), ('N.Choice.First', 'SyntaxRead')])
             day = index.query('calls', 'N.ChoiceOwner.ReadDay', detail=True, limit=0)[0]['items']
             self.assertEqual([(r['member'], r['kind']) for r in day], [('N.ChoiceOwner.DayOfWeek', 'SyntaxRead')])
             dispose = index.query('calls', 'N.DisposeChild.Run', detail=True, limit=0)[0]['items']

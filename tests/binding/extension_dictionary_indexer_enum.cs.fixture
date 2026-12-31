@@ -2,10 +2,18 @@ using System.Collections.Generic;
 using E;
 using S = N.Status;
 namespace N {
-    enum Status { Ready, Busy }
+    enum Status {
+        Ready, // target:ready
+        Busy
+    }
     class Item { public string Name { get; set; } }
+    class ChoiceOwner {
+        public Status Status { get; set; } // target:statusprop
+        bool IsReady() => Status == Status.Ready; // read:statusprop,ready
+    }
     class Model {
         void Run(Dictionary<Status,Item> values, Dictionary<Status,string> names, Dictionary<Status,int> numbers) {
+            var constant = Status.Ready; // read:ready
             values[Status.Ready].Name.Flag(); // call:text
             values[Status.Busy].Name.Flag(); // call:text
             values[S.Ready].Name.Flag(); // call:text

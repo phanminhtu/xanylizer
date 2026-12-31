@@ -357,6 +357,11 @@ def build_index(project, evaluated, replace=False):
                         if len(set(values)) == len(values):
                             bindings.enum_members[target] = frozenset(values)
                             bindings.kinds[target] = 'enum'
+                            for value in values:
+                                # Enum members are implicitly public static readonly
+                                # constants. Preserve their source read references.
+                                bindings.add_member(target, value, (target, 'global::' + target),
+                                                    public=True, static=True, readable=True, assembly_readable=True)
                 continue
             if node.type in type_nodes:
                 name = node.child_by_field_name('name')
@@ -479,6 +484,7 @@ def build_index(project, evaluated, replace=False):
         extensions.add_method(owner, spelling, location, node, projected, codec, bindings, aliases)
     extension_declarations.clear()
     declared_value_names = {name for _, name in bindings.scalar_members}
+    enum_value_names = {name for members in bindings.enum_members.values() for name in members}
 
     for entry in catalog['files']:
         file = entry['file']
@@ -785,7 +791,13 @@ def build_index(project, evaluated, replace=False):
                     context = member_context(node, types, projected, codec)
                     if context:
                         parent, owner, member = context
-                        if receiver.type in ('this', 'base'):
+                        enum = (bindings.source_enum_key_reference(node, parent, owner, projected, codec, aliases)
+                                if access == 1 and receiver.type == 'identifier' and
+                                projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names else None)
+                        if enum:
+                            spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+                            target = ('static_qualifier', (owner, spelling, (owner, enum), None, None, ()))
+                        elif receiver.type in ('this', 'base'):
                             target = ('owner' if receiver.type == 'this' else 'base', owner)
                         elif receiver.type == 'element_access_expression':
                             target = element_target(receiver, parent, owner)
