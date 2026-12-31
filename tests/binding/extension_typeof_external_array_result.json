@@ -1,0 +1,10 @@
+{
+ "System.Type":["class",["System.Reflection.MemberInfo"],["GetProperties"],"",{},{"GetProperties":["@external::System.Reflection.PropertyInfo",[[],["@external::System.Reflection.BindingFlags"]]]}],
+ "System.Reflection.BindingFlags":["struct",["System.Enum"],["Public","Instance"],""],
+ "System.Reflection.PropertyInfo":["class",["System.Reflection.MemberInfo"],[],""],
+ "System.Reflection.MemberInfo":["class",["System.Object"],["Name"],"",{"Name":"string"}],
+ "System.Object":["class",[],[],""],
+ "System.Action`1":["class",["System.MulticastDelegate"],[],""],
+ "System.Collections.IEnumerable":["interface",[],[],""],
+ "System.Collections.Generic.IEnumerable`1":["interface",["System.Collections.IEnumerable"],[],""]
+}

@@ -2525,6 +2525,13 @@ class ReceiverBindings:
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'ToArray':
                 reference = self.materialized_where_array(node, method, owner, raw, codec, aliases)
+            if (not reference and function and function.type == 'member_access_expression' and
+                    function.child_by_field_name('expression') and
+                    function.child_by_field_name('expression').type == 'typeof_expression'):
+                from csharp_extension_binding import external_array_invocation
+                element = external_array_invocation(node, method, owner, raw, codec, self, aliases)
+                if element and element.startswith('@external::'):
+                    reference = owner, element[1:] + '[]'
             if reference:
                 return 'type', reference
             arguments = node.child_by_field_name('arguments')

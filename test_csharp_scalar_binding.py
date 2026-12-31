@@ -560,6 +560,25 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.scalar_members['C', 'fields'] = ('@external::System.Collections.Generic.List`1<external::Lib.Item>', False, True, False, False, False)
         self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
 
+    def test_typeof_array_result_requires_exact_cli_type_and_signature(self):
+        from csharp_extension_binding import external_array_invocation
+        raw = b"class C<T> { void Run() { var items = typeof(T).GetProperties(); } }"
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        statement = method.child_by_field_name('body').named_children[0]
+        variable = statement.named_children[0].named_children[-1]
+        call = variable.named_children[-1]
+        value = '@external::System.Reflection.PropertyInfo'
+        external = {'System.Type': ('class', ('System.Object',), frozenset({'GetProperties'}), '',
+                                     {}, {'GetProperties':(value,((),))}),
+                    'System.Reflection.PropertyInfo': ('class', ('System.Object',), frozenset(), '')}
+        bindings = ReceiverBindings(['C'], external_types=external)
+        self.assertEqual(external_array_invocation(call, method, 'C', raw, codec, bindings, {}), value)
+        external['System.Type'] = external['System.Type'][:5]
+        self.assertIsNone(external_array_invocation(call, method, 'C', raw, codec, bindings, {}))
+        del external['System.Type']
+        self.assertIsNone(external_array_invocation(call, method, 'C', raw, codec, bindings, {}))
+
     def test_external_class_extension_keeps_unproved_interface_candidate(self):
         from csharp_extension_binding import ExtensionBindings
         actual = '@external::Lib.Row'

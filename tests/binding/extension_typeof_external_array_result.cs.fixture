@@ -1,0 +1,31 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using E;
+namespace N
+{
+    class Reader<T>
+    {
+        void Run()
+        {
+            var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            properties.Visit(p => { // call:array
+                _ = p.Name;
+            });
+            foreach (var property in properties)
+                property.Name.Flag(); // call:text
+        }
+    }
+}
+namespace E
+{
+    static class Ext
+    {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

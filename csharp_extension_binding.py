@@ -1227,12 +1227,21 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
     if not function or function.type != 'member_access_expression':
         return None
     receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-    if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+    if not receiver or receiver.type not in ('identifier', 'typeof_expression') or not name or name.type != 'identifier':
         return None
-    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
-    if not root or root[0] != 'type':
-        return None
-    reference = bindings.receiver_reference(root, owner)
+    if receiver.type == 'typeof_expression':
+        # typeof(T), including open/generic operands, has exact System.Type
+        # static identity. Require that nominal CLI type and result signature.
+        if (receiver.has_error or not receiver.child_by_field_name('type') or
+                bindings.external_types.get('System.Type', (None,))[0] != 'class' or
+                'System.Type' in bindings.types):
+            return None
+        reference = owner, 'external::System.Type'
+    else:
+        root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+        if not root or root[0] != 'type':
+            return None
+        reference = bindings.receiver_reference(root, owner)
     if not reference or not reference[1].startswith('external::'):
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
