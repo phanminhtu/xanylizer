@@ -1682,6 +1682,10 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
         return bindings.scalar_member(target, name(member), owner, False, ref) if target else None
 
     def source_collection_element(n, dictionary_only=False):
+        if not dictionary_only:
+            vector = bindings.generic_integer_indexer_reference(n, method, owner, raw, codec, aliases or {})
+            if vector:
+                return vector
         dictionary = dictionary_element_reference(n, method, owner, raw, codec, bindings, aliases or {}, extension_context)
         if dictionary or dictionary_only:
             return dictionary

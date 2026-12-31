@@ -45,12 +45,20 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         ] if generic_getters else [])
         if generic_indexer:
             signature = b'\x20\x01\x13\x01\x13\x00'
-            if generic_indexer == 'mvar':
+            if generic_indexer == 'integer':
+                signature = b'\x20\x01\x13\x01\x08'
+            elif generic_indexer == 'integer_trailing':
+                signature = b'\x20\x01\x13\x01\x08\x08'
+            elif generic_indexer == 'integer_static':
+                signature = b'\x20\x01\x13\x01\x08'
+            elif generic_indexer == 'integer_ambiguous':
+                signature = b'\x20\x01\x13\x01\x08'
+            elif generic_indexer == 'mvar':
                 signature = signature[:-2] + b'\x1e\x00'
             if generic_indexer == 'trailing':
                 signature += b'\x08'
-            getters.append((0x816 if generic_indexer == 'static' else 0x806, 'get_Item', signature))
-            if generic_indexer == 'ambiguous':
+            getters.append((0x816 if generic_indexer in ('static', 'integer_static') else 0x806, 'get_Item', signature))
+            if generic_indexer in ('ambiguous', 'integer_ambiguous'):
                 getters.append((0x806, 'get_Item', b'\x20\x01\x13\x00\x13\x01'))
         if generic_setter:
             signature = b'\x20\x02\x01\x13\x00\x13\x01'
@@ -397,6 +405,15 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertIsNone(bindings.external_member(reference, 'Value'))
         bindings.external_types[pair] = info[:-1]
         self.assertIsNone(bindings.external_member(reference, 'Key'))
+
+    def test_generic_integer_indexer_requires_exact_public_int_signature(self):
+        name = 'Example.Generic' + chr(96) + '2'
+        members = {'op_Implicit'}
+        info = assembly_types(managed_fixture(generic=True, generic_indexer='integer'), members)[name]
+        self.assertEqual(info[17], 1)
+        for mode in ('integer_trailing', 'integer_static', 'integer_ambiguous', 'mvar', 'ambiguous', True):
+            info = assembly_types(managed_fixture(generic=True, generic_indexer=mode), members)[name]
+            self.assertLess(len(info), 18, mode)
 
     def test_generic_indexer_requires_exact_single_var_signature(self):
         tick = chr(96)

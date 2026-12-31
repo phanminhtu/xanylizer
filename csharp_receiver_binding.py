@@ -1468,6 +1468,41 @@ class ReceiverBindings:
         return (reference[1].startswith('external::') and
                 self.external_types.get(reference[1][10:], (None,))[0] == 'class')
 
+    def generic_integer_indexer_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact List<T> indexer from a constructed receiver and CLI VAR/int proof."""
+        from csharp_scalar_binding import scalar_arguments
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if node.type != 'element_access_expression' or node.has_error:
+            return None
+        expression = node.child_by_field_name('expression')
+        if not expression:
+            return None
+        root = self.receiver(expression, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference:
+            value = self.linq_source_member_value(expression, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+        parts = generic_parts(reference[1]) if reference else None
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        if not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1:
+            return None
+        info = self.external_types.get(definition)
+        if (not info or definition in self.types or info[0] != 'class' or len(info) <= 17 or
+                type(info[17]) is not int or info[17] != 0):
+            return None
+        arguments = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if arguments != ['int'] or any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())):
+            return None
+        slot = parts[1][0]
+        if slot.startswith('#') and slot[1:] in SCALAR_TYPES | {'object'}:
+            return owner, slot
+        if slot.startswith('global::') and self.resolve((owner, slot)):
+            return owner, slot
+        if slot.startswith('external::') and slot[10:] in self.external_types and slot[10:] not in self.types:
+            return owner, slot
+        return None
+
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
         from csharp_scalar_binding import scalar_arguments
@@ -2886,6 +2921,9 @@ class ReceiverBindings:
                 return None
             count = sum(c.type == 'argument' for c in arguments.named_children)
             return 'call_result', (owner, spelling, explicit_this, static_scope(method, raw, codec), count)
+        if node.type == 'element_access_expression':
+            reference = self.generic_integer_indexer_reference(node, method, owner, raw, codec, aliases)
+            return ('type', reference) if reference else None
         if node.type == 'member_access_expression':
             instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if instance and instance.type == 'this' and name and name.type == 'identifier':
@@ -3072,6 +3110,7 @@ class ReceiverBindings:
                     return self.receiver(initializer, method, owner, raw, codec, aliases)
                 if initializer and initializer.type == 'element_access_expression':
                     reference = (self.source_indexer_result_reference(initializer, method, owner, raw, codec, aliases) or
+                                 self.generic_integer_indexer_reference(initializer, method, owner, raw, codec, aliases) or
                                  self.external_expression_reference(initializer, method, owner, raw, codec, aliases))
                     return ('type', reference) if reference else None
                 if initializer and initializer.type == 'member_access_expression':

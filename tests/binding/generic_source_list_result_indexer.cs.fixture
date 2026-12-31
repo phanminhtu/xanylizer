@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Filter {}
+    class Base {
+        public List<T> Read<T>(Filter param) where T : class => default; // target:filter
+        public List<T> Read<T>(object value = null, string column = null, bool child = false) where T : class => default;
+        public List<T> Read<T>(Expression<Func<T,bool>> predicate) where T : class => default;
+    }
+    class Child : Base {}
+    class Reader {
+        void Run() {
+            var rows = new Child().Read<Item>(new Filter()); // call:filter
+            for (int i = 0; i < rows.Count; i++) {
+                var item = rows[i];
+                item.Name = "x"; // write:name
+                item.Touch(); // call:touch
+                rows[i].Touch(); // call:touch
+                rows[i].Name.HasValue(); // call:has
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool HasValue(this object value) => value != null; // target:has
+    }
+}

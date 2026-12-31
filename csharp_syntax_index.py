@@ -782,6 +782,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             return names
 
         def element_target(receiver, parent, owner):
+            vector = bindings.generic_integer_indexer_reference(receiver, parent, owner, projected, codec, aliases)
+            if vector:
+                return 'type', vector
             dictionary = dictionary_element_reference(receiver, parent, owner, projected, codec, bindings, aliases)
             if dictionary:
                 return 'type', dictionary
