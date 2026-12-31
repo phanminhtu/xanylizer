@@ -7,7 +7,8 @@ SIMPLE_TYPE = re.compile(r'[A-Za-z_]\w*\Z')
 LINQ_PREDICATES = frozenset({'FirstOrDefault', 'First', 'LastOrDefault', 'Last', 'SingleOrDefault', 'Single',
                              'Where', 'Any', 'All', 'Count', 'LongCount'})
 LINQ_ORDERING = frozenset({'OrderBy', 'OrderByDescending'})
-LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | {'Select', 'GroupBy', 'ToList', 'ToArray'}
+LINQ_SECONDARY_ORDERING = frozenset({'ThenBy', 'ThenByDescending'})
+LINQ_OPERATIONS = LINQ_PREDICATES | LINQ_ORDERING | LINQ_SECONDARY_ORDERING | {'Select', 'GroupBy', 'ToList', 'ToArray'}
 STRING_COLLECTION_TYPES = frozenset({
     'System.Collections.Generic.List' + chr(96) + '1',
     'System.Collections.Generic.HashSet' + chr(96) + '1',
@@ -25,14 +26,14 @@ SCOPED_EXPRESSIONS = {
 
 
 def source_indexer_match(rows, arguments, access, same_type):
-    # One exact parameter identity beats other single-parameter conversions.
+    # Exact positional identities beat competing parameter conversions.
     # Unknown signatures, params/optional, inheritance and named/ref arguments
     # require more complete overload analysis.
-    if (arguments is None or len(arguments) != 1 or arguments[0] == 'null' or
+    if (not arguments or any(value == 'null' for value in arguments) or
             any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
             not rows or any(row[1] is None or any('!' in kind or '~' in kind for kind in row[1]) for row in rows)):
         return None
-    matches = [row for row in rows if row[1][0] == arguments[0]]
+    matches = [row for row in rows if list(row[1]) == list(arguments)]
     if len(matches) != 1:
         return None
     _, _, own, assembly = matches[0][:4]
@@ -355,6 +356,7 @@ class ReceiverBindings:
         self.external_types = external_types or {}
         self.block_locals = {}
         self.block_out_locals = {}
+        self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
         self.extension_bindings = None
         self.generic_result_cache = {}
@@ -381,6 +383,9 @@ class ReceiverBindings:
         self.static_scalar_result_methods = {}
         self.callback_parameters = {}
         self.callback_parameter_groups = {}
+        self.public_callback_parameters = set()
+        self.source_extension_names = set()
+        self.source_extension_inventory_complete = True
         self.source_action_methods = {}
         self.source_out_methods = {}
         self.generic_source_methods = {}
@@ -531,6 +536,7 @@ class ReceiverBindings:
             self.file_type_references.clear()
         self.block_locals = {}
         self.block_out_locals = {}
+        self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
         self.generic_result_cache = {}
         self.field_delegate_bindings = {}
@@ -819,6 +825,8 @@ class ReceiverBindings:
             if not rank or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]' or not element or element.type == 'array_type':
                 return None
             reference = self.reference(element, owner, context, raw, codec, aliases)
+            if not reference and element.type == 'predefined_type' and raw[element.start_byte:element.end_byte].decode(codec) == 'byte':
+                reference = owner, '#byte'
             return (reference[0], reference[1] + '[]') if reference else None
         if not node or node.type not in ('identifier', 'qualified_name', 'alias_qualified_name', 'member_access_expression'):
             return None
@@ -1642,10 +1650,18 @@ class ReceiverBindings:
         if not node or node.type != 'cast_expression' or node.has_error:
             return None
         kind, value = node.child_by_field_name('type'), node.child_by_field_name('value')
-        if not kind or not value or value.type != 'identifier':
+        if not kind or not value or value.type not in ('identifier', 'member_access_expression'):
             return None
-        root = self.receiver(value, method, owner, raw, codec, aliases)
-        operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if value.type == 'identifier':
+            root = self.receiver(value, method, owner, raw, codec, aliases)
+            operand = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        else:
+            # A direct static source getter/field can supply the cast's
+            # nominal reference operand. Its qualifier and visibility have
+            # already been proved by the declaration prepass.
+            nominal = self.static_source_member_value(value, method, owner, raw, codec, aliases)
+            operand = ((owner, '#object') if nominal == 'object' else
+                       (owner, nominal[1:]) if nominal and nominal.startswith(('@global::', '@external::')) else None)
         # An explicit nominal cast makes even a declared dynamic operand's
         # *result* statically typed. Do not infer a bare dynamic receiver.
         dynamic = (operand and operand[1] == 'dynamic' and 'dynamic' not in self.simple_type_names and
@@ -1656,6 +1672,30 @@ class ReceiverBindings:
         target = self.resolve(reference)
         if not target or self.kinds.get(target) not in ('class', 'interface', 'record', 'struct'):
             return None
+        if value.type == 'member_access_expression' and operand[1] != '#object':
+            if any(marker in operand[1] or marker in reference[1] for marker in ('<', '!')):
+                return None
+            # For the new static-member path, require a proved nominal
+            # identity/upcast/downcast (or object conversion), not an
+            # arbitrary cast between unrelated reference classes.
+            actual = '@' + operand[1]
+            target_value = '@' + reference[1] if reference[1].startswith('global::') else '@global::' + target.replace('+', '.')
+            source = self.resolve(operand)
+            related = bool(source and (self.source_derives_from(source, target) or self.source_derives_from(target, source)))
+            # A source class may reach the operand's external class through
+            # simple-name source base steps, not just canonical references.
+            current, seen = target, set()
+            while not related and current in self.classes and current not in seen:
+                seen.add(current)
+                base = self.bases.get(current)
+                if base and base[1].startswith('external::'):
+                    related = self.implicit_conversion('@' + base[1], actual)
+                    break
+                current = self.resolve(base, base=True)
+            if not (related or actual in ('@external::System.Object', '@global::System.Object') and
+                    'System.Object' in self.external_types and 'System.Object' not in self.types or
+                    self.implicit_conversion(actual, target_value) or self.implicit_conversion(target_value, actual)):
+                return None
         return reference
 
     def source_indexer_instance_type(self, node, method, owner, raw, codec, aliases):
@@ -1766,7 +1806,7 @@ class ReceiverBindings:
 
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
-        from csharp_scalar_binding import scalar_arguments
+        from csharp_scalar_binding import indexer_scalar_arguments
 
         if node.type != 'element_access_expression' or node.has_error:
             return None
@@ -1795,7 +1835,7 @@ class ReceiverBindings:
         if (not self.own_indexer_type(target) or '+' in target or target.startswith('file:') or
                 self.type_parameters.get(target)):
             return None
-        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        values = indexer_scalar_arguments(node, method, owner, raw, codec, self, aliases)
         match = source_indexer_match(self.source_indexers.get(target), values, 1, target == owner)
         return match[4] if match else None
 
@@ -2217,6 +2257,22 @@ class ReceiverBindings:
             spelling = info[1][0] if info[0] == 'class' and info[1] else None
         return None
 
+    def external_interface_reference(self, reference):
+        """A verified external interface, including its generic definition."""
+        if not reference or not reference[1].startswith('external::'):
+            return False
+        spelling = reference[1][10:]
+        parts = generic_parts(spelling)
+        if parts:
+            spelling = parts[0]
+            _, separator, arity = spelling.rpartition(chr(96))
+            if not separator or not arity.isdecimal() or int(arity) != len(parts[1]):
+                return False
+        elif chr(96) in spelling:
+            return False
+        return (spelling not in self.types and
+                self.external_types.get(spelling, (None,))[0] == 'interface')
+
     def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None, require_type_name=True):
         """Check inherited members, using the declaration prepass when needed."""
         pending, seen = [owner], set()
@@ -2233,6 +2289,13 @@ class ReceiverBindings:
             if current in self.incomplete_type_bases or current in self.base_types and not self.type_bases.get(current):
                 return False
             for base in self.type_bases.get(current, ()):
+                # Implementing an external interface does not introduce
+                # its members into ordinary class member lookup. Only the
+                # compiler-proved interface definition can bypass a shadow
+                # check; generic class and unknown bases remain blockers.
+                if (current in self.classes and self.external_interface_reference(base) and
+                        (not require_type_name or name in self.simple_type_names)):
+                    continue
                 parent = self.resolve(base, base=True)
                 if parent:
                     pending.append(parent)
@@ -2337,10 +2400,8 @@ class ReceiverBindings:
             reference = self.bases.get(owner)
             if not reference:
                 continue
-            spelling = reference[1]
-            kind = (self.external_types.get(spelling[10:], (None,))[0] if spelling.startswith('external::')
-                    else self.kinds.get(self.resolve(reference, base=True)))
-            if kind == 'interface':
+            if (self.external_interface_reference(reference) or
+                    self.kinds.get(self.resolve(reference, base=True)) == 'interface'):
                 self.base_types.remove(owner)
                 self.bases.pop(owner, None)
 
@@ -2651,6 +2712,10 @@ class ReceiverBindings:
                 kind = 'string' if not spelling.endswith('u8') else None
             else:
                 kind = captured_index_type(key, method, owner, raw, codec, self, aliases)
+            if kind not in ('int', 'string') and root is None:
+                from csharp_scalar_binding import indexer_scalar_arguments
+                values = indexer_scalar_arguments(node, method, owner, raw, codec, self, aliases)
+                kind = values[0] if values and len(values) == 1 else None
             if kind not in ('int', 'string'):
                 return None
             value = self.external_indexer(base, kind)
@@ -3236,6 +3301,51 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def field_static_out_arguments(self, invocation, field, owner, raw, codec, aliases):
+        """Exact object getter + typed out int in a proved static field lambda."""
+        from csharp_scalar_binding import ScalarArguments
+        function = invocation.child_by_field_name('function')
+        args = invocation.child_by_field_name('arguments')
+        if not function or function.type != 'identifier' or not args or invocation.has_error:
+            return None
+        spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        if ((owner, spelling) not in self.method_returns or (owner, spelling) in self.members or
+                (owner, spelling) in self.nested_names):
+            return None
+        parameters = self.field_lambda_context(invocation, field, owner, raw, codec, aliases)
+        shadows = anonymous_shadows(invocation, field, raw, codec)
+        if not parameters or shadows is None or spelling in shadows:
+            return None
+        expression = invocation.parent
+        while expression and expression != field and expression.type != 'lambda_expression':
+            expression = expression.parent
+        if not expression or expression.type != 'lambda_expression' or not any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                for c in expression.named_children):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 2 or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return None
+        first, second = ([c for c in row.children if c.type != 'comment'] for row in rows)
+        if (len(first) != 1 or first[0].type != 'member_access_expression' or len(second) != 2 or
+                second[0].type != 'out' or second[1].type != 'declaration_expression'):
+            return None
+        kind, declared = second[1].child_by_field_name('type'), second[1].child_by_field_name('name')
+        if not kind or kind.type != 'predefined_type' or raw[kind.start_byte:kind.end_byte].decode(codec) != 'int' or not declared:
+            return None
+        root = first[0]
+        while root.type == 'member_access_expression':
+            root = root.child_by_field_name('expression')
+            if not root:
+                return None
+        name = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
+        reference = parameters.get(name) if root.type == 'identifier' else None
+        if not reference or not reference[1].startswith('external::'):
+            return None
+        result = self.external_expression_reference(first[0], field, owner, raw, codec, aliases,
+                                                    root=(name, reference))
+        return ScalarArguments(['object', 'int'], [None, None], (), ['', 'out']) if result and result[1] == '#object' else None
+
     def explicit_out_declarations(self, block, raw, codec):
         """Index out declarations in direct block statement scopes."""
         if block in self.block_out_locals:
@@ -3266,6 +3376,62 @@ class ReceiverBindings:
                 pending.extend(node.named_children)
         self.block_out_locals[block] = result
         return result
+
+    def explicit_deconstruction_kind(self, node, method, raw, codec):
+        """A direct preceding tuple assignment declares exact explicit scalar locals."""
+        if node.type != 'identifier':
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        ranges = local_scope_ranges(method, raw, codec)
+        if not ranges or spelling not in ranges or ranges[spelling] is not None:
+            return None
+        current = node.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                                'query_expression', 'switch_statement', 'labeled_statement'):
+                return None
+            if current.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                    current, spelling, raw, codec) is not False:
+                return None
+            if current.type == 'block':
+                if spelling in self.local_declarations(current, raw, codec):
+                    return None
+                if current not in self.block_deconstruction_locals:
+                    declared = {}
+                    for statement in current.named_children:
+                        if statement.type != 'expression_statement' or statement.has_error:
+                            continue
+                        expressions = [c for c in statement.named_children if c.type != 'comment']
+                        if len(expressions) != 1 or expressions[0].type != 'assignment_expression':
+                            continue
+                        assignment = expressions[0]
+                        left, operator = assignment.child_by_field_name('left'), assignment.child_by_field_name('operator')
+                        if not left or left.type != 'tuple_expression' or not operator or operator.type != '=':
+                            continue
+                        parts = [c for c in left.named_children if c.type != 'comment']
+                        entries = {}
+                        for part in parts:
+                            values = [c for c in part.named_children if c.type != 'comment']
+                            if (part.type != 'argument' or part.child_by_field_name('name') or len(values) != 1 or
+                                    values[0].type != 'declaration_expression'):
+                                break
+                            kind, name = values[0].child_by_field_name('type'), values[0].child_by_field_name('name')
+                            if not kind or kind.type != 'predefined_type' or not name or name.type != 'identifier':
+                                break
+                            value = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            if value == '_' or value in entries:
+                                break
+                            entries[value] = (kind, statement)
+                        else:
+                            for value, entry in entries.items():
+                                declared[value] = entry if value not in declared else None
+                    self.block_deconstruction_locals[current] = declared
+                entries = self.block_deconstruction_locals[current]
+                if spelling in entries:
+                    entry = entries[spelling]
+                    return entry[0] if entry and entry[1].end_byte <= node.start_byte else None
+            current = current.parent
+        return None
 
     def explicit_out_kind(self, node, method, raw, codec):
         entry = self.visible_out_declaration(node, method, raw, codec)
@@ -3521,7 +3687,8 @@ class ReceiverBindings:
             return None
 
         name = text(node)
-        declared_kind = self.positive_pattern_kind(node, method, raw, codec)
+        declared_kind = (self.positive_pattern_kind(node, method, raw, codec) or
+                         self.explicit_deconstruction_kind(node, method, raw, codec))
         entry = self.visible_out_declaration(node, method, raw, codec) if not declared_kind else None
         if entry and entry[0].type != 'implicit_type':
             declared_kind = entry[0]
@@ -3794,7 +3961,52 @@ class ReceiverBindings:
                 'System.Linq.Enumerable' not in self.types and enumerable and enumerable[0] == 'class' and
                 operation in enumerable[2])
 
-    def linq_foreach_source_element(self, node, method, owner, raw, codec, aliases):
+    def linq_ordering_selector(self, call, method, owner, raw, codec, aliases):
+        """A positional ordering selector, optionally with a proven CLR StringComparer."""
+        arguments = call.child_by_field_name('arguments')
+        rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+        if len(rows) not in (1, 2) or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        if len(values) != 1 or values[0].type != 'lambda_expression':
+            return None
+        if len(rows) == 2:
+            comparer = [c for c in rows[1].children if c.type != 'comment']
+            if len(comparer) != 1 or self.static_external_member_value(comparer[0], method, owner, raw, codec, aliases) != '@external::System.StringComparer':
+                return None
+        return values[0], len(rows) == 2
+
+    def linq_string_ordering_key(self, selector, reference, owner, raw, codec):
+        """StringComparer requires a direct, exact string-valued source key."""
+        expression, compared = selector
+        if not compared:
+            return True
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression'):
+            return False
+        receiver, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if not receiver or not member or receiver.type != 'identifier' or member.type != 'identifier' or raw[receiver.start_byte:receiver.end_byte] != raw[parameter.start_byte:parameter.end_byte]:
+            return False
+        target = self.resolve(reference)
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        return bool(target and self.scalar_member(target, name, owner, False, reference) == 'string')
+
+    def linq_ordered_interface_safe(self, owner, operation=None):
+        """Exact IOrderedEnumerable<T> -> IEnumerable<T> interface and no member hiding."""
+        ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        info = self.external_types.get(ordered)
+        if (not info or info[0] != 'interface' or ordered in self.types or 'GetEnumerator' in info[2] or len(info) < 8):
+            return False
+        generic = info[7][1]
+        if (len(generic) != 1 or generic[0][0] != enumerable or tuple(generic[0][1]) != (0,) or
+                sum(base is None for base in info[1]) != 1 or
+                not all(base is None or base == 'System.Collections.IEnumerable' for base in info[1])):
+            return False
+        return operation is None or (operation not in info[2] and
+                                     self.external_extension_safe((owner, 'external::' + enumerable), operation))
+
+    def linq_foreach_source_element(self, node, method, owner, raw, codec, aliases, required_interface=None):
         """Infer a foreach element from a verified source Where/OrderBy pipeline."""
         enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
         ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
@@ -3807,15 +4019,6 @@ class ReceiverBindings:
                 iterator_info[8].get('Current') != 0 or enumerable in self.types or enumerator in self.types):
             return None
 
-        def ordered_available():
-            info = self.external_types.get(ordered)
-            if (not info or info[0] != 'interface' or ordered in self.types or 'GetEnumerator' in info[2] or len(info) < 8):
-                return False
-            generic = info[7][1]
-            return (len(generic) == 1 and generic[0][0] == enumerable and tuple(generic[0][1]) == (0,) and
-                    sum(base is None for base in info[1]) == 1 and
-                    all(base is None or base == 'System.Collections.IEnumerable' for base in info[1]))
-
         def prove(call, depth=0):
             if depth > 12 or call.type != 'invocation_expression':
                 return None
@@ -3826,23 +4029,24 @@ class ReceiverBindings:
             if not name or name.type != 'identifier' or not source:
                 return None
             operation = raw[name.start_byte:name.end_byte].decode(codec)
-            if operation not in LINQ_ORDERING | {'Where'} or not self.linq_operation_available(call, operation):
+            if operation not in LINQ_ORDERING | LINQ_SECONDARY_ORDERING | {'Where'} or not self.linq_operation_available(call, operation):
                 return None
-            rows = [c for c in args.named_children if c.type != 'comment']
-            if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            selector = self.linq_ordering_selector(call, method, owner, raw, codec, aliases)
+            if not selector or operation == 'Where' and selector[1]:
                 return None
-            values = [c for c in rows[0].children if c.type != 'comment']
-            if len(values) != 1 or values[0].type != 'lambda_expression':
-                return None
-            parameter, body = values[0].child_by_field_name('parameters'), values[0].child_by_field_name('body')
+            parameter, body = selector[0].child_by_field_name('parameters'), selector[0].child_by_field_name('body')
             if not parameter or parameter.type != 'implicit_parameter' or not body:
                 return None
             previous = prove(source, depth + 1) if source.type == 'invocation_expression' else None
             if previous:
                 reference, interface = previous
-                if not self.external_extension_safe((owner, 'external::' + interface), operation):
+                if (operation in LINQ_SECONDARY_ORDERING and interface != ordered or
+                        not (self.linq_ordered_interface_safe(owner, operation) if interface == ordered else
+                             self.external_extension_safe((owner, 'external::' + interface), operation))):
                     return None
             else:
+                if operation in LINQ_SECONDARY_ORDERING:
+                    return None
                 root = self.declared_linq_collection(source, method, owner, raw, codec, aliases, operation, depth + 1)
                 sequence = self.receiver_reference(root, owner) if root else None
                 reference = (sequence[0], sequence[1][:-2]) if sequence and sequence[1].endswith('[]') else None
@@ -3864,10 +4068,10 @@ class ReceiverBindings:
                 elif body.type not in ('boolean_literal', 'is_pattern_expression'):
                     return None
                 return reference, enumerable
-            return (reference, ordered) if ordered_available() else None
+            return (reference, ordered) if self.linq_ordered_interface_safe(owner) and self.linq_string_ordering_key(selector, reference, owner, raw, codec) else None
 
         result = prove(node)
-        return result[0] if result else None
+        return result[0] if result and (required_interface is None or result[1] == required_interface) else None
 
     def materialized_where_array(self, node, method, owner, raw, codec, aliases, depth=0):
         """Prove the element type of framework Where(predicate).ToArray()."""
@@ -4118,18 +4322,35 @@ class ReceiverBindings:
         spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         if expression.type == 'this':
             return None if static_scope(method, raw, codec) else self.scalar_member(owner, spelling, owner, False)
-        root = self.receiver(expression, method, owner, raw, codec, aliases) if expression.type == 'identifier' else None
+        root = self.receiver(expression, method, owner, raw, codec, aliases) if expression.type in (
+            'identifier', 'parenthesized_expression', 'cast_expression') else None
         if root:
             reference = self.receiver_reference(root, owner) if root[0] in ('type', 'call_result') else None
         else:
             value = self.linq_source_member_value(expression, method, owner, raw, codec, aliases, depth + 1)
             reference = (owner, value[1:]) if value and value.startswith('@global::') else None
         target = self.resolve(reference)
-        return self.scalar_member(target, spelling, owner, False, reference) if target else None
+        if target:
+            return self.scalar_member(target, spelling, owner, False, reference)
+        # A type-qualified static getter is a distinct proven root; never
+        # infer a static interpretation for an unresolved value chain.
+        return self.static_source_member_value(node, method, owner, raw, codec, aliases)
 
     def source_collection_member_root(self, node, method, owner, raw, codec, aliases, operation):
         value = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
-        if not value or not value.startswith('@global::'):
+        if not value:
+            return None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        parts = generic_parts(value)
+        if parts and parts[0] == '@external::' + list_name and len(parts[1]) == 1:
+            element = parts[1][0]
+            info = self.external_types.get(list_name)
+            if (element.startswith('global::') and self.resolve((owner, element)) and
+                    info and info[0] == 'class' and list_name not in self.types and
+                    self.external_extension_safe((owner, 'external::' + list_name), operation)):
+                return 'type', (owner, element + '[]')
+            return None
+        if not value.startswith('@global::'):
             return None
         reference = owner, value[1:]
         element = (self.keyed_collection_element(reference, operation) or
@@ -4222,7 +4443,7 @@ class ReceiverBindings:
         invocation = arguments.parent if arguments else None
         function = invocation.child_by_field_name('function') if invocation and invocation.type == 'invocation_expression' else None
         if (not argument or argument.type != 'argument' or not arguments or arguments.type != 'argument_list' or
-                len(arguments.named_children) != 1 or not function or function.type != 'member_access_expression'):
+                not function or function.type != 'member_access_expression'):
             return None
         name, collection = function.child_by_field_name('name'), function.child_by_field_name('expression')
         if not name or name.type != 'identifier' or not collection:
@@ -4230,6 +4451,20 @@ class ReceiverBindings:
         operation = raw[name.start_byte:name.end_byte].decode(codec)
         if operation not in LINQ_OPERATIONS or operation in ('ToList', 'ToArray'):
             return None
+        selector = None
+        if operation in LINQ_ORDERING | LINQ_SECONDARY_ORDERING:
+            selector = self.linq_ordering_selector(invocation, method, owner, raw, codec, aliases)
+            if not selector or selector[0] != expression:
+                return None
+        elif len(arguments.named_children) != 1:
+            return None
+        if operation in LINQ_SECONDARY_ORDERING:
+            ordered = 'System.Linq.IOrderedEnumerable' + chr(96) + '1'
+            if (collection.type != 'invocation_expression' or not self.linq_operation_available(expression, operation) or
+                    not self.linq_ordered_interface_safe(owner, operation)):
+                return None
+            reference = self.linq_foreach_source_element(collection, method, owner, raw, codec, aliases, required_interface=ordered)
+            return ('type', reference) if reference and self.linq_string_ordering_key(selector, reference, owner, raw, codec) else None
         if operation in LINQ_PREDICATES | LINQ_ORDERING:
             if not self.linq_operation_available(expression, operation) or argument.child_by_field_name('name'):
                 return None
@@ -4258,6 +4493,9 @@ class ReceiverBindings:
                 return None
             root = self.receiver(collection, method, owner, raw, codec, aliases)
         reference = self.receiver_reference(root, owner) if root else None
+        if selector and selector[1] and (not reference or not reference[1].endswith('[]') or
+                not self.linq_string_ordering_key(selector, (reference[0], reference[1][:-2]), owner, raw, codec)):
+            return None
         return ('linq_iteration', (root, owner, operation)) if reference and reference[1].endswith('[]') else None
 
     def implicit_member(self, node, method, owner, raw, codec, shadows):
@@ -4358,6 +4596,34 @@ class ReceiverBindings:
                 return found[0] if len(found) == 1 else None
             pending = next_level
         return None
+
+    def static_external_nominal_method_result(self, node, method, owner, raw, codec, aliases):
+        """A public zero-argument Guid.NewGuid call with a proved type qualifier."""
+        if not node or node.type != 'invocation_expression' or node.has_error:
+            return None
+        function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments or any(
+                c.type != 'comment' for c in arguments.named_children):
+            return None
+        qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'NewGuid'):
+            return None
+        name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+        if (locals_ is None or scoped is None or name in locals_ or name in scoped or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                method.type == 'property_declaration' and name == 'value' or
+                self.receiver(qualifier, method, owner, raw, codec, aliases) or
+                not self.unshadowed_qualifier(owner, name, require_type_name=False)):
+            return None
+        value = self.value_type(qualifier, raw, codec, owner, method, aliases)
+        info = self.external_types.get('System.Guid')
+        if (value != '@external::System.Guid' or 'System.Guid' in self.types or
+                not info or info[0] != 'struct' or 'NewGuid' not in info[2] or len(info) <= 23 or
+                not info[23] or info[23].get('NewGuid') != value):
+            return None
+        return owner, value[1:]
 
     def static_external_member_value(self, node, method, owner, raw, codec, aliases):
         """Prove a direct public static external nominal field/getter on a type qualifier."""

@@ -1,0 +1,32 @@
+using System;
+using System.Data;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Names {
+        public const string Key = "ID"; // target:key
+    }
+    class Reader {
+        void Run(DataRow[] rows, DataRow[] others) {
+            foreach (DataRow other in others)
+                rows.Visit(row => { // call:array
+                    Console.WriteLine(row[Names.Key]); // read:key
+                });
+        }
+        void Local(DataTable table, DataRow[] others) {
+            DataRow[] rows = table.Select();
+            foreach (DataRow other in others)
+                rows.Visit(row => { // call:array
+                    Console.WriteLine(row[Names.Key]); // read:key
+                });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

@@ -1,4 +1,5 @@
 """Read public top-level type identities and base types from CLI metadata."""
+from bisect import bisect_right
 import hashlib
 from functools import lru_cache
 import mmap
@@ -8,7 +9,7 @@ import struct
 from project_evidence import pe_info
 
 
-def assembly_types(data, member_names=()):
+def assembly_types(data, member_names=(), extension_methods=None):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -149,6 +150,46 @@ def assembly_types(data, member_names=()):
         tag, row = encoded & 3, encoded >> 2
         table_rows = definitions if tag == 0 else refs if tag == 1 else ()
         return table_rows[row] if row < len(table_rows) else None
+
+    # Method-level ExtensionAttribute is a complete collision inventory for
+    # C# extension lookup, including internal types and duplicate type names.
+    # Scan independently from the public type catalog.
+    if extension_methods is not None:
+        if 'System.Runtime.CompilerServices.ExtensionMarkerAttribute' in refs:
+            extension_methods.add(None)  # Unsupported C# 14 extension metadata.
+        member_ref_width = coded(3, (2, 1, 26, 6, 27))
+        ca_parent_width = coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43))
+        ca_type_width = coded(3, (6, 10))
+        method_starts = [item[3] for item in details[1:]]
+
+        def extension_attribute(encoded):
+            tag, row = encoded & 7, encoded >> 3
+            if tag == 3 and 1 <= row <= rows[10]:
+                at = offsets[10] + (row - 1) * sizes[10]
+                parent = integer(at, member_ref_width)
+                owner_tag, owner_row = parent & 7, parent >> 3
+                if owner_tag not in (0, 1):
+                    return False
+                owner = type_name((owner_row << 2) | owner_tag)
+                constructor = string(integer(at + member_ref_width, string_size))
+            elif tag == 2 and 1 <= row <= rows[6]:
+                owner_index = bisect_right(method_starts, row)
+                owner = definitions[owner_index] if owner_index else None
+                at = offsets[6] + (row - 1) * sizes[6]
+                constructor = string(integer(at + 8, string_size))
+            else:
+                return False
+            return owner == 'System.Runtime.CompilerServices.ExtensionAttribute' and constructor == '.ctor'
+
+        for i in range(rows[12]):
+            at = offsets[12] + i * sizes[12]
+            parent = integer(at, ca_parent_width)
+            row = parent >> 5
+            if parent & 31 or not 1 <= row <= rows[6]:
+                continue
+            if extension_attribute(integer(at + ca_parent_width, ca_type_width)):
+                method = offsets[6] + (row - 1) * sizes[6]
+                extension_methods.add(string(integer(method + 8, string_size)))
 
     def compressed(at, end):
         if at >= end:
@@ -441,6 +482,7 @@ def assembly_types(data, member_names=()):
         checked_subtraction = False
         event_types = {}
         static_values, static_method_conflicts = {}, set()
+        static_nominal_methods = []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
         _, separator, suffix = definitions[i].rpartition(chr(96))
@@ -472,6 +514,10 @@ def assembly_types(data, member_names=()):
                 if name == 'op_Subtraction' and kind == 'struct' and 'op_Subtraction' in member_names:
                     subtraction_signatures.append(method_signature(at, static=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
+                if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
+                    static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
+                                                  if method_flags & 7 == 6 and method_flags & 0x10 and
+                                                  not method_flags & 0x800 else None)
                 if name == 'Invoke' and parent == 'System.MulticastDelegate' and not arity:
                     delegate_invokes.append(method_signature(at, allow_void=True)
                                             if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
@@ -518,8 +564,13 @@ def assembly_types(data, member_names=()):
                         getters[name[4:]] = value
                     else:
                         signature = method_signature(at)
-                        if signature and not signature[1] and signature[0] in (
-                                'int', 'long', 'float', 'double', 'decimal', 'bool', 'char'):
+                        if signature and not signature[1] and (signature[0] in (
+                                'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
+                                signature[0].startswith('@external::')):
+                            # getter_return's older nominal path recognizes
+                            # CLASS only. The exact signature also recognizes
+                            # a nonprimitive VALUETYPE result; retain it under
+                            # the unique-public-getter/no-name-conflict gate.
                             scalar_getters[name[4:]] = signature[0]
                 if name in member_names:
                     names.add(name)
@@ -539,8 +590,8 @@ def assembly_types(data, member_names=()):
                                                 method_signature(at, zero_only=True))
                     # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
-                    if name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull'):
-                        scalar = (method_signature(at) if method_flags & 7 == 6 and
+                    if name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab'):
+                        scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
                         scalar_overloads.setdefault(name, []).append(scalar)
                 elif name.startswith(('get_', 'set_')) and name[4:] in member_names:
@@ -568,8 +619,8 @@ def assembly_types(data, member_names=()):
                         break
                 if valid:
                     event_types[event_name] = nominal
-        # New scalar getters require one exact public instance signature;
-        # keep the older nominal/string/object and indexer contracts intact.
+        # New exact scalar/nominal getters require one public instance
+        # signature; keep the older string/object/class and indexer contracts.
         getters.update({name: value for name, value in scalar_getters.items()
                         if getter_counts.get(name) == 1 and name not in direct_names})
         bases = ((parent,) if base else ()) + tuple(interfaces.get(i, ()))
@@ -610,8 +661,8 @@ def assembly_types(data, member_names=()):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          (name not in ('GetCellValue', 'IsNull') or name not in non_method_names) and
-                          (signatures[0][0] in ('string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
+                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or name not in non_method_names) and
+                          (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
         if scalar_methods:
             entry = result[definitions[i]]
@@ -661,12 +712,22 @@ def assembly_types(data, member_names=()):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_nominal_members,)
+        if (static_nominal_methods == [('@external::System.Guid', ())] and
+                'NewGuid' not in non_method_names and 'NewGuid' not in nested_names.get(i, ())):
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        implicit_operator if 'op_Implicit' in member_names else None,
+                        frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None)
+            # Slot 22 is reserved for the aggregate external extension
+            # inventory; the per-type static method proof belongs to slot 23.
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + ({'NewGuid': '@external::System.Guid'},)
     return result
 
 
 def reference_types(items, project, member_names=()):
     """Return only unambiguous globally visible reference types and their hashes."""
     types, hashes, seen = {}, {}, set()
+    extension_methods = set() if member_names else None
     for item in items:
         aliases = item.get('Aliases', '')
         if aliases and 'global' not in (a.strip() for a in aliases.split(',')):
@@ -685,10 +746,16 @@ def reference_types(items, project, member_names=()):
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                     if pe_info(data)['format'] != 'managed_pe':
                         return {}, {}
-                    found = assembly_types(data, member_names)
+                    found = assembly_types(data, member_names, extension_methods)
                     hashes[str(path)] = hashlib.sha256(data).hexdigest()
         except (OSError, ValueError, UnicodeError, struct.error, OverflowError):
             return {}, {}
         for name, info in found.items():
             types[name] = info if name not in types else None
+    if extension_methods is not None and (obj := types.get('System.Object')):
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None, None,
+                    frozenset(), None, None, {}, None, {}, {})
+        padded = obj + defaults[len(obj) - 4:]
+        inventory = None if None in extension_methods else frozenset(extension_methods)
+        types['System.Object'] = padded[:22] + (inventory,) + padded[23:]
     return {name: info for name, info in types.items() if info}, hashes

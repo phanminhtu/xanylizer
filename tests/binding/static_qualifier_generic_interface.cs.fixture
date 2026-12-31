@@ -1,0 +1,36 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace N {
+    internal static class Log {
+        internal static void Write(string text) {} // target:log
+    }
+    class Sink { public void Write(string text) {} } // target:instance
+    class Dates : IEnumerable<DateTime> {
+        public IEnumerator<DateTime> GetEnumerator() => throw new NotImplementedException();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        void Run(DateTime date) {
+            Log.Write("ready"); // call:log
+            Log.Write($"date: {date}"); // call:log
+#if DEBUG
+            Log.Write("debug");
+#endif
+        }
+        void Shadow(Sink Log) { Log.Write("instance"); } // call:instance
+    }
+}
+namespace Other {
+    using N;
+    class Connector : IEquatable<Connector> {
+        public bool Equals(Connector other) => false;
+    }
+    class Worker : Connector {
+        void Run() {
+            try { throw new Exception(); }
+            catch (Exception ex) {
+                string message = ex.Message;
+                Log.Write(message); // call:log
+            }
+        }
+    }
+}

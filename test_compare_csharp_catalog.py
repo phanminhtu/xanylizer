@@ -17,6 +17,18 @@ class CompareCatalogTests(unittest.TestCase):
                 self.assertEqual(top, (4, 1))
                 self.assertEqual(anonymous, {(4, 15)})
 
+    def test_empty_anonymous_type_is_generated_only_at_its_creation(self):
+        source = b'class C { void M() { var a = new {}; var b = new { X = 1 }; } }'
+        top, anonymous = helpers['generated_positions'](source, set())
+        empty = (1, source.index(b'new {}') + 1)
+        nonempty = (1, source.index(b'new { X') + 1)
+        self.assertEqual(anonymous, {empty, nonempty})
+        kind = helpers['generated_type_kind']
+        self.assertEqual(kind('<empty anonymous type>', empty, top, anonymous), 'anonymous_type')
+        self.assertEqual(kind('<anonymous type: int X>', nonempty, top, anonymous), 'anonymous_type')
+        self.assertIsNone(kind('<empty anonymous type>', (1, 1), top, anonymous))
+        self.assertIsNone(kind('N.Empty', empty, top, anonymous))
+
     def test_positions_names_and_unverified_generics(self):
         source = [('a.cs', 1, 5, 'N.Outer+Inner'), ('a.cs', 2, 5, 'N.G`1'),
                   ('a.cs', 3, 5, 'N.Wrong'), ('a.cs', 4, 5, 'N.Extra')]

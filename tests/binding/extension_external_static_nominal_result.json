@@ -1,0 +1,51 @@
+{
+  "System.Guid": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "NewGuid"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    null,
+    {
+      "NewGuid": "@external::System.Guid"
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

@@ -109,7 +109,10 @@ def run_case(case, roslyn_dll=None):
             if comparison.returncode:
                 report = root / 'analysis-out' / 'csharp-verification-summary.json'
                 detail = report.read_text(encoding='utf-8') if report.exists() else comparison.stdout
-                raise ValueError((comparison.stderr + '\n' + detail)[-6000:])
+                # The final summary contains reference parity but not the
+                # initial catalog diagnostics. Keep both so a catalog-only
+                # failure is actionable instead of looking like a false PASS.
+                raise ValueError(comparison.stderr[-1500:] + '\n' + comparison.stdout[:3500] + '\n' + detail[-6000:])
     return len(expected)
 
 

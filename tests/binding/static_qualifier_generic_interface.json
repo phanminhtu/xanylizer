@@ -1,0 +1,55 @@
+{
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [
+      "GetEnumerator"
+    ],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [
+      "GetEnumerator"
+    ],
+    ""
+  ],
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Exception": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Message"
+    ],
+    "",
+    {
+      "Message": "string"
+    }
+  ],
+  "System.IEquatable`1": [
+    "interface",
+    [],
+    [
+      "Equals"
+    ],
+    ""
+  ]
+}

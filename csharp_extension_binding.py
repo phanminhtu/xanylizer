@@ -1640,7 +1640,14 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
     name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
     current, kind, local = receiver.parent, None, None
     while current != method:
-        if not current or current.type in SCOPED_EXPRESSIONS:
+        if not current:
+            return None
+        if current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if (not variable or variable.type != 'identifier' or
+                    raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == name):
+                return None
+        elif current.type in SCOPED_EXPRESSIONS:
             return None
         if current.type == 'block':
             entry = bindings.local_declarations(current, raw, codec).get(name)
@@ -1697,6 +1704,12 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
     if not rank or not element or raw[rank.start_byte:rank.end_byte].decode(codec) != '[]' or element.type == 'array_type':
         return None
     element_value = bindings.value_type(element, raw, codec, owner, method, aliases)
+    if not element_value and element.type == 'predefined_type':
+        # Array-only primitive support is intentionally restricted to the
+        # explicitly declared vector; no general scalar binding expansion.
+        spelling = raw[element.start_byte:element.end_byte].decode(codec)
+        if spelling == 'byte':
+            element_value = spelling
     if not element_value:
         return None
     scope = anonymous_shadows(receiver, method, raw, codec)
@@ -1820,6 +1833,120 @@ def multi_callback_requires_element(node, parameter, element, method, owner, raw
     return False
 
 
+def no_extension_alternative(name, bindings):
+    """A complete CLI and source extension-name scan must exclude fallback."""
+    obj = bindings.external_types.get('System.Object')
+    return bool(obj and len(obj) > 22 and isinstance(obj[22], (tuple, list, set, frozenset)) and
+                bindings.source_extension_inventory_complete and
+                name not in obj[22] and name not in bindings.source_extension_names)
+
+
+def qualified_callback_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
+    """Prove an exact direct argument on a captured source/external receiver."""
+    if node.type != 'invocation_expression' or node.has_error or element == 'object':
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'member_access_expression' or not arguments:
+        return False
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'identifier':
+        return False
+    if receiver.type == 'identifier' and raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter:
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return False
+    values = [c for c in rows[0].children if c.type != 'comment']
+    if (len(values) != 1 or values[0].type != 'identifier' or
+            raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if not no_extension_alternative(spelling, bindings):
+        return False
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference:
+        value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+        reference = (owner, value[1:]) if value and value.startswith('@') else None
+    if not reference:
+        reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+    target = bindings.resolve(reference)
+    seen = set()
+    while target in bindings.classes and target not in seen:
+        seen.add(target)
+        key = target, spelling
+        if key in bindings.callback_parameters:
+            row = bindings.callback_parameters[key]
+            return bool(row and row == (element, False) and
+                        (target == owner or key in bindings.public_callback_parameters) and
+                        bindings.callback_group_safe(target, spelling, method) and
+                        callback_conversion_excluded('object', element, bindings))
+        if (key in bindings.scalar_members or target in bindings.incomplete_type_bases):
+            return False
+        target = bindings.resolve(bindings.bases.get(target), base=True)
+    if not reference or not reference[1].startswith('external::'):
+        return False
+    current, seen, exact = reference[1][10:], set(), False
+    while current not in seen:
+        seen.add(current)
+        info = bindings.external_types.get(current)
+        if not info or info[0] != 'class' or current in bindings.types:
+            return False
+        if spelling in info[2]:
+            group = info[11].get(spelling) if len(info) > 11 and info[11] else None
+            if (not group or not group[1] or any(len(sig) != 1 or
+                    not callback_conversion_excluded('object', sig[0], bindings) for sig in group[1])):
+                return False
+            if not exact:
+                exact = sum(tuple(sig) == (element,) for sig in group[1]) == 1
+                if not exact:
+                    return False
+        if current == 'System.Object':
+            return exact
+        current = info[1][0] if info[1] else ''
+    return False
+
+
+def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings):
+    """A proved instance method on the element excludes the object alternative."""
+    if node.type != 'invocation_expression' or node.has_error or element == 'object':
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'member_access_expression' or not arguments:
+        return False
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter):
+        return False
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if not no_extension_alternative(spelling, bindings):
+        return False
+    from csharp_scalar_binding import positional_literal_arguments
+    values = positional_literal_arguments(node, raw, codec)
+    if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return False
+    if not bindings.external_extension_safe((owner, 'external::System.Object'), spelling, len(values)):
+        return False
+    primitive = {'byte': 'System.Byte', 'string': 'System.String'}.get(element)
+    current = primitive or (element[11:] if element.startswith('@external::') else None)
+    if not current:
+        return False
+    if values:
+        if element == 'string' and tuple(values) in STRING_RESULT_ARGUMENTS.get(spelling, ()):
+            return bindings.external_types.get(current, (None,))[0] == 'class' and current not in bindings.types
+        return bool(bindings.external_scalar_method_result((owner, 'external::' + current), spelling, values))
+    seen = set()
+    while current and current not in seen:
+        seen.add(current)
+        info = bindings.external_types.get(current)
+        if not info or info[0] not in ('class', 'struct') or current in bindings.types:
+            return False
+        if spelling in info[2]:
+            return len(info) > 12 and spelling in info[12]
+        current = info[1][0] if info[1] else None
+    return False
+
+
 def constructor_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):
     """Prove a direct constructor argument excludes the object callback."""
     if node.type != 'object_creation_expression' or element == 'object' or node.has_error:
@@ -1889,6 +2016,8 @@ def lambda_action_shape(invocation, element_value, method, owner, raw, codec, bi
                 array_lambda_member(node, parameter_name, element_value, owner, raw, codec, bindings) or
                 callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 multi_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
+                qualified_callback_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases) or
+                element_method_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings) or
                 constructor_requires_element(node, parameter_name, element_value, method, owner, raw, codec, bindings, aliases)):
             # An exact indexer/getter on the element rules out Action<object>.
             non_generic_safe = True
@@ -2227,6 +2356,12 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
         return primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases, extension_context) if len(children) == 1 else None
     if node.type in ('cast_expression', 'object_creation_expression'):
         return primitive_type(node.child_by_field_name('type'), raw, codec)
+    if node.type == 'prefix_unary_expression' and node.children[0].type == '!':
+        # Built-in boolean negation preserves a proved bool operand. Do not
+        # infer a result for nullable, dynamic or user-defined operators.
+        values = [c for c in node.named_children if c.type != 'comment']
+        return 'bool' if len(values) == 1 and primitive_receiver(
+            values[0], method, owner, raw, codec, bindings, aliases, extension_context) == 'bool' else None
     if node.type in ('binary_expression', 'prefix_unary_expression'):
         from csharp_scalar_binding import numeric_expression_type
         return numeric_expression_type(node, lambda operand: primitive_receiver(
@@ -2370,7 +2505,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
     if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration',
             'property_declaration', 'indexer_declaration', 'local_function_statement'):
         return None
-    declared_kind = bindings.positive_pattern_kind(node, method, raw, codec) or bindings.explicit_out_kind(node, method, raw, codec)
+    declared_kind = (bindings.positive_pattern_kind(node, method, raw, codec) or
+                     bindings.explicit_out_kind(node, method, raw, codec) or
+                     bindings.explicit_deconstruction_kind(node, method, raw, codec))
     if declared_kind:
         return primitive_type(declared_kind, raw, codec)
     spelling = name(node)

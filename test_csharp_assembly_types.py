@@ -93,6 +93,15 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
                 (0x806, 'get_AmbiguousValue', b'\x20\x00\x0a'),
                 (0x806, 'get_ConflictValue', b'\x20\x00\x08'),
                 (6, 'ConflictValue', b'\x20\x00\x08'),
+                (0x806, 'get_StructValue', b'\x20\x00\x11\x14'),
+                (0x816, 'get_StaticStruct', b'\x20\x00\x11\x14'),
+                (0x801, 'get_PrivateStruct', b'\x20\x00\x11\x14'),
+                (0x806, 'get_TrailingStruct', b'\x20\x00\x11\x14\x08'),
+                (0x806, 'get_IndexedStruct', b'\x20\x01\x11\x14\x08'),
+                (0x806, 'get_AmbiguousStruct', b'\x20\x00\x11\x14'),
+                (0x806, 'get_AmbiguousStruct', b'\x20\x00\x11\x14'),
+                (0x806, 'get_ConflictStruct', b'\x20\x00\x11\x14'),
+                (6, 'ConflictStruct', b'\x20\x00\x11\x14'),
             ])
         if scalar_methods:
             getters.extend([
@@ -346,6 +355,19 @@ class AssemblyTypeTests(unittest.TestCase):
         bindings.external_types = types
         bindings.types.add(name)
         self.assertIsNone(bindings.external_scalar_method_result(reference, 'ToString', ['string']))
+
+    def test_nominal_value_type_getter_requires_unique_exact_signature(self):
+        names = {'StructValue', 'StaticStruct', 'PrivateStruct', 'TrailingStruct',
+                 'IndexedStruct', 'AmbiguousStruct', 'ConflictStruct'}
+        types = assembly_types(managed_fixture(generic=True, numeric_getters=True), names)
+        name = 'Example.Generic' + chr(96) + '2'
+        # The exact getter signature uses VALUETYPE, not CLASS.
+        self.assertEqual(types[name][4], {'StructValue': '@external::Example.Point'})
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertEqual(bindings.external_member(('', 'external::' + name), 'StructValue'),
+                         '@external::Example.Point')
+        for rejected in names - {'StructValue'}:
+            self.assertIsNone(bindings.external_member(('', 'external::' + name), rejected))
 
     def test_public_instance_getter_types(self):
         types = assembly_types(managed_fixture(), {'Value', 'Child'})

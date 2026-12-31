@@ -1,0 +1,38 @@
+using System;
+using System.Data;
+using System.IO;
+using E;
+namespace N {
+    enum Mode { Flag } // target:mode
+    class Grid : MemoryStream {
+        public MemoryStream this[int row, int col] => this; // target:integer
+        public MemoryStream this[int row, string col] => this; // target:string
+        public DataRowCollection Rows => new DataTable().Rows; // target:rows
+    }
+    class Host {
+        protected Grid Grid { get; } = new Grid(); // target:grid
+    }
+    class C : Host {
+        void Run((int, int)[] pairs, Grid local) {
+            foreach ((int, int) pair in pairs) {
+                (int row, int col) = pair;
+                local[row, col] // read:integer
+                    .Mark( // call:mark
+                        Mode.Flag); // read:mode
+                Grid // read:grid,integer
+                    [row + 1, col + 2]
+                    .Mark(Mode.Flag); // call:mark
+                local[row + 1, "x"] // read:string
+                    .Mark(Mode.Flag); // call:mark
+                local.Rows // read:rows
+                    [row - 1].Mark(Mode.Flag); // call:row
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Mark(this Stream item, N.Mode mode) {} // target:mark
+        public static void Mark(this DataRow item, N.Mode mode) {} // target:row
+    }
+}

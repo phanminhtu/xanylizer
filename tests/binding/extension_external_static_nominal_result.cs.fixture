@@ -1,0 +1,20 @@
+using System;
+using Alias = System.Guid;
+using E;
+namespace N {
+    class Reader {
+        void Run() {
+            Guid.NewGuid().Render(); // call:object
+            Alias.NewGuid().Render(); // call:object
+            Guid.NewGuid().Pick(); // call:guid
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int Render(this object value) => 0; // target:object
+        public static int Render(this string value) => 1; // target:string
+        public static int Pick(this Guid value) => 1; // target:guid
+        public static int Pick(this object value) => 0; // target:boxed
+    }
+}

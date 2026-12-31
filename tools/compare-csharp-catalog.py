@@ -33,6 +33,19 @@ def generated_positions(raw, symbols):
     return top_level, anonymous
 
 
+def anonymous_type_name(name):
+    """Roslyn uses a separate display spelling for a property-less anonymous type."""
+    return name == '<empty anonymous type>' or name.startswith('<anonymous type:')
+
+
+def generated_type_kind(name, position, top_level, anonymous):
+    if name == 'Program' and position == top_level:
+        return 'top_level_program'
+    if anonymous_type_name(name) and position in anonymous:
+        return 'anonymous_type'
+    return None
+
+
 def compare_declarations(source, indexed):
     """Compare (file, line, UTF-16 column, name) rows without assuming name formats."""
     def group(rows):
@@ -103,12 +116,11 @@ def compare_catalog(project, evaluated, index_path, limit=20):
     symbols = catalog['configuration']['define_constants']
     for row in indexed:
         file, line, column, name = row
-        if (file, line, column) not in source_positions and (name == 'Program' or name.startswith('<anonymous type:')):
+        if (file, line, column) not in source_positions and (name == 'Program' or anonymous_type_name(name)):
             if file not in syntax_positions:
                 syntax_positions[file] = generated_positions(raw_sources[file], symbols)
             top_level, anonymous = syntax_positions[file]
-            kind = ('top_level_program' if name == 'Program' and (line, column) == top_level else
-                    'anonymous_type' if name.startswith('<anonymous type:') and (line, column) in anonymous else None)
+            kind = generated_type_kind(name, (line, column), top_level, anonymous)
             if kind:
                 generated.append({'position': (file, line, column), 'kind': kind})
                 continue

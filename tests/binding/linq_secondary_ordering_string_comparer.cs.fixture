@@ -1,0 +1,21 @@
+using System;
+using System.Linq;
+namespace Demo
+{
+    public class Item
+    {
+        public string Label { get; } // target:label
+        public string Name { get; } // target:name
+        public int Rank { get; } // target:rank
+    }
+    public class Consumer
+    {
+        public void Run(Item[] items)
+        {
+            _ = items.OrderBy(x => x.Label, StringComparer.Ordinal) // read:label
+                     .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase); // read:name
+            _ = items.OrderBy(x => x.Rank) // read:rank
+                     .ThenByDescending(x => x.Name, StringComparer.Ordinal); // read:name
+        }
+    }
+}

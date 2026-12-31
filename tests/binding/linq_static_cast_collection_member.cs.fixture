@@ -1,0 +1,39 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo
+{
+    public class Item
+    {
+        public string Name { get; } // target:name
+        public int Rank { get; } // target:rank
+    }
+    public class Base : System.IO.MemoryStream { }
+    public class Host : Base
+    {
+        public List<Item> Entries { get; } // target:entries
+    }
+    public static class Registry
+    {
+        public static object Current { get; } // target:current
+        public static Host Selected { get; } // target:selected
+        public static Base CurrentBase { get; } // target:currentbase
+        public static System.IO.Stream CurrentStream { get; } // target:currentstream
+    }
+    public class Consumer
+    {
+        public void Run()
+        {
+            _ = ((Host)Registry.Current).Entries // read:current,entries
+                 .OrderBy(x => x.Rank) // read:rank
+                 .ThenBy(x => x.Name, StringComparer.Ordinal); // read:name
+            _ = ((Host)Registry.CurrentBase).Entries // read:currentbase,entries
+                 .OrderBy(x => x.Name, StringComparer.Ordinal); // read:name
+            _ = ((Host)Registry.CurrentStream).Entries // read:currentstream,entries
+                 .OrderBy(x => x.Rank) // read:rank
+                 .ThenBy(x => x.Name, StringComparer.Ordinal); // read:name
+            _ = Registry.Selected.Entries // read:selected,entries
+                 .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase); // read:name
+        }
+    }
+}

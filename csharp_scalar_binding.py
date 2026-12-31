@@ -790,6 +790,30 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     return ScalarArguments(result, names, type_arguments, modes) if any(names) or type_arguments or any(modes) else result
 
 
+def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases):
+    """Exact ordered indexer operands, including primitive arithmetic in loops."""
+    from csharp_extension_binding import primitive_receiver
+    values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+    if values is not None or node.type != 'element_access_expression' or node.has_error:
+        return values
+    args = node.child_by_field_name('subscript')
+    if not args:
+        return None
+    values = []
+    for argument in args.named_children:
+        if argument.type == 'comment':
+            continue
+        children = [c for c in argument.children if c.type != 'comment']
+        if (argument.type != 'argument' or argument.child_by_field_name('name') or
+                len(children) != 1 or not children[0].is_named):
+            return None
+        value = primitive_receiver(children[0], method, owner, raw, codec, bindings, aliases)
+        if value not in SCALAR_TYPES | {'object'}:
+            return None
+        values.append(value)
+    return values or None
+
+
 def infer_external_arguments(formal, actual, inferred):
     """Match an invariant external class by its exact constructed type."""
     from csharp_receiver_binding import generic_parts

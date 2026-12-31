@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+namespace N
+{
+    class Formatter
+    {
+        private static readonly Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>> rules =
+            new Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>>() {
+                ["one"] = static (form, band, name, e) => {
+                    if (Read(e.TypedValue.Value, out int number)) // call:read
+                        Console.WriteLine(number);
+                },
+                ["two"] = static (form, band, name, e) => {
+                    if (Read(e.TypedValue.Value, out int value) && value > 0) // call:read
+                        Console.WriteLine(value);
+                },
+            };
+        private static bool Read(object value, out int result) { result = 1; return true; } // target:read
+        private static bool Read(string value, out int result) { result = 2; return true; } // target:other
+        private static bool Read(object value, out long result) { result = 3; return true; } // target:long
+    }
+}

@@ -1,0 +1,32 @@
+using System;
+using System.Data;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Editor {
+        public void RemoveEditor(string name) {} // target:remove
+    }
+    class FormBase {
+        protected Editor Master { get; } = new Editor();
+    }
+    class Reader : FormBase {
+        void Run(DataRow[] rows, DataTable table, byte[] bytes) {
+            (new[] { "Name", "Text" }).Visit(name => { // call:array
+                Master.RemoveEditor(name); // call:remove
+            });
+            rows.Visit(row => row.Delete()); // call:array
+            table.Select().Visit(row => row.Delete()); // call:array
+            rows.Visit(row => table.ImportRow(row)); // call:array
+            string text = string.Empty;
+            bytes.Visit(b => text += b.ToString("x2")); // call:array
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

@@ -1205,6 +1205,24 @@ namespace E {
         self.assertIsNone(source_indexer_choice(rows + [('slot', ['!T'], (True, True), (True, True))],
                                                 ['string'], 1, False))
 
+    def test_source_multikey_indexer_requires_exact_order_and_unique_access(self):
+        from csharp_syntax_index import source_indexer_choice
+        from csharp_scalar_binding import ScalarArguments
+
+        rows = [('text', ['int', 'string'], (True, True), (True, False)),
+                ('number', ['int', 'int'], (True, True), (True, True)),
+                ('wide', ['long', 'long'], (True, True), (True, True))]
+        self.assertEqual(source_indexer_choice(rows, ['int', 'int'], 1, False), 'number')
+        self.assertEqual(source_indexer_choice(rows, ['int', 'string'], 1, False), 'text')
+        self.assertIsNone(source_indexer_choice(rows, ['string', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows, ['int', 'long'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows, ['int', 'null'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows, ScalarArguments(['int', 'int'], ['a', 'b']), 1, False))
+        self.assertIsNone(source_indexer_choice(rows + [rows[1]], ['int', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows + [('unknown', None, (True, True), (True, True))],
+                                                ['int', 'int'], 1, False))
+        self.assertIsNone(source_indexer_choice(rows, ['int', 'string'], 2, False))
+
     def test_array_callbacks_python_only_conservative_cases(self):
         # These intentionally incomplete cases remain visible separately from
         # the positive fixture suite, which requires complete compiler parity.
@@ -1215,6 +1233,27 @@ namespace E {
                      'extension_inline_array_keys'):
             with self.subTest(name=name):
                 runner(root / 'tests' / 'python-binding' / (name + '.cs.fixture'))
+
+    def test_declared_array_capture_does_not_guess_foreach_variable(self):
+        from csharp_extension_binding import declared_array_element
+        raw = b'class C { void M(int[][] groups) { foreach (var rows in groups) rows.Visit(x => Use(x)); } }'
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C'])
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.named_children)
+            if node.type == 'invocation_expression':
+                function = node.child_by_field_name('function')
+                if function.type != 'member_access_expression':
+                    continue
+                receiver = function.child_by_field_name('expression')
+                method = node.parent
+                while method.type != 'method_declaration':
+                    method = method.parent
+                self.assertIsNone(declared_array_element(receiver, method, 'C', raw, codec, bindings, {}))
+                return
+        self.fail('No foreach invocation')
 
     def test_array_callback_argument_uses_unique_source_method_not_shadows(self):
         from csharp_extension_binding import callback_requires_element

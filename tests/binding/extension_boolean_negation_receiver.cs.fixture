@@ -1,0 +1,16 @@
+using E;
+namespace N {
+    class Reader {
+        int Run(object left, object right, bool flag) {
+            (!flag).ConvertValue(); // call:object
+            return (!left.Same(right)).ConvertValue(); // call:same,object
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Same(this object value, object other, int option = 0) => false; // target:same
+        public static int ConvertValue(this object value) => 0; // target:object
+        public static int ConvertValue(this string value) => 1; // target:string
+    }
+}
