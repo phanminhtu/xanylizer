@@ -582,7 +582,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         children = [c for c in argument.named_children if c != name and c.type != 'comment']
         if len(children) != 1:
             return None
-        kind = expression(children[0])
+        operand = children[0]
+        if operand.type == 'declaration_expression':
+            declaration = operand.child_by_field_name('type')
+            variable = operand.child_by_field_name('name')
+            # A typed out declaration is the argument's exact type, not
+            # a read of the newly declared variable. Never infer out var here.
+            kind = (value_type(declaration, raw, codec, bindings, owner, method, aliases)
+                    if mode == 'out' and declaration and declaration.type != 'implicit_type' and
+                    variable and variable.type == 'identifier' else None)
+        else:
+            kind = expression(operand)
         if kind is None:
             return None
         result.append(kind)

@@ -1862,7 +1862,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 if not instance and lookup_mode != 'static_type':
                                     target_owner = None
                             else:
-                                target_owner = bindings.resolve_receiver(('member', (owner_key, spelling))) if instance else None
+                                member_receiver = ('member', (owner_key, spelling)) if instance else None
+                                target_owner = bindings.resolve_receiver(member_receiver)
+                                if target_owner:
+                                    receiver_reference = receiver_ref(member_receiver, owner)
                                 # Resolve inherited groups before filtering arity and
                                 # applicability. The previous late lookup skipped
                                 # parameter bounds and retained unrelated overloads.
