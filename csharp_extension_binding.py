@@ -589,10 +589,11 @@ class ExtensionBindings:
                     entry = found
             current = current.parent
         context = bindings.contextual_parameters.get(current.id) if current and current.type == 'lambda_expression' else None
-        from csharp_receiver_binding import local_names
+        from csharp_receiver_binding import disjoint_local_shadow, local_names
         outer_names = local_names(method, raw, codec)
         if (not context or not entry or spelling == context[0] or current.has_error or
-                outer_names is None or spelling in outer_names):
+                outer_names is None or spelling in outer_names and
+                not disjoint_local_shadow(method, receiver, spelling, raw, codec)):
             return None
         statement, declaration, variables, variable = entry
         kind = declaration.child_by_field_name('type')

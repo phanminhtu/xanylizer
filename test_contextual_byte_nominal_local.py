@@ -33,5 +33,20 @@ class ContextualByteNominalLocalTests(unittest.TestCase):
                 self.assertEqual(CASES.run_case(fixture), 4)
 
 
+    def test_disjoint_outer_local_does_not_allow_true_or_opaque_shadow(self):
+        case = ROOT / 'tests/binding/contextual_byte_nominal_local_disjoint_shadow.cs.fixture'
+        metadata = case.with_name('contextual_byte_nominal_local_disjoint_shadow.json').read_text()
+        source = case.read_text().replace('// call:has', '// skip')
+        sibling = '            foreach (var item in new[] { 1 }) {\n                Uri image = null;\n            }'
+        for guard, declaration in (
+                ('overlap', '            Uri image = null;'),
+                ('pattern', '            if (e is FileInfo image) {}')):
+            with self.subTest(guard=guard), tempfile.TemporaryDirectory() as directory:
+                fixture = Path(directory) / 'guard.cs.fixture'
+                fixture.write_text(source.replace(sibling, declaration))
+                fixture.with_name('guard.json').write_text(metadata)
+                self.assertEqual(CASES.run_case(fixture), 3)
+
+
 if __name__ == '__main__':
     unittest.main()
