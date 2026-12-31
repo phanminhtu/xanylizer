@@ -265,6 +265,22 @@ namespace N {
                 return tuple(tuple(item['kind'] for item in idx.findusage(target + '.' + name)['items'])
                              for name in ('Date', 'Count'))
             self.assertEqual(run(external, False), (('SyntaxWrite', 'SyntaxRead'), ('SyntaxWrite',)))
+            immutable = 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1'
+            immutable_extensions = 'System.Linq.ImmutableArrayExtensions'
+            # Older CLI reference sets have no ImmutableArray receiver
+            # or Select declaration. A complete inventory proves absence
+            # instead of requiring unrelated modern framework metadata.
+            older = deepcopy(external)
+            older.pop(immutable)
+            older.pop(immutable_extensions)
+            older['System.Object'][29]['Select'].remove('System.Linq|' + immutable_extensions)
+            self.assertEqual(run(older), (('SyntaxWrite', 'SyntaxRead'), ('SyntaxWrite',)))
+            missing_visible_type = deepcopy(external)
+            missing_visible_type.pop(immutable)
+            self.assertIsNone(run(missing_visible_type))
+            bad_visible_kind = deepcopy(external)
+            bad_visible_kind[immutable] = ('interface',) + bad_visible_kind[immutable][1:]
+            self.assertIsNone(run(bad_visible_kind))
             for typename, slot, name in (
                     ('System.Linq.IGrouping' + chr(96) + '2', 34, 'Key'),
                     ('System.Data.DataRowExtensions', 31, 'Field'),

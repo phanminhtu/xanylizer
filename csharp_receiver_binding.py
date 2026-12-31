@@ -6579,7 +6579,7 @@ class ReceiverBindings:
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
 
-    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces):
+    def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces, require_enumerable_result=False):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -6638,6 +6638,25 @@ class ReceiverBindings:
                 not (parts[0] == 'external::' + row_collection and
                      'System.Data.EnumerableRowCollectionExtensions' in candidates)):
             return None
+        if require_enumerable_result:
+            # The grouped projection needs the Enumerable.Select result,
+            # not just a contextual parameter. The exact IEnumerable source
+            # cannot implicitly convert to the distinct alternate receiver
+            # kinds below. Check every *visible* candidate's metadata;
+            # older frameworks need not contain unrelated newer APIs whose
+            # declarations are absent from the complete scope inventory.
+            if parts[0] != 'external::' + enumerable or 'System.Linq.Enumerable' not in candidates:
+                return None
+            alternatives = {
+                'System.Linq.Queryable': (queryable, 'interface'),
+                'System.Linq.ParallelEnumerable': (parallel, 'class'),
+                'System.Data.EnumerableRowCollectionExtensions': (row_collection, 'class'),
+                'System.Data.TypedTableBaseExtensions': (typed_table, 'class'),
+                'System.Linq.ImmutableArrayExtensions': (immutable, 'struct'),
+            }
+            if any(definition in self.types or self.external_types.get(definition, (None,))[0] != kind
+                   for declaring, (definition, kind) in alternatives.items() if declaring in candidates):
+                return None
         # Both applicable one-parameter selector shapes have the same
         # input element type. We do not claim a particular framework target.
         return owner, parts[1][0]
@@ -6737,23 +6756,9 @@ class ReceiverBindings:
         if not shape or shape[1] != node or not selected or selected[1] != (selector,):
             return None
         sequence = self.framework_grouped_data_rows(selected[0], method, owner, raw, codec, aliases, namespaces)
-        group = self.framework_select_parameter_reference(call, sequence, method, owner, raw, codec, namespaces) if sequence else None
+        group = self.framework_select_parameter_reference(
+            call, sequence, method, owner, raw, codec, namespaces, require_enumerable_result=True) if sequence else None
         if not group:
-            return None
-        # Every competing selector's receiver is a known distinct
-        # interface/class/struct. The exact IEnumerable source cannot
-        # implicitly convert to these definitions (including through
-        # user-defined conversions, which cannot involve interface types).
-        tick = chr(96)
-        alternatives = {
-            'System.Linq.IQueryable' + tick + '1': 'interface',
-            'System.Linq.ParallelQuery' + tick + '1': 'class',
-            'System.Data.EnumerableRowCollection' + tick + '1': 'class',
-            'System.Data.TypedTableBase' + tick + '1': 'class',
-            'System.Collections.Immutable.ImmutableArray' + tick + '1': 'struct',
-        }
-        if any(definition in self.types or self.external_types.get(definition, (None,))[0] != kind
-               for definition, kind in alternatives.items()):
             return None
         values = {}
         entries = anonymous_properties_syntax(node, raw, codec)
