@@ -1,0 +1,230 @@
+{
+  "System.Collections.Generic.KeyValuePair`2": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "Key",
+      "Value"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {
+      "Key": 0,
+      "Value": 1
+    }
+  ],
+  "System.Linq.Enumerable": [
+    "class",
+    [],
+    [
+      "Any",
+      "FirstOrDefault",
+      "Where",
+      "All"
+    ],
+    ""
+  ],
+  "System.Collections.Generic.IDictionary`2": [
+    "interface",
+    [
+      null,
+      null,
+      "System.Collections.IEnumerable"
+    ],
+    [
+      "Keys",
+      "Values"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.ICollection`1",
+          [
+            [
+              "System.Collections.Generic.KeyValuePair`2",
+              [
+                0,
+                1
+              ]
+            ]
+          ]
+        ],
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            [
+              "System.Collections.Generic.KeyValuePair`2",
+              [
+                0,
+                1
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+  ],
+  "System.Collections.Generic.ICollection`1": [
+    "interface",
+    [
+      null,
+      "System.Collections.IEnumerable"
+    ],
+    [
+      "Count"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            0
+          ]
+        ]
+      ]
+    ]
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.IList": [
+    "interface",
+    [
+      "System.Collections.ICollection",
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.ICollection": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Action`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [
+      "System.Object",
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.IDictionary`2",
+          [
+            0,
+            1
+          ]
+        ]
+      ]
+    ]
+  ],
+  "System.Collections.Generic.HashSet`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Queue`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Stack`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}

@@ -1116,6 +1116,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         spelling not in shadows[key] and spelling not in scoped):
                                     target = ('static_qualifier', (owner, spelling, reference, target,
                                                                    root_reference, tuple(reversed(chain))))
+                            # A direct KeyValuePair getter can carry a closed
+                            # source slot across CLI metadata; the ordinary
+                            # source-only chain lookup cannot resolve that hop.
+                            pair_name = receiver.child_by_field_name('name')
+                            if (pair_name and pair_name.type == 'identifier' and
+                                    projected[pair_name.start_byte:pair_name.end_byte].decode(codec).removeprefix('@') in ('Key', 'Value')):
+                                pair_target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                                if (pair_target and pair_target[0] == 'type' and
+                                        pair_target[1][1].startswith('global::') and bindings.resolve(pair_target[1])):
+                                    target = pair_target
                         else:
                             target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                             if not target:

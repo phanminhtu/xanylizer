@@ -1743,6 +1743,20 @@ class ReceiverBindings:
             return None
         return element
 
+    def exact_pair_slot(self, owner, value):
+        """A closed scalar/tuple or exact named source/external pair slot."""
+        if scalar_or_tuple_slot(value):
+            return True
+        if not value or any(c in value for c in '<>![]'):
+            return False
+        if value.startswith('global::'):
+            return bool(self.resolve((owner, value)))
+        if value.startswith('external::'):
+            name = value[10:]
+            return name not in self.types and self.external_types.get(name, (None,))[0] in (
+                'class', 'struct', 'interface')
+        return False
+
     def key_value_pair_getter_reference(self, reference, name):
         if not reference or not reference[1].startswith('external::'):
             return None
@@ -1752,7 +1766,7 @@ class ReceiverBindings:
             return None
         info = self.external_types.get(pair)
         if (not info or info[0] != 'struct' or name not in info[2] or len(info) < 9 or
-                not all(scalar_or_tuple_slot(value) for value in constructed[1])):
+                not all(self.exact_pair_slot(reference[0], value) for value in constructed[1])):
             return None
         position = info[8].get(name)
         return (reference[0], constructed[1][position]) if position in (0, 1) else None
@@ -3200,14 +3214,15 @@ class ReceiverBindings:
             reference = self.substitute(reference, bases[0])
         return self.dictionary_linq_element(reference, operation)
 
-    def dictionary_linq_element(self, reference, operation):
+    def dictionary_linq_element(self, reference, operation, allow_nominal_slots=False):
         """Prove the element of a closed nominal IDictionary from CLI ancestry."""
         prefix = 'System.Collections.Generic.'
         dictionary, concrete, enumerable, pair = (prefix + name + chr(96) + arity for name, arity in
                                                  (('IDictionary', '2'), ('Dictionary', '2'), ('IEnumerable', '1'), ('KeyValuePair', '2')))
         parts = generic_parts(reference[1]) if reference else None
         if (not parts or parts[0] not in ('external::' + dictionary, 'external::' + concrete) or len(parts[1]) != 2 or
-                not all(scalar_or_tuple_slot(value) for value in parts[1])):
+                not all(self.exact_pair_slot(reference[0], value) if allow_nominal_slots else scalar_or_tuple_slot(value)
+                        for value in parts[1])):
             return None
         root = parts[0][10:]
         if root == concrete:

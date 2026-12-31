@@ -370,7 +370,7 @@ class ExtensionBindings:
         return [(invocation, name, candidates[0][1])]
 
     def dictionary_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Bind a verified Dictionary IEnumerable<T>/Action<T> and its contextual call together."""
+        """Bind a proved dictionary Action<T> and retain any proved contextual call."""
         from csharp_scalar_binding import scalar_arguments
 
         if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error or
@@ -387,7 +387,7 @@ class ExtensionBindings:
         if not any(row[1] in self.enumerable_actions for row in rows):
             return None
         reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
-        element = bindings.dictionary_linq_element(reference, spelling)
+        element = bindings.dictionary_linq_element(reference, spelling, allow_nominal_slots=True)
         if not element:
             return None
         args = [c for c in arguments.named_children if c.type != 'comment']
@@ -398,34 +398,14 @@ class ExtensionBindings:
             return None
         expression = children[0]
         parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
-        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'invocation_expression':
+        if not parameter or parameter.type != 'implicit_parameter' or not body:
             return None
         parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-        selector, inner_args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
-        if not selector or selector.type != 'member_access_expression' or not inner_args:
-            return None
-        captured, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
-        if (not captured or captured.type != 'identifier' or
-                raw[captured.start_byte:captured.end_byte].decode(codec).removeprefix('@') == parameter_name or
-                not inner_name or inner_name.type != 'identifier'):
-            return None
         pair_ref = owner, element
-        # At least one direct, proven pair getter makes Action<object>
-        # inapplicable; do not infer this from lambda spelling.
-        obj = bindings.external_types.get('System.Object')
-        if not obj or obj[0] != 'class':
-            return None
-        proven = False
-        for argument in inner_args.named_children:
-            if argument.type != 'argument':
-                continue
-            for value in argument.named_children:
-                bound = bindings.contextual_pair_member(value, parameter_name, pair_ref, raw, codec)
-                if bound and bound[1].startswith('#'):
-                    member = value.child_by_field_name('name')
-                    if raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') not in obj[2]:
-                        proven = True
-        if not proven:
+        # A statement-shaped lambda with a proved Key/Value getter excludes
+        # Action<object>. The outer call need not have an indexable inner call.
+        shape = lambda_action_shape(invocation, '@' + element, method, owner, raw, codec, bindings, aliases)
+        if not shape or shape[0] != 1 or not shape[2]:
             return None
         candidates = []
         for row in rows:
@@ -441,6 +421,26 @@ class ExtensionBindings:
             candidates.append(row)
         if len(candidates) != 1:
             return None
+        # The unique source extension and nominal pair parameter are proved.
+        # Preserve the old stricter inner source-extension proof if present.
+        def outer_result(extra=()):
+            bindings.contextual_parameters[expression.id] = parameter_name, pair_ref
+            return [(invocation, name, candidates[0][1]), *extra]
+
+        if body.type != 'invocation_expression':
+            return outer_result()
+        selector, inner_args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        if not selector or selector.type != 'member_access_expression' or not inner_args:
+            return outer_result()
+        captured, inner_name = selector.child_by_field_name('expression'), selector.child_by_field_name('name')
+        if not inner_name or inner_name.type != 'identifier':
+            return None
+        inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
+        if not any(row[0] in namespaces for row in self.methods.get(inner, ())):
+            return outer_result()
+        if (not captured or captured.type != 'identifier' or
+                raw[captured.start_byte:captured.end_byte].decode(codec).removeprefix('@') == parameter_name):
+            return None
         captured_ref = bindings.external_expression_reference(captured, method, owner, raw, codec, aliases)
         if not captured_ref:
             value = bindings.linq_source_member_value(captured, method, owner, raw, codec, aliases)
@@ -451,9 +451,8 @@ class ExtensionBindings:
                                   contextual_pair=(expression, parameter_name, pair_ref))
         if values is None:
             return None
-        inner = raw[inner_name.start_byte:inner_name.end_byte].decode(codec).removeprefix('@')
         target = self.resolve_external_nominal(inner, '@' + captured_ref[1], len(values), namespaces, values, bindings)
-        return [(invocation, name, candidates[0][1]), (body, inner_name, target)] if target else None
+        return outer_result(((body, inner_name, target),)) if target else None
 
     def func_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove every generic Func selector before emitting either outer or inner calls."""

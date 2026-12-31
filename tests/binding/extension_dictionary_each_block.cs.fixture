@@ -1,0 +1,37 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Text;
+using E;
+namespace N {
+    class Item {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Reader {
+        private Dictionary<string, Item> rows = new Dictionary<string, Item>();
+        void Run(Dictionary<string,string> headers, Dictionary<string,string> target) {
+            headers.Each(pair => { // call:each
+                string key = pair.Key;
+                target[key] = pair.Value;
+            });
+            headers.Each(pair => target[pair.Key] = pair.Value); // call:each
+            StringBuilder text = new StringBuilder();
+            headers.Each(pair => text.AppendFormat("{0}: {1}", pair.Key, pair.Value)); // call:each
+            rows.Each(pair => { // call:each
+                pair.Value.Name = pair.Key; // write:name
+                pair.Value.Touch(); // call:touch
+            });
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Each<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Each(this IEnumerable source, Action<object> action) {}
+        public static void Each<T>(this T[] source, Action<T> action) {}
+        public static void Each<T>(this List<T> source, Action<T> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> action) {}
+        public static void Each<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> action) {}
+    }
+}
