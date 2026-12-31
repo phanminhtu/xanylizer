@@ -1878,8 +1878,34 @@ class ExtensionBindings:
         explicit = bool(getattr(arguments, 'type_arguments', ()))
         by_reference = bool(getattr(arguments, 'modes', None) and any(arguments.modes))
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
-        if not namespaces or self.static_import or name in members:
+        substring_extension = False
+        if (name == 'Substring' and receiver == 'string' and bindings and arguments is not None and
+                len(arguments) == count and count and not named and not explicit and not by_reference and
+                self.global_scope_complete and bindings.source_extension_inventory_complete and
+                namespaces and '' in namespaces and not self.static_import and
+                all(type(value) is str and value in PRIMITIVES or type(value) is str and
+                    value == '@external::System.StringComparison' for value in arguments)):
+            info = bindings.external_types.get('System.String', ())
+            obj = bindings.external_types.get('System.Object', ())
+            signatures = info[11].get(name) if len(info) > 11 and isinstance(info[11], dict) else None
+            exact_instance = bool(isinstance(signatures, (tuple, list)) and len(signatures) == 2 and
+                signatures[0] == 'string' and isinstance(signatures[1], (tuple, list)) and
+                all(isinstance(row, (tuple, list)) for row in signatures[1]) and
+                sorted(tuple(row) for row in signatures[1]) == [('int',), ('int', 'int')])
+            # Only the complete well-known instance group can be ruled out:
+            # String.Substring(int) and String.Substring(int,int). A plain
+            # string first operand or more supplied operands cannot select
+            # either instance overload. Do not guess based on the spelling.
+            substring_extension = bool(
+                info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.String' not in bindings.types and 'System.Object' not in bindings.types and
+                exact_instance and
+                obj and obj[0] == 'class' and name not in obj[2] and
+                (arguments[0] == 'string' or count > 2) and cli_extension_absent(name, bindings, namespaces))
+        if not namespaces or self.static_import or name in members and not substring_extension:
             return None
+        if substring_extension:
+            require_applicable = True
         if external_reference and bindings:
             spelling = external_reference[1]
             if spelling.startswith(('external::', 'global::')):
@@ -1944,6 +1970,22 @@ class ExtensionBindings:
                    and not (receiver == 'object' and row[6])
                    and not unrelated(row)
                    and not (row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)))]
+        if substring_extension:
+            from csharp_scalar_binding import external_enum
+            string_info = bindings.external_types.get('System.String', ())
+            # String has no implicit conversion except the exactly verified
+            # ReadOnlySpan<char> operator on newer runtimes. A known enum has
+            # no user-defined implicit conversion from String, so that one
+            # positional StringComparison formal cannot consume plain string.
+            string_operator_known = (len(string_info) > 14 and (string_info[14] is False or
+                string_info[14] is True and len(string_info) > 23 and isinstance(string_info[23], dict) and
+                string_info[23].get('op_Implicit(string)') == '@external::System.ReadOnlySpan' + chr(96) + '1<#char>'))
+            comparison = '@external::System.StringComparison'
+            if string_operator_known and external_enum(comparison, bindings):
+                matches = [row for row in matches if not (row[10] and not row[10].generic_arity and
+                    not row[10].params and not any(row[10].modes) and any(
+                    type(actual) is str and actual == 'string' and formal == comparison
+                    for actual, formal in zip(arguments, row[10][1:])))]
         actual_receiver = ('@global::' + source_type.replace('+', '.') if receiver == 'boxed' and source_type
                            else receiver if receiver in PRIMITIVES else None)
         special = any(row[10] and (row[10].generic_arity or row[10].params or any(row[10].modes)) for row in matches)

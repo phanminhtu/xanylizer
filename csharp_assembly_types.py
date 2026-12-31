@@ -1754,7 +1754,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
-                            name in ('StartsWith', 'EndsWith', 'Contains') and definitions[i] == 'System.String' or
+                            name in ('StartsWith', 'EndsWith', 'Contains', 'Substring') and definitions[i] == 'System.String' or
                             name == 'GetType' and definitions[i] == 'System.Object'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
@@ -1858,7 +1858,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or name not in non_method_names) and
+                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring') or name not in non_method_names) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
         if scalar_methods:
