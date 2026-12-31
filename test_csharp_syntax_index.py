@@ -18,6 +18,24 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_base_constructor_never_selects_alternative_to_inaccessible_exact_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # A compiler would reject this call; the syntax index must not
+            # pretend that the accessible but less specific long overload wins.
+            source = 'class Base { private Base(int x) {} public Base(long x) {} } class Child : Base { public Child() : base(1) {} }'
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, evidence))
+            self.assertEqual(index.data['ReferenceCount'], 0)
+
     def test_enum_attribute_context_only_direct_member_arguments(self):
         from csharp_syntax_index import enum_attribute_context
         source = b"""[A(E.V)] class C {

@@ -381,6 +381,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     source_extensions = []
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
+    base_constructors, base_initializers = {}, []
     constructor_only_members, constructor_assignments = {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
@@ -875,11 +876,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         at = source_position(raw, name, codec, file)
                         location = owner, file, at['line'], at['column']
                         signature = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
+                        # Preserve optional signatures for direct base overload
+                        # selection, while the legacy this() proof stays exact.
+                        base_signature = signature if signature is not None and not (
+                            signature.params or any(signature.modes)) else None
+                        derived_accessible = bool(modifiers & {'public', 'protected', 'internal'}) and (
+                            'private' not in modifiers or 'protected' in modifiers)
+                        base_constructors.setdefault(owner, []).append(
+                            (location, base_signature, derived_accessible, parameter_range(node, allow_params=True)))
                         if signature is not None and (signature.params or any(signature.optional) or any(signature.modes)):
                             signature = None
                         constructors.setdefault(owner, []).append((location, signature))
                         initializer = next((c for c in node.named_children if c.type == 'constructor_initializer'), None)
                         this = next((c for c in initializer.children if c.type == 'this'), None) if initializer else None
+                        base = next((c for c in initializer.children if c.type == 'base'), None) if initializer else None
+                        if base:
+                            values = scalar_arguments(initializer, node, projected, codec, bindings, owner, aliases)
+                            if values is not None:
+                                position_ = source_position(raw, initializer, codec, file)
+                                base_initializers.append((location, position_['line'], position_['column'], values))
                         if this:
                             values = scalar_arguments(initializer, node, projected, codec, bindings, owner, aliases)
                             result = None
@@ -1920,6 +1935,31 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 enclosing = ids.get(enclosing_location)
                 if target_id is not None and enclosing is not None:
                     edges.append((owner, target_id, owner, enclosing, file, line, column, 0))
+        for enclosing_location, line, column, arguments in base_initializers:
+            owner, file, _, _ = enclosing_location
+            if (owner in bindings.incomplete_type_bases or 'null' in arguments or
+                    any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ()))):
+                continue
+            actual_base = bindings.bases.get(owner)
+            target_owner = bindings.resolve(actual_base, base=True)
+            if target_owner not in bindings.classes:
+                continue
+            # Include inaccessible but possibly applicable overloads in the
+            # proof; never choose a different constructor to avoid visibility.
+            candidates = [(loc, signature, accessible) for loc, signature, accessible, bounds
+                          in base_constructors.get(target_owner, ())
+                          if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
+            if not candidates or any(signature is None for _, signature, _ in candidates):
+                continue
+            locations = [loc for loc, _, _ in candidates]
+            signatures = {loc: signature for loc, signature, _ in candidates}
+            chosen = select_overload(arguments, locations, signatures, require_scalar=True,
+                                     bindings=bindings, receiver=actual_base, declaring=target_owner)
+            if chosen is not None and any(loc == chosen and accessible for loc, _, accessible in candidates):
+                target_id = ids.get(chosen)
+                enclosing = ids.get(enclosing_location)
+                if target_id is not None and enclosing is not None:
+                    edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge

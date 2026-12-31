@@ -1384,3 +1384,13 @@ string and numeric candidates. A var local initialized by a proved readable
 source indexer now reuses that selected result type, rather than requiring
 an external indexer expression. Unsupported or ambiguous indexers remain
 unbound.
+
+An explicit `: base(...)` initializer now uses the exact direct source base
+type (including constructed generic base types), source constructor overload
+signatures and visibility. Optional parameters and generic receiver
+substitution use ordinary overload selection, so an explicit zero-argument
+constructor wins over an omitted optional argument. Unknown or unsupported
+possibly applicable overloads block emission; an inaccessible winner is not
+replaced by another overload. The existing narrower this-initializer rule is
+unchanged. Named/ref/null initializer arguments and implicit/base metadata
+without source declarations remain outside this proof.

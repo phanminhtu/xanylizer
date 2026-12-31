@@ -1,0 +1,31 @@
+namespace Demo
+{
+    public class Base<T>
+    {
+        public Base(bool isRoot = true) {} // target:flag
+        public Base() {} // target:empty
+        protected Base(string name) {} // target:text
+        public Base(int number) {} // target:number
+    }
+    public class Derived : Base<Derived>
+    {
+        public Derived(bool isRoot) : base(isRoot) {} // call:flag
+        public Derived() : base() {} // call:empty
+        public Derived(string name) : base(name) {} // call:text
+        public Derived(int number) : base(number) {} // call:number
+    }
+    public class Other : Base<Other>
+    {
+        public Other() : base(true) {} // call:flag
+    }
+    public class GenericBase<T>
+    {
+        public GenericBase(T value) {} // target:generic
+        public GenericBase(object value) {} // target:object
+    }
+    public class GenericDerived : GenericBase<string>
+    {
+        public GenericDerived(string value) : base(value) {} // call:generic
+        public GenericDerived(object value) : base(value) {} // call:object
+    }
+}
