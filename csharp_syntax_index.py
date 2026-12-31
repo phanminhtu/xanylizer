@@ -233,6 +233,40 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def dictionary_nameof_member_context(node, types, raw, codec, bindings, aliases):
+    """A source member name used as the verified delegate dictionary key."""
+    current = node
+    for kind in ('argument', 'argument_list', 'invocation_expression', 'argument',
+                 'element_binding_expression', 'assignment_expression', 'initializer_expression'):
+        current = current.parent
+        if not current or current.type != kind:
+            return None
+        if kind == 'invocation_expression':
+            function = current.child_by_field_name('function')
+            if not function or function.type != 'identifier' or raw[function.start_byte:function.end_byte].decode(codec) != 'nameof':
+                return None
+        if kind == 'assignment_expression':
+            left = current.child_by_field_name('left')
+            if not left or left.type != 'element_binding_expression':
+                return None
+            expression = current.child_by_field_name('right')
+            if not expression or expression.type != 'lambda_expression':
+                return None
+    creation = current.parent
+    field = creation.parent if creation and creation.type in ('object_creation_expression', 'implicit_object_creation_expression') else None
+    if not field or field.type != 'variable_declarator':
+        return None
+    owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
+    member = field.child_by_field_name('name')
+    if not owners or not member:
+        return None
+    owner = min(owners)[1]
+    if '+' in owner or chr(96) in owner or bindings.field_delegate_parameters(
+            field, expression, owner, raw, codec, aliases) is None:
+        return None
+    return field, owner, member
+
+
 def validate_previous(output, project, root):
     """Only replace an intact directory produced by this engine for this project."""
     if output.is_symlink() or not output.is_dir():
@@ -873,6 +907,17 @@ def build_index(project, evaluated, replace=False):
             if node.type == 'identifier':
                 spelling = projected[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
                 parent_node = node.parent
+                if spelling in member_names and parent_node.type == 'argument':
+                    context = dictionary_nameof_member_context(node, types, projected, codec, bindings, aliases)
+                    if context:
+                        parent, owner, member = context
+                        at = source_position(raw, node, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        # nameof references a member symbol without evaluating
+                        # an instance, including instance members in static fields.
+                        accesses.append((('unqualified', (owner, False, None, ())), spelling, owner,
+                                         file, at['line'], at['column'], enclosing['line'], enclosing['column'], 1))
+                        continue
                 expression_roles = ('argument', 'assignment_expression', 'binary_expression', 'prefix_unary_expression',
                                     'postfix_unary_expression', 'return_statement', 'arrow_expression_clause',
                                     'parenthesized_expression', 'conditional_expression', 'variable_declarator',

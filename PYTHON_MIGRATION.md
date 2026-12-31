@@ -873,7 +873,9 @@ must all be established. A lambda assigned to the string-keyed indexer in
 a field's exact nominal Dictionary initializer can use the same delegate
 proof when both matching generic getter and void setter VAR signatures
 are verified, the creation type matches the field, and its one key is
-a string literal or an unshadowed nameof expression. Other nested or
+a string literal or an unshadowed nameof expression. An unqualified
+source member in that verified nameof key retains its source read reference
+without implying instance evaluation in the static field. Other nested or
 unknown delegate contexts remain excluded.
 
 The built-in string indexer with an exactly proven string receiver and

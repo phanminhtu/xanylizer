@@ -5,10 +5,11 @@ using E;
 namespace N {
     class Editor { public string Text { get; set; } } // target:editorText
     class Model : Exception {
-        public int Count { get; set; }
+        public int Count { get; set; } // target:count
         private static readonly Dictionary<string,Action<Model,int,Editor>> settings = new(StringComparer.Ordinal) {
             ["first"] = static (model, band, editor) => editor.Text.ConvertValue(), // call:text
-            [nameof(Count)] = static (model, _, editor) => model.Count = editor.Text.ConvertValue(), // call:text
+            [nameof(Count)] = // read:count
+                static (model, _, editor) => model.Count = editor.Text.ConvertValue(), // call:text
             ["number"] = static (model, band, editor) => band.ConvertValue(), // call:number
             ["read"] = static (model, band, editor) => { var text = editor.Text; }, // read:editorText
         };
