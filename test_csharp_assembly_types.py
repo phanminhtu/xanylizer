@@ -648,6 +648,10 @@ class AssemblyTypeTests(unittest.TestCase):
             items = [{'Identity': assembly.name}, {'Identity': str(assembly)}]
             names = {'Value', 'Find'}
             expected = reference_types(items, project, names)
+            # Reference evidence keys use canonical paths. Windows temporary
+            # directory names can contain an 8.3 short-name component.
+            assembly_key = str(assembly.resolve())
+            self.assertEqual(expected[1], {assembly_key: hashlib.sha256(assembly.read_bytes()).hexdigest()})
             cache = AssemblyMetadataCache(db)
             with patch('csharp_assembly_types.assembly_types', wraps=assembly_types) as decode:
                 self.assertEqual(reference_types(items, project, names, cache), expected)
@@ -664,7 +668,7 @@ class AssemblyTypeTests(unittest.TestCase):
                 self.assertEqual(decode.call_count, 4)
                 # A structurally malformed payload with a matching digest
                 # must also miss, not enter semantic binding.
-                digest = expected[1][str(assembly)]
+                digest = expected[1][assembly_key]
                 key = cache._key(digest, names)
                 bad = json.dumps([{'Example.Derived':['class', [], [], '', {'Value':[]} ]}, []])
                 db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
