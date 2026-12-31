@@ -1,0 +1,30 @@
+using E;
+namespace N {
+    class Model {
+        public string Text { get; set; }
+        void Run(string text, int index) {
+            text[0].ConvertValue(); // call:boxed
+            text[index].ConvertValue(); // call:boxed
+            for (int i = 0; i < text.Length; i++) {
+                text[i].ConvertValue(); // call:boxed
+            }
+            Text[index].Kind(); // call:character
+            ("abc")[1].Kind(); // call:character
+            Pick(text[index]); // call:pickchar
+        }
+        void Pick(char value) {} // target:pickchar
+        void Pick(int value) {}
+    }
+}
+namespace E {
+    static class Ext {
+        public static string ConvertValue(this object value) => ""; // target:boxed
+        public static string ConvertValue(this string value) => "";
+        public static string ConvertValue(this bool value) => "";
+        public static string ConvertValue(this byte[] value) => "";
+        public static string ConvertValue(this object value, object fallback) => "";
+        public static bool Kind(this char value) => true; // target:character
+        public static bool Kind(this string value) => false;
+        public static bool Kind(this object value) => false;
+    }
+}

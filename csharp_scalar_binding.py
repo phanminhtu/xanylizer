@@ -337,6 +337,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 kind = reference[1][1:]
                 return kind if kind in SCALAR_TYPES or kind == 'object' else None
             return None
+        if node.type == 'element_access_expression':
+            from csharp_extension_binding import string_indexer_type
+            return string_indexer_type(node, expression)
         if node.type == 'null_literal':
             return 'null'
         if node.type == 'this' and owner and chr(96) not in owner:

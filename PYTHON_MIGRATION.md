@@ -860,6 +860,12 @@ project verification.
 
 ### Source type and overload binding
 
+The built-in string indexer with an exactly proven string receiver and
+one positional int key has char type for extension receivers and scalar
+overload arguments. Literal, scoped int local/parameter and readable
+string receivers are supported; ranges, Index, unknown keys, custom
+indexers and UTF-8 literals do not establish this char result.
+
 The unnamed scalar tuple syntax supports Item1 through Item7 on a proven
 local or parameter, including var initialized by a tuple of exact supported
 scalar literals. Positions retain their own type for source extension receiver

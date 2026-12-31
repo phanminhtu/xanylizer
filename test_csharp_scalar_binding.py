@@ -858,6 +858,42 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal', 'int'] + [None] * 14)
 
+    def test_string_indexer_char_requires_string_and_exact_int(self):
+        from csharp_extension_binding import primitive_receiver
+        raw = b"""class C {
+            void Run(string text, int index, long wide, object unknown, int? nullable,
+                     string[] strings, C custom, dynamic dynamicText) {
+                text[index].Use();
+                text[0].Use();
+                text[wide].Use();
+                text[unknown].Use();
+                text[nullable].Use();
+                text[^1].Use();
+                text[1..2].Use();
+                text[index,index].Use();
+                text[ref index].Use();
+                strings[index].Use();
+                custom[index].Use();
+                dynamicText[index].Use();
+                ("abc")[1].Use();
+                "abc"u8[0].Use();
+                for (int i=0;i<text.Length;i++) {
+                    text[i].Use();
+                }
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['C'])
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        self.assertEqual([primitive_receiver(node, method, 'C', raw, codec, bindings) for node in values],
+                         ['char', 'char'] + [None] * 7 + ['string', None, None, 'char', None, 'char'])
+
     def test_static_dictionary_indexer_requires_readable_unshadowed_source_type(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""using System.Collections.Generic;

@@ -774,6 +774,14 @@ def indexer_key_expression(node):
     return (expression, values[0]) if len(values) == 1 and values[0].is_named else None
 
 
+def string_indexer_type(node, infer):
+    """Built-in string[int] returns char, not string or a range result."""
+    shape = indexer_key_expression(node)
+    if shape and infer(shape[0]) == 'string' and infer(shape[1]) == 'int':
+        return 'char'
+    return None
+
+
 def dictionary_element_reference(node, method, owner, raw, codec, bindings, aliases, extension_context=None):
     """Share the nominal Dictionary indexer proof between receiver and access binding."""
     shape = indexer_key_expression(node)
@@ -940,8 +948,12 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if node.type in ('boolean_literal', 'character_literal'):
         return {'boolean_literal': 'bool', 'character_literal': 'char'}[node.type]
     if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
-        return 'string' if not name(node).endswith('u8') else None
+        return 'string' if not name(node).lower().endswith('u8') else None
     if node.type == 'element_access_expression':
+        character = string_indexer_type(node, lambda operand: primitive_receiver(
+            operand, method, owner, raw, codec, bindings, aliases, extension_context))
+        if character:
+            return character
         ref = source_collection_element(node, dictionary_only=True) or reference(node)
         return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
     if node.type == 'member_access_expression':
