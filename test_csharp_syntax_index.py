@@ -306,6 +306,47 @@ class Case {
             self.assertEqual(index.query('refs', 'N.Widget.Show', detail=True, limit=0)[0]['items'], [])
             self.assertEqual(index.query('refs', 'N.Widget.Size', detail=True, limit=0)[0]['items'], [])
 
+    def test_constructor_only_writes_require_declaring_direct_constructor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            # Include illegal writes to prove the constructor-only exception
+            # cannot escape its direct receiver, type, staticness or scope.
+            source = '''namespace N;
+class Owner {
+    protected readonly int Field;
+    public int Auto { get; }
+    public int Computed => 1;
+    private static readonly int Shared;
+    static Owner() { Shared = 7; Field = 99; }
+    public Owner(Owner other) {
+        Field = 1;
+        this.Auto = 1;
+        other.Field = 2;
+        other.Auto = 2;
+        Shared = 3;
+        Computed = 1;
+        System.Action a = () => { Field = 3; Auto = 3; };
+    }
+    void M() { Field = 4; Auto = 4; Shared = 4; }
+}
+class Child : Owner { public Child() : base(null) { Field = 5; } }
+'''
+            (root / 'A.cs').write_text(source, encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                         'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            export = root / 'msbuild.json'
+            export.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project), 'DefineConstants': ''},
+                                          'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = Index(build_index(project, export))
+            for name, expected in (('Field', 'Field = 1;'), ('Auto', 'this.Auto = 1;'), ('Shared', 'Shared = 7;')):
+                uses = index.findusage('N.Owner.' + name, kind='Write', limit=0)
+                self.assertEqual([row['line'] for row in uses['items']],
+                                 [source[:source.index(expected)].count('\n') + 1], name)
+            self.assertEqual(index.findusage('N.Owner.Computed', kind='Write')['total'], 0)
+
     def test_initializer_access_uses_exact_source_declaration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1243,3 +1243,10 @@ Alias type resolution remains separate. Namespace-local ordinary and static
 using imports still defer; do not add an alias target as a visible namespace.
 The isolated alias case covers a string extension with optional external
 enum flags, a chained source extension return, and normal external calls.
+
+Readonly fields and getter-only auto-properties now have a narrow
+constructor-assignment proof: direct simple assignment in the declaring
+constructor, unqualified or explicit this, with matching instance/static
+context. No ordinary setter is invented, no derived/other-instance write,
+and no nested lambda/local function assignment is accepted. Computed,
+abstract and extern properties remain outside this exception.

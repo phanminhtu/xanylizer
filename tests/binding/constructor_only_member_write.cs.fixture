@@ -1,0 +1,24 @@
+namespace Demo
+{
+    public class Owner
+    {
+        private readonly int first; // target:first
+        private readonly int second; // target:second
+        public int Value { get; } // target:value
+        private static readonly int shared; // target:shared
+        public static int StaticValue { get; } // target:staticvalue
+
+        static Owner()
+        {
+            shared = 7; // write:shared
+            StaticValue = 8; // write:staticvalue
+        }
+        public Owner(int value)
+        {
+            first = value; // write:first
+            this.second = value; // write:second
+            Value = value; // write:value
+        }
+        public int Get() => first + second + Value + shared + StaticValue; // read:first,second,value,shared,staticvalue
+    }
+}

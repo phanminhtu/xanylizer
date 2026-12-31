@@ -71,6 +71,20 @@ def access_kind(node):
     return 1
 
 
+def direct_constructor_assignment(node, constructor):
+    """Prove a direct assignment in the constructor, not a nested function."""
+    if (constructor.type != 'constructor_declaration' or node.parent.type != 'assignment_expression' or
+            node.parent.child_by_field_name('left') != node or access_kind(node) != 2):
+        return False
+    parent = node.parent
+    while parent and parent != constructor:
+        if parent.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                           'query_expression'):
+            return False
+        parent = parent.parent
+    return parent == constructor
+
+
 def parameter_range(method, allow_params=False):
     parameters = method.child_by_field_name('parameters')
     if not parameters:
@@ -307,6 +321,7 @@ def build_index(project, evaluated, replace=False):
     source_extensions = []
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
+    constructor_only_members, constructor_assignments = {}, {}
     method_info, all_signatures, generic_signatures = {}, {}, {}
     local_functions, local_declarations = {}, set()
     member_names = set()
@@ -708,6 +723,8 @@ def build_index(project, evaluated, replace=False):
                     assembly_readable = assembly_writable = assembly_accessible(modifiers)
                     protected_readable = protected_writable = 'protected' in modifiers
                     readable, writable = True, not modifiers.intersection(('readonly', 'const', 'fixed'))
+                    constructor_only = (node.type == 'field_declaration' and 'readonly' in modifiers and
+                                        not modifiers.intersection(('const', 'fixed')))
                     if not any(c.type == 'explicit_interface_specifier' for c in node.named_children):
                         declaration = next((c for c in node.named_children if c.type == 'variable_declaration'), None)
                         kind = declaration.child_by_field_name('type') if declaration else node.child_by_field_name('type')
@@ -722,6 +739,10 @@ def build_index(project, evaluated, replace=False):
                                 readable = getter is not None
                                 public = public and readable and not any(c.type == 'modifier' for c in getter.named_children)
                                 writable = setter is not None
+                                constructor_only = (getter is not None and len(accessors.named_children) == 1 and
+                                                    any(c.type == ';' for c in getter.children) and
+                                                    not modifiers.intersection(('abstract', 'extern', 'override')) and
+                                                    bindings.kinds.get(owner) in ('class', 'struct', 'record'))
                                 public_write = public_write and writable and not any(c.type == 'modifier' for c in setter.named_children)
                                 assembly_readable = accessor_assembly_accessible(getter, assembly_readable, projected, codec)
                                 assembly_writable = accessor_assembly_accessible(setter, assembly_writable, projected, codec)
@@ -742,6 +763,8 @@ def build_index(project, evaluated, replace=False):
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                             instance = (not modifiers.intersection(('static', 'const', 'fixed')) and
                                         not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
+                            if constructor_only:
+                                constructor_only_members[(owner, spelling)] = 'static' in modifiers
                             bindings.add_member(owner, spelling,
                                                 reference, public=public,
                                                 readable_instance=readable and instance,
@@ -925,6 +948,8 @@ def build_index(project, evaluated, replace=False):
                         if target:
                             at = source_position(raw, name, codec, file)
                             enclosing = source_position(raw, member, codec, file)
+                            if receiver.type == 'this' and direct_constructor_assignment(node, parent) and not static_scope(parent, projected, codec):
+                                constructor_assignments[(owner, file, at['line'], at['column'])] = False
                             accesses.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'], access))
             if node.type == 'identifier':
@@ -1019,6 +1044,8 @@ def build_index(project, evaluated, replace=False):
                             elif parent_node.type == 'member_access_expression':
                                 qualifier = (None, False, 0, 0, None)
                             imports = bindings.static_imports(parent)
+                            if direct_constructor_assignment(node, parent):
+                                constructor_assignments[(owner, file, at['line'], at['column'])] = static_scope(parent, projected, codec)
                             accesses.append((('unqualified', (owner, static_scope(parent, projected, codec), qualifier, imports)),
                                              spelling, owner, file, at['line'], at['column'],
                                              enclosing['line'], enclosing['column'], access))
@@ -1757,6 +1784,10 @@ def build_index(project, evaluated, replace=False):
             if static_qualified:
                 readable = key in bindings.static_readable and (target_owner == owner or key in bindings.assembly_static_readable)
                 writable = key in bindings.static_writable and (target_owner == owner or key in bindings.assembly_static_writable)
+            constructor_static = constructor_assignments.get((owner, file, line, column))
+            if (access == 2 and target_owner == owner and constructor_static is not None and
+                    constructor_only_members.get(key) == constructor_static):
+                writable = True
             if access == 1 and not readable or access == 2 and not writable or access == 3 and not (readable and writable):
                 continue
             targets = member_ids.get((target_owner, '.' + name), [])
