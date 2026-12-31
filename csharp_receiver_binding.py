@@ -168,30 +168,43 @@ def possible_shadows(method, raw, codec, ignore_receivers=False):
     return names
 
 
-@scope_cache
-def local_names(method, raw, codec):
-    """Collect names that can shadow an instance member anywhere in the body."""
-    names, pending = set(), [method]
+@lru_cache(maxsize=4096)
+def local_scope_ranges(method, raw, codec):
+    """Index possible local shadows once; simple block declarations have ranges.
+
+    A None value denotes an opaque/whole-body blocker. It deliberately keeps
+    the previous conservative behavior for parameters, patterns, loops,
+    query scopes, local functions and unsupported declaration forms.
+    """
+    scopes, pending = {}, [method]
+
+    def add(name, block=None):
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if block is None:
+            scopes[spelling] = None
+        elif spelling not in scopes:
+            scopes[spelling] = [(block.start_byte, block.end_byte)]
+        elif scopes[spelling] is not None:
+            scopes[spelling].append((block.start_byte, block.end_byte))
+
     while pending:
         node = pending.pop()
         if node != method and node.type in ('lambda_expression', 'anonymous_method_expression'):
             continue
         if node.type == 'implicit_parameter':
-            names.add(raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@'))
+            add(node)
             continue
         if node.type == 'parameter_list' and any(c.type == 'params' for c in node.children):
             name = node.child_by_field_name('name')
             if name:
-                names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+                add(name)
         if node.type in ('query_expression', 'recursive_pattern', 'var_pattern',
                          'tuple_pattern', 'single_variable_designation'):
-            # Complex scopes can introduce names in several syntax forms.
-            # Treat every identifier in the scope as a possible shadow.
             scoped = [node]
             while scoped:
                 part = scoped.pop()
                 if part.type in ('identifier', 'implicit_parameter'):
-                    names.add(raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@'))
+                    add(part)
                 scoped.extend(part.named_children)
             continue
         if node.type in ('parameter', 'variable_declarator', 'type_parameter', 'catch_declaration',
@@ -201,11 +214,31 @@ def local_names(method, raw, codec):
             if node.type == 'foreach_statement' and (not name or name.type != 'identifier'):
                 return None
             if name:
-                names.add(raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@'))
+                block = None
+                if node.type == 'variable_declarator' and node.parent and node.parent.type == 'variable_declaration':
+                    statement = node.parent.parent
+                    if (statement and statement.type == 'local_declaration_statement' and
+                            statement.parent and statement.parent.type == 'block'):
+                        block = statement.parent
+                add(name, block)
         if node != method and node.type == 'local_function_statement':
             continue
         pending.extend(node.named_children)
-    return names
+    return {name: tuple(ranges) if ranges is not None else None for name, ranges in scopes.items()}
+
+
+@scope_cache
+def local_names(method, raw, codec):
+    """Collect names that can shadow an instance member anywhere in the body."""
+    ranges = local_scope_ranges(method, raw, codec)
+    return set(ranges) if ranges is not None else None
+
+
+def disjoint_local_shadow(method, node, spelling, raw, codec):
+    """True only when every same-name blocker is a simple disjoint block local."""
+    scopes = local_scope_ranges(method, raw, codec)
+    ranges = scopes.get(spelling) if scopes else None
+    return bool(ranges and all(not (begin <= node.start_byte < end) for begin, end in ranges))
 
 
 def anonymous_shadows(node, method, raw, codec):
@@ -304,7 +337,7 @@ def scope_shadows(scope, name, raw, codec):
 
 
 def clear_scope_caches():
-    for function in (possible_shadows, local_names, enclosing_shadows):
+    for function in (possible_shadows, local_names, local_scope_ranges, enclosing_shadows):
         function.cache_clear()
 
 
@@ -2509,7 +2542,8 @@ class ReceiverBindings:
             current = current.parent
         scoped = anonymous_shadows(node, method, raw, codec)
         outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()
-        if (scoped is None or outer is None or name in scoped or name in outer or name in shadows or
+        if (scoped is None or outer is None or name in scoped or name in outer or
+                name in shadows and not disjoint_local_shadow(method, node, name, raw, codec) or
                 static_scope(method, raw, codec)):
             return None
         return 'member', (owner, name)

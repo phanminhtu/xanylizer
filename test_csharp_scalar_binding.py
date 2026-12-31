@@ -679,6 +679,29 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_disjoint_local_shadow_keeps_opaque_and_same_block_blockers(self):
+        from csharp_receiver_binding import disjoint_local_shadow, local_names
+        raw = b'''class A {
+            void Disjoint() { M(value); { int value = 1; M(value); } M(value); }
+            void Same() { M(value); int value = 1; }
+            void Parameter(int value) { M(value); }
+            void Pattern(object input) { M(value); if (input is int value) { } }
+            void Loop(int[] inputs) { M(value); foreach (var value in inputs) { } }
+        }'''
+        codec, tree = parse_source(raw)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        for method in methods:
+            body = method.child_by_field_name('body')
+            invocation = body.named_children[0].named_children[0]
+            argument = invocation.child_by_field_name('arguments').named_children[0].named_children[0]
+            spelling = raw[method.child_by_field_name('name').start_byte:method.child_by_field_name('name').end_byte]
+            self.assertIn('value', local_names(method, raw, codec))
+            self.assertEqual(disjoint_local_shadow(method, argument, 'value', raw, codec), spelling == b'Disjoint')
+            if spelling == b'Disjoint':
+                inner = body.named_children[1].named_children[-1].named_children[0]
+                inner_argument = inner.child_by_field_name('arguments').named_children[0].named_children[0]
+                self.assertFalse(disjoint_local_shadow(method, inner_argument, 'value', raw, codec))
+
     def test_namespace_alias_does_not_import_extensions_or_block_outer_import(self):
         from csharp_extension_binding import visible_namespaces
         for source in (

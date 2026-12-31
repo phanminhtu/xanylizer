@@ -15,7 +15,7 @@ from csharp_extension_binding import PRIMITIVES, ExtensionBindings, array_lambda
 from csharp_scalar_binding import (incompatible_leading_argument, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, select_overload)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
-                                     local_names, possible_shadows, source_indexer_match, static_scope)
+                                     disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope)
 from csharp_syntax import TYPE_KINDS, FileSyntaxCache, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -1035,8 +1035,11 @@ def build_index(project, evaluated, replace=False):
                             locals_by_method[parent.id] = names
                         names = locals_by_method[parent.id]
                         scoped = anonymous_shadows(node, parent, projected, codec)
-                        if (names is not None and scoped is not None and spelling not in names and spelling not in scoped
-                                and owner in bindings.kinds):
+                        if (names is not None and scoped is not None and spelling not in scoped and
+                                (spelling not in names or parent.type != 'local_function_statement' and
+                                 not (parent.type == 'property_declaration' and spelling == 'value') and
+                                 disjoint_local_shadow(parent, node, spelling, projected, codec)) and
+                                owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)
                             qualifier = None
@@ -1350,7 +1353,9 @@ def build_index(project, evaluated, replace=False):
                             names.update(outer)
                         shadows[key] = names
                     spelling = projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
-                    if spelling not in shadows[key]:
+                    if (spelling not in shadows[key] or parent.type != 'local_function_statement' and
+                            not (parent.type == 'property_declaration' and spelling == 'value') and
+                            disjoint_local_shadow(parent, receiver, spelling, projected, codec)):
                         implicit = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
                         reference = bindings.reference(receiver, owner, parent, projected, codec, aliases)
                         target_owner = ('name', (owner, spelling, reference, bool(implicit)))

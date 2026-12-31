@@ -1259,3 +1259,11 @@ identity claim). Do not register explicit method/property implementations
 in ordinary member/overload/receiver lookup. Direct ordinary references
 and reads inside an explicit accessor can now bind to their correct
 ordinary declaration; interface dispatch/implementation mapping is deferred.
+
+The local declaration scope cache now retains simple block-local byte
+intervals rather than only a method-wide name set. A member use outside
+every same-name simple local block can bind to the source member; same or
+ancestor block, parameters, pattern, query, foreach and other opaque
+declarations remain blockers. The old whole-body name set is derived from
+the same cached model for unchanged callers. Ordinary member visibility,
+anonymous/outer capture and constructor/static checks remain in force.

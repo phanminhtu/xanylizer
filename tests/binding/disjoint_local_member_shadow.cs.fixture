@@ -1,0 +1,36 @@
+namespace Demo
+{
+    public class Item
+    {
+        public void Touch() { } // target:touch
+    }
+    public class Owner
+    {
+        private Item booking = new Item(); // target:booking
+        private bool active = true;
+
+        void Run()
+        {
+            var before = booking; // read:booking
+            booking.Touch(); // call:touch
+            if (active)
+            {
+                string booking = "local";
+                var local = booking; // skip
+                booking.Trim(); // skip
+            }
+            var after = booking; // read:booking
+            booking.Touch(); // call:touch
+        }
+        void Shadow(Item booking)
+        {
+            var local = booking; // skip
+            booking.Touch(); // call:touch
+        }
+        void Local()
+        {
+            { string booking = "local"; var local = booking; } // skip
+            var other = booking; // read:booking
+        }
+    }
+}
