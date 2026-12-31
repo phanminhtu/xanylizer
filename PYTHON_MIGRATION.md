@@ -829,6 +829,10 @@ An ordinary lambda-local int/string declaration in an enclosing block can
 also provide the key after the declaration, including when it shadows an
 instance member. Unknown, implicit, out-of-scope and lambda-parameter keys
 remain excluded; no fallback to a shadowed outer declaration.
+A simple source type qualifier can also supply an accessible static int/string
+field, constant or property key. The declaration prepass must rule out local,
+anonymous and inherited value shadows; a missing base or inaccessible getter
+does not establish the key.
 Nested external getter/indexer chains on the contextual array parameter
 also require every getter and exact indexer signature to be known, even for
 literal keys. Only a chain rooted in that parameter can exclude the competing

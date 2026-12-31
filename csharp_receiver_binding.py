@@ -999,15 +999,18 @@ class ReceiverBindings:
             spelling = info[1][0] if info[0] == 'class' and info[1] else None
         return None
 
-    def unshadowed_qualifier(self, owner, name, methods, nonmethods):
-        """Check inherited members before treating a simple name as a type."""
+    def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None):
+        """Check inherited members, using the declaration prepass when needed."""
         pending, seen = [owner], set()
         while pending:
             current = pending.pop()
             if current in seen:
                 continue
             seen.add(current)
-            if (current, '.' + name) in methods or (current, '.' + name) in nonmethods:
+            if methods is None or nonmethods is None:
+                if (current, name) in self.scalar_members:
+                    return False
+            elif (current, '.' + name) in methods or (current, '.' + name) in nonmethods:
                 return False
             if current in self.base_types and not self.type_bases.get(current):
                 return False

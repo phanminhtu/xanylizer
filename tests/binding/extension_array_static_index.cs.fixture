@@ -1,0 +1,43 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+using K;
+namespace N {
+    class Keys {
+        public const string Name = "amount"; // target:name
+        public static int Index { get; } = 0; // target:index
+    }
+    class DerivedKeys : Keys {}
+    class Reader {
+        static void Run(DataTable table) {
+            table.Select().Visit(row => { // call:visit
+                row[Keys.Name].ConvertValue(); // call:object
+            });
+            table.Select().Visit(row => { // call:visit
+                row[Keys.Index].ConvertValue(); // call:object
+            });
+            table.Select().Visit(row => { // call:visit
+                row[DerivedKeys.Name].ConvertValue(); // call:object
+            });
+            table.Select().Visit(row => { // call:visit
+                row[Columns.Name].ConvertValue(); // call:object
+            });
+        }
+    }
+}
+namespace K {
+    static class Columns { public const string Name = "amount"; }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:visit
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit<T>(this List<T> values, Action<T> action) {}
+        public static void Visit<K, V>(this Dictionary<K, V>.KeyCollection values, Action<K> action) {}
+        public static void Visit<K, V>(this Dictionary<K, V>.ValueCollection values, Action<V> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static int ConvertValue(this object value) => 0; // target:object
+    }
+}

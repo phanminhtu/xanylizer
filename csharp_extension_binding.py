@@ -453,14 +453,30 @@ def captured_index_type(node, method, owner, raw, codec, bindings, aliases):
             reference = receiver[1]
         else:
             names = local_names(method, raw, codec)
-            if names is None or not bindings.implicit_member(root, method, owner, raw, codec, names):
+            if names is None or spelling in names:
                 return None
-            kind = bindings.scalar_member(owner, spelling, owner, False)
+            implicit = bindings.implicit_member(root, method, owner, raw, codec, names)
+            kind = bindings.scalar_member(owner, spelling, owner, False) if implicit else None
             if node.type == 'identifier':
                 return kind if kind in ('int', 'string') else None
-            if not kind or not kind.startswith('@'):
-                return None
-            reference = owner, kind[1:]
+            if kind and kind.startswith('@'):
+                reference = owner, kind[1:]
+            else:
+                # A simple identifier can instead qualify a source static
+                # member. Require the declaration prepass to rule out value
+                # shadows, including inherited library members.
+                if (receiver or node.type != 'member_access_expression' or '+' in owner or
+                        method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                        not bindings.unshadowed_qualifier(owner, spelling)):
+                    return None
+                member = node.child_by_field_name('name')
+                if not member or member.type != 'identifier':
+                    return None
+                reference = bindings.reference(root, owner, method, raw, codec, aliases)
+                target = bindings.resolve(reference)
+                name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                kind = bindings.scalar_member(target, name, owner, True, reference) if target else None
+                return kind if kind in ('int', 'string') else None
     else:
         if static_scope(method, raw, codec):
             return None

@@ -119,6 +119,58 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertIsNone(array_lambda_indexer(indexes[0], 'row', '@external::Example.Row', method, 'C',
                                                 raw, codec, bindings, {}))
 
+    def test_static_index_key_requires_readable_member_and_unshadowed_qualifier(self):
+        from csharp_extension_binding import array_lambda_indexer
+        raw = b'''class Keys {}
+        class C {
+            static void Run(object unknown) {
+                Call(row => { row[Keys.Name].Use(); });
+                Call(row => { row[Keys.Index].Use(); });
+                Call(row => { row[Keys.Private].Use(); });
+                Call(row => { row[Keys.WriteOnly].Use(); });
+                Call(row => { row[Keys.Instance].Use(); });
+                Call(row => { row[Keys.Wrong].Use(); });
+                Call(row => { object Keys = unknown; row[Keys.Name].Use(); });
+                Call(Keys => { row[Keys.Name].Use(); });
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[1].child_by_field_name('body').named_children[0]
+        pending, indexes = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'element_access_expression':
+                indexes.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['Keys', 'C', 'Base'], external_types={
+            'Lib.Row': ('class', (), frozenset(), 'object', {}, {}, (('int',), ('string',))),
+        })
+        bindings.classes.update(('Keys', 'C', 'Base'))
+        bindings.kinds.update({key: 'class' for key in bindings.classes})
+        bindings.scalar_members.update({
+            ('Keys', 'Name'): ('string', True, True, True, True, False),
+            ('Keys', 'Index'): ('int', True, True, True, True, False),
+            ('Keys', 'Private'): ('int', True, True, False, False, False),
+            ('Keys', 'WriteOnly'): ('int', True, False, True, True, False),
+            ('Keys', 'Instance'): ('int', False, True, True, True, False),
+            ('Keys', 'Wrong'): ('long', True, True, True, True, False),
+        })
+        def results():
+            return [array_lambda_indexer(node, 'row', '@external::Lib.Row', method, 'C',
+                                        raw, codec, bindings, {}) for node in indexes]
+        self.assertEqual(results(), ['object', 'object', None, None, None, None, None, None])
+        bindings.scalar_members['C', 'Keys'] = None
+        self.assertEqual(results(), [None] * 8)
+        del bindings.scalar_members['C', 'Keys']
+        bindings.base_types.add('C')
+        bindings.bases['C'] = ('C', 'Base')
+        bindings.type_bases['C'] = [('C', 'Base')]
+        bindings.scalar_members['Base', 'Keys'] = None
+        self.assertEqual(results(), [None] * 8)
+        del bindings.scalar_members['Base', 'Keys']
+        bindings.type_bases['C'] = [('C', 'external::Lib.Unknown')]
+        self.assertEqual(results(), [None] * 8)
+
     def test_nested_lambda_indexer_requires_parameter_root_and_exact_chain(self):
         from csharp_extension_binding import array_lambda_indexer
         raw = b'''class C {
