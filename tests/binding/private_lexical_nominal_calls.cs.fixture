@@ -1,0 +1,30 @@
+using System.Dynamic;
+using System.ComponentModel;
+namespace N {
+    sealed class Engine : DynamicObject {
+        private Grid? grid;
+        private Engine? child;
+        private Engine[] items;
+        private void SetGrid(Grid? value) { // target:setgrid
+            if (grid == value) return;
+            grid = value;
+            child?.SetGrid(value); // call:setgrid
+            foreach (Engine record in items)
+                record.SetGrid(value); // call:setgrid
+        }
+        sealed class Records : BindingList<Engine> {
+            private Engine owner;
+            protected override void InsertItem(int index, Engine item) {
+                if (owner.grid != null)
+                    item.SetGrid(owner.grid); // call:setgrid
+                base.InsertItem(index, item);
+            }
+            protected override void SetItem(int index, Engine item) {
+                if (owner.grid != null)
+                    item.SetGrid(owner.grid); // call:setgrid
+                base.SetItem(index, item);
+            }
+        }
+    }
+    sealed class Grid {}
+}

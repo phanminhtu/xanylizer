@@ -1,0 +1,33 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace Demo {
+    public static class Ext {
+        public static void Visit<T>(this T[] values, Action<T> callback) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> callback) {}
+        public static void Visit<K,V>(this Dictionary<K,V>.ValueCollection values, Action<V> callback) {} // target:values
+        public static void Visit<K,V>(this Dictionary<K,V>.KeyCollection values, Action<K> callback) {} // target:keys
+        public static void Visit(this IEnumerable values, Action<object> callback) {}
+    }
+    public sealed class Layout : Dictionary<string, Layout> {
+        public bool Active { get; set; } // target:active
+        public string Caption { get; set; } // target:caption
+    }
+    public sealed class Lookup : Dictionary<Layout, string> {}
+    class Consumer {
+        Layout Items { get; set; } = new Layout();
+        Lookup Keys { get; } = new Lookup();
+        void Run() {
+            Items.Values.Visit(item => { // call:values
+                if (item.Active) // read:active
+                    item.Caption = "x"; // write:caption
+            });
+            Items.Values.Visit(item => { // call:values
+                _ = item.Caption; // read:caption
+            });
+            Keys.Keys.Visit(item => { // call:keys
+                _ = item.Caption; // read:caption
+            });
+        }
+    }
+}

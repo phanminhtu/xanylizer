@@ -3916,6 +3916,24 @@ class ScalarBindingTests(unittest.TestCase):
         external['System.Activator'] = record[:28]
         self.assertEqual(result(), [False,False,False])
         external['System.Activator'] = record
+        def complete_class(base=()):
+            return ('class', base, frozenset(), '') + (None,) * 10 + (False,)
+        external['System.Object'] = complete_class()
+        external['System.Type'] = complete_class(('System.Object',))
+        external['System.ActivationContext'] = complete_class(('System.Object',))
+        external['System.AppDomain'] = complete_class(('System.Object',))
+        external['System.Activator'] = record[:28] + ({
+            'CreateInstance': '@external::System.Type',
+            'CreateInstanceOtherFormals': ('@external::System.ActivationContext', '@external::System.AppDomain')},)
+        self.assertEqual(result(), [True,False,False])
+        external['System.Type'] = complete_class(('System.ActivationContext',))
+        self.assertEqual(result(), [False,False,False])
+        external['System.Type'] = complete_class(('System.Object',))
+        external['System.ActivationContext'] = complete_class(('System.Unknown',))
+        self.assertEqual(result(), [False,False,False])
+        external['System.ActivationContext'] = complete_class(('System.Object',))[:14] + (True,)
+        self.assertEqual(result(), [False,False,False])
+        external['System.Activator'] = record
         bindings.types.add('System.Activator')
         self.assertEqual(result(), [False,False,False])
 

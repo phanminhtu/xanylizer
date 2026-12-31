@@ -1,0 +1,16 @@
+using System.Drawing;
+namespace N {
+    class LocalPalette {
+        public string Black { get; } = ""; // target:black
+    }
+    static class Tone {
+        static int Choose(Color a,float ratio) => 1; // target:color_float
+        static int Choose(Color a,int ratio) => 2; // target:color_int
+        static int Choose(string a,float ratio) => 3; // target:string_float
+        static void Run(Color a, int count, float ratio, dynamic unknown, LocalPalette Color) {
+            Choose(a, unknown*ratio); // skip
+            Choose(a, count*2); // skip
+            Choose(Color.Black, ratio); // read:black
+        }
+    }
+}

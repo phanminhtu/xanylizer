@@ -1,0 +1,33 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Data;
+using E;
+namespace N {
+    class Cookie {
+        public string Name { get; set; } // target:name
+        public string Domain { get; set; } // target:domain
+        public string Value { get; set; } // target:value
+    }
+    class Store {
+        List<Cookie> GetEntries(Uri uri) => new List<Cookie>(); // target:getentries
+        string Headers(Uri uri) {
+            var cookies = GetEntries(uri); // call:getentries
+            var host = uri.Host;
+            var filtered = cookies.GroupBy(c => c.Name).Select(g => { // read:name
+                var exact = g.FirstOrDefault(c => c.Domain == host); // read:domain
+                return exact ?? g.First();
+            });
+            string header = string.Join("; ", filtered.Select(c => $"{c.Name}={c.Value}")); // read:name,value
+            var map = filtered.ToDictionary(c => c.Name, c => c.Value); // read:name,value
+            return header;
+        }
+    }
+}
+
+namespace E {
+    static class Extensions {
+        public static Dictionary<TKey,TValue> ToDictionary<TKey,TValue>(this DataTable table, Func<DataRowView,TKey> key, Func<DataRowView,TValue> value) => new Dictionary<TKey,TValue>();
+        public static Dictionary<TKey,TValue> ToDictionary<TKey,TValue>(this DataView view, Func<DataRowView,TKey> key, Func<DataRowView,TValue> value) => new Dictionary<TKey,TValue>();
+    }
+}

@@ -1,0 +1,21 @@
+namespace N {
+    class Collection<T> where T : Collection<T> {
+        public void Add(T child) {} // target:add
+    }
+    class Invoice : Collection<Invoice> {}
+    class Statement : Collection<Statement> {}
+    class Tax : Collection<Tax> {}
+    class Reader {
+        void Run(string[] values) {
+            (Invoice, Statement, Tax) list = new(new Invoice(), new Statement(), new Tax());
+            foreach (string value in values) {
+                var invoice = new Invoice();
+                list.Item1.Add(invoice); // call:add
+                var statement = new Statement();
+                list.Item2.Add(statement); // call:add
+                var tax = new Tax();
+                list.Item3.Add(tax); // call:add
+            }
+        }
+    }
+}

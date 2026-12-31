@@ -1,0 +1,35 @@
+namespace N {
+    class Collection<T> where T : Collection<T> {
+        public void Add(T child) {} // target:add
+    }
+    class Invoice : Collection<Invoice> {}
+    class Statement : Collection<Statement> {}
+    class SpecialInvoice : Invoice {}
+    class MultiCollection<T> {
+        public void Add(T child) {}
+        public void Add(object child) {}
+    }
+    class MultiInvoice : MultiCollection<MultiInvoice> {}
+    class Reader {
+        void Run((Invoice, Statement) parameter, dynamic unknown) {
+            (Invoice, Statement) list = new(new Invoice(), new Statement());
+            var invoice = new Invoice();
+            var statement = new Statement();
+            var special = new SpecialInvoice();
+            list.Item1.Add(invoice); // call:add
+            list.Item1.Add(statement); // skip
+            list.Item1.Add(unknown); // skip
+            list.Item1.Add(special); // skip
+            list.Item3.Add(invoice); // skip
+            (Invoice Left, Statement Right) named = new(new Invoice(), new Statement());
+            named.Item1.Add(invoice); // skip
+            var inferred = (new Invoice(), new Statement());
+            inferred.Item1.Add(invoice); // skip
+            (Invoice, int) mixed = new(new Invoice(), 0);
+            mixed.Item1.Add(invoice); // skip
+            parameter.Item1.Add(invoice); // skip
+            (MultiInvoice, Statement) competing = new(new MultiInvoice(), new Statement());
+            competing.Item1.Add(statement); // skip
+        }
+    }
+}

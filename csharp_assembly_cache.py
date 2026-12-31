@@ -12,7 +12,7 @@ SCHEMA = (
     (list,), (dict,), (list, type(None)), (list, type(None)), (dict,), (list,),
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
-    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
+    (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -97,18 +97,27 @@ def _valid_slots(row):
         if i == 25 and any(not (_slot(item) or _array(item, _slot)) for item in value.values()):
             return False
         if i == 27 and any((item != ['System.Collections.Generic.KeyValuePair' + chr(96) + '2', [0, 1]]
-                            if name == 'ForeachCurrent' else not _generic(item) if name in ('Values', 'Keys', 'GetEnumerator') else
+                            if name == 'ForeachCurrent' else
+                            not (isinstance(item, list) and len(item) == 2 and
+                                 type(item[0]) is int and item[0] == (0 if name == 'DictionaryKeys' else 1) and
+                                 _strings(item[1]) and item[1] == sorted(set(item[1])))
+                            if name in ('DictionaryKeys', 'DictionaryValues') else
+                            not _generic(item) if name in ('Values', 'Keys', 'GetEnumerator') else
                             name not in ('TryGetValue', 'GetOrAdd') or item != [0, 1])
                            for name, item in value.items()):
             return False
-        if i == 28 and any(name != 'CreateInstance' or item != '@external::System.Type'
+        if i == 28 and any((item != '@external::System.Type' if name == 'CreateInstance' else
+                           name != 'CreateInstanceOtherFormals' or not isinstance(item, list) or
+                           not item or any(formal not in ('@external::System.AppDomain',
+                                                         '@external::System.ActivationContext') for formal in item) or
+                           item != sorted(set(item)) or value.get('CreateInstance') != '@external::System.Type')
                            for name, item in value.items()):
             return False
-        if i == 29 and any(name not in ('ToList', 'Cast', 'AsEnumerable', 'Field', 'Select', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary') or not _array(item,
+        if i == 29 and any(name not in ('ToList', 'Cast', 'OfType', 'AsEnumerable', 'Field', 'Select', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary', 'Count', 'OrderBy') or not _array(item,
                             lambda owner: type(owner) in (str, type(None)))
                            for name, item in value.items()):
             return False
-        if i == 30 and any(name != 'Cast' or not isinstance(item, list) or tuple(item) not in (
+        if i == 30 and any(name not in ('Cast', 'OfType') or not isinstance(item, list) or tuple(item) not in (
                 ('System.Collections.IEnumerable', 'System.Collections.Generic.IEnumerable' + chr(96) + '1'),
                 ('System.Linq.IQueryable', 'System.Linq.IQueryable' + chr(96) + '1'),
                 ('System.Linq.ParallelQuery', 'System.Linq.ParallelQuery' + chr(96) + '1'),
@@ -128,6 +137,17 @@ def _valid_slots(row):
                                type(signature[0]) is int and 0 <= signature[0] <= 16 and
                                type(signature[1]) is str and _strings(signature[2])))
                            for name, rows_ in value.items()):
+            return False
+        if i == 33 and any(not isinstance(name, str) or not name or
+                           not _array(counts, lambda count: type(count) is int and 0 <= count <= 32) or
+                           len(counts) < 2 or counts[0] != 0 or any(count == 0 for count in counts[1:]) or
+                           counts != sorted(counts) for name, counts in value.items()):
+            return False
+        if i == 34 and any((type(rows_) is not int or rows_ != 0) if name == 'Key' else (
+                name not in ('Count', 'OrderBy') or not _array(rows_, lambda signature: signature is None or (
+                    isinstance(signature, list) and len(signature) == 3 and type(signature[0]) is int and
+                    0 <= signature[0] <= 16 and type(signature[1]) is str and _strings(signature[2]))))
+                for name, rows_ in value.items()):
             return False
     return True
 

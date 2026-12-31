@@ -1,0 +1,19 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace Demo {
+    public static class Ext {
+        public static void Visit<T>(this T[] values, Action<T> callback) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> callback) {}
+        public static void Visit<K,V>(this Dictionary<K,V>.ValueCollection values, Action<V> callback) {} // target:values
+        public static void Visit(this IEnumerable values, Action<object> callback) {}
+    }
+    public sealed class Layout : Dictionary<string, Layout> {
+        public Layout() {}
+        public Layout(string title, int priority, bool required, int n = 0) {}
+        public Layout(Layout other) {
+            other.Values.Visit(child => AddLayout(new Layout(child))); // call:values,add
+        }
+        void AddLayout(Layout item) {} // target:add
+    }
+}

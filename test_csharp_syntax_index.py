@@ -18,6 +18,75 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_dictionary_projection_copy_constructor_abstains_on_competitors(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/dictionary_projection_copy_constructor.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('dictionary_projection_copy_constructor.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for invalid in (
+                    source.replace('public Layout(Layout other)', 'public Layout(object value) {}\n        public Layout(Layout other)'),
+                    source.replace('string title, int priority, bool required, int n = 0',
+                                   'string title, int priority = 0, bool required = true, int n = 0'),
+                    source.replace('public Layout(Layout other)', 'private Layout(Layout other)')):
+                case.write_text(invalid.replace('// call:values,add', '// skip'))
+                self.assertEqual(run_case(case), 1)
+            # A competing CLI extension name blocks the proof only when its
+            # exact namespace is visible. An unknown namespace also blocks.
+            metadata['System.Object'][22] = ['Visit']
+            metadata['System.Object'][26] = {'Visit': ['Demo']}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:values,add', '// skip'))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][26] = {'Visit': None}
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][26] = {'Visit': ['Hidden']}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 1)
+
+    def test_captured_negative_guard_requires_lexical_dominance_and_no_shadow(self):
+        cases = [
+            ('if (!(input is Table table)) return; System.Func<string> f=()=>table.Name;', True),
+            ('if (input is not Table table) throw new System.Exception(); System.Func<System.Func<string>> f=()=>()=>table.Name;', True),
+            ('if (!(input is Table table)) return; System.Func<string> f=static ()=>table.Name;', False),
+            ('if (!(input is Table table)) return; System.Func<Other,string> f=(Other table)=>table.Name;', False),
+            ('if (!(input is Table table)) return; System.Func<string> f=()=>{ Other table=new Other(); return table.Name; };', False),
+            ('if (!(input is Table table)) return; System.Func<System.Func<string>> f=()=>{ Other table=new Other(); return ()=>table.Name; };', False),
+            ('{ if (!(input is Table table)) return; } System.Func<string> f=()=>table.Name;', False),
+            ('if (input is Table table) { System.Func<string> f=()=>table.Name; }', False),
+            ('if (input is not Table table || false) return; System.Func<string> f=()=>table.Name;', False),
+            ('System.Func<string> f=()=>table.Name; if (!(input is Table table)) return;', False),
+            ('if (!(input is Table table)) return; entry: System.Func<string> f=()=>table.Name;', False),
+            ('if (!(input is Table table)) return; System.Func<string> f=delegate { return table.Name; };', False),
+            ('if (!(input is Table table)) return; switch (input) { default: System.Func<string> f=()=>table.Name; break; }', False),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body):
+                raw = ('class Consumer { void Run(object input) {' + body + '} }').encode()
+                codec, tree = parse_source(raw)
+                pending = [tree.root_node]
+                receiver = method = None
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'method_declaration':
+                        method = node
+                    if node.type == 'member_access_expression':
+                        part = node.child_by_field_name('name')
+                        if part and raw[part.start_byte:part.end_byte] == b'Name':
+                            receiver = node.child_by_field_name('expression')
+                    pending.extend(node.named_children)
+                self.assertIsNotNone(receiver)
+                result = ReceiverBindings([]).positive_pattern_kind(receiver, method, raw, codec)
+                self.assertEqual(raw[result.start_byte:result.end_byte] if result else None,
+                                 b'Table' if expected else None)
+
     def test_typed_nearest_group_abstains_on_invalid_or_unproved_calls(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -165,6 +234,82 @@ namespace N {
                             '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'shadow'],
                            check=True, capture_output=True)
             assert_absent(run(external))
+
+    def test_grouped_data_row_anonymous_requires_exact_framework_pipeline(self):
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            fixture = Path(__file__).parent / 'tests/binding/anonymous_grouped_data_row.cs.fixture'
+            source = fixture.read_text(encoding='utf-8')
+            local = root / 'A.cs'
+            local.write_text(source, encoding='utf-8')
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                           'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            external = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                        for name, (kind, bases, members, indexer, *rest) in
+                        json.loads(fixture.with_name('anonymous_grouped_data_row.json').read_text()).items()}
+            target = '<anonymous type: string Date, int Count>'
+            def run(metadata, replace=True):
+                with patch('csharp_syntax_index.reference_types', return_value=(metadata, {})):
+                    idx = Index(build_index(project, evidence, replace=replace))
+                if target not in {row[0] for row in idx.data['Types']}:
+                    return None
+                return tuple(tuple(item['kind'] for item in idx.findusage(target + '.' + name)['items'])
+                             for name in ('Date', 'Count'))
+            self.assertEqual(run(external, False), (('SyntaxWrite', 'SyntaxRead'), ('SyntaxWrite',)))
+            for typename, slot, name in (
+                    ('System.Linq.IGrouping' + chr(96) + '2', 34, 'Key'),
+                    ('System.Data.DataRowExtensions', 31, 'Field'),
+                    ('System.Linq.Enumerable', 32, 'GroupBy'),
+                    ('System.Linq.Enumerable', 34, 'Count')):
+                bad = deepcopy(external)
+                bad[typename][slot].pop(name)
+                self.assertIsNone(run(bad), name)
+            bad = deepcopy(external)
+            bad['System.DateTime'][11]['ToString'] = ('string', ((),))
+            self.assertIsNone(run(bad))
+            bad = deepcopy(external)
+            bad['System.Linq.Enumerable'][34].pop('OrderBy')
+            self.assertEqual(run(bad), (('SyntaxWrite',), ('SyntaxWrite',)))
+            bad = deepcopy(external)
+            bad['System.Object'][26]['Count'] = None
+            self.assertIsNone(run(bad))
+            bad = deepcopy(external)
+            bad['System.Object'][26]['OrderBy'].append('N')
+            bad['System.Object'][29]['OrderBy'].append('N|N.Unknown')
+            self.assertEqual(run(bad), (('SyntaxWrite',), ('SyntaxWrite',)))
+            # Invisible external collision does not contaminate a complete
+            # exact namespace proof for the existing framework declarations.
+            other = deepcopy(external)
+            other['System.Object'][26]['Count'].append('Other')
+            other['System.Object'][29]['Count'].append('Other|Other.Unknown')
+            self.assertEqual(run(other), (('SyntaxWrite', 'SyntaxRead'), ('SyntaxWrite',)))
+            source_cases = (
+                (source.replace('class Grid : DataColumn {}', 'class Grid { public object DefaultValue { get; set; } }'),
+                 (('SyntaxWrite', 'SyntaxRead'), ('SyntaxWrite',))),
+                (source.replace('class Grid : DataColumn {}', 'class Grid { public dynamic DefaultValue { get; set; } }'), None),
+                (source.replace('row.Field<DateTime>', 'row.Field<int>'), None),
+                (source.replace('x => x.Date', 'x => x.Count'), (('SyntaxWrite',), ('SyntaxWrite', 'SyntaxRead'))),
+                (source.replace('x => x.Date', 'x => x.Date.Trim()'), (('SyntaxWrite',), ('SyntaxWrite',))),
+                (source + '\nnamespace N { static class Rival { public static int Count<T>(this System.Linq.IGrouping<string,T> g) => 0; } }', None),
+                (source + '\nnamespace N { static class Rival { public static int OrderBy<T>(this System.Collections.Generic.IEnumerable<T> s, System.Func<T,string> f) => 0; } }',
+                 (('SyntaxWrite',), ('SyntaxWrite',))),
+            )
+            for candidate, expected in source_cases:
+                local.write_text(candidate, encoding='utf-8')
+                subprocess.run(['git', '-C', str(root), 'add', 'A.cs'], check=True, capture_output=True)
+                subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test',
+                                '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'case'],
+                               check=True, capture_output=True)
+                self.assertEqual(run(external), expected, candidate)
 
     def test_switch_dictionary_callback_requires_proven_cli_extension_scope(self):
         from copy import deepcopy

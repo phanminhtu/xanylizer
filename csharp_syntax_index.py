@@ -14,9 +14,9 @@ from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
-                                   scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match)
+                                   scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
-                                     disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope)
+                                     disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, type_position_only_shadow)
 from csharp_syntax import TYPE_KINDS, FileSyntaxCache, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -581,7 +581,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     nearest_using_arguments = {}
     source_extensions = []
-    anonymous_declarations, anonymous_writes = {}, []
+    anonymous_declarations, anonymous_accesses = {}, []
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
     base_constructors, base_initializers = {}, []
@@ -728,6 +728,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     kind = 'struct'
                 bindings.add_type(owner, kind, base_list, base, modifiers,
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
+                if kind == 'class' and ('abstract' in modifiers or any(
+                        child.type == 'parameter_list' for child in node.named_children)):
+                    # Primary/abstract declarations are outside the copy
+                    # constructor proof, including other partial declarations.
+                    bindings.source_copy_constructors.setdefault(owner, []).append(False)
                 if names:
                     bindings.add_class_interface_constraints(owner, node, projected, codec, aliases)
                     if ('+' in owner and kind == 'class' and 'partial' not in modifiers and not base_list and
@@ -761,6 +766,20 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 continue
             if node.type == 'conversion_operator_declaration' and any(c.type == 'implicit' for c in node.children):
                 bindings.user_conversions.add(owner)
+                continue
+            if node.type == 'constructor_declaration':
+                modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                             for c in node.named_children if c.type == 'modifier'}
+                if 'static' not in modifiers:
+                    bounds = parameter_range(node, allow_params=True)
+                    if not bounds or bounds[0] <= 1 <= bounds[1]:
+                        signature = (scalar_signature(node, projected, codec, bindings=bindings,
+                                                      owner=owner, aliases=aliases)
+                                     if bounds == (1, 1) and 'public' in modifiers and not node.has_error else None)
+                        exact = bool(signature and not signature.params and not any(signature.modes) and
+                                     not any(signature.optional) and
+                                     list(signature) == ['@global::' + owner.replace('+', '.')])
+                        bindings.source_copy_constructors.setdefault(owner, []).append(exact)
                 continue
             if node.type in ('method_declaration', 'event_declaration'):
                 # Explicit implementations are not ordinary members of the
@@ -821,6 +840,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        if supported and 'static' in modifiers and not primitive and reference and '<' not in reference[1]:
+                            static_nominal_target = bindings.resolve(reference)
+                            static_nominal_signature = scalar_signature(
+                                node, projected, codec, allow_static=True, bindings=bindings,
+                                owner=owner, aliases=aliases) if static_nominal_target else None
+                            if (static_nominal_signature is not None and not static_nominal_signature.params and
+                                    not any(static_nominal_signature.modes)):
+                                bindings.same_owner_static_nominal_methods[(owner, spelling)] = (
+                                    static_nominal_signature, '@global::' + static_nominal_target.replace('+', '.'), True)
                         static_signature = (scalar_signature(node, projected, codec, allow_static=True, bindings=bindings,
                                                              owner=owner, aliases=aliases)
                                             if primitive and supported and 'static' in modifiers else None)
@@ -1155,8 +1183,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             # Roslyn treats projected names as declarations,
                             # not anonymous member writes (the source read is separate).
                             if explicit:
-                                anonymous_writes.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
-                                                         enclosing['line'], enclosing['column']))
+                                anonymous_accesses.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
+                                                           enclosing['line'], enclosing['column'], 2))
+                        ordered = bindings.framework_anonymous_order_read(
+                            node, properties, parent, owner, projected, codec, aliases, extension_scope(owner, node))
+                        if ordered:
+                            spelling, anchor = ordered
+                            at = source_position(raw, anchor, codec, file)
+                            anonymous_accesses.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
+                                                       enclosing['line'], enclosing['column'], 1))
             if node.type in ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
@@ -1344,6 +1379,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
                         'override': 'override' in modifiers,
+                        'lexical_private': (owner in bindings.classes and
+                                            not modifiers.intersection(('public', 'protected', 'internal'))),
                         'assembly_accessible': ('public' in modifiers or
                                                 'internal' in modifiers and 'private' not in modifiers),
                         'inherited': bool(modifiers.intersection(('public', 'protected', 'internal'))) and
@@ -2098,6 +2135,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (parent.type != 'method_declaration' or not method_name or
                             projected[method_name.start_byte:method_name.end_byte].decode(codec).removeprefix('@') != spelling or
                             locals_ is None or spelling in locals_ or scoped is None or spelling in scoped):
+                        if (arity is None and not static_scope(parent, projected, codec) and
+                                type_position_only_shadow(parent, node, spelling, projected, codec, bindings, owner, aliases)):
+                            values = type_shadow_array_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                            if values is not None:
+                                at = source_position(raw, name, codec, file)
+                                enclosing = source_position(raw, member, codec, file)
+                                calls.append((('verified_type_shadow_array', owner), '.' + spelling, owner, file,
+                                              at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                              values, 'unqualified', None, len(values)))
                         continue
                 static = static_scope(parent, projected, codec)
                 target_owner = ('lookup', (owner, '.' + spelling, 'unqualified', static, bindings.static_imports(parent)))
@@ -2112,6 +2158,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if not target_owner and arity is None and receiver.type == 'member_access_expression':
+                    reference = bindings.nominal_source_tuple_item_receiver(receiver, parent, owner, projected, codec, aliases)
+                    if reference:
+                        target_owner = ('source_tuple_item', reference)
                 proved_callback = bindings.proven_constrained_action_calls.get(node.id)
                 if (proved_callback and arity is None and receiver.type == 'identifier' and
                         target_owner == ('type', proved_callback[0])):
@@ -2449,6 +2499,56 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 current = bindings.resolve(bindings.bases.get(current), base=True)
             return None
 
+        def static_count_mismatch_destination(caller, name, arguments, count):
+            # In a static source method the nearest same-name group may have
+            # only fewer/more positional parameters, while an inherited static
+            # declaration is applicable. Do not infer a conversion or skip a
+            # generic/params/unknown group. Only an exact, unique inherited
+            # signature (including explicit out mode) can establish this edge.
+            modes = list(getattr(arguments, 'modes', ()) or [''] * count)
+            if (not arguments or len(arguments) != count or len(modes) != count or
+                    any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ()) or
+                    any(mode not in ('', 'out') for mode in modes) or
+                    any(type(value) is not str or value == 'null' or value.startswith(('?', '!', '~'))
+                        for value in arguments)):
+                return None
+            current, visited, crossed = caller, set(), False
+            while current:
+                if (current in visited or current not in bindings.classes or
+                        current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                        (current, name) in nonmethods or (current, name.removeprefix('.')) in bindings.nested_names):
+                    return None
+                visited.add(current)
+                group = methods.get((current, name), ())
+                candidates = {}
+                for target in group:
+                    row = rows_by_owner[current][target]
+                    key = current, row[2], row[3], row[4]
+                    info = method_info.get(key, {})
+                    bounds, signature = info.get('parameter_range'), all_signatures.get(key)
+                    if (not bounds or not info.get('supported') or not info.get('static') or info.get('arity') or
+                            current != caller and not info.get('inherited') or signature is None or
+                            signature.params or signature.generic_arity or
+                            any('!' in t or '~' in t or t.startswith('?') for t in signature)):
+                        return None
+                    if bounds[0] <= count <= bounds[1]:
+                        candidates[target] = signature
+                if candidates:
+                    if current == caller or not crossed or len(candidates) != 1:
+                        return None
+                    target, signature = next(iter(candidates.items()))
+                    if (list(signature) != list(arguments) or list(signature.modes) != modes or
+                            any(signature.optional)):
+                        return None
+                    chosen = select_overload(arguments, [target], candidates,
+                                             require_scalar=True, bindings=bindings)
+                    return current if chosen == target else None
+                crossed |= bool(group)
+                if current not in bindings.base_types:
+                    return None
+                current = bindings.resolve(bindings.bases.get(current), base=True)
+            return None
+
         edges = []
         same_name_call_sites = {(file, receiver[1][2][2], receiver[1][2][3], owner)
                                 for receiver, name, owner, file, *_ in accesses
@@ -2518,6 +2618,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if selected is not None and enclosing is not None:
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
                 continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_type_shadow_array':
+                declaring = target_owner[1]
+                if (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names:
+                    continue
+                signatures = {}
+                for candidate in methods.get((declaring, target), ()):
+                    row = rows_by_owner[declaring][candidate]
+                    key = declaring, *row[2:5]
+                    signature = all_signatures.get(key)
+                    if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
+                            method_info.get(key, {}).get('static') or
+                            not method_info.get(key, {}).get('supported')):
+                        break
+                    signatures[candidate] = signature
+                else:
+                    selected = select_overload(arguments, list(signatures), signatures, require_scalar=True, bindings=bindings)
+                    enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                    if selected is not None and list(signatures[selected]) == arguments and enclosing is not None:
+                        edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
+                continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_array_callback':
                 # The containing array overload selected this exact argument
                 # vector, and the callback proof excluded competing signatures.
@@ -2552,8 +2672,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     current = bindings.resolve(bindings.bases.get(current), base=True)
             lookup_methods = (implicit_arity_groups if filtered_lookup else methods) if arity is None else explicit_arity_groups.get(arity, {})
             lookup_nonmethods = nonmethods if arity is None else generic_nonmethods
+            source_tuple_item = isinstance(target_owner, tuple) and target_owner[0] == 'source_tuple_item'
+            if source_tuple_item and (arity is not None or arguments is None or len(arguments) != 1 or
+                    type(arguments[0]) is not str or not arguments[0].startswith('@global::') or
+                    any(c in arguments[0] for c in ('!', '~', '?', '<', chr(96))) or
+                    bindings.resolve(('', arguments[0][1:])) not in bindings.classes or
+                    any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                    getattr(arguments, 'type_arguments', ())):
+                continue
             receiver_reference = None
-            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration', 'call_result', 'source_indexer_result'):
+            if isinstance(target_owner, tuple) and target_owner[0] in ('type', 'member', 'chain', 'element', 'iteration',
+                                                                         'call_result', 'source_indexer_result', 'source_tuple_item'):
                 receiver_reference = receiver_ref(target_owner, owner)
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
@@ -2580,6 +2709,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if not target_owner and not (imports and imports[0]):
                             target_owner = inapplicable_source_groups_destination(
                                 owner_key, target, arguments, count, static_context)
+                            if not target_owner and static_context and lookup_mode == 'unqualified':
+                                target_owner = static_count_mismatch_destination(
+                                    owner_key, target, arguments, count)
                     if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
                             owner_key not in bindings.base_types and (owner_key, target) not in methods and
                             (owner_key, target) not in nonmethods and owner_key + '+' + target[1:] not in bindings.types):
@@ -2667,7 +2799,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if lookup_mode == 'static_type' and target_owner:
                         target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, 'typed')
                 else:
-                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration', 'call_result', 'source_indexer_result'):
+                    if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration',
+                                                'call_result', 'source_indexer_result', 'source_tuple_item'):
                         lookup_mode = 'typed'
                     target_owner = receiver_target(target_owner, owner)
                     if lookup_mode == 'typed' and target_owner:
@@ -2709,6 +2842,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     arguments, method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get(
                         'first_parameter'), bindings)]
             typed_internal_exact = False
+            typed_private_exact = False
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]
@@ -2745,9 +2879,31 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             not signature.generic_arity and not signature.params and not any(signature.modes) and
                             list(signature) == list(arguments)
                             for i, info in zip(targets, infos)))
+                    # A private instance member is accessible in the
+                    # declaring class and its lexical nested classes,
+                    # not in arbitrary same-assembly or derived callers.
+                    # Require a single own closed signature and exact
+                    # static receiver/nominal argument, not arity alone.
+                    typed_private_exact = bool(
+                        not is_base and not constrained_type and target_owner in bindings.classes and
+                        not bindings.type_parameters.get(target_owner) and receiver_reference and
+                        bindings.resolve(receiver_reference) == target_owner and '<' not in receiver_reference[1] and
+                        (owner == target_owner or owner.startswith(target_owner + '+')) and
+                        arity is None and arguments and len(arguments) == 1 and
+                        type(arguments[0]) is str and arguments[0].startswith('@global::') and
+                        not any(c in arguments[0] for c in ('<', '!', '~', '?', chr(96))) and
+                        bindings.resolve(('', arguments[0][1:])) in bindings.classes and
+                        not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
+                        not getattr(arguments, 'type_arguments', ()) and len(targets) == 1 and
+                        len(methods.get((target_owner, target), ())) == 1 and
+                        infos[0].get('lexical_private') and not infos[0].get('static') and
+                        not infos[0].get('override') and infos[0].get('supported') and
+                        (signature := all_signatures.get(info_key(targets[0]))) is not None and
+                        not signature.generic_arity and not signature.params and not any(signature.modes) and
+                        list(signature) == list(arguments))
                 if any((arity is None and not info.get('supported')) or
-                       target_owner != owner and not info.get('inherited') or
-                       lookup_mode == 'typed' and not info.get('public') and not typed_internal_exact or
+                       target_owner != owner and not info.get('inherited') and not typed_private_exact or
+                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact) or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
                            target_owner != owner and not info.get('assembly_accessible')) or
@@ -2761,9 +2917,23 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(typed_nearest_exact or typed_internal_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
+            if source_tuple_item and target_id is not None:
+                # The tuple only proves the receiver type. Require the
+                # selected public one-argument source member's exact closed
+                # nominal slot, including an inherited class generic slot.
+                key = target_owner, *rows_by_owner[target_owner][target_id][2:5]
+                signature = candidate_signatures.get(key)
+                info = method_info.get(key, {})
+                formal = signature[0] if signature and len(signature) == 1 else None
+                if formal and formal.startswith('!'):
+                    formal = bindings.bound_value(receiver_reference, target_owner, formal)
+                if (not receiver_reference or not info.get('public') or info.get('static') or not signature or
+                        signature.generic_arity or signature.params or any(signature.modes) or
+                        formal != arguments[0]):
+                    target_id = None
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
                 if ((file, line, column, owner) in same_name_call_sites and
@@ -3001,12 +3171,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 enclosing = ids.get(enclosing_location)
                 if target_id is not None and enclosing is not None:
                     edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
-        for synthetic, name, owner, file, line, column, enclosing_line, enclosing_column in anonymous_writes:
+        for synthetic, name, owner, file, line, column, enclosing_line, enclosing_column, kind in anonymous_accesses:
             location = min(anonymous_declarations[synthetic][name])
             target_id = ids.get((synthetic, *location))
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if target_id is not None and enclosing is not None:
-                edges.append((synthetic, target_id, owner, enclosing, file, line, column, 2))
+                edges.append((synthetic, target_id, owner, enclosing, file, line, column, kind))
         edge_groups = {owner: [] for owner in groups}
         for edge in edges:
             target_owner, _, owner, *_ = edge

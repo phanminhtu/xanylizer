@@ -1,0 +1,30 @@
+namespace N {
+    enum Mode { A }
+    class Base {
+        public static Base Parse(Mode mode, string address) => new Base(); // target:parse
+    }
+    class Unknown : Base {
+        public static Unknown Parse(dynamic mode, string address) => new Unknown();
+        static void Run(Mode mode) { Parse(mode, "text"); } // skip
+    }
+    class Generic : Base {
+        public static Generic Parse<T>(T mode, string address) => new Generic(); // target:generic
+        static void Run(Mode mode) { Parse(mode, "text"); } // call:generic
+    }
+    class Params : Base {
+        public static Params Parse(params object[] args) => new Params(); // target:params
+        static void Run(Mode mode) { Parse(mode, "text"); } // call:params
+    }
+    class Optional : Base {
+        public static Optional Parse(object mode, string address = "") => new Optional(); // target:optional
+        static void Run() { Parse(Mode.A, "text"); } // call:optional
+    }
+    class Wrong : Base {
+        public static Wrong Parse(string address) => new Wrong();
+        static void Run(dynamic mode) { Parse(mode, "text"); } // skip
+    }
+    class Good : Base {
+        public static Good Parse(string address) => new Good();
+        static void Run() { Parse(Mode.A, "text"); } // call:parse
+    }
+}

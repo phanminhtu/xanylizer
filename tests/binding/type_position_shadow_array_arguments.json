@@ -1,0 +1,6 @@
+{
+  "System.Exception": ["class", ["System.Object"], [], ""],
+  "System.ArgumentException": ["class", ["System.Exception"], [], ""],
+  "System.Uri": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""]
+}

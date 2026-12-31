@@ -1,0 +1,32 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Data;
+using E;
+namespace N {
+    public class Base {}
+    public enum Mode { Insert, Delete }
+    public class XList<T> : Base where T : class {
+        public List<T> Items { get; set; } = new List<T>(); // target:propertyitems
+        public bool Run(Mode mode) {
+            var list = Items.OfType<Base>().ToList(); // read:propertyitems
+            return list.ExecuteBatch(mode); // call:batch
+        }
+    }
+    public class XXList<T> : Base where T : class {
+        public List<T> Items = new List<T>(); // target:fielditems
+        public bool Run(Mode mode) {
+            var list = Items.OfType<Base>().ToList(); // read:fielditems
+            return list.ExecuteBatch(mode); // call:batch
+        }
+    }
+    public static class BatchExtensions {
+        public static bool ExecuteBatch<T>(this IEnumerable<T> source, Mode mode) where T : Base => true; // target:batch
+    }
+}
+namespace E {
+    public static class Extensions {
+        public static List<T> ToList<T>(this DataTable table) where T : class => new List<T>();
+        public static object ToList(this Type type, DataRow row) => new object();
+    }
+}

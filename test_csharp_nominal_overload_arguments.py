@@ -103,6 +103,18 @@ class NominalOverloadArgumentTests(unittest.TestCase):
         run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
         self.assertEqual(run_case(root / 'tests/python-binding/typed_nearest_object_using_guards.cs.fixture'), 10)
 
+    def test_private_nominal_lookup_requires_own_lexical_scope_and_exact_group(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/private_lexical_nominal_guards.cs.fixture'), 8)
+
+    def test_nominal_tuple_receiver_requires_exact_closed_inherited_slot(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/nominal_tuple_inherited_generic_guards.cs.fixture'), 10)
+
     def constrained(self, constraint, body, params=''):
         source = f"""namespace Sample {{ class Model {{}} interface IExtra {{}} class Reader {{
             void Run<T>({params}) {constraint} {{ {body} }}

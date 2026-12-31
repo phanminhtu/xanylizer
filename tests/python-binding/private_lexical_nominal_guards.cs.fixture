@@ -1,0 +1,29 @@
+namespace N {
+    class Grid {}
+    class Other {}
+    class Engine {
+        private void SetGrid(Grid target) {} // target:private
+        private void Overloaded(Grid target) {}
+        private void Overloaded(Other target) {}
+        private void ByRef(ref Grid target) {}
+        protected void Protected(Grid target) {}
+        void Run(Engine engine, Grid grid, Other other, dynamic unknown) {
+            engine.SetGrid(grid); // call:private
+            engine.SetGrid(unknown); // skip
+            engine.SetGrid(other); // skip
+            engine.Overloaded(grid); // skip
+            engine.ByRef(ref grid); // skip
+            engine.Protected(grid); // skip
+        }
+    }
+    class Derived : Engine {
+        void Run(Engine engine, Grid grid) {
+            engine.SetGrid(grid); // skip
+        }
+    }
+    class Stranger {
+        void Run(Engine engine, Grid grid) {
+            engine.SetGrid(grid); // skip
+        }
+    }
+}

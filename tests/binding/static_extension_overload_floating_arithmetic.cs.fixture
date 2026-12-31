@@ -1,0 +1,22 @@
+using System.Drawing;
+namespace N {
+    static class Tone {
+        public static double Clamp(double value,double min,double max) => value; // target:double_clamp
+        public static int Clamp(int value,int min,int max) => value; // target:int_clamp
+        private static float Clamp(this float value,float min,float max) => value; // target:float_clamp
+        static double Adjust(double value, double ratio) {
+            double lum = value;
+            double a = Tone.Clamp(lum, 0, 1); // call:double_clamp
+            double b = Tone.Clamp(value * ratio, 0, 1); // call:double_clamp
+            return a+b;
+        }
+        static int Blend(Color a,Color b,float ratio=0.7f) => 0; // target:blend_float
+        static int Blend(Color a,Color b,int alpha) => 1; // target:blend_int
+        static int Direct(this Color a,Color b,float ratio) => // target:direct
+            Blend(a,b,ratio); // call:blend_float
+        static int Darker(this Color a,int alpha) => // target:darker
+            Blend(a,Color.Black,alpha/255f); // call:blend_float
+        static int Lighter(this Color a,int alpha) =>
+            Blend(a,Color.White,alpha/255f); // call:blend_float
+    }
+}

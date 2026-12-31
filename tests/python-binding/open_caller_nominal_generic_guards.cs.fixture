@@ -1,0 +1,33 @@
+using System;
+using System.Linq.Expressions;
+namespace N {
+    class Filter {}
+    class Other {}
+    class Source {
+        public void Read<T>(Filter filter) where T : class {} // target:closed
+        public void Read<T>(object value = null, string column = null) where T : class {}
+        public void Read<T>(Expression<Func<T,bool>> predicate) where T : class {} // target:open
+        public void Changed<T>(Filter filter) where T : struct {} // target:changed
+        public void Changed<T>(Expression<Func<T,bool>> predicate) where T : class {}
+        public void Mixed<T>(Filter filter) where T : class {} // target:mixed
+        public void Mixed<T>(T filter) where T : class {}
+    }
+    class Wrapper {
+        void Bad<T>(Source source, dynamic unknown, Filter filter, Expression<Func<T,bool>> predicate) where T : class {
+            source.Read<T>(unknown); // skip
+            source.Changed<T>(filter); // skip
+            source.Mixed<T>(filter); // skip
+            source.Read<T>(filter: filter); // skip
+            {
+                var predicate = "";
+                source.Read<T>(predicate); // skip
+            }
+        }
+        void NoExact<T>(Source source, Other other) where T : class {
+            source.Read<T>(other); // skip
+        }
+        void Bad2<T>(Source source, Filter filter) where T : class, new() {
+            source.Read<T>(filter); // skip
+        }
+    }
+}

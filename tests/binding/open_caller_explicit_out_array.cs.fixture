@@ -1,0 +1,18 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Table {}
+    class Source {
+        string Build(string name, out Uri[] args) { args = null; return name; } // target:build
+        List<T> Collect<T>(string name, params Uri[] args) where T : class => null; // target:params
+        List<T> Collect<T>(Table table,string name,Uri[] args) where T : class => null; // target:array
+        public List<T> Read<T>(string name) where T:class {
+            string command = Build(name, out Uri[] args); // call:build
+            return Collect<T>(command,args); // call:params
+        }
+        public List<T> Read2<T>(Table table,string name) where T:class {
+            string command = Build(name, out Uri[] args); // call:build
+            return Collect<T>(table,command,args); // call:array
+        }
+    }
+}

@@ -1,0 +1,21 @@
+using System;
+using System.Data;
+using System.Linq;
+namespace N {
+    class Grid : DataColumn {}
+    class Reader {
+        public Grid Grid = new Grid();
+        void Probe() {} // target:probe
+        void Run() {
+            var dt = Grid.DefaultValue as DataTable;
+            if (dt == null) return;
+            var groups = dt.AsEnumerable()
+                .GroupBy(row => row.Field<DateTime>("date").ToString("yyyy-MM"))
+                .Select(g => new {
+                    Date = g.Key,
+                    Count = g.Count()
+                }).OrderBy(x => x.Date).ToList();
+            Probe(); // call:probe
+        }
+    }
+}

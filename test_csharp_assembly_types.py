@@ -166,13 +166,16 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0,
                                        4 + bool(nested_ancestry) + bool(numeric_getters), 8 + bool(nested_table), 9 + len(getters), 2, 3))
     elif static_nominal:
-        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 3, 12, 1))
+        tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 4 if static_callback == 'framework' else 2, 6, 3, 12, 1))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6 + bool(nested_table), 9, 1))
     if nested_table:
         tables.extend(struct.pack('<I',1))
     tables.extend(struct.pack('<HHH', 0, obj, system))
     tables.extend(struct.pack('<HHH', 0, value_type, system))
+    if static_callback == 'framework':
+        tables.extend(struct.pack('<HHH', 0, string('ActivationContext'), system))
+        tables.extend(struct.pack('<HHH', 0, string('AppDomain'), system))
     if generic:
         tables.extend(struct.pack('<HHH', 0, collection, example))
         tables.extend(struct.pack('<HHH', 0, enumerable, example))
@@ -220,8 +223,12 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
             other = one
         elif static_callback == 'generic':
             other = b'\x10\x01\x01\x1e\x00\x1e\x00'
+        additional = b'\x10\x01\x00\x1e\x00'
+        if static_callback == 'framework':
+            other = b'\x00\x01\x1c\x12\x0d'  # ActivationContext one-arg
+            additional = b'\x00\x02\x1c\x12\x11\x0e'  # AppDomain first
         for flags, data in ((1 if static_callback == 'private' else 0x16, one),
-                            (0x16, other), (0x16, b'\x10\x01\x00\x1e\x00')):
+                            (0x16, other), (0x16, additional)):
             tables.extend(struct.pack('<IHHHHH', 0, 0, flags, string('CreateInstance'), signature(data), 1))
     elif static_nominal:
         for flags, name, data in ((0x816, 'get_Choice', b'\x00\x00\x12\x08'),
@@ -250,6 +257,67 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False,
     header.extend(struct.pack('<HH', 0, 3))
     stream_header_size = 12 + 20 + 16
     start = len(header) + stream_header_size
+    header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
+    header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
+    header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
+    metadata = header + tables + strings + blob
+    data = bytearray(0x400 + len(metadata))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x14c, 1)
+    struct.pack_into('<H', data, 0x94, 224)
+    struct.pack_into('<H', data, 0x98, 0x10b)
+    struct.pack_into('<I', data, 0x98 + 92, 16)
+    struct.pack_into('<II', data, 0x98 + 96 + 14 * 8, 0x2000, 72)
+    struct.pack_into('<IIII', data, 0x98 + 224 + 8, len(data) - 0x200, 0x2000, len(data) - 0x200, 0x200)
+    struct.pack_into('<II', data, 0x208, 0x2200, len(metadata))
+    data[0x400:] = metadata
+    return data
+
+
+
+def zero_overload_fixture(mode='exact'):
+    """Minimal CLI with complete MethodDef/Param rows for an overload group."""
+    strings, blob = bytearray(b'\0'), bytearray(b'\0')
+    def string(value):
+        offset = len(strings)
+        strings.extend(value.encode() + b'\0')
+        return offset
+    def signature(value):
+        offset = len(blob)
+        blob.extend(bytes([len(value)]) + value)
+        return offset
+    sig0 = signature(b'\x20\x00\x08')
+    sig1 = signature({'static': b'\x00\x01\x08\x08', 'params': b'\x20\x01\x08\x1d\x08',
+                      'unknown': b'\x20\x01\x08\x13\x00', 'duplicate': b'\x20\x00\x08'}.get(
+                          mode, b'\x20\x01\x08\x08'))
+    method, module, base, obj, example, system = map(
+        string, ('Open', '<Module>', 'Dialog', 'Object', 'Example', 'System'))
+    params = 0 if mode in ('missing', 'duplicate') else 1
+    valid = (1 << 2) | (1 << 6) | (1 << 8)
+    if mode == 'attributed':
+        valid |= 1 << 12
+    counts = [3, 2, params] + ([1] if mode == 'attributed' else [])
+    tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1, valid, 0))
+    tables.extend(struct.pack('<' + 'I' * len(counts), *counts))
+    for flags, name, ns, parent, start in (
+            (0, module, 0, 0, 1), (1, base, example, 12, 1), (1, obj, system, 0, 3)):
+        tables.extend(struct.pack('<IHHHHH', flags, name, ns, parent, 1, start))
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 6, method, sig0, 1))
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 0x16 if mode == 'static' else 1 if mode == 'private' else 6,
+                              method, sig1, 1))
+    if params:
+        flags = 0x10 if mode == 'optional' else 0x1000 if mode == 'default' else 0
+        tables.extend(struct.pack('<HHH', flags, 1, string('arg')))
+    if mode == 'attributed':
+        # A CustomAttribute parent of Param1; constructor identity irrelevant
+        # because any attributed formal is rejected by this narrow proof.
+        tables.extend(struct.pack('<HHH', (1 << 5) | 4, 0, 0))
+    version = b'v4.0.30319\0\0'
+    header = bytearray(b'BSJB' + struct.pack('<HHII', 1, 1, 0, len(version)) + version)
+    header.extend(struct.pack('<HH', 0, 3))
+    start = len(header) + 12 + 20 + 16
     header.extend(struct.pack('<II', start, len(tables)) + b'#~\0\0')
     header.extend(struct.pack('<II', start + len(tables), len(strings)) + b'#Strings\0\0\0\0')
     header.extend(struct.pack('<II', start + len(tables) + len(strings), len(blob)) + b'#Blob\0\0\0')
@@ -483,6 +551,31 @@ def concrete_dictionary_fixture(variant='exact'):
     }
     if variant == 'no_accessor':
         del records[24]
+    if variant.startswith('projection_'):
+        defect = variant.removeprefix('projection_')
+        value = b'\x15\x12\x0c\x02\x13\x00\x13\x01'
+        getter = value if defect != 'getter_slot' else value[:-1] + b'\x00'
+        prop = value if defect != 'property_slot' else value[:-1] + b'\x00'
+        child_flags = 3 if defect == 'private' else 2
+        records[1].append(struct.pack('<HHH', 0, string('IEnumerable' + chr(96) + '1'),
+                                      string('System.Collections.Generic')))
+        records[2][-1] = struct.pack('<IHHHHH', child_flags, string('ValueCollection'), 0,
+                                     5 if defect != 'base' else 9, 1, 2)
+        records[6] = [
+            struct.pack('<IHHHHH', 0, 0, 0x806 if defect != 'static' else 0x816,
+                        string('get_Values'), signature(b'\x20\x00' + getter), 1),
+            struct.pack('<IHHHHH', 0, 0, 6, string('Visit' if defect == 'collision' else 'Count'),
+                        signature(b'\x20\x00\x08'), 1)]
+        records[9] = [struct.pack('<HH', 3, 6)]  # TypeSpec row1
+        records[21] = [struct.pack('<HH', 2, 1)]
+        records[23] = [struct.pack('<HHH', 0, string('Values'), signature(b'\x28\x00' + prop))]
+        records[24] = [struct.pack('<HHH', 2, 1 if defect != 'accessor' else 2, 3)]
+        records[27] = [struct.pack('<H', signature(b'\x15\x12\x11\x01\x13' +
+                                                 (b'\x01' if defect != 'interface_slot' else b'\x00')))]
+        if defect == 'owner':
+            records[41] = [struct.pack('<HH', 3, 1)]
+        elif defect == 'arity':
+            records[42][-1] = struct.pack('<HHHH', 2, 0, 3 << 1, string('T2'))
     tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1, sum(1 << tag for tag in records), 0))
     for tag in sorted(records):
         tables.extend(struct.pack('<I', len(records[tag])))
@@ -512,6 +605,84 @@ def concrete_dictionary_fixture(variant='exact'):
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_concrete_dictionary_projection_requires_exact_nested_class_and_slot(self):
+        from csharp_assembly_cache import AssemblyMetadataCache
+        from csharp_syntax import parse_source
+        definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        names = {'Values', 'Visit'}
+        metadata = assembly_types(concrete_dictionary_fixture('projection_exact'), names)
+        self.assertEqual(metadata[definition][27], {'DictionaryValues': (1, ('Count',))})
+        for defect in ('getter_slot', 'property_slot', 'interface_slot', 'private',
+                       'static', 'base', 'accessor', 'owner', 'arity'):
+            with self.subTest(defect=defect):
+                info = assembly_types(concrete_dictionary_fixture('projection_' + defect), names)[definition]
+                self.assertTrue(len(info) <= 27 or 'DictionaryValues' not in info[27])
+        collision = assembly_types(concrete_dictionary_fixture('projection_collision'), names)
+        self.assertEqual(collision[definition][27], {'DictionaryValues': (1, ('Visit',))})
+        metadata['System.Object'] = ('class', (), frozenset(), '')
+        raw = b'class C { void Run(Layout value) { value.Values.Visit(item => item.Name); } }'
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        invocation = method.child_by_field_name('body').named_children[0].named_children[0]
+        projection = invocation.child_by_field_name('function').child_by_field_name('expression')
+        layout = 'Layout'
+        bindings = ReceiverBindings(['C', layout], external_types=metadata)
+        base = (layout, 'external::' + definition + '<#string,global::Layout>')
+        bindings.add_type('C', 'class', None, None)
+        bindings.add_type(layout, 'class', True, base)
+        bindings.type_bases[layout] = [base]
+        def resolve_projection(operation='Visit'):
+            return bindings.concrete_dictionary_projection_element(projection, operation, method, 'C', raw, codec, {})
+        self.assertEqual(resolve_projection(), ('Values', 'global::Layout'))
+        self.assertIsNone(resolve_projection('Count'))
+        bindings.members[(layout, 'Values')] = (layout, '#string')
+        self.assertIsNone(resolve_projection())
+        del bindings.members[(layout, 'Values')]
+        bindings.incomplete_type_bases.add(layout)
+        self.assertIsNone(resolve_projection())
+        bindings.incomplete_type_bases.clear()
+        info = metadata[definition]
+        metadata[definition] = collision[definition]
+        self.assertIsNone(resolve_projection())
+        metadata[definition] = info
+        import sqlite3
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, {definition: info}, set())
+            self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
+
+    def test_mixed_zero_overload_same_name_receiver_requires_complete_required_formals(self):
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        names = {'Open'}
+        parent = 'Example.Dialog'
+        child = 'Example.Child'
+        types = assembly_types(zero_overload_fixture(), names)
+        self.assertEqual(types[parent][33], {'Open': (0, 1)})
+        self.assertNotIn('Open', types[parent][12])  # legacy all-zero meaning unchanged
+        types[child] = ('class', (parent,), frozenset(), '')
+        reference = ('', 'external::' + child)
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertTrue(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
+        self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 1))
+        self.assertFalse(bindings.same_external_value_member(reference, ('', 'external::' + parent), 'Open', True, 0))
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, types, set())
+            self.assertEqual(cache.get('hash', names), (types, set()))
+        for mode in ('static', 'private', 'optional', 'default', 'params', 'unknown', 'duplicate', 'missing', 'attributed'):
+            with self.subTest(mode=mode):
+                bad = assembly_types(zero_overload_fixture(mode), names)
+                bad[child] = types[child]
+                self.assertTrue(len(bad[parent]) <= 33 or 'Open' not in bad[parent][33])
+                if mode != 'duplicate':  # pre-existing legacy all-zero metadata is unchanged
+                    self.assertFalse(ReceiverBindings([], external_types=bad).same_external_value_member(
+                        reference, reference, 'Open', True, 0))
+        types['System.Object'] = ('class', (), frozenset({'Open'}), '')
+        self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
+        del types['System.Object']
+        self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
+
     def test_concrete_dictionary_enumerator_requires_exact_nested_pattern(self):
         from csharp_assembly_cache import AssemblyMetadataCache
         definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
@@ -886,6 +1057,16 @@ class AssemblyTypeTests(unittest.TestCase):
         actual = assembly_types(managed_fixture(static_callback=True), names)['System.Activator']
         self.assertEqual(actual[28], {'CreateInstance': '@external::System.Type'})
         self.assertIsNone(actual[26])
+        legacy = assembly_types(managed_fixture(static_callback='framework'), names)['System.Activator']
+        self.assertEqual(legacy[28], {'CreateInstance': '@external::System.Type',
+                                      'CreateInstanceOtherFormals': ('@external::System.ActivationContext',
+                                                                    '@external::System.AppDomain')})
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, {'System.Activator': legacy}, set())
+            self.assertEqual(cache.get('hash', names), ({'System.Activator': legacy}, set()))
         for variant in ('object', 'duplicate', 'generic', 'private'):
             actual = assembly_types(managed_fixture(static_callback=variant), names)['System.Activator']
             self.assertLess(len(actual), 29, variant)
@@ -1037,6 +1218,131 @@ class AssemblyTypeTests(unittest.TestCase):
             db.execute('UPDATE assembly_metadata SET payload=?,payload_hash=? WHERE dll_hash=? AND selection=? AND engine=?',
                        (changed, cache._integrity(key, changed), *key))
             self.assertIsNone(cache.get('hash', {'Field'}))
+
+    def test_oftype_requires_scoped_signature_and_exact_owner_list_slot(self):
+        import json
+        from unittest.mock import patch
+        from tree_sitter import Language, Parser
+        import tree_sitter_c_sharp
+        from csharp_extension_binding import ExtensionBindings
+        path = Path(__file__).with_name('tests') / 'binding' / 'linq_oftype_tolist_open_owner.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(path.read_text()).items()}
+        owner = 'N.XList' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Base', owner], external_types=types)
+        bindings.kinds['N.Base'] = 'class'
+        bindings.type_parameters[owner] = ('T',)
+        bindings.extension_bindings = ExtensionBindings()
+        raw = b'namespace N { class XList<T> { void M() { var list = Items.OfType<Base>(); } } }'
+        root = Parser(Language(tree_sitter_c_sharp.language())).parse(raw).root_node
+        def find(node, kind):
+            if node.type == kind:
+                return node
+            for child in node.named_children:
+                found = find(child, kind)
+                if found:
+                    return found
+            return None
+        call, method = find(root, 'invocation_expression'), find(root, 'method_declaration')
+        source = call.child_by_field_name('function').child_by_field_name('expression')
+        list_type = 'external::System.Collections.Generic.List' + chr(96) + '1<!T>'
+        row = '@' + list_type, False, True, True, True, False
+        bindings.scalar_members[(owner, 'Items')] = row
+        with patch.object(bindings, 'implicit_member', return_value=('member', (owner, 'Items'))):
+            self.assertEqual(bindings.oftype_source_list_reference(source, method, owner, raw, 'utf-8', {}), (owner, list_type))
+            bindings.scalar_members[(owner, 'Items')] = ('@' + list_type.replace('!T', '!U'), *row[1:])
+            self.assertIsNone(bindings.oftype_source_list_reference(source, method, owner, raw, 'utf-8', {}))
+            bindings.scalar_members[(owner, 'Items')] = (row[0], True, *row[2:])
+            self.assertIsNone(bindings.oftype_source_list_reference(source, method, owner, raw, 'utf-8', {}))
+            bindings.scalar_members[(owner, 'Items')] = row
+        obj = types['System.Object']
+        with patch.object(bindings, 'oftype_source_list_reference', return_value=(owner, list_type)), patch.object(
+                bindings, 'value_type', return_value='@global::N.Base'), patch.object(
+                bindings, 'linq_framework_import_available', return_value=True), patch.object(
+                bindings, 'grouped_linq_namespaces', return_value={'', 'N', 'System.Linq'}):
+            expected = (owner, 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<global::N.Base>')
+            self.assertEqual(bindings.linq_oftype_sequence_reference(call, method, owner, raw, 'utf-8', {}), expected)
+            changed = list(obj)
+            changed[26] = dict(obj[26], OfType=('System.Linq', 'Outside'))
+            changed[29] = dict(obj[29], OfType=tuple(obj[29]['OfType']) + ('Outside|Outside.Ext',))
+            types['System.Object'] = tuple(changed)
+            self.assertEqual(bindings.linq_oftype_sequence_reference(call, method, owner, raw, 'utf-8', {}), expected)
+            changed[26] = dict(obj[26], OfType=('System.Linq', 'N'))
+            changed[29] = dict(obj[29], OfType=tuple(obj[29]['OfType']) + ('N|N.Ext',))
+            types['System.Object'] = tuple(changed)
+            self.assertIsNone(bindings.linq_oftype_sequence_reference(call, method, owner, raw, 'utf-8', {}))
+            types['System.Object'] = obj
+            queryable = types['System.Linq.Queryable']
+            types['System.Linq.Queryable'] = queryable[:30] + ({'OfType': ('Unknown', 'Unknown')},)
+            self.assertIsNone(bindings.linq_oftype_sequence_reference(call, method, owner, raw, 'utf-8', {}))
+            types['System.Linq.Queryable'] = queryable
+            bindings.source_extension_names.add('OfType')
+            bindings.extension_bindings.methods['OfType'] = [('N', ('N.Extensions', 'Case.cs', 1, 1))]
+            self.assertIsNone(bindings.linq_oftype_sequence_reference(call, method, owner, raw, 'utf-8', {}))
+
+    def test_grouped_todictionary_excludes_only_exact_visible_table_class_receivers(self):
+        import json
+        from csharp_extension_binding import ExtensionBindings
+        path = Path(__file__).with_name('tests') / 'binding' / 'linq_grouped_todictionary_source_collisions.json'
+        types = {name: (kind, tuple(bases), frozenset(members), indexer, *rest)
+                 for name, (kind, bases, members, indexer, *rest) in json.loads(path.read_text()).items()}
+        bindings = ReceiverBindings(['N.Cookie'], external_types=types)
+        extensions = bindings.extension_bindings = ExtensionBindings()
+        bindings.source_extension_names.add('ToDictionary')
+        reference = ('N.Cookie', 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<global::N.Cookie>')
+        visible = {'', 'N', 'E', 'System.Linq'}
+
+        def row(namespace, receiver, line):
+            return namespace, ('E.Extensions', 'Case.cs', line, 1), None, 2, False, None, True, receiver, False, 2, None
+
+        table = row('E', '@external::System.Data.DataTable', 1)
+        view = row('E', '@external::System.Data.DataView', 2)
+        extensions.methods['ToDictionary'] = [table, view, row('Other', None, 3)]
+        self.assertTrue(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
+        self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible | {'Other'}))
+        for receiver in (None, '@external::System.Object', '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<global::N.Cookie>',
+                         '@global::N.Cookie', '@external::Unknown.Class'):
+            extensions.methods['ToDictionary'] = [table, view, row('E', receiver, 3)]
+            self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
+        extensions.methods['ToDictionary'] = [table, view]
+        bindings.types.add('System.Data.DataTable')
+        self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
+        bindings.types.remove('System.Data.DataTable')
+        self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(('N.Cookie', 'external::System.Data.DataTable'), visible))
+        extensions.methods.clear()
+        self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
+        extensions.methods['ToDictionary'] = [table, view]
+        bindings.source_extension_inventory_complete = False
+        self.assertFalse(bindings.source_grouped_dictionary_extensions_absent(reference, visible))
+
+    def test_grouped_anonymous_projection_metadata_cache_strict_slots(self):
+        import json
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        path = Path(__file__).with_name('tests') / 'binding' / 'anonymous_grouped_data_row.json'
+        grouping = 'System.Linq.IGrouping' + chr(96) + '2'
+        enumerable = 'System.Linq.Enumerable'
+        selected = json.loads(path.read_text())
+        from csharp_assembly_cache import _decode
+        # Real reference signatures were selected into this fixture.
+        payload = {name: selected[name] for name in (grouping, enumerable)}
+        types, _ = _decode(json.dumps([payload, None, None, None]), False)
+        self.assertEqual(types[grouping][34], {'Key': 0})
+        self.assertEqual(len(types[enumerable][34]['Count']), 2)
+        self.assertEqual(len(types[enumerable][34]['OrderBy']), 2)
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', set(), types, None)
+            self.assertEqual(cache.get('hash', set()), (types, None))
+        for invalid in (False, 1, None):
+            changed = json.loads(json.dumps(payload))
+            changed[grouping][34]['Key'] = invalid
+            with self.assertRaises(ValueError):
+                _decode(json.dumps([changed, None, None, None]), False)
+        changed = json.loads(json.dumps(payload))
+        changed[enumerable][34]['Count'][0][0] = True
+        with self.assertRaises(ValueError):
+            _decode(json.dumps([changed, None, None, None]), False)
 
     def test_grouped_linq_requires_unique_signature_and_exact_element_slot(self):
         import json

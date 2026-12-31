@@ -1,0 +1,8 @@
+{
+  "System.Exception": ["class", ["System.Object"], [], ""],
+  "System.ArgumentException": ["class", ["System.Exception"], [], ""],
+  "System.Uri": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""],
+  "System.Collections.Generic.List`1": ["class", ["System.Object"], [], ""],
+  "System.Action`3": ["class", ["System.MulticastDelegate"], [], ""]
+}

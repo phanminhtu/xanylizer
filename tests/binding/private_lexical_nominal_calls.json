@@ -1,0 +1,5 @@
+{
+  "System.Dynamic.DynamicObject": ["class", ["System.Object"], [], ""],
+  "System.ComponentModel.BindingList`1": ["class", ["System.Object"], [], ""],
+  "System.Object": ["class", [], [], ""]
+}

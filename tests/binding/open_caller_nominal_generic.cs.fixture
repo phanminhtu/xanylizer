@@ -1,0 +1,27 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+    class Filter {}
+    class Base {}
+    class Source : Base {
+        public List<T> Read<T>(Filter filter = null) where T : class => null; // target:closed
+        public List<T> Read<T>(Expression<Func<T,bool>> predicate) where T : class { // target:open
+            return Read<T>(Translate(predicate.Body)); // call:closed,translate
+        }
+        private static Filter Translate(Expression expression) => null; // target:translate
+    }
+    class Wrapper {
+        Source Data { get; }
+        public List<T> Read<T>(Filter filter) where T : class {
+            return Data.Read<T>(filter); // call:closed
+        }
+        public List<T> Read<T>(object value = null) where T : class {
+            var filter = new Filter();
+            return Data.Read<T>(filter); // call:closed
+        }
+        public List<T> Read<T>(Expression<Func<T,bool>> predicate) where T : class {
+            return Data.Read<T>(predicate); // call:open
+        }
+    }
+}

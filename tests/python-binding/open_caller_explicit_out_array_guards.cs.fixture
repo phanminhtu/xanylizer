@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Source {
+        string Build(string name,out Uri[] args) { args=null; return name; }
+        List<T> Collect<T>(string name,params Uri[] args) where T : class => null; // target:collect
+        List<T> Other<T>(string name,params Uri[] args) where T : class => null; // target:other
+        List<T> Other<T>(string name,params object[] args) where T : class => null;
+        public List<T> Implicit<T>(string name) where T:class {
+            string command = Build(name,out var args);
+            return Collect<T>(command,args); // skip
+        }
+        public List<T> Conditional<T>(string name,bool flag) where T:class {
+            string command = flag ? Build(name,out Uri[] args) : "";
+            return Collect<T>(command,args); // skip
+        }
+        public List<T> Shadow<T>(string name) where T:class {
+            string command = Build(name,out Uri[] args);
+            {
+                Uri[] args = null;
+                return Collect<T>(command,args); // skip
+            }
+        }
+        public List<T> Named<T>(string name) where T:class {
+            string command = Build(name,out Uri[] args);
+            return Collect<T>(name:command,args:args); // skip
+        }
+        public List<T> Expanded<T>(string name) where T:class {
+            string command = Build(name,out Uri[] args);
+            return Collect<T>(command,args[0]); // skip
+        }
+        public List<T> Competing<T>(string name) where T:class {
+            string command = Build(name,out Uri[] args);
+            return Other<T>(command,args); // skip
+        }
+        public List<T> WrongConstraint<T>(string name) where T:struct {
+            string command = Build(name,out Uri[] args);
+            return Collect<T>(command,args); // skip
+        }
+        public List<T> WrongScope<T>(string name) where T:class {
+            string command = Build(name,out Uri[] args);
+            {
+                return Collect<T>(command,args); // skip
+            }
+        }
+    }
+}

@@ -33,7 +33,21 @@
     "class",
     [],
     [],
-    ""
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false
   ],
   "System.Type": [
     "class",
@@ -41,7 +55,21 @@
       "System.Object"
     ],
     [],
-    ""
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false
   ],
   "System.Activator": [
     "class",
@@ -80,7 +108,55 @@
     {},
     {},
     {
-      "CreateInstance": "@external::System.Type"
+      "CreateInstance": "@external::System.Type",
+      "CreateInstanceOtherFormals": [
+        "@external::System.ActivationContext",
+        "@external::System.AppDomain"
+      ]
     }
+  ],
+  "System.ActivationContext": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false
+  ],
+  "System.AppDomain": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false
   ]
 }

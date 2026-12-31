@@ -1,0 +1,25 @@
+using System;
+namespace N {
+    class Source {
+        protected void Exception(string message, string query, Uri[] parameters = null) {} // target:log
+        void Ordinary(Exception ex, string query, Uri[] parameters) {
+            string message = ex.Message;
+            Exception(message, query, parameters); // call:log
+        }
+        void Catch(string query, params Uri[] parameters) {
+            try { throw new Exception(); }
+            catch (Exception ex) {
+                string message = ex.Message;
+                Exception(message, query, parameters); // call:log
+            }
+        }
+        void SiblingCatch(string query, params Uri[] parameters) {
+            try { throw new ArgumentException(); }
+            catch (ArgumentException ex) {
+                string message = ex.Message;
+                Exception(message, query, parameters); // call:log
+            }
+            catch (Exception) {}
+        }
+    }
+}

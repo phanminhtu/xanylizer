@@ -129,12 +129,17 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
     if node.id in cache:
         return cache[node.id]
     cache[node.id] = None
+    grouped_values = {}
     if extension_context:
-        bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1])
+        if not bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1]):
+            grouped_values = bindings.framework_grouped_anonymous_values(
+                node, method, owner, raw, codec, aliases, extension_context[1]) or {}
 
     def expression_type(expression, nesting=0):
         if not expression or nesting + depth > 16 or expression.has_error:
             return None
+        if expression.id in grouped_values:
+            return grouped_values[expression.id]
         if expression.type == 'anonymous_object_creation_expression':
             shape = anonymous_shape(expression, method, owner, raw, codec, bindings, aliases, cache,
                                     extension_context, depth + nesting + 1)

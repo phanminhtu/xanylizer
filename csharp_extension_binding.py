@@ -239,6 +239,7 @@ class ExtensionBindings:
         self.array_shapes = {}
         self.enumerable_actions = set()
         self.hashset_actions = set()
+        self.dictionary_projection_actions = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
@@ -397,6 +398,16 @@ class ExtensionBindings:
             elif shape == ('concrete_collection', 1) and generic_enumerable_action_shape(
                     method, rows, raw, codec, bindings, owner, receiver_kind='HashSet'):
                 self.hashset_actions.add(location)
+            elif shape == ('concrete_collection', 1):
+                # generic_array_shape already verified exact Dictionary<K,V>
+                # and matching Action<K/V>, including generic slots and scope.
+                receiver_spelling = re.sub(r'\s+', '', raw[receiver_node.start_byte:receiver_node.end_byte].decode(codec))
+                action = bindings.external_types.get('System.Action' + chr(96) + '1')
+                if (action and action[0] == 'class' and action[1][:1] == ('System.MulticastDelegate',) and
+                        'System.Action' + chr(96) + '1' not in bindings.types):
+                    for title, suffix in (('Keys', '.KeyCollection'), ('Values', '.ValueCollection')):
+                        if receiver_spelling.endswith(suffix):
+                            self.dictionary_projection_actions[location] = title
         if (base_simple and nominal and bindings.external_types[nominal[11:]][0] == 'class' and
                 generic and not params and not by_reference and not any(optional)):
             shape = generic_func_selector_shape(method, raw, codec, bindings, owner, aliases, nominal)
@@ -695,10 +706,83 @@ class ExtensionBindings:
             bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
         return [(invocation, name, candidates[0][1])]
 
+    def dictionary_projection_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Choose exact Dictionary nested collection extension over interface conversions."""
+        if (not self.dictionary_projection_actions or self.static_import or not namespaces or
+                not self.global_scope_complete or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression':
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'member_access_expression' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.dictionary_projection_actions for row in rows):
+            return None
+        from csharp_assembly_types import valid_extension_namespace
+        if (spelling in OBJECT_MEMBERS or not bindings.source_extension_inventory_complete or
+                '' not in namespaces or any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        projection = bindings.concrete_dictionary_projection_element(receiver, spelling, method, owner, raw, codec, aliases)
+        if not projection:
+            return None
+        title, slot = projection
+        element = slot[1:] if slot.startswith('#') else '@' + slot
+        if not slot.startswith('global::') or not bindings.resolve((owner, slot)):
+            return None
+        # Direct source getters/writes or a proved source copy constructor
+        # exclude Action<object>. External element methods remain separate.
+        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+        if not shape or shape[0] != 1:
+            return None
+        copy_arguments = source_copy_callback_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+        if not shape[2] and copy_arguments is None:
+            return None
+        exact, visible = [], set()
+        for row in rows:
+            if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                continue
+            candidate = self.array_shapes.get(row[1])
+            if not candidate or candidate[1] != 1:
+                return None
+            if candidate[0] == 'array':
+                continue
+            if candidate[0] == 'concrete_collection':
+                if self.dictionary_projection_actions.get(row[1]) == title:
+                    exact.append(row)
+                    visible.add(row[0])
+                continue
+            if candidate[0] == 'object_sequence':
+                # Retain the namespace even if Action<object> cannot bind.
+                visible.add(row[0])
+                continue
+            if candidate[0] != 'interface':
+                return None
+            visible.add(row[0])
+        if len(exact) != 1 or len(visible) != 1:
+            return None
+        arguments = invocation.child_by_field_name('arguments')
+        argument = next(c for c in arguments.named_children if c.type == 'argument')
+        expression = next(c for c in argument.named_children if c.type == 'lambda_expression')
+        parameter = expression.child_by_field_name('parameters')
+        parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        bindings.contextual_parameters[expression.id] = parameter_name, (owner, slot)
+        if copy_arguments:
+            bindings.proven_nominal_arguments.update(copy_arguments)
+        return [(invocation, name, exact[0][1])]
+
     def dictionary_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Bind a proved dictionary Action<T> and retain any proved contextual call."""
         from csharp_scalar_binding import scalar_arguments
 
+        projection = self.dictionary_projection_action_call(invocation, method, owner, raw, codec, bindings, aliases, namespaces)
+        if projection:
+            return projection
         if (not self.enumerable_actions or self.static_import or not namespaces or invocation.has_error or
                 method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
             return None
@@ -1405,6 +1489,15 @@ class ExtensionBindings:
         list_type = 'System.Collections.Generic.List' + chr(96) + '1'
         reference = bindings.declared_nominal_collection_reference(
             receiver, method, owner, raw, codec, aliases, frozenset({list_type}), allow_nominal=True)
+        if not reference:
+            root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+            inferred = root[1] if root and root[0] == 'type' else None
+            from csharp_receiver_binding import generic_parts
+            parts = generic_parts(inferred[1]) if inferred else None
+            if (parts and parts[0] == 'external::' + list_type and len(parts[1]) == 1 and
+                    bindings.exact_closed_nominal_slot(owner, inferred[1]) and
+                    cli_extension_absent(spelling, bindings, namespaces)):
+                reference = inferred
         value = '@' + reference[1] if reference else (bindings.linq_source_member_value(
             receiver, method, owner, raw, codec, aliases) or bindings.source_zero_sequence_result(
                 bindings.receiver(receiver, method, owner, raw, codec, aliases), owner))
@@ -2809,10 +2902,17 @@ def static_callback_requires_element(node, parameter, element, method, owner, ra
         return False
     value = bindings.value_type(qualifier, raw, codec, owner, method, aliases)
     info = bindings.external_types.get('System.Activator')
+    proof = info[28] if info and len(info) > 28 and isinstance(info[28], dict) else {}
+    competing = proof.get('CreateInstanceOtherFormals', ())
+    if (not isinstance(competing, (tuple, list)) or
+            any(formal not in ('@external::System.AppDomain', '@external::System.ActivationContext') or
+                not callback_conversion_excluded(element, formal, bindings) or
+                not callback_conversion_excluded('object', formal, bindings) for formal in competing)):
+        return False
     return bool(value == '@external::System.Activator' and 'System.Activator' not in bindings.types and
                 'System.Type' not in bindings.types and bindings.external_types.get('System.Type', (None,))[0] == 'class' and
                 info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
-                len(info) > 28 and isinstance(info[28], dict) and info[28].get('CreateInstance') == element and
+                proof.get('CreateInstance') == element and
                 bindings.external_extension_safe((owner, 'external::System.Object'), 'CreateInstance') and
                 callback_conversion_excluded('object', element, bindings))
 
@@ -2921,6 +3021,55 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
             return len(info) > 12 and spelling in info[12]
         current = info[1][0] if info[1] else None
     return False
+
+
+def source_copy_callback_shape(invocation, element, method, owner, raw, codec, bindings, aliases):
+    """An exact same-source-type copy constructor rejects Action<object>."""
+    target = bindings.resolve((owner, element[1:])) if element.startswith('@global::') else None
+    if (target not in bindings.classes or '+' in target or bindings.type_parameters.get(target) or
+            bindings.source_copy_constructors.get(target) != [True]):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    argument = next((c for c in args.named_children if c.type == 'argument'), None) if args else None
+    expression = next((c for c in argument.named_children if c.type == 'lambda_expression'), None) if argument else None
+    parameter = expression.child_by_field_name('parameters') if expression else None
+    body = expression.child_by_field_name('body') if expression else None
+    if not parameter or parameter.type != 'implicit_parameter' or not body:
+        return None
+    parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    lexical, scoped, inner = (local_names(method, raw, codec),
+                              anonymous_shadows(invocation, method, raw, codec),
+                              local_names(body, raw, codec))
+    if lexical is None or scoped is None or inner is None or parameter_name in lexical | scoped | inner:
+        return None
+    pending, proved, copy_arguments = [body], False, {}
+    while pending:
+        node = pending.pop()
+        if node.type == 'object_creation_expression' and not node.has_error:
+            kind, arguments = node.child_by_field_name('type'), node.child_by_field_name('arguments')
+            rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+            if (kind and len(rows) == 1 and rows[0].type == 'argument' and
+                    not rows[0].child_by_field_name('name')):
+                parts = [c for c in rows[0].children if c.type != 'comment']
+                if (len(parts) == 1 and parts[0].type == 'identifier' and
+                        raw[parts[0].start_byte:parts[0].end_byte].decode(codec).removeprefix('@') == parameter_name and
+                        bindings.resolve(bindings.reference(kind, owner, method, raw, codec, aliases)) == target):
+                    if not bindings.implicit_conversion('object', element):
+                        proved = True
+                        # A direct syntactically complete one-argument call
+                        # receives a statically typed new source object.
+                        arg = node.parent
+                        arguments = arg.parent if arg and arg.type == 'argument' else None
+                        call = arguments.parent if arguments and arguments.type == 'argument_list' else None
+                        if (call and call.type == 'invocation_expression' and
+                                call.child_by_field_name('arguments') == arguments and
+                                [c for c in arguments.named_children if c.type != 'comment'] == [arg] and
+                                not arg.child_by_field_name('name') and
+                                [c for c in arg.children if c.type != 'comment'] == [node]):
+                            copy_arguments[call.id] = (element,)
+        pending.extend(node.named_children)
+    return copy_arguments if proved else None
 
 
 def constructor_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases):

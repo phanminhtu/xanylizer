@@ -1,0 +1,22 @@
+namespace N {
+    enum Mode { A, B }
+    class Base {
+        public static bool Try(Mode mode, string address, out Base result) { result = new Base(); return true; } // target:base_try
+        public static Base Parse(Mode mode, string address) => new Base(); // target:base_parse
+    }
+    class Derived : Base {
+        public static bool Try(string address, out Derived result) { // target:own_try
+            Base proxy;
+            bool success = Try(Mode.A, address, out proxy); // call:base_try
+            result = proxy as Derived;
+            return success;
+        }
+        public static Derived Parse(string address) => // target:own_parse
+            Parse(Mode.A, address) as Derived; // call:base_parse
+        static void Run(string address) {
+            Parse(address); // call:own_parse
+            Derived result;
+            Try(address, out result); // call:own_try
+        }
+    }
+}

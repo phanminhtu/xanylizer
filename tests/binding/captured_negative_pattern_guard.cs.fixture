@@ -1,0 +1,33 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo {
+    public class Table {
+        public string Name {get;} // target:name
+    }
+    public class Other {
+        public string Name {get;} // target:other
+    }
+    public class Caller {
+        public int Run(object input, List<string> rows) {
+            if (!(input is Table table)) return 0;
+            _ = table.Name; // read:name
+            return rows.Where(row => row == table.Name).Count(); // read:name
+        }
+        public int Nested(object input, List<string> rows) {
+            if (input is not Table table) throw new InvalidOperationException();
+            try {
+                foreach (var row in rows) {
+                    Func<string, Func<bool>> predicate = key => () => key == table.Name; // read:name
+                    if (predicate(row)()) return 1;
+                }
+                return 0;
+            }
+            finally {}
+        }
+        public string ShadowTyped(Other item) {
+            Func<Other, string> predicate = (Other other) => other.Name; // read:other
+            return predicate(item);
+        }
+    }
+}

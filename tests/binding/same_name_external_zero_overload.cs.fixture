@@ -1,0 +1,16 @@
+using System.Threading;
+using System.Threading.Tasks;
+namespace Demo {
+    public class Caller {
+        private CancellationTokenSource CancellationTokenSource = new(); // target:cancel
+        private Task Task = new(() => {}); // target:task
+        public void Run() {
+            CancellationTokenSource.Cancel(); // read:cancel
+            Task.Start(); // read:task
+            _ = Task.CompletedTask; // skip
+        }
+        public void Shadow(CancellationTokenSource CancellationTokenSource) {
+            CancellationTokenSource.Cancel(); // skip
+        }
+    }
+}

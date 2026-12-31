@@ -1,0 +1,41 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Source {
+        protected void Exception(string message, string query, Uri[] parameters = null) {} // target:log
+        void Bad(Exception ex, string query, Uri[] parameters) {
+            Action<string, string, Uri[]> Exception = null;
+            string message = ex.Message;
+            Exception(message, query, parameters); // skip
+        }
+        void WrongArray(Exception ex, string query, List<Uri> parameters) {
+            string message = ex.Message;
+            Exception(message, query, parameters); // skip
+        }
+        void WrongType(Exception ex, string query, int[] parameters) {
+            string message = ex.Message;
+            Exception(message, query, parameters); // skip
+        }
+        void Named(Exception ex, string query, Uri[] parameters) {
+            string message = ex.Message;
+            Exception(message: message, query: query, parameters: parameters); // skip
+        }
+        void MalformedShadow(Exception ex, string query, Uri[] parameters) {
+            string message = ex.Message;
+            {
+                string message = "";
+                Exception(message, query, parameters); // skip
+            }
+        }
+        void HiddenUnicode(Exception ex, string query, Uri[] parameters) {
+            Action<string, string, Uri[]> \u0045xception = null;
+            string message = ex.Message;
+            Exception(message, query, parameters); // skip
+        }
+        void BareMethodGroup(Exception ex, string query, Uri[] parameters) {
+            Action<string, string, Uri[]> other = Exception;
+            string message = ex.Message;
+            Exception(message, query, parameters); // skip
+        }
+    }
+}
