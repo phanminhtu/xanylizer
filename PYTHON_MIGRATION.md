@@ -890,7 +890,13 @@ direct ItemN access or var initialized from that verified tuple getter
 preserves the tuple element types, without treating the whole tuple as a
 primitive. Other constructed getter results remain outside this proof.
 The CLI decoder also records exact supported indexer parameter signatures
-when all public getters have a common result. For an array extension lambda,
+when all public getters have a common result. A separate exact generic
+indexer signature records a single public instance getter returning one
+VAR and accepting one VAR. Closed nominal Dictionary declarations can
+substitute these positions when the scalar key type is exact; source
+getter chains or scalar results then bind without treating the legacy
+[key] value-only encoding as proof. Other key types and static collection
+members remain outside this initial rule. For an array extension lambda,
 a captured explicitly typed int/string parameter, local or instance member (or a verified
 getter on it) can serve as the index key only when that one-argument signature
 is known. This proves the competing Action<object> cannot index the parameter.

@@ -799,7 +799,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         target = bindings.resolve(ref)
         return bindings.scalar_member(target, name(member), owner, False, ref) if target else None
 
-    def source_collection_element(n):
+    def source_collection_element(n, dictionary_only=False):
         if n.type != 'element_access_expression':
             return None
         expression, subscript = n.child_by_field_name('expression'), n.child_by_field_name('subscript')
@@ -809,7 +809,13 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
         values = [c for c in arguments[0].named_children if c.type != 'comment']
         if len(values) != 1 or len([c for c in arguments[0].children if c.type != 'comment']) != 1:
             return None
-        if primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context) != 'int':
+        dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases or {})
+        if dictionary_only and not dictionary:
+            return None
+        key = primitive_receiver(values[0], method, owner, raw, codec, bindings, aliases, extension_context)
+        if dictionary:
+            return bindings.dictionary_indexer_reference(dictionary, '#' + key) if key else None
+        if key != 'int':
             return None
         collection = source_member_value(expression)
         if not collection:
@@ -918,7 +924,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal', 'interpolated_string_expression'):
         return 'string' if not name(node).endswith('u8') else None
     if node.type == 'element_access_expression':
-        ref = reference(node)
+        ref = source_collection_element(node, dictionary_only=True) or reference(node)
         return ref[1][1:] if ref and ref[1].startswith('#') and ref[1][1:] in PRIMITIVES else None
     if node.type == 'member_access_expression':
         receiver = node.child_by_field_name('expression')

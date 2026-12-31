@@ -1014,6 +1014,66 @@ class ReceiverBindings:
             pending.extend(info[1][:1] if info[0] in ('class', 'struct') else info[1])
         return True
 
+    def dictionary_indexer_reference(self, reference, key):
+        """Substitute the verified VAR indexer signature on nominal Dictionary."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        parts = generic_parts(reference[1]) if reference else None
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        if not parts or parts[0] != 'external::' + dictionary or len(parts[1]) != 2:
+            return None
+        info = self.external_types.get(dictionary)
+        if not info or info[0] != 'class' or len(info) < 10 or not info[9] or len(info[9]) != 2:
+            return None
+        # A single public getter, proven from the full CLI signature. No
+        # guessing from the old [key] value-only reference encoding.
+        result, parameter = info[9]
+        if result not in (0, 1) or parameter not in (0, 1):
+            return None
+        actual, value = parts[1][parameter], parts[1][result]
+        if actual != key or not key.startswith('#') or key[1:] not in SCALAR_TYPES | {'object'}:
+            return None
+        if value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}:
+            return reference[0], value
+        candidate = reference[0], value
+        return candidate if value.startswith('global::') and self.resolve(candidate) else None
+
+    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases):
+        """Keep the nominal Dictionary declaration without changing legacy [key] references."""
+        if node.type != 'identifier' or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        current, kind = node.parent, None
+        while current != method:
+            if not current or current.type in SCOPED_EXPRESSIONS:
+                return None
+            if current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    statement, declaration, _, _ = entry
+                    if (statement.end_byte > node.start_byte or
+                            any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                        return None
+                    kind = declaration.child_by_field_name('type')
+                    if not kind or kind.type == 'implicit_type':
+                        return None
+                    break
+            current = current.parent
+        if kind is None:
+            parameters = method.child_by_field_name('parameters')
+            matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                       (name := p.child_by_field_name('name')) and
+                       raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
+            if len(matches) != 1:
+                return None
+            kind = matches[0].child_by_field_name('type')
+        value = self.value_type(kind, raw, codec, owner, method, aliases)
+        if not value or not value.startswith('@external::System.Collections.Generic.Dictionary' + chr(96) + '2<'):
+            return None
+        root = self.receiver(node, method, owner, raw, codec, aliases)
+        return (owner, value[1:]) if root and root[0] == 'type' and root[1] == self.reference(
+            kind, owner, method, raw, codec, aliases) else None
+
     def external_indexer(self, reference, key_type=None):
         if not reference:
             return None

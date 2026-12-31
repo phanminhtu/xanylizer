@@ -1,0 +1,24 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item { public string Name { get; set; } }
+    class Model {
+        void Run(Dictionary<int,Item> values, Dictionary<string,Item> names, int id, string key,
+                 Dictionary<int,string> texts, Dictionary<string,int> numbers) {
+            values[1].Name.Flag(); // call:text
+            values[id].Name.Flag(); // call:text
+            names[key].Name.Flag(); // call:text
+            Dictionary<int,Item> local = new Dictionary<int,Item>();
+            local[id].Name.Flag(); // call:text
+            texts[id].Flag(); // call:text
+            numbers[key].Flag(); // call:number
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this int value) => true; // target:number
+        public static bool Flag(this object value) => false;
+    }
+}

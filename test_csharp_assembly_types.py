@@ -9,7 +9,7 @@ from csharp_assembly_types import assembly_types, reference_types
 from csharp_receiver_binding import ReceiverBindings
 
 
-def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False):
+def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False, generic_indexer=False):
     strings = bytearray(b'\0')
 
     def string(value):
@@ -41,6 +41,15 @@ def managed_fixture(generic=False, generic_getters=False, nested_ancestry=False)
             (0x806, 'get_Conflict', b'\x20\x00\x13\x00'),
             (6, 'Conflict', b'\x20\x00\x13\x01'),
         ] if generic_getters else [])
+        if generic_indexer:
+            signature = b'\x20\x01\x13\x01\x13\x00'
+            if generic_indexer == 'mvar':
+                signature = signature[:-2] + b'\x1e\x00'
+            if generic_indexer == 'trailing':
+                signature += b'\x08'
+            getters.append((0x816 if generic_indexer == 'static' else 0x806, 'get_Item', signature))
+            if generic_indexer == 'ambiguous':
+                getters.append((0x806, 'get_Item', b'\x20\x01\x13\x00\x13\x01'))
         tables = bytearray(struct.pack('<IBBBBQQIIIII', 0, 2, 0, 0, 1, valid, 0, 5 if nested_ancestry else 4, 8, 9 + len(getters), 2, 3))
     else:
         tables = bytearray(struct.pack('<IBBBBQQIIII', 0, 2, 0, 0, 1, valid, 0, 2, 6, 9, 1))
@@ -188,6 +197,30 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertIsNone(bindings.external_member(reference, 'Value'))
         bindings.external_types[pair] = info[:-1]
         self.assertIsNone(bindings.external_member(reference, 'Key'))
+
+    def test_generic_indexer_requires_exact_single_var_signature(self):
+        tick = chr(96)
+        name = 'Example.Generic' + tick + '2'
+        info = assembly_types(managed_fixture(generic=True, generic_indexer=True), {'Item'})[name]
+        self.assertEqual(info[9], (1, 0))
+        self.assertIsNone(info[3])
+        for mode in ('mvar', 'trailing', 'static', 'ambiguous'):
+            invalid = assembly_types(managed_fixture(generic=True, generic_indexer=mode), {'Item'})[name]
+            self.assertLess(len(invalid), 10, mode)
+        dictionary = 'System.Collections.Generic.Dictionary' + tick + '2'
+        bindings = ReceiverBindings(['N.Item'], external_types={dictionary: info})
+        ref = ('N.Caller', 'external::' + dictionary + '<#int,global::N.Item>')
+        self.assertEqual(bindings.dictionary_indexer_reference(ref, '#int'), ('N.Caller', 'global::N.Item'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#long'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#string'))
+        self.assertIsNone(bindings.dictionary_indexer_reference(
+            ('N.Caller', 'external::' + dictionary + '<#int,unknown>'), '#int'))
+        swapped = ('N.Caller', 'external::' + dictionary + '<#string,#int>')
+        self.assertEqual(bindings.dictionary_indexer_reference(swapped, '#string'), ('N.Caller', '#int'))
+        bindings.external_types[dictionary] = info[:9] + ((0, 1),)
+        self.assertEqual(bindings.dictionary_indexer_reference(swapped, '#int'), ('N.Caller', '#string'))
+        bindings.external_types[dictionary] = info[:9]
+        self.assertIsNone(bindings.dictionary_indexer_reference(ref, '#int'))
 
     def test_external_indexer_key_requires_exact_metadata(self):
         types = assembly_types(managed_fixture(), {'Reserved'})

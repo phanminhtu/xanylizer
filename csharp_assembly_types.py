@@ -216,8 +216,8 @@ def assembly_types(data, member_names=()):
                 name, '@external::' + name if name else None)
         return None
 
-    def generic_getter_position(at, arity):
-        """Exact public instance getter signature returning a type VAR."""
+    def generic_getter_signature(at, arity, parameters):
+        """Exact instance getter returning a VAR with zero or one VAR arguments."""
         if not blobs or not arity:
             return None
         value = integer(at + 8 + string_size, blob_size)
@@ -228,10 +228,17 @@ def assembly_types(data, member_names=()):
         if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
             return None
         count, cursor = compressed(cursor + 1, end)
-        if count or cursor >= end or number('B', cursor) != 0x13:
+        if count != parameters:
             return None
-        position, cursor = compressed(cursor + 1, end)
-        return position if cursor == end and position < arity else None
+        positions = []
+        for _ in range(count + 1):
+            if cursor >= end or number('B', cursor) != 0x13:
+                return None
+            position, cursor = compressed(cursor + 1, end)
+            if position >= arity:
+                return None
+            positions.append(position)
+        return tuple(positions) if cursor == end else None
 
     def method_signature(at, vector=False):
         """Decode a default instance signature with scalar/nominal types."""
@@ -305,7 +312,7 @@ def assembly_types(data, member_names=()):
         kind = ('interface' if flags & 0x20 else 'struct' if parent in ('System.ValueType', 'System.Enum')
                 else 'class')
         names, indexers, indexer_signatures, getters, overloads = set(), [], [], {}, {}
-        generic_getters, direct_names = {}, set()
+        generic_getters, generic_indexers, direct_names = {}, [], set()
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -316,6 +323,8 @@ def assembly_types(data, member_names=()):
             for row in range(fields, end_fields):
                 at = offsets[4] + (row - 1) * sizes[4]
                 name = string(integer(at + 2, string_size))
+                if arity and name == 'Item':
+                    direct_names.add(name)
                 if name in member_names:
                     names.add(name)
                     direct_names.add(name)
@@ -323,10 +332,16 @@ def assembly_types(data, member_names=()):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
-                if arity and name.startswith('get_') and name[4:] in member_names:
-                    position = (generic_getter_position(at, arity) if method_flags & 7 == 6 and
-                                method_flags & 0x800 and not method_flags & 0x10 else None)
-                    generic_getters.setdefault(name[4:], []).append(position)
+                if arity and name == 'Item':
+                    direct_names.add(name)
+                if arity and name.startswith('get_'):
+                    public_instance = method_flags & 7 == 6 and method_flags & 0x800 and not method_flags & 0x10
+                    if name == 'get_Item':
+                        signature = generic_getter_signature(at, arity, 1) if public_instance else None
+                        generic_indexers.append(signature)
+                    elif name[4:] in member_names:
+                        signature = generic_getter_signature(at, arity, 0) if public_instance else None
+                        generic_getters.setdefault(name[4:], []).append(signature[0] if signature else None)
                 if (name == 'get_Item' and method_flags & 7 == 6 and
                         method_flags & 0x800 and not method_flags & 0x10):
                     indexers.append(getter_return(at, indexed=True))
@@ -371,6 +386,10 @@ def assembly_types(data, member_names=()):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()))
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (positions,)
+        if len(generic_indexers) == 1 and generic_indexers[0] is not None and 'Item' not in direct_names:
+            entry = result[definitions[i]]
+            defaults = ({}, {}, (), (None, ()), {})
+            result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_indexers[0],)
     return result
 
 
