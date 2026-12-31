@@ -1,0 +1,76 @@
+{
+  "System.Action`1": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [
+      "System.Collections.IEnumerable"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    []
+  ],
+  "System.String": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ]
+}

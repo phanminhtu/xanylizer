@@ -1999,6 +1999,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     nominal_result = (extensions.nominal_result_reference(
                         receiver, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
                         if spelling in extensions.methods and receiver.type in ('identifier', 'invocation_expression') else None)
+                    if (not nominal_result and spelling in extensions.methods and receiver.type == 'identifier' and
+                            argument_count(node) == 0 and node.parent and node.parent.type == 'binary_expression' and
+                            (operator := node.parent.child_by_field_name('operator')) and operator.type == '+' and
+                            not node.has_error):
+                        # The concatenation proof can use an independent
+                        # zero-argument extension on a captured nominal value.
+                        # Publish only an exact source string result after the
+                        # same lexical and CLI collision checks.
+                        namespaces = extension_scope(owner, node)
+                        nominal = bindings.external_expression_reference(receiver, parent, owner, projected, codec, aliases)
+                        if (nominal and nominal[1].startswith('external::') and namespaces and
+                                extensions.cli_extension_absent(spelling, bindings, namespaces)):
+                            location = extensions.resolve_external_nominal(spelling, '@' + nominal[1], 0, namespaces, [], bindings)
+                            if extensions.scalar_returns.get(location) == 'string':
+                                at = source_position(raw, name, codec, file)
+                                enclosing = source_position(raw, member, codec, file)
+                                calls.append((('verified_selector_extension', location), '.' + spelling, owner, file,
+                                              at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                              None, receiver.type, None, 0))
+                                continue
                     if not nominal_result and spelling in extensions.methods and receiver.type == 'invocation_expression':
                         nominal_result = bindings.static_external_nominal_method_result(receiver, parent, owner, projected, codec, aliases)
                     if not nominal_result and spelling in extensions.methods and receiver.type in (

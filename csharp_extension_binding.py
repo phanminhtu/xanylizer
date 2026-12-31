@@ -2661,7 +2661,7 @@ def array_lambda_key_requires_element(node, parameter, element, method, owner, r
 
 def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
     """Prove a nominal one-dimensional array; List encoding is not evidence."""
-    from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows
+    from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows, scope_shadows
 
     if method.type not in ('method_declaration', 'constructor_declaration'):
         return None
@@ -2680,6 +2680,14 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             variable = current.child_by_field_name('left')
             if (not variable or variable.type != 'identifier' or
                     raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == name):
+                return None
+        elif current.type == 'for_statement':
+            # Only cross a loop body whose entire header is proved not to
+            # introduce the array name. Header expressions remain excluded.
+            body = current.child_by_field_name('body')
+            if (current.has_error or not body or
+                    not body.start_byte <= receiver.start_byte < receiver.end_byte <= body.end_byte or
+                    scope_shadows(current, name, raw, codec) is not False):
                 return None
         elif current.type in SCOPED_EXPRESSIONS:
             return None
@@ -3096,8 +3104,9 @@ def constructor_requires_element(node, parameter, element, method, owner, raw, c
                 not bindings.implicit_conversion('object', formal))
 
 
-def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None):
-    """Both Action targets are valid when the parameter is unused or only an exact object key."""
+def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
+                                      element_value=None):
+    """Prove each parameter use accepts both the element and object delegates."""
     function = invocation.child_by_field_name('function')
     name = function.child_by_field_name('name') if function else None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') if name else ''
@@ -3112,10 +3121,51 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
     if not parameter or parameter.type != 'implicit_parameter' or not body:
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+    concat_safe = False
+    if element_value == 'string':
+        from csharp_receiver_binding import anonymous_shadows, local_names
+        lexical, scoped, inner = (local_names(method, raw, codec),
+                                  anonymous_shadows(invocation, method, raw, codec),
+                                  local_names(body, raw, codec))
+        concat_safe = (lexical is not None and scoped is not None and inner is not None and
+                       parameter_name not in lexical | scoped | inner)
+    extension_context = (bindings.extension_bindings, namespaces) if bindings.extension_bindings and namespaces else None
     pending = [body]
     while pending:
         node = pending.pop()
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
+            # The built-in string+string and string+object operations both
+            # produce a string. Prove the independent operand's static
+            # string type; syntactic '+' alone is not evidence.
+            binary = node.parent
+            if concat_safe and binary and binary.type == 'binary_expression':
+                operator = binary.child_by_field_name('operator')
+                left, right = binary.child_by_field_name('left'), binary.child_by_field_name('right')
+                other = right if left == node else left if right == node else None
+                if operator and operator.type == '+' and other and not other.has_error:
+                    operands, independent = [other], True
+                    while operands:
+                        operand = operands.pop()
+                        if (operand.type in ('lambda_expression', 'anonymous_method_expression', 'query_expression',
+                                             'interpolated_string_expression') or
+                                operand.type == 'identifier' and
+                                raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@') == parameter_name):
+                            independent = False
+                            break
+                        if operand.type == 'invocation_expression' and extension_context:
+                            called = operand.child_by_field_name('function')
+                            member = called.child_by_field_name('name') if called and called.type == 'member_access_expression' else None
+                            if member and member.type == 'identifier':
+                                called_name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                                if called_name in extension_context[0].methods and not cli_extension_absent(
+                                        called_name, bindings, namespaces):
+                                    independent = False
+                                    break
+                        operands.extend(operand.named_children)
+                    if independent:
+                        kind = primitive_receiver(other, method, owner, raw, codec, bindings, aliases, extension_context)
+                        if type(kind) is str and kind == 'string':
+                            continue
             arg = node.parent
             subscript = arg.parent if arg and arg.type == 'argument' else None
             access = subscript.parent if subscript and subscript.type == 'bracketed_argument_list' else None
@@ -3158,7 +3208,7 @@ def declared_array_call(invocation, receiver, method, owner, raw, codec, binding
         return None
     shape = lambda_action_shape(invocation, element_value, method, owner, raw, codec, bindings, aliases)
     if shape and shape[0] == 1 and not shape[2] and array_action_object_key_or_unused(
-            invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+            invocation, method, owner, raw, codec, bindings, aliases, namespaces, element_value):
         return 1, element_value, True  # Both callbacks valid; array receiver has identity conversion.
     return shape
 
@@ -3875,8 +3925,13 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                 if actual or nominal and nominal[1].startswith('external::'):
                     from csharp_scalar_binding import scalar_arguments
                     values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
-                    if (values is None and actual in PRIMITIVES and not node.has_error and
-                            not any(c.type != 'comment' for c in arguments.named_children)):
+                    binary = node.parent
+                    nominal_concat = (nominal and nominal[1].startswith('external::') and binary and
+                                      binary.type == 'binary_expression' and
+                                      (operator := binary.child_by_field_name('operator')) and operator.type == '+' and
+                                      cli_extension_absent(name(member), bindings, namespaces))
+                    if (values is None and (actual in PRIMITIVES or nominal_concat) and
+                            not node.has_error and not any(c.type != 'comment' for c in arguments.named_children)):
                         # A scoped callback can prevent the regular argument
                         # proof even when there are literally no arguments.
                         # The already-proved primitive receiver and exact

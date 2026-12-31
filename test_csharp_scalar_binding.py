@@ -1370,6 +1370,30 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(receiver, methods[0], 'Reader', raw, codec, bindings) for receiver in receivers]
         self.assertEqual(kinds, ['string', None, 'string', None])
 
+    def test_declared_array_for_body_requires_nonshadowing_header(self):
+        from csharp_extension_binding import declared_array_element
+        cases = [
+            ('for (int i = 0; i < 2; i++) foreach (int n in nums) groups.Visit(g => {});', 'string'),
+            ('for (int groups = 0; groups < 2; groups++) groups.Visit(g => {});', None),
+            ('for (; value is string pattern; ) groups.Visit(g => {});', None),
+            ('for (groups.Visit(g => {}); ; ) {}', None),
+        ]
+        for statement, expected in cases:
+            with self.subTest(statement=statement):
+                raw = ('class C { void Run(int[] nums, object value) { string[] groups = new string[0]; ' +
+                       statement + ' } }').encode()
+                codec, tree = parse_source(raw)
+                method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+                pending, call = [method], None
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'invocation_expression':
+                        call = node
+                        break
+                    pending.extend(node.named_children)
+                receiver = call.child_by_field_name('function').child_by_field_name('expression')
+                self.assertEqual(declared_array_element(receiver, method, 'C', raw, codec, ReceiverBindings(['C']), {}), expected)
+
     def test_array_member_lambda_requires_object_absence_and_declared_array(self):
         from csharp_extension_binding import array_lambda_member, declared_array_element
         raw = b'class C { void Run() { fields.Visit(x => x.Name); } }'
@@ -3576,6 +3600,26 @@ class ScalarBindingTests(unittest.TestCase):
         # The pre-existing globally absent proof remains usable with old metadata.
         external['System.Object'] = obj
         self.assertTrue(cli_extension_absent('Missing', bindings))
+
+    def test_array_string_concat_requires_independent_exact_string_operand(self):
+        from csharp_extension_binding import array_action_object_key_or_unused
+        raw = b"""class C { void Run(string[] values, string prefix, object unknown) {
+            values.Visit(g => { _ = prefix + g; });
+            values.Visit(g => { _ = g + "x"; });
+            values.Visit(g => { _ = unknown + g; });
+            values.Visit(g => { _ = g + g; });
+            values.Visit(g => { _ = prefix + g; g = null; });
+        }}"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+        calls = [statement.named_children[0] for statement in method.child_by_field_name('body').named_children]
+        obj = ('class', (), frozenset(), '') + (None,) * 18 + (frozenset(),)
+        bindings = ReceiverBindings(['C'], external_types={'System.Object': obj})
+        def actual(element):
+            return [array_action_object_key_or_unused(call, method, 'C', raw, codec, bindings, {},
+                                                      {'', 'Visible'}, element) for call in calls]
+        self.assertEqual(actual('string'), [True, True, False, False, False])
+        self.assertEqual(actual('int'), [False]*5)
 
     def test_array_object_key_or_unused_rejects_other_uses(self):
         from csharp_extension_binding import array_action_object_key_or_unused
