@@ -852,6 +852,29 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
                          [['string[]'], ['int[]'], None, None, None, None, ['string[]']])
 
+    def test_proved_contextual_lambda_only_exposes_ordinary_zero_argument_member_call(self):
+        raw = b"""class C { void Run(dynamic unknown) {
+            System.Action<object> outer = value => {
+                value.F(); value.F(unknown); value.F<int>();
+                System.Action inner = () => value.F();
+            };
+        } }"""
+        codec, tree = parse_source(raw)
+        pending, calls, method, outer = [tree.root_node], [], None, None
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                method = node
+            if node.type == 'lambda_expression' and outer is None:
+                outer = node
+            if node.type == 'invocation_expression':
+                calls.append(node)
+            pending.extend(reversed(node.named_children))
+        bindings = ReceiverBindings(['C'])
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls], [None] * 4)
+        bindings.contextual_event_parameters[outer.id] = {'value': ('C', '#object')}
+        self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls], [[], None, None, None])
+
     def test_literal_arguments_survive_loop_but_not_unknown_or_anonymous_scope(self):
         raw = b"""class C { void Run(int[] items, dynamic unknown) {
             foreach (int item in items) {

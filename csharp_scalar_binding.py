@@ -387,6 +387,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if contextual_pair and current == contextual_pair[0]:
             proved_context = True
             continue
+        if current and current.type == 'lambda_expression' and bindings and (
+                current.id in bindings.contextual_event_parameters or current.id in bindings.contextual_parameters):
+            # A proved contextual lambda can carry an exact receiver. An
+            # ordinary zero-argument member call needs no captured argument
+            # inference; explicit generics, nonempty and nested unknown
+            # lambda scopes still require separate proofs.
+            function = invocation.child_by_field_name('function')
+            args = invocation.child_by_field_name('arguments')
+            member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+            if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
+                return []
         if not current or current.type in ('lambda_expression', 'anonymous_method_expression',
                 'local_function_statement'):
             return None

@@ -1,0 +1,19 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class Reader {
+        void Run(FileSystemWatcher watcher) {
+            watcher.Created += (sender, e) => {
+                e.FullPath.TextValue().HasValue(); // call:text,has
+            };
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string TextValue(this string value) => value; // target:text
+        public static bool HasValue(this string value) => true; // target:has
+        public static bool HasValue(this object value) => false;
+    }
+}
