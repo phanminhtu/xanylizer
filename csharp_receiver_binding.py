@@ -74,6 +74,14 @@ def scalar_tuple_reference(node, owner, raw, codec):
     return owner, 'tuple::<' + ','.join(values) + '>'
 
 
+def scalar_or_tuple_slot(value):
+    """Supported closed scalar or unnamed tuple argument, not a nominal type guess."""
+    from csharp_method_candidates import SCALAR_TYPES
+
+    return (value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'} or
+            value.startswith('tuple::<') and scalar_tuple_item(('', value), 'Item1') is not None)
+
+
 def scalar_tuple_item(reference, name):
     """Read ItemN only from a proven scalar tuple position."""
     from csharp_method_candidates import SCALAR_TYPES
@@ -566,11 +574,13 @@ class ReceiverBindings:
                 spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec) if identifier else ''
                 if spelling == 'KeyValuePair' and 'KeyValuePair' not in self.simple_type_names and arguments:
                     parts = [c for c in arguments.named_children if c.type != 'comment']
-                    if len(parts) == 2 and all(c.type == 'predefined_type' for c in parts):
-                        value = self.external_value_type(node, raw, codec, owner, context, aliases)
-                        definition = '@external::System.Collections.Generic.KeyValuePair' + chr(96) + '2<'
-                        if value and value.startswith(definition):
-                            return owner, value[1:]
+                    nominal = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+                    qualifier = raw[node.start_byte:identifier.start_byte].decode(codec) + spelling
+                    if (len(parts) == 2 and all(c.type in ('predefined_type', 'tuple_type') for c in parts) and
+                            self.scoped_type(qualifier, owner, context, 2, external=True) == nominal):
+                        values = [self.reference(c, owner, context, raw, codec, aliases) for c in parts]
+                        if all(value and scalar_or_tuple_slot(value[1]) for value in values):
+                            return owner, 'external::' + nominal + '<' + ','.join(value[1] for value in values) + '>'
                 prefix = raw[node.start_byte:name.start_byte].decode(codec)
                 arities = {'List': 1, 'IList': 1, 'IReadOnlyList': 1, 'Dictionary': 2,
                            'IDictionary': 2, 'IReadOnlyDictionary': 2}
@@ -1055,21 +1065,27 @@ class ReceiverBindings:
             return None
         return element
 
+    def key_value_pair_getter_reference(self, reference, name):
+        if not reference or not reference[1].startswith('external::'):
+            return None
+        constructed = generic_parts(reference[1][10:])
+        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        if not constructed or constructed[0] != pair or len(constructed[1]) != 2:
+            return None
+        info = self.external_types.get(pair)
+        if (not info or info[0] != 'struct' or name not in info[2] or len(info) < 9 or
+                not all(scalar_or_tuple_slot(value) for value in constructed[1])):
+            return None
+        position = info[8].get(name)
+        return (reference[0], constructed[1][position]) if position in (0, 1) else None
+
     def external_member(self, reference, name):
         if not reference or not reference[1].startswith('external::'):
             return None
         spelling, seen = reference[1][10:], set()
-        constructed = generic_parts(spelling)
-        pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
-        if constructed and constructed[0] == pair and len(constructed[1]) == 2:
-            from csharp_method_candidates import SCALAR_TYPES
-            info = self.external_types.get(pair)
-            if (not info or info[0] != 'struct' or name not in info[2] or len(info) < 9 or
-                    not all(value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}
-                            for value in constructed[1])):
-                return None
-            position = info[8].get(name)
-            return constructed[1][position][1:] if position in (0, 1) else None
+        bound = self.key_value_pair_getter_reference(reference, name)
+        if bound:
+            return bound[1][1:] if bound[1].startswith('#') else None
         while spelling and spelling not in seen:
             seen.add(spelling)
             info = self.external_types.get(spelling)
@@ -1315,6 +1331,12 @@ class ReceiverBindings:
             instance, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
             if instance and instance.type == 'this' and name and name.type == 'identifier':
                 return 'member', (owner, text(name))
+            if instance and instance.type == 'identifier' and name and name.type == 'identifier':
+                root = self.receiver(instance, method, owner, raw, codec, aliases)
+                if root and root[0] == 'type':
+                    reference = self.key_value_pair_getter_reference(root[1], text(name))
+                    if reference:
+                        return 'type', reference
             return None
         if node.type != 'identifier':
             return None
@@ -1399,6 +1421,9 @@ class ReceiverBindings:
                 if initializer and initializer.type == 'element_access_expression':
                     reference = self.external_expression_reference(initializer, method, owner, raw, codec, aliases)
                     return ('type', reference) if reference else None
+                if initializer and initializer.type == 'member_access_expression':
+                    root = self.receiver(initializer, method, owner, raw, codec, aliases)
+                    return root if root and root[0] == 'type' and root[1][1].startswith('tuple::<') else None
                 if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
                     return None
                 type_node = initializer.child_by_field_name('type')

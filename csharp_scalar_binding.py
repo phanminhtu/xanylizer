@@ -378,7 +378,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             reference = (bindings.bases.get(owner) if receiver.type == 'base' else
                          bindings.receiver_reference(root, owner) if receiver.type != 'this' and root else None)
             if not target and reference:
-                if receiver.type == 'identifier' and root and root[0] == 'type':
+                if receiver.type in ('identifier', 'member_access_expression') and root and root[0] == 'type':
                     kind = scalar_tuple_item(reference, spelling)
                     if kind:
                         return kind

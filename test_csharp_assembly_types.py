@@ -157,6 +157,14 @@ class AssemblyTypeTests(unittest.TestCase):
         reference = ('', 'external::' + pair + '<#int,#string>')
         self.assertEqual(bindings.external_member(reference, 'Key'), 'int')
         self.assertEqual(bindings.external_member(reference, 'Value'), 'string')
+        tuple_reference = ('', 'external::' + pair + '<tuple::<#string,#string>,tuple::<#int,#int>>')
+        self.assertEqual(bindings.key_value_pair_getter_reference(tuple_reference, 'Key'),
+                         ('', 'tuple::<#string,#string>'))
+        self.assertEqual(bindings.key_value_pair_getter_reference(tuple_reference, 'Value'),
+                         ('', 'tuple::<#int,#int>'))
+        self.assertIsNone(bindings.external_member(tuple_reference, 'Key'))
+        self.assertIsNone(bindings.key_value_pair_getter_reference(
+            ('', 'external::' + pair + '<tuple::<#string,unknown>,#int>'), 'Value'))
         self.assertIsNone(bindings.external_member(reference, 'Missing'))
         self.assertIsNone(bindings.external_member(('', 'external::' + pair + '<#int,unknown>'), 'Key'))
         bindings.external_types[pair] = info[:-1] + ({'Key': 1, 'Value': 2},)

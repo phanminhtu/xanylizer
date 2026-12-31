@@ -751,6 +751,48 @@ class ScalarBindingTests(unittest.TestCase):
         kinds = [primitive_receiver(node, method, 'Reader', raw, codec, bindings) for node in values]
         self.assertEqual(kinds, ['decimal'] + [None] * 9 + ['decimal', None])
 
+    def test_key_value_pair_tuple_getter_requires_nominal_scope_and_known_slot(self):
+        from csharp_extension_binding import primitive_receiver
+
+        raw = b"""using System.Collections.Generic;
+        class C {
+            void Run(KeyValuePair<(string,string),(int,int)> pair,
+                     KeyValuePair<(string First,string Second),int> named,
+                     KeyValuePair<(string,int?),int> unsupported, C fake) {
+                pair.Key.Item2.Use();
+                pair.Value.Item1.Use();
+                var extracted = pair.Key;
+                extracted.Item1.Use();
+                pair.Missing.Item1.Use();
+                pair.Key.Item3.Use();
+                named.Key.Item1.Use();
+                unsupported.Key.Item1.Use();
+                fake.Key.Item1.Use();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        declaration = next(n for n in tree.root_node.named_children if n.type == 'class_declaration')
+        method = declaration.child_by_field_name('body').named_children[0]
+        name = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        info = ('struct', ('System.ValueType',), frozenset({'Key', 'Value'}), '', {}, {}, (),
+                (None, ()), {'Key': 0, 'Value': 1})
+        bindings = ReceiverBindings(['C'], external_types={name: info})
+        aliases = bindings.aliases(tree, raw, codec)
+        pending, values = [method], []
+        while pending:
+            node = pending.pop()
+            if node.type == 'invocation_expression':
+                values.append(node.child_by_field_name('function').child_by_field_name('expression'))
+            pending.extend(reversed(node.named_children))
+        def kinds():
+            return [primitive_receiver(node, method, 'C', raw, codec, bindings, aliases) for node in values]
+        self.assertEqual(kinds(), ['string', 'int', 'string'] + [None] * 5)
+        bindings.external_types[name] = info[:-1] + ({'Value': 1},)
+        self.assertEqual(kinds(), [None, 'int'] + [None] * 6)
+        bindings.external_types[name] = info
+        bindings.simple_type_names.add('KeyValuePair')
+        self.assertEqual(kinds(), [None] * 8)
+
     def test_scalar_tuple_items_require_exact_unnamed_tuple_and_scope(self):
         from csharp_extension_binding import primitive_receiver
         raw = b"""class C {

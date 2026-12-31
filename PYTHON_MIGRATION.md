@@ -869,8 +869,10 @@ For a nominal closed external KeyValuePair<TKey,TValue> with supported
 scalar arguments, Key/Value getters substitute their verified metadata
 positions for extension receiver and scalar argument binding. Missing,
 ambiguous, static, inaccessible or out-of-range getter signatures do not
-establish a result. Tuple-valued and other constructed getter results
-remain outside this proof.
+establish a result. The same getter proof can return an unnamed scalar tuple argument. A
+direct ItemN access or var initialized from that verified tuple getter
+preserves the tuple element types, without treating the whole tuple as a
+primitive. Other constructed getter results remain outside this proof.
 The CLI decoder also records exact supported indexer parameter signatures
 when all public getters have a common result. For an array extension lambda,
 a captured explicitly typed int/string parameter, local or instance member (or a verified

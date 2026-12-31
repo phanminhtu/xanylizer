@@ -944,7 +944,7 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
             ref = bindings.receiver_reference(root, owner) if root else None
         kind = bindings.scalar_member(target, name(field), owner, False, ref,
                                       base_access=receiver.type == 'base') if target else None
-        if not kind and receiver.type == 'identifier' and root and root[0] == 'type':
+        if not kind and receiver.type in ('identifier', 'member_access_expression') and root and root[0] == 'type':
             kind = scalar_tuple_item(ref, name(field))
         if not kind and receiver.type == 'element_access_expression':
             ref = source_collection_element(receiver)
