@@ -441,6 +441,38 @@ Generation verifies source hashes and parses only files containing misses;
 queries only read the sidecar. Generation is opt-in and does not affect normal
 index time or existing index files. The output must be a new file.
 
+### Python-only structural candidate database (no Roslyn query/build)
+
+With a fresh Python C# index built by the current version (which records
+evaluated preprocessor symbols), optionally build a searchable SQLite sidecar:
+
+```sh
+python xanylizer.py candidate-build analysis-out/python-syntax/index.json --output analysis-out/candidates.sqlite
+python xanylizer.py candidate-query analysis-out/candidates.sqlite --name NotNull --binding-status unbound_candidate --operation Invocation --limit 10
+python xanylizer.py candidate-query analysis-out/candidates.sqlite --identifier '^Name$' --expression member --type-mode implicit --statement foreach_statement
+```
+
+The installed tool also forwards these commands directly, e.g.
+`xanylizer candidate-query analysis-out/candidates.sqlite --name NotNull` and
+`xanylizer findusage ...`. The actual indexing/query engine remains Python.
+
+The build parses verified source files once and stores source-name invocation,
+field/property access and indexer candidates with the five structural facets.
+Exact `--name` lookup uses a SQLite index; all queries are read-only and do not
+read source or run Roslyn. Filter by operation, receiver, argument and statement
+counts, name regex, scope, declared type/mode/category, file and binding status.
+`indexed_inferred` means an existing Python reference to the candidate name;
+`unbound_candidate` is not a confirmed semantic miss (it can be an external
+same-name member, dynamic call or unsupported syntax); `lexical_local_candidate`
+means possible lexical local/parameter evidence. Overlapping indexer/receiver
+positions keep distinct candidate names. `--unbound-only` excludes already
+indexed candidates when building. The output must be a new file outside the
+Python index directory. It is a snapshot, not an automatically updated semantic
+model; rebuild the optional sidecar when the source index changes. Use the
+Roslyn comparison sidecar for **confirmed** missing source member positions.
+Run `python tools/benchmark-candidate-query.py analysis-out/candidates.sqlite NotNull`
+to compare indexed exact-name query latency with a loaded flat scan.
+
 Roslyn remains the semantic engine. From the repository root:
 
     python ./query_index.py status

@@ -128,6 +128,21 @@ python tools/compare-csharp-syntax-index.py analysis-out/python-syntax/index.jso
 Kết quả matched chỉ đo cạnh đã phát hiện. Kết quả rỗng không chứng minh
 độ chính xác. Cần kiểm tra cả cạnh bị bỏ sót và dự án thực.
 
+Nếu cần tìm ứng viên chưa bind bằng Python mà không dùng Roslyn, tạo sidecar
+SQLite từ index Python mới, còn fresh và có DefineConstants:
+
+~~~powershell
+python xanylizer.py candidate-build analysis-out/python-syntax/index.json --output analysis-out/candidates.sqlite
+python xanylizer.py candidate-query analysis-out/candidates.sqlite --name NotNull --binding-status unbound_candidate --operation Invocation --limit 10
+python xanylizer.py candidate-query analysis-out/candidates.sqlite --identifier '^Name$' --statement foreach_statement --type-mode implicit
+~~~
+
+File SQLite là snapshot tùy chọn, không ghi đè index và không đọc lại source
+khi query. unbound_candidate chỉ là ứng viên cú pháp; có thể là method ngoài
+repo hoặc local/dynamic, không khẳng định thiếu reference Roslyn. Tra cứu
+member đã bind bằng findusage với symbol ID trước; dùng candidate-query như
+fallback, rồi xác minh binding bằng nhóm fixture/đối chiếu nếu cần.
+
 ## 6. Sửa mã và kiểm thử
 
 Ưu tiên xem trước. Các lệnh named-preview và safe-cast-preview chỉ cung cấp

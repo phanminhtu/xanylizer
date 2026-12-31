@@ -1895,7 +1895,7 @@ def build_index(project, evaluated, replace=False):
             'ReferenceOrder': 'target',
             'Scope': 'Evaluated Compile list and DefineConstants. Source type, inheritance, member and overload candidates with restricted external type metadata. Full C# semantic binding is not guaranteed.',
             'CompilerErrors': [], 'WorkspaceDiagnostics': [], 'UnresolvedCandidates': 0,
-            'PythonSyntaxSources': sources, 'ReferenceAssemblies': reference_hashes,
+            'PythonSyntaxSources': sources, 'PythonDefineConstants': symbols, 'ReferenceAssemblies': reference_hashes,
             'CompileListVerified': False,
             'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
             'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),

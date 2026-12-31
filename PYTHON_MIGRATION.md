@@ -1287,3 +1287,21 @@ can prove an extension receiver or scalar argument. Require no local,
 parameter, anonymous/outer capture or source member shadow of the root, a
 resolved accessible qualifier and the existing static readable member proof;
 do not guess instance-member chains as type qualifiers.
+
+
+An optional Python-only structural candidate database now complements the
+Roslyn-verified missing-position sidecar. New Python indexes record evaluated
+DefineConstants; `candidate-build` requires a fresh V2 Python index with this
+evidence, verifies source hashes, parses each source once, and writes SQLite
+indexed candidates. Candidate names are bounded by the source declaration
+catalog (ordinary/extension invocation names, field/property names and
+indexers). The same five syntax facets are retained. Bound target IDs remain
+snapshot-local Python-inferred references; an unbound syntax candidate is
+explicitly not a confirmed missing semantic reference, and local shadow
+evidence is separately flagged. Exact-name/shape queries read only the DB,
+not source or Roslyn. No default build cost. In a synthetic 100,000-row
+database with 100 exact-name candidates, exact rows matched a loaded flat
+scan and SQLite used candidate_name index; 30-query median open+query
+4.744 ms vs flat loaded scan 185.282 ms. This speed is a synthetic lookup
+benchmark, not full real-project candidate database build performance.
+Per-file incremental invalidation is still future work.

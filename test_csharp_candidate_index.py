@@ -1,0 +1,151 @@
+import importlib.util
+import json
+import os
+import shutil
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from csharp_candidate_index import build, query
+from csharp_syntax_index import build_index
+from query_index import Index
+
+
+@unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
+                     importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
+class CandidateIndexTests(unittest.TestCase):
+    def make_project(self, root):
+        project = root / 'A.csproj'
+        project.write_text('<Project />', encoding='utf-8')
+        source = '''namespace N;
+class Item {
+    public string Name { get; set; } = "";
+    public int this[int index] => index;
+    public void Touch(int value) { }
+}
+class Reader {
+    private Item Items = new Item();
+    void Run(Item item, dynamic unknown, int[] numbers) {
+#if ACTIVE
+        item.Name = "active";
+        item.Touch(1);
+#else
+        unknown.Name = "inactive";
+#endif
+        if (true) { var text = unknown.Name; }
+        unknown.Touch(2, 3);
+        string Name = "local";
+        var lower = Name;
+        var number = item[0];
+        var shared = Items[0];
+        var array = numbers[0];
+    }
+}
+'''
+        (root / 'A.cs').write_text(source, encoding='utf-8')
+        (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+        for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                      'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+            subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+        evidence = root / 'msbuild.json'
+        evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                       'DefineConstants': 'ACTIVE'},
+                                        'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+        return build_index(project, evidence), source
+
+    def test_python_only_candidate_index_exact_name_status_and_facets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index_path, source = self.make_project(root)
+            self.assertEqual(Index(index_path).data['PythonDefineConstants'], ['ACTIVE'])
+            output = root / 'analysis-out/candidates.sqlite'
+            result = build(index_path, output)
+            self.assertEqual(result['model'], 'PythonStructuralCandidates')
+            self.assertGreater(result['counts']['indexed_inferred'], 0)
+            self.assertGreater(result['counts']['unbound_candidate'], 0)
+            self.assertGreater(result['counts']['lexical_local_candidate'], 0)
+            current = query(output, name='Name', binding_status='indexed_inferred')
+            self.assertEqual(current['total'], 1)
+            self.assertEqual(current['items'][0]['operation'], 'Write')
+            self.assertEqual(current['items'][0]['targets'][0]['owner'], 'N.Item')
+            self.assertEqual(current['items'][0]['expression']['form'], 'member')
+            unbound = query(output, name='Name', binding_status='unbound_candidate', statement='if_statement')
+            self.assertEqual(unbound['total'], 1)
+            self.assertEqual(unbound['items'][0]['identifier']['receiver'], 'unknown')
+            self.assertEqual(unbound['items'][0]['targets'], [])
+            self.assertEqual(query(output, name='Name', binding_status='lexical_local_candidate')['total'], 1)
+            calls = query(output, name='Touch', argument_min=2, argument_max=2, operation='Invocation')
+            self.assertEqual(calls['total'], 1)
+            self.assertEqual(calls['items'][0]['binding_status'], 'unbound_candidate')
+            self.assertEqual(query(output, identifier='^Touch$', argument_min=1, argument_max=1)['total'], 1)
+            indices = query(output, name='this[]', argument_min=1, expression='indexer', limit=0)
+            self.assertEqual(indices['total'], 3)
+            same_position = query(output, name='Items', binding_status='indexed_inferred')['items'][0]
+            self.assertTrue(any((row['line'], row['column']) == (same_position['line'], same_position['column'])
+                                for row in indices['items']))
+            self.assertEqual(query(output, name="Name' OR 1=1--")['total'], 0)
+            self.assertEqual(query(output, name='Name', operation='Write')['total'], 1)
+            self.assertEqual(query(output, name='Name', file='A.cs', limit=1, offset=1)['total'], 3)
+            self.assertEqual(query(output, name='Name', group_limit=1)['group_total'], 3)
+
+            # The database is a new artifact and its queries read no C# source.
+            with self.assertRaises(FileExistsError):
+                build(index_path, output)
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError('unexpected source read')):
+                self.assertEqual(query(output, name='Name')['total'], 3)
+            self.assertEqual(query(output, name='Name')['source_freshness'], 'unverified_since_build')
+            command = [sys.executable, str(Path(__file__).with_name('xanylizer.py')), 'candidate-query',
+                       str(output), '--name', 'Touch', '--binding-status', 'unbound_candidate']
+            self.assertEqual(json.loads(subprocess.check_output(command))['total'], 1)
+            unbound_only = root / 'analysis-out/unbound.sqlite'
+            command = [sys.executable, str(Path(__file__).with_name('xanylizer.py')), 'candidate-build',
+                       str(index_path), '--output', str(unbound_only), '--unbound-only']
+            result = json.loads(subprocess.check_output(command))
+            self.assertNotIn('indexed_inferred', result['counts'])
+            self.assertEqual(query(unbound_only, name='Name')['total'], 2)
+            legacy = Index(index_path).data.copy()
+            del legacy['PythonDefineConstants']
+            legacy_path = index_path.with_name('legacy.json')
+            legacy_path.write_text(json.dumps(legacy), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'preprocessor symbols'):
+                build(legacy_path, root / 'analysis-out/legacy.sqlite')
+            (root / 'A.cs').write_text(source + '\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'fresh'):
+                build(index_path, root / 'analysis-out/stale.sqlite')
+            self.assertFalse((root / 'analysis-out/stale.sqlite').exists())
+
+    @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
+                         'Requires built Xanylizer DLL')
+    def test_packaged_python_command_routing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index_path, _ = self.make_project(root)
+            output = root / 'analysis-out/packaged.sqlite'
+            dll = str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve())
+            env = dict(os.environ, XANYLIZER_PYTHON=sys.executable)
+            def run(*args):
+                return json.loads(subprocess.check_output(['dotnet', dll, *args], env=env, text=True, encoding='utf-8'))
+            result = run('candidate-build', str(index_path), '--output', str(output))
+            self.assertEqual(result['model'], 'PythonStructuralCandidates')
+            self.assertEqual(run('candidate-query', str(output), '--name', 'Touch',
+                                 '--binding-status', 'unbound_candidate')['total'], 1)
+            self.assertEqual(run('findusage', 'N.Item.Name', '--path', str(index_path))['total'], 1)
+
+    def test_readonly_query_rejects_incomplete_model_and_bad_ranges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'bad.sqlite'
+            with sqlite3.connect(path) as con:
+                con.execute('CREATE TABLE meta(key TEXT,value TEXT)')
+                con.execute('INSERT INTO meta VALUES(?,?)', ('format','1'))
+            with self.assertRaisesRegex(ValueError, 'Incomplete'):
+                query(path)
+            with self.assertRaisesRegex(ValueError, 'Invalid count range'):
+                query(path, argument_min=2, argument_max=1)
+
+
+if __name__ == '__main__':
+    unittest.main()

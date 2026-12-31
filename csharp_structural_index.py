@@ -19,6 +19,8 @@ SCOPES = {'block', 'switch_section', 'switch_body', 'switch_statement', 'foreach
           'lambda_expression', 'anonymous_method_expression', 'local_function_statement',
           'method_declaration', 'constructor_declaration', 'accessor_declaration',
           'class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'}
+CONTROL_STATEMENTS = {'if_statement', 'while_statement', 'do_statement', 'lock_statement',
+                      'try_statement', 'checked_statement', 'unsafe_statement'}
 FUNCTIONS = {'method_declaration', 'constructor_declaration', 'local_function_statement',
              'lambda_expression', 'anonymous_method_expression', 'indexer_declaration'}
 VALUE_TYPES = {'bool', 'byte', 'sbyte', 'char', 'short', 'ushort', 'int', 'uint', 'long',
@@ -149,7 +151,7 @@ def argument_facet(call, raw, codec):
     return {'count': len(items), 'items': items}
 
 
-def facets(anchor, call, raw, codec, file, inventory):
+def facets(anchor, call, raw, codec, file, inventory, block_counts=None):
     receiver, form = receiver_of(anchor)
     if call is not None and call.type == 'element_access_expression':
         receiver, form = field(call, 'expression'), 'indexer'
@@ -164,6 +166,14 @@ def facets(anchor, call, raw, codec, file, inventory):
     parents = list(ancestors(anchor.parent))
     statement = next((n for n in parents if n.type.endswith('_statement')), None)
     block = next((n for n in parents if n.type == 'block'), None)
+    if block is None:
+        block_count = None
+    elif block_counts is None:
+        block_count = sum(c.type.endswith('_statement') for c in block.named_children)
+    else:
+        if block.id not in block_counts:
+            block_counts[block.id] = sum(c.type.endswith('_statement') for c in block.named_children)
+        block_count = block_counts[block.id]
     return {
         'argument': argument_facet(call, raw, codec),
         'expression': {'form': form, 'kind': receiver.type if receiver is not None else None,
@@ -171,8 +181,8 @@ def facets(anchor, call, raw, codec, file, inventory):
         'identifier': {'name': 'this[]' if form == 'indexer' else text_of(raw, codec, anchor) if anchor.type == 'identifier' else None,
                        'receiver': text_of(raw, codec, root) if root is not None and root.type == 'identifier' else None},
         'statement': {'kind': statement.type if statement is not None else None,
-                      'scopes': [n.type for n in parents if n.type in SCOPES],
-                      'block_count': sum(c.type.endswith('_statement') for c in block.named_children) if block is not None else None},
+                      'scopes': [n.type for n in parents if n.type in SCOPES or n.type in CONTROL_STATEMENTS],
+                      'block_count': block_count},
         'type': typ,
     }
 
