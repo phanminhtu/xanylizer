@@ -1461,7 +1461,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     'interpolated_string_expression', 'integer_literal', 'real_literal', 'boolean_literal', 'character_literal'):
                 continue
             if receiver and receiver.type in ('parenthesized_expression', 'cast_expression') and not (
-                    bindings.explicit_source_cast_reference(receiver, parent, owner, projected, codec, aliases)):
+                    bindings.explicit_source_cast_reference(receiver, parent, owner, projected, codec, aliases) or
+                    receiver.type == 'parenthesized_expression' and
+                    bindings.coalesced_source_reference(receiver, parent, owner, projected, codec, aliases)):
                 continue
             if arity is not None and receiver and receiver.type != 'this':
                 continue

@@ -1,0 +1,23 @@
+namespace N
+{
+    class Column
+    {
+        public string Name { get; set; } // target:name
+        public void Touch() {} // target:touch
+    }
+    class Table
+    {
+        public Column Primary { get; set; }
+        public Column Display { get; set; }
+    }
+    class Reader
+    {
+        void Run(Table table, Column first, Column second)
+        {
+            _ = (table.Display ?? table.Primary)
+                .Name; // read:name
+            (first ?? second).Touch(); // call:touch
+            _ = (first ?? second).Name; // read:name
+        }
+    }
+}

@@ -675,6 +675,21 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual([scalar_arguments(c, method, raw, codec, bindings, 'C', {}) for c in calls],
                          [['int'], ['int'], None, None, None, None])
 
+    def test_coalesced_source_reference_requires_identical_nominal_operands(self):
+        raw = b"""class Item {} class Other {} class C {
+            void Run(Item a, Item b, Other c, dynamic d) {
+                (a ?? b).Touch(); (a ?? c).Touch(); (a ?? d).Touch();
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['Item', 'Other', 'C'])
+        bindings.kinds.update({'Item':'class', 'Other':'class', 'C':'class'})
+        calls = [s.named_children[0] for s in method.child_by_field_name('body').named_children]
+        values = [bindings.receiver(c.child_by_field_name('function').child_by_field_name('expression'),
+                                    method, 'C', raw, codec, {}) for c in calls]
+        self.assertEqual(values, [('type', ('C', 'global::Item')), None, None])
+
     def test_switch_section_local_receiver_never_leaks_to_other_cases(self):
         raw = b"""class Item {} class C { void Run(int flag) {
             switch (flag) { case 0:

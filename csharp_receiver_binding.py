@@ -2470,12 +2470,48 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def coalesced_source_reference(self, node, method, owner, raw, codec, aliases):
+        """Infer a source reference only from two identical nominal operands."""
+        while node and node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            if len(children) != 1:
+                return None
+            node = children[0]
+        if not node or node.type != 'binary_expression':
+            return None
+        operator = node.child_by_field_name('operator')
+        if not operator or operator.type != '??':
+            return None
+
+        def operand(value):
+            if not value or value.type not in ('identifier', 'member_access_expression'):
+                return None
+            root = self.receiver(value, method, owner, raw, codec, aliases)
+            reference = self.receiver_reference(root, owner) if root else None
+            target = self.resolve(reference)
+            if not target:
+                nominal = self.linq_source_member_value(value, method, owner, raw, codec, aliases)
+                reference = (owner, nominal[1:]) if nominal and nominal.startswith('@global::') else None
+                target = self.resolve(reference)
+            if not target or not reference or self.kinds.get(target) not in ('class', 'record', 'interface'):
+                return None
+            if reference[1].startswith('global::'):
+                return reference[1]
+            if not self.type_parameters.get(target):
+                return 'global::' + target.replace('+', '.')
+            return None
+
+        left, right = (operand(node.child_by_field_name(side)) for side in ('left', 'right'))
+        return (owner, left) if left and left == right and self.reference_type('@' + left) else None
+
     def receiver(self, node, method, owner, raw, codec, aliases):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
 
         if node.type in ('parenthesized_expression', 'cast_expression'):
             reference = self.explicit_source_cast_reference(node, method, owner, raw, codec, aliases)
+            if not reference and node.type == 'parenthesized_expression':
+                reference = self.coalesced_source_reference(node, method, owner, raw, codec, aliases)
             return ('type', reference) if reference else None
         if node.type == 'object_creation_expression':
             reference = self.reference(node.child_by_field_name('type'), owner, method, raw, codec, aliases)
