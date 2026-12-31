@@ -188,6 +188,41 @@ class Reader {
             result = build(index, new_names, previous=repaired)
             self.assertEqual(result['file_model_reuse'], {'hits': 0, 'misses': 3})
 
+            # A new file using only already-known discovery names should not
+            # invalidate unrelated files. Removing it must remove every old
+            # candidate row even though the global names remain identical.
+            d = root / 'D.cs'
+            d.write_text('class Alternate { int Value; int Read() => Value; }', encoding='utf-8')
+            config = json.loads(evidence.read_text())
+            config['Items']['Compile'].append({'Identity': d.name})
+            evidence.write_text(json.dumps(config), encoding='utf-8')
+            commit()
+            index = build_index(project, evidence, replace=True)
+            added = output / 'added.sqlite'
+            result = build(index, added, previous=new_names)
+            self.assertEqual(result['file_model_reuse'], {'hits': 3, 'misses': 1})
+            self.assertGreater(query(added, file='D.cs')['total'], 0)
+            d.unlink()
+            config['Items']['Compile'].pop()
+            evidence.write_text(json.dumps(config), encoding='utf-8')
+            commit()
+            index = build_index(project, evidence, replace=True)
+            deleted = output / 'deleted.sqlite'
+            result = build(index, deleted, previous=added)
+            self.assertEqual(result['file_model_reuse'], {'hits': 3, 'misses': 0})
+            self.assertEqual(query(deleted, file='D.cs')['total'], 0)
+            self.assertEqual(query(deleted, limit=0)['items'], query(new_names, limit=0)['items'])
+
+            # Even unchanged active code cannot share snapshots across a
+            # different evaluated preprocessor-symbol context.
+            config['Properties']['DefineConstants'] = 'NEW_CONFIGURATION'
+            evidence.write_text(json.dumps(config), encoding='utf-8')
+            index = build_index(project, evidence, replace=True)
+            changed_defines = output / 'changed-defines.sqlite'
+            result = build(index, changed_defines, previous=deleted)
+            self.assertEqual(result['file_model_reuse'], {'hits': 0, 'misses': 3})
+            self.assertEqual(query(changed_defines, limit=0)['items'], query(deleted, limit=0)['items'])
+
     @unittest.skipUnless(shutil.which('dotnet') and os.environ.get('XANYLIZER_TEST_DLL'),
                          'Requires built Xanylizer DLL')
     def test_packaged_python_command_routing(self):

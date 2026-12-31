@@ -26,6 +26,26 @@ class ScalarBindingTests(unittest.TestCase):
                   primitive_receiver(node, local, 'C', raw, codec, bindings) for node in receivers}
         self.assertEqual(values, {'own': 'int', 'outer': None})
 
+    def test_source_indexer_member_receiver_respects_local_shadow(self):
+        raw = b'class C { void Read() { _ = record["a"]; } void Shadow(object record) { _ = record["b"]; } static void Static() { _ = record["c"]; } }'
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['C', 'Data'])
+        bindings.classes.update(('C', 'Data'))
+        bindings.kinds.update({'C': 'class', 'Data': 'class'})
+        bindings.scalar_members['C', 'record'] = ('@global::Data', False, True, False, False, False)
+        pending, result = [tree.root_node], {}
+        while pending:
+            node = pending.pop()
+            if node.type == 'element_access_expression':
+                method = node.parent
+                while method.type != 'method_declaration':
+                    method = method.parent
+                name = method.child_by_field_name('name')
+                result[raw[name.start_byte:name.end_byte].decode()] = bindings.source_indexer_instance_type(
+                    node.child_by_field_name('expression'), method, 'C', raw, codec, {})
+            pending.extend(node.named_children)
+        self.assertEqual(result, {'Read': 'Data', 'Shadow': None, 'Static': None})
+
     def test_exact_own_indexer_base_requires_known_direct_class(self):
         bindings = ReceiverBindings(['C', 'Base'], external_types={'Lib.Base': ('class', (), frozenset(), '')})
         bindings.kinds.update({'C': 'class', 'Base': 'class'})

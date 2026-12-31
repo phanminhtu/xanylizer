@@ -1,0 +1,34 @@
+namespace Demo
+{
+    class Value
+    {
+        public string Name => ""; // target:name
+    }
+    class Data
+    {
+        public Value this[string key] // target:indexer
+        {
+            get => new Value();
+            set { }
+        }
+    }
+    class Holder
+    {
+        public Data Current { get; } = new Data(); // target:current
+    }
+    class Reader
+    {
+        private Data record = new Data(); // target:record
+        private Holder holder = new Holder(); // target:holder
+        void Run(string key, Holder item)
+        {
+            var first = record[key]; // read:record,indexer
+            _ = first.Name; // read:name
+            var second = this.record[key]; // read:record,indexer
+            _ = second.Name; // read:name
+            _ = item.Current[key].Name; // read:current,indexer,name
+            _ = holder.Current[key].Name; // read:holder,current,indexer,name
+            record[key] = new Value();
+        }
+    }
+}

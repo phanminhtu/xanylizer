@@ -1327,6 +1327,19 @@ class ReceiverBindings:
             return None
         return reference
 
+    def source_indexer_instance_type(self, node, method, owner, raw, codec, aliases):
+        """Exact source indexer receiver from a local or a readable source member."""
+        if node.type == 'this':
+            return None if static_scope(method, raw, codec) else owner
+        if node.type == 'identifier':
+            root = self.receiver(node, method, owner, raw, codec, aliases)
+            if root:
+                return self.resolve_receiver(root) if root[0] == 'type' else None
+        if node.type not in ('identifier', 'member_access_expression'):
+            return None
+        value = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
+        return self.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+
     def own_indexer_type(self, target):
         """A declared exact indexer may hide inherited overloads.
 
@@ -1357,12 +1370,8 @@ class ReceiverBindings:
         receiver = node.child_by_field_name('expression')
         if not receiver:
             return None
-        target = None
-        if receiver.type == 'identifier':
-            root = self.receiver(receiver, method, owner, raw, codec, aliases)
-            if root and root[0] == 'type':
-                target = self.resolve_receiver(root)
-        elif receiver.type == 'member_access_expression':
+        target = self.source_indexer_instance_type(receiver, method, owner, raw, codec, aliases)
+        if not target and receiver.type == 'member_access_expression':
             qualifier, name = receiver.child_by_field_name('expression'), receiver.child_by_field_name('name')
             if not name or name.type != 'identifier':
                 return None

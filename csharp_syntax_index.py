@@ -125,14 +125,10 @@ def static_result_candidate(node, method, owner, raw, codec, bindings, aliases):
 
 
 def source_indexer_receiver(node, method, owner, raw, codec, bindings, aliases):
-    """Recognize an explicitly typed instance or a static member of a source type."""
-    if node.type == 'this' and not static_scope(method, raw, codec):
-        return 'instance', owner
-    if node.type == 'identifier':
-        root = bindings.receiver(node, method, owner, raw, codec, aliases)
-        if root and root[0] == 'type':
-            return 'instance', bindings.resolve_receiver(root)
-        return None
+    """Recognize an exact instance or a static member of a source type."""
+    target = bindings.source_indexer_instance_type(node, method, owner, raw, codec, aliases)
+    if target:
+        return 'instance', target
     if node.type != 'member_access_expression':
         return None
     qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')

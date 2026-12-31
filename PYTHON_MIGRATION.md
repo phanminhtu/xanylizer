@@ -1466,3 +1466,10 @@ from DynamicObject). The target must declare the unique exact indexer itself;
 visibility/getter/setter checks still apply. This does not resolve inherited
 indexers or choose a conversion-based candidate. A missing/unproved base
 and unsupported generic target remain conservative.
+
+An indexer's exact source instance receiver may now be a readable implicit
+or explicit-this field/property or a proved member chain on a typed local.
+The declaration prepass and lexical receiver proof supply the nominal target
+without guessing from the indexer key. The same proof is used for selected
+source indexer result types in var locals/member chains. Local shadows,
+inaccessible/unknown types and unsupported indexer overloads stay unbound.
