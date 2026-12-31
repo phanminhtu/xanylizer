@@ -1322,3 +1322,11 @@ with cache-disabled builds. The small 1,296-source-call / 4,536-external-call
 synthetic warm comparison was 0.959s no-cache vs 1.032s cached (5 alternating
 builds; identical shards, 1 hit), so no speedup or default activation is
 claimed. This is a foundation for later dependency-aware invalidation.
+
+Candidate database format 2 compresses the detail payload for each row
+(zlib level 1). Indexed filter columns remain normal SQLite values; only
+the selected page is decompressed. Format 1 text rows remain readable.
+Synthetic 100,000-row text vs compressed DB comparison: exact 100 query
+rows equal, 96,096,256 → 72,634,368 bytes (-24.41%), 30-query median
+1.709 → 1.606 ms. This is an optional database size benchmark; measure
+actual STAR size separately.

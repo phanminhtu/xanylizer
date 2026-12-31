@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from csharp_candidate_index import build, query
+from csharp_candidate_index import SCHEMA, INDEXES, INSERT, build, db_row, query, decode_payload
 from csharp_syntax_index import build_index
 from query_index import Index
 
@@ -66,6 +66,8 @@ class Reader {
             output = root / 'analysis-out/candidates.sqlite'
             result = build(index_path, output)
             self.assertEqual(result['model'], 'PythonStructuralCandidates')
+            self.assertEqual(result['format'], 2)
+            self.assertEqual(result['payload_codec'], 'zlib-1')
             self.assertGreater(result['counts']['indexed_inferred'], 0)
             self.assertGreater(result['counts']['unbound_candidate'], 0)
             self.assertGreater(result['counts']['lexical_local_candidate'], 0)
@@ -135,6 +137,26 @@ class Reader {
             self.assertEqual(run('candidate-query', str(output), '--name', 'Touch',
                                  '--binding-status', 'unbound_candidate')['total'], 1)
             self.assertEqual(run('findusage', 'N.Item.Name', '--path', str(index_path))['total'], 1)
+
+    def test_legacy_text_and_compressed_rows_are_query_equivalent(self):
+        row = {'file':'a.cs','line':1,'column':2,'operation':'Read','targets':[],
+               'binding_status':'unbound_candidate','anchor':'matched',
+               'identifier':{'name':'Name','receiver':'item'},'expression':{'form':'member','kind':'identifier'},
+               'statement':{'kind':'expression_statement','scopes':['block']},'type':{'evidence':'unknown'}}
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory)/'old.sqlite',Path(directory)/'new.sqlite']
+            values = db_row(row)
+            self.assertIsInstance(values[-1], bytes)
+            self.assertEqual(decode_payload(values[-1]), row)
+            for version, path in enumerate(paths,1):
+                with closing(sqlite3.connect(path)) as con, con:
+                    con.executescript(SCHEMA)
+                    legacy = (*values[:-1], json.dumps(row)) if version == 1 else values
+                    con.execute(INSERT, legacy)
+                    con.executescript(INDEXES)
+                    meta = {'format':version,'model':'PythonStructuralCandidates','complete':True}
+                    con.executemany('INSERT INTO meta VALUES(?,?)', ((k,json.dumps(v)) for k,v in meta.items()))
+            self.assertEqual(query(paths[0], name='Name')['items'], query(paths[1], name='Name')['items'])
 
     def test_readonly_query_rejects_incomplete_model_and_bad_ranges(self):
         with tempfile.TemporaryDirectory() as directory:

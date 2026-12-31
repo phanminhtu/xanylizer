@@ -10,7 +10,7 @@ import sys
 from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from csharp_candidate_index import query
+from csharp_candidate_index import decode_payload, query
 from csharp_structural_index import query as flat_query
 
 
@@ -20,7 +20,7 @@ def benchmark(path, name, repeats=30):
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as con:
         plan = [row[-1] for row in con.execute('EXPLAIN QUERY PLAN SELECT payload FROM candidates WHERE name=?', (name,))]
         data = {'format': 1, 'source_fingerprint': 'benchmark',
-                'records': [json.loads(row[0]) for row in con.execute('SELECT payload FROM candidates ORDER BY id')]}
+                'records': [decode_payload(row[0]) for row in con.execute('SELECT payload FROM candidates ORDER BY id')]}
     pattern = '^' + re.escape(name) + '$'
     indexed = query(path, name=name, limit=0)
     flat = flat_query(data, identifier=pattern, limit=0)

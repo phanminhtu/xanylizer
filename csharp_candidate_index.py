@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import zlib
 
 from csharp_preprocessor import preprocess
 from csharp_syntax import parse_source, source_position
@@ -27,7 +28,7 @@ CREATE TABLE candidates (
     operation TEXT NOT NULL, name TEXT, binding_status TEXT NOT NULL,
     anchor TEXT NOT NULL, form TEXT, expression_kind TEXT, argument_count INTEGER,
     statement_kind TEXT, scopes TEXT NOT NULL, block_count INTEGER, declared_type TEXT,
-    type_mode TEXT, type_category TEXT, type_evidence TEXT, payload TEXT NOT NULL
+    type_mode TEXT, type_category TEXT, type_evidence TEXT, payload BLOB NOT NULL
 );
 """
 INDEXES = """
@@ -199,7 +200,13 @@ def db_row(row):
     return (row['file'], row['line'], row['column'], row['operation'], i.get('name'), row['binding_status'],
             row['anchor'], e.get('form'), e.get('kind'), a.get('count'), s.get('kind'), '|' + scopes + '|',
             s.get('block_count'), t.get('declared'), t.get('mode'), t.get('category'), t.get('evidence'),
-            json.dumps(row, ensure_ascii=False, separators=(',', ':')))
+            zlib.compress(json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), level=1))
+
+
+def decode_payload(value):
+    # Format 1 stored text; format 2 stores a compact compressed row. Only
+    # selected/paged rows are decoded for an indexed query.
+    return json.loads(zlib.decompress(value) if isinstance(value, bytes) else value)
 
 
 def build(path, output, unbound_only=False):
@@ -241,7 +248,7 @@ def build(path, output, unbound_only=False):
             if index._stamp() != index.stamp:
                 raise ValueError('Index changed during candidate build.')
             con.executescript(INDEXES)
-            meta = {'format': 1, 'model': 'PythonStructuralCandidates',
+            meta = {'format': 2, 'model': 'PythonStructuralCandidates', 'payload_codec': 'zlib-1',
                     'source_commit': data.get('SourceCommit'), 'source_fingerprint': data['SourceFingerprint'],
                     'index_digest': index.manifest_digest, 'source_freshness': 'verified_at_build',
                     'preprocessor_symbols': symbols, 'files': len(data['PythonSyntaxSources']),
@@ -285,7 +292,7 @@ def query(path, *, name=None, identifier=None, binding_status=None, operation=No
         if identifier is not None:
             con.create_function('name_regex', 1, lambda value: bool(matcher.search(value or '')))
         meta = {key: json.loads(value) for key,value in con.execute('SELECT key,value FROM meta')}
-        if meta.get('format') != 1 or meta.get('model') != 'PythonStructuralCandidates' or not meta.get('complete'):
+        if meta.get('format') not in (1, 2) or meta.get('model') != 'PythonStructuralCandidates' or not meta.get('complete'):
             raise ValueError('Incomplete or unsupported candidate index.')
         total = con.execute('SELECT count(*) FROM candidates'+clause,params).fetchone()[0]
         grouped = ('operation,anchor,form,expression_kind,argument_count,scopes,type_mode,type_evidence,binding_status')
@@ -299,7 +306,7 @@ def query(path, *, name=None, identifier=None, binding_status=None, operation=No
             record['scopes'] = [part for part in record['scopes'].split('|') if part]
             record.update(count=count, example=list(location))
             groups.append(record)
-        items = [json.loads(row[0]) for row in con.execute(
+        items = [decode_payload(row[0]) for row in con.execute(
             'SELECT payload FROM candidates'+clause+' ORDER BY id LIMIT ? OFFSET ?',[*params,limit or -1,offset])]
     return {**meta, 'source_freshness':'unverified_since_build', 'total':total,
             'offset':offset,'group_total':group_total,'groups':groups,'items':items}
@@ -327,5 +334,5 @@ if __name__ == '__main__':
     try:
         result=build(**args) if command=='build' else query(**args)
         print(json.dumps(result,ensure_ascii=False,separators=(',',':')))
-    except (OSError,ValueError,KeyError,sqlite3.Error,re.error) as error:
+    except (OSError,ValueError,KeyError,sqlite3.Error,re.error,zlib.error) as error:
         parser.error(str(error))
