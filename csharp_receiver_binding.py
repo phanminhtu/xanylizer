@@ -447,6 +447,51 @@ class ReceiverBindings:
                 namespaces.append(raw[name.start_byte:name.end_byte].decode(codec))
         return '.'.join(reversed(namespaces))
 
+    def nested_same_name_alias(self, scope, namespace, name, aliases):
+        """Resolve e.g. namespace N { using Match = Match; } via outer imports.
+
+        RHS lookup excludes the alias declaration's own using directives.
+        Only an unambiguous source/external type or known namespace is used.
+        """
+        if name in self.global_aliases or self.global_static_scopes:
+            return None
+        imports = {'': set(self.global_namespaces)}
+        current = scope.parent
+        while current:
+            if name in aliases.get(current.id, {}) or self.static_scopes.get(current.id):
+                return None
+            for level, imported in self.namespace_imports.get(current.id, ()):
+                imports.setdefault(level, set()).add(imported)
+            current = current.parent
+
+        def matches(qualified):
+            found = set()
+            if qualified in self.types and not qualified.startswith('file:'):
+                found.add('global::' + qualified)
+            if qualified in self.external_types:
+                found.add('external::' + qualified)
+            if qualified in self.namespaces:
+                found.add('global::' + qualified)
+            return found
+
+        while True:
+            found = matches((namespace + '.' if namespace else '') + name)
+            if found:
+                return next(iter(found)) if len(found) == 1 else None
+            for imported in imports.get(namespace, ()):
+                prefix = namespace
+                while prefix and prefix + '.' + imported not in self.namespaces:
+                    prefix = prefix.rpartition('.')[0]
+                resolved = (prefix + '.' if prefix else '') + imported
+                if resolved not in self.namespaces:
+                    return None
+                found.update(matches(resolved + '.' + name))
+            if found:
+                return next(iter(found)) if len(found) == 1 else None
+            if not namespace:
+                return None
+            namespace = namespace.rpartition('.')[0]
+
     def aliases(self, tree, raw, codec):
         aliases, pending = {}, [tree.root_node]
         self.block_locals = {}
@@ -488,7 +533,10 @@ class ReceiverBindings:
                 value = match[2] if match else None
                 if value and not value.startswith('global::'):
                     namespace = self.namespace_at(scope, tree.root_node, node.start_byte, raw, codec)
-                    value = 'global::' + (namespace + '.' if namespace else '') + value
+                    if namespace and value == name:
+                        value = self.nested_same_name_alias(scope, namespace, name, aliases)
+                    else:
+                        value = 'global::' + (namespace + '.' if namespace else '') + value
                 local = aliases.setdefault(scope.id, {})
                 local[name] = value if name not in local else None
                 if re.match(r'global\s+using\b', spelling):

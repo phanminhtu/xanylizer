@@ -1419,3 +1419,13 @@ annotations; nullable value types retain their separate existing handling.
 Unresolved generic parameters and unproved source structs are not stripped.
 This fixes member chains through nullable reference-typed source properties,
 typed parameters and string/object extension receiver declarations.
+
+A nested namespace's simple same-name alias (for example outer
+`using System.Text.RegularExpressions;`, then `namespace N { using Match =
+Match; }`) resolves the right-hand-side name through enclosing namespace
+declarations and outer imports, not the alias itself or sibling usings.
+Require a unique known source/external type or namespace, and reject
+competing or unknown outer import evidence. The actual evaluated Regex
+metadata preserves Match.Groups, GroupCollection[int/string], and
+Capture.Value, allowing exact source extension selection through those
+chains when the alias is resolved.

@@ -844,6 +844,23 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.scoped_types.clear()
         self.assertIsNone(actual(methods[0]))
 
+    def test_nested_same_name_alias_uses_only_unambiguous_outer_imports(self):
+        def resolved(source):
+            raw = source.encode()
+            codec, tree = parse_source(raw)
+            types = ReceiverBindings(['N.C'], external_types={
+                'Outer.Match': ('class', (), frozenset(), ''),
+                'Other.Match': ('class', (), frozenset(), '')})
+            aliases = types.aliases(tree, raw, codec)
+            return [scope['Match'] for scope in aliases.values() if 'Match' in scope]
+
+        body = 'namespace N { using Match = Match; class C {} }'
+        self.assertEqual(resolved('using Outer; ' + body), ['external::Outer.Match'])
+        self.assertEqual(resolved('using Outer; using Other; ' + body), [None])
+        self.assertEqual(resolved('namespace N { using Outer; using Match = Match; class C {} }'), [None])
+        self.assertEqual(resolved('using Outer; namespace N { using Other; using Match = Match; class C {} }'),
+                         ['external::Outer.Match'])
+
     def test_namespace_alias_does_not_import_extensions_or_block_outer_import(self):
         from csharp_extension_binding import visible_namespaces
         for source in (
