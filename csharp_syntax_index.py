@@ -257,10 +257,38 @@ def direct_conditional_condition(binding):
     if not parent or parent.type != 'conditional_access_expression' or access_kind(parent) != 1:
         return None
     condition = parent.child_by_field_name('condition')
-    return condition if condition != tail else None
+    if condition != tail:
+        return condition
+    # Tree-sitter nests a chain such as table?.Primary?.Name as the
+    # second conditional's binding condition. Index the first direct
+    # member too, but do not infer an ordinary chained method/result.
+    outer = parent.parent
+    if (tail.type == 'member_binding_expression' and outer and outer.type == 'conditional_access_expression' and
+            access_kind(outer) == 1 and outer.child_by_field_name('condition') != parent):
+        children = [c for c in outer.named_children if c.type != 'comment' and c != outer.child_by_field_name('condition')]
+        if children == [parent]:
+            return outer.child_by_field_name('condition')
+    return None
 
 
-def conditional_source_receiver(condition, method, owner, raw, codec, bindings, aliases):
+def conditional_source_receiver(condition, method, owner, raw, codec, bindings, aliases, depth=0):
+    if not condition or depth > 12:
+        return None
+    if condition.type == 'member_binding_expression':
+        # The preceding conditional getter must yield a known source
+        # reference type; every step is independently resolved and readable.
+        previous = direct_conditional_condition(condition)
+        root = conditional_source_receiver(previous, method, owner, raw, codec, bindings, aliases, depth + 1)
+        name = condition.child_by_field_name('name')
+        if not root or not name or name.type != 'identifier':
+            return None
+        target = bindings.resolve_receiver(root)
+        reference = bindings.receiver_reference(root, owner)
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        value = bindings.scalar_member(target, spelling, owner, False, reference) if target else None
+        if value and value.startswith('@global::') and bindings.reference_type(value) and bindings.resolve((owner, value[1:])):
+            return 'type', (owner, value[1:])
+        return None
     if condition.type == 'this' and not static_scope(method, raw, codec):
         return 'owner', owner
     root = bindings.receiver(condition, method, owner, raw, codec, aliases)
