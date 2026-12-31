@@ -733,6 +733,10 @@ class ReceiverBindings:
                     value = self.external_value_type(node, raw, codec, owner, context, aliases)
                     if value and value.startswith('@external::System.Collections.Concurrent.ConcurrentDictionary' + chr(96) + '2<'):
                         return owner, value[1:]
+                if spelling == 'ConcurrentBag' and spelling not in self.simple_type_names:
+                    value = self.external_value_type(node, raw, codec, owner, context, aliases, allow_open=True)
+                    if value and value.startswith('@external::System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1<'):
+                        return owner, value[1:]
                 prefix = raw[node.start_byte:name.start_byte].decode(codec)
                 arities = {'List': 1, 'IList': 1, 'IReadOnlyList': 1, 'Dictionary': 2,
                            'IDictionary': 2, 'IReadOnlyDictionary': 2}
@@ -995,6 +999,11 @@ class ReceiverBindings:
                     if receiver is None and receiver_owner == caller and '`' not in caller:
                         receiver = (caller, 'global::' + caller.replace('+', '.'))
                     return self.bound_value(receiver, owner, kind)
+                if kind.startswith('@external::System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1<') and '!' in kind:
+                    if receiver is None and receiver_owner == caller and '`' not in caller:
+                        receiver = (caller, 'global::' + caller.replace('+', '.'))
+                    bound = self.substitute(self.specialize(receiver, owner), (owner, kind[1:]))
+                    return '@' + bound[1] if bound and '!' not in bound[1] else None
                 return kind
             if (owner, name) in self.nested_names or owner not in self.classes:
                 return None
@@ -1062,6 +1071,22 @@ class ReceiverBindings:
             return None
         spelling = reference[1] if reference[1].startswith('global::') else 'global::' + target.replace('+', '.')
         return '@' + spelling
+
+    def concurrent_bag_foreach_element(self, value):
+        """A closed ConcurrentBag<T> with its verified generic enumerator."""
+        bag = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        parts = generic_parts(value) if value else None
+        if not parts or parts[0] != '@external::' + bag or len(parts[1]) != 1:
+            return None
+        info, current = self.external_types.get(bag), self.external_types.get(enumerator)
+        if (not info or info[0] != 'class' or bag in self.types or 'GetEnumerator' not in info[2] or
+                len(info) < 14 or not info[13] or info[13][0] != enumerator or tuple(info[13][1]) != (0,) or
+                not current or current[0] != 'interface' or enumerator in self.types or len(current) < 9 or
+                current[8].get('Current') != 0):
+            return None
+        element = parts[1][0]
+        return element if element.startswith('global::') and self.resolve(('', element)) else None
 
     def string_collection_enumerable(self, source, operation=None):
         """Prove a supported closed string collection -> IEnumerable<string> conversion."""
@@ -2343,6 +2368,8 @@ class ReceiverBindings:
                     if collection.type in ('member_access_expression', 'identifier'):
                         nominal = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
                         element = self.nominal_sequence_element(nominal) if collection.type == 'member_access_expression' else None
+                        if not element:
+                            element = self.concurrent_bag_foreach_element(nominal)
                         if nominal and nominal.startswith('@global::'):
                             element = self.keyed_collection_element((owner, nominal[1:]), None, foreach=True)
                         if element and element.startswith('global::') and self.resolve((owner, element)):
@@ -2650,7 +2677,7 @@ class ReceiverBindings:
             return None if static_scope(method, raw, codec) else self.scalar_member(owner, spelling, owner, False)
         root = self.receiver(expression, method, owner, raw, codec, aliases) if expression.type == 'identifier' else None
         if root:
-            reference = root[1] if root[0] == 'type' else None
+            reference = self.receiver_reference(root, owner) if root[0] in ('type', 'call_result') else None
         else:
             value = self.linq_source_member_value(expression, method, owner, raw, codec, aliases, depth + 1)
             reference = (owner, value[1:]) if value and value.startswith('@global::') else None

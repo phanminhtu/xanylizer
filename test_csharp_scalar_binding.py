@@ -578,6 +578,24 @@ class ScalarBindingTests(unittest.TestCase):
         extensions.methods['Pick'].append(row(iface, 2))
         self.assertIsNone(extensions.resolve_external_class('Pick', actual, 1, {'E'}, ['string'], bindings))
 
+    def test_concurrent_bag_foreach_requires_exact_enumerator_and_current_slot(self):
+        bag = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
+        enumerator = 'System.Collections.Generic.IEnumerator' + chr(96) + '1'
+        info = ('class', ('System.Object',), frozenset({'GetEnumerator'}), '', {}, {}, (), (None, ()),
+                {}, None, None, {}, frozenset(), (enumerator, (0,)))
+        current = ('interface', (), frozenset({'Current'}), '', {}, {}, (), (None, ()), {'Current': 0})
+        external = {bag: info, enumerator: current}
+        bindings = ReceiverBindings(['N.Item'], external_types=external)
+        value = '@external::' + bag + '<global::N.Item>'
+        self.assertEqual(bindings.concurrent_bag_foreach_element(value), 'global::N.Item')
+        external[bag] = info[:13]
+        self.assertIsNone(bindings.concurrent_bag_foreach_element(value))
+        external[bag] = info[:13] + ((enumerator, (1,)),)
+        self.assertIsNone(bindings.concurrent_bag_foreach_element(value))
+        external[bag] = info
+        external[enumerator] = current[:8] + ({'Current': 1},)
+        self.assertIsNone(bindings.concurrent_bag_foreach_element(value))
+
     def test_positive_pattern_receiver_rejects_or_negation_and_outside_path(self):
         raw = b"""class C { void M(object o, bool b) {
             if (o is int a) F(a);

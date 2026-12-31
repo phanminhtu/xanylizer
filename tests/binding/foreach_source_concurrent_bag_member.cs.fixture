@@ -1,0 +1,36 @@
+using System;
+using System.Collections.Concurrent;
+using E;
+namespace N
+{
+    public class Bag<T>
+    {
+        public ConcurrentBag<T> List { get; } = new ConcurrentBag<T>(); // target:list
+    }
+    public class Result : Bag<Result>
+    {
+        public string Content { get; set; } = ""; // target:content
+        public void Touch() {} // target:touch
+    }
+    public class Reader
+    {
+        public Result Request() => new Result(); // target:request
+        public void Run()
+        {
+            var result = Request(); // call:request
+            foreach(var response in result.List) // read:list
+            {
+                _ = response.Content; // read:content
+                response.Touch(); // call:touch
+                response.Content.Flag(); // call:flag
+            }
+        }
+    }
+}
+namespace E
+{
+    static class Ext
+    {
+        public static void Flag(this string value) {} // target:flag
+    }
+}

@@ -619,6 +619,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if not scalar:
                 if reference and reference[1].startswith('!'):
                     scalar = reference[1]
+                elif reference and reference[1].startswith('external::System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1<'):
+                    scalar = '@' + reference[1]
             for name in names:
                 if not name:
                     continue

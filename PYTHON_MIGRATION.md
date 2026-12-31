@@ -1528,3 +1528,12 @@ overload selection without guessing var/dynamic types. Negated, OR,
 recursive, false/outside paths and unproved captured scopes remain
 conservative. The existing cached lexical declaration inventory gates the
 pattern lookup to avoid rescanning ordinary identifiers.
+
+A declared source property of external `ConcurrentBag<T>` retains its
+nominal generic slot; for a closed source receiver through its inherited
+generic base, that slot is substituted using the proven source hierarchy.
+A var foreach over this exact closed bag uses the CLI GetEnumerator
+returning IEnumerator<T> and Current VAR slot evidence to infer the
+source element. The collection may be accessed on a local initialized
+from a verified unique method result. No unknown/generic element or
+unverified enumerator pattern is inferred.

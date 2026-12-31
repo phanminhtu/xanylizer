@@ -1,0 +1,54 @@
+{
+  "System.Collections.Concurrent.ConcurrentBag`1": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "GetEnumerator"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    [
+      "System.Collections.Generic.IEnumerator`1",
+      [
+        0
+      ]
+    ]
+  ],
+  "System.Collections.Generic.IEnumerator`1": [
+    "interface",
+    [],
+    [
+      "Current"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {
+      "Current": 0
+    }
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}
