@@ -539,6 +539,52 @@ namespace E {
         self.assertIsNone(extensions.resolve_array('Visit', 1, {''}))
         self.assertIsNotNone(extensions.resolve_array('Visit', 1, {''}, True))
 
+    def test_external_class_extension_requires_complete_metadata_and_unique_overload(self):
+        from csharp_extension_binding import ExtensionBindings
+        from csharp_receiver_binding import ReceiverBindings
+        raw = b'''namespace N {
+            static class Ext {
+                public static int Pick(this Lib.Row row, string key) => 1;
+                public static int Pick(this Lib.Other value, string key) => 2;
+                public static int Pick(this object value, string key) => 3;
+                public static int Unknown(this Lib.Row row, string key) => 1;
+                public static int Unknown(this Lib.Tag value, string key) => 2;
+                public static int Ambiguous(this Lib.Row row, string key) => 1;
+                public static int Ambiguous(this Lib.Row row, string key) => 2;
+            }
+        }'''
+        codec, tree = parse_source(raw)
+        external = {
+            'Lib.Row': ('class', ('Lib.Base',), frozenset(), ''),
+            'Lib.Base': ('class', ('System.Object',), frozenset(), ''),
+            'Lib.Other': ('class', ('System.Object',), frozenset(), ''),
+            'Lib.Tag': ('interface', (), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), ''),
+        }
+        types = ReceiverBindings(['N.Ext'], external_types=external)
+        extensions = ExtensionBindings()
+        pending = [tree.root_node]
+        locations = []
+        while pending:
+            node = pending.pop()
+            if node.type == 'method_declaration':
+                name = node.child_by_field_name('name')
+                extensions.add_method('N.Ext', raw[name.start_byte:name.end_byte].decode(codec),
+                                      node.start_byte, node, raw, codec, types, {})
+                locations.append(node.start_byte)
+            pending.extend(reversed(node.named_children))
+        def resolve(name, args):
+            return extensions.resolve(name, 'boxed', len(args), {'N'}, args, bindings=types,
+                                      external_reference=('N.C', 'external::Lib.Row'))
+        self.assertEqual(resolve('Pick', ['string']), locations[0])
+        self.assertIsNone(resolve('Pick', ['int']))
+        self.assertIsNone(resolve('Unknown', ['string']))
+        self.assertIsNone(resolve('Ambiguous', ['string']))
+        base = external.pop('Lib.Base')
+        self.assertIsNone(resolve('Pick', ['string']))
+        external['Lib.Base'] = (base[0], base[1], frozenset({'Pick'}), '')
+        self.assertIsNone(resolve('Pick', ['string']))
+
     def test_object_receiver_excludes_known_unrelated_extension_types(self):
         from csharp_extension_binding import ExtensionBindings
         from csharp_receiver_binding import ReceiverBindings

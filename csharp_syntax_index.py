@@ -1395,7 +1395,7 @@ def build_index(project, evaluated, replace=False):
                 elif not bindings.external_extension_safe(reference, target[1:]):
                     continue
                 location = extensions.resolve(target[1:], 'boxed', count, namespaces, arguments,
-                                              source_type, bindings)
+                                              source_type, bindings, external_reference=reference if not source_type else None)
             if location:
                 target_owner, target_file, target_line, target_column = location
                 target_id = ids.get((target_owner, target_file, target_line, target_column))

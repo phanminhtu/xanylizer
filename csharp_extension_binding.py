@@ -105,8 +105,13 @@ class ExtensionBindings:
             elif value and (value.startswith('@') or value.endswith('[]')):
                 known_other = True
                 receiver_type = value
+        # Record a signature for restricted external class receivers without
+        # changing their classification in the legacy boxed/scalar resolver.
+        nominal = (receiver_type if bindings and receiver_type and receiver_type.startswith('@external::') and
+                   bindings.external_types.get(receiver_type[11:], (None,))[0] == 'class' else None)
+        signature_receiver = receiver or nominal
         modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in method.named_children if c.type == 'modifier'}
-        base_simple = (receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
+        base_simple = (signature_receiver and 'static' in modifiers and bool(modifiers & {'public', 'internal'}) and
                      [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
                       if c.type == 'modifier'] == ['this'] and
                      not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier') for c in method.named_children)
@@ -138,8 +143,8 @@ class ExtensionBindings:
                      for row in rows]
             if all(types):
                 from csharp_scalar_binding import ScalarSignature
-                full_signature = ScalarSignature([receiver, *types], names, [False, *optional])
-        elif base_simple and (generic or params or by_reference):
+                full_signature = ScalarSignature([signature_receiver, *types], names, [False, *optional])
+        elif base_simple and receiver and (generic or params or by_reference):
             from csharp_scalar_binding import scalar_signature
             full_signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
@@ -183,13 +188,72 @@ class ExtensionBindings:
         return exact[0] if len(exact) == 1 else None
 
 
-    def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None):
+    def resolve_external_class(self, name, actual, count, namespaces, arguments, bindings):
+        """Resolve known nominal class and object extensions using a complete class chain."""
+        from csharp_scalar_binding import select_overload
+
+        if (self.static_import or name in OBJECT_MEMBERS or not namespaces or arguments is None or
+                any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                getattr(arguments, 'type_arguments', ()) or
+                any(arg not in PRIMITIVES and arg != 'null' for arg in arguments)):
+            return None
+        chain, current = set(), actual
+        while current and current not in chain:
+            info = bindings.external_types.get(current[11:])
+            if not info or info[0] != 'class' or name in info[2]:
+                return None
+            chain.add(current)
+            if current == '@external::System.Object':
+                break
+            if not info[1] or not info[1][0]:
+                return None
+            current = '@external::' + info[1][0]
+        else:
+            return None
+
+        candidates = []
+        for row in self.methods.get(name, ()):
+            if row[0] not in namespaces:
+                continue
+            if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            kind, formal = row[2], row[7]
+            if kind in PRIMITIVES - {'object'} or formal and formal.endswith('[]'):
+                continue
+            if kind != 'object':
+                if not formal or not formal.startswith('@external::'):
+                    return None
+                if bindings.external_types.get(formal[11:], (None,))[0] != 'class':
+                    return None
+                if formal not in chain:
+                    continue
+            signature = row[10]
+            if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
+                    any(value not in PRIMITIVES for value in signature[1:])):
+                return None
+            candidates.append(row)
+        if len({row[0] for row in candidates}) != 1:
+            return None
+        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        winner = select_overload([actual, *arguments], list(signatures), signatures,
+                                 require_scalar=True, bindings=bindings)
+        return candidates[winner][1] if winner is not None else None
+
+    def resolve(self, name, receiver, count, namespaces, arguments=None, source_type=None, bindings=None,
+                external_reference=None):
         named = bool(getattr(arguments, 'names', None) and any(arguments.names))
         explicit = bool(getattr(arguments, 'type_arguments', ()))
         by_reference = bool(getattr(arguments, 'modes', None) and any(arguments.modes))
         members = STRING_MEMBERS if receiver == 'string' else OBJECT_MEMBERS if receiver in ('object', 'boxed') else SCALAR_MEMBERS
         if not namespaces or self.static_import or name in members:
             return None
+        if external_reference and bindings:
+            spelling = external_reference[1]
+            if spelling.startswith(('external::', 'global::')):
+                actual = '@external::' + spelling.split('::', 1)[1]
+                if any(row[0] in namespaces and row[7] == actual
+                       for row in self.methods.get(name, ())):
+                    return self.resolve_external_class(name, actual, count, namespaces, arguments, bindings)
         hierarchy = bindings.source_hierarchy(source_type) if receiver == 'boxed' and source_type and bindings else None
         def unrelated(row):
             # A scalar's static type cannot be converted to an array for an extension receiver.

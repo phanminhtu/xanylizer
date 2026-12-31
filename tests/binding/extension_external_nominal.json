@@ -1,0 +1,6 @@
+{
+  "System.Object": ["class", [], [], ""],
+  "System.Data.DataRow": ["class", ["System.Object"], ["AcceptChanges"], ""],
+  "System.Data.DataTable": ["class", ["System.ComponentModel.MarshalByValueComponent"], [], ""],
+  "System.ComponentModel.MarshalByValueComponent": ["class", ["System.Object"], [], ""]
+}

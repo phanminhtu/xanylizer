@@ -1,0 +1,26 @@
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataRow row, object value, DataTable table, string key, int index) {
+            row.ConvertValue("key"); // call:row
+            row.ConvertValue(index); // call:rowIndex
+            value.ConvertValue("key"); // call:object
+            table.ConvertValue(key); // call:table
+            DataRow local = row;
+            local.ConvertValue(key); // call:row
+            row.OnlyRow(); // call:only
+            row.AcceptChanges();
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static int ConvertValue(this DataRow value, string key) => 1; // target:row
+        public static int ConvertValue(this DataRow value, int key) => 2; // target:rowIndex
+        public static int ConvertValue(this DataTable value, string key) => 3; // target:table
+        public static int ConvertValue(this object value, string key) => 0; // target:object
+        public static int OnlyRow(this DataRow value) => 0; // target:only
+        public static void AcceptChanges(this DataRow value) {}
+    }
+}

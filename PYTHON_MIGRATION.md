@@ -856,6 +856,12 @@ the lookup unresolved unless an applicable source overload can be verified.
 In that case the source overload must pass argument binding before it is emitted.
 For an exact `object` receiver, extension lookup excludes known unrelated
 receiver types. Unknown or generic receiver types remain conservative blockers.
+A source extension with an exact external class receiver can also bind when
+the full reference-metadata class chain is available and no instance member
+with that name can compete. Simple scalar arguments select among known class
+and object overloads; unrelated external classes are excluded by the proven
+class chain. Unknown/interface or generic competitors, incomplete ancestry
+and unsupported argument shapes remain unresolved.
 An unsupported generic overload can be excluded when a type parameter occurs
 only inside a verified external generic class and its positional argument is
 a scalar or null. Named arguments, by-reference arguments and explicit type
