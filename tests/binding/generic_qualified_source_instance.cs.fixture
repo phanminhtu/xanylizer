@@ -1,0 +1,16 @@
+namespace N {
+    class Item {}
+    class Base {
+        public T Pick<T>(int key) where T : class => default; // target:number
+        public T Pick<T>(string key) where T : class => default; // target:text
+    }
+    class Child : Base {}
+    class Reader {
+        Child field = new Child();
+        void Run(Child parameter) {
+            new Child().Pick<Item>(1); // call:number
+            parameter.Pick<Item>("a"); // call:text
+            field.Pick<Item>(2); // call:number
+        }
+    }
+}

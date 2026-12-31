@@ -1508,8 +1508,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     receiver.type == 'parenthesized_expression' and
                     bindings.coalesced_source_reference(receiver, parent, owner, projected, codec, aliases)):
                 continue
+            generic_receiver = None
             if arity is not None and receiver and receiver.type != 'this':
-                continue
+                # Explicit generic arguments on a proved source instance
+                # use the same typed method-group and applicability pass.
+                reference = None
+                if receiver.type == 'object_creation_expression':
+                    reference = bindings.reference(receiver.child_by_field_name('type'), owner,
+                                                   parent, projected, codec, aliases)
+                elif receiver.type in ('identifier', 'member_access_expression'):
+                    generic_root = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                    reference = bindings.receiver_reference(generic_root, owner) if generic_root and generic_root[0] == 'type' else None
+                    if not reference:
+                        value = bindings.linq_source_member_value(receiver, parent, owner, projected, codec, aliases)
+                        if value and value.startswith('@global::'):
+                            reference = owner, value[1:]
+                if not reference or bindings.resolve(reference) not in bindings.classes:
+                    continue
+                generic_receiver = 'type', reference
             target_owner = owner
             receiver_kind = receiver.type if receiver else 'unqualified'
             local_target, found_local = None, False
@@ -1584,7 +1600,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     continue
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
-                target_owner = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
                 if (not target_owner and bindings.external_types and
                         receiver.type in ('member_access_expression', 'element_access_expression')):
                     reference = bindings.external_expression_reference(receiver, parent, owner, projected, codec, aliases)
