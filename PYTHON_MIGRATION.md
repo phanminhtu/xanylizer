@@ -695,6 +695,11 @@ member names on the class chain. Incomplete/competing ancestry, member
 collisions and arbitrary dictionary/value-collection assumptions remain
 unresolved. Existing nominal metadata contracts are preserved; constructed
 ancestry is used only by the specific element proof.
+A readable instance field or property of this proven keyed collection type
+can also root the LINQ chain, including implicit or explicit this, typed
+source instances and readable source member chains. Declaration-prepass
+member accessibility, local/anonymous shadowing and static context must be
+known; this does not infer arbitrary collection-returning methods.
 Implicit anonymous parameter types and
 overload selection inside anonymous functions remain limited.
 

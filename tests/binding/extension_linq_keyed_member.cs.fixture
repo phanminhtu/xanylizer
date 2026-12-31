@@ -1,0 +1,32 @@
+using System.Linq;
+using System.Collections.ObjectModel;
+using E;
+namespace N {
+    class Item { public string Name { get; set; } } // target:name
+    class Items<T> : KeyedCollection<long, T> {
+        protected override long GetKeyForItem(T item) => 0;
+    }
+    class Model {
+        public Items<Item> Values { get; set; } // target:values
+        private Items<Item> field = new Items<Item>();
+        void Run(Model model) {
+            var direct = Values.OrderBy(x => x.Name).ToList(); // read:name,values
+            direct.FirstOrDefault(x => x.Name.Flag()); // call:text
+            this.Values.FirstOrDefault(x => x.Name.Flag()); // call:text
+            model.Values.FirstOrDefault(x => x.Name.Flag()); // call:text
+            field.FirstOrDefault(x => x.Name.Flag()); // call:text
+        }
+    }
+    class Wrapper {
+        public Model Model { get; set; }
+        void Run(Wrapper w) {
+            w.Model.Values.Any(x => x.Name.Flag()); // call:text
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Flag(this string value) => true; // target:text
+        public static bool Flag(this object value) => false;
+    }
+}

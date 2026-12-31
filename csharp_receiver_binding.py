@@ -1452,12 +1452,48 @@ class ReceiverBindings:
         element = parts[1][1]
         return element if elements == {1} and (element.startswith('#') or self.resolve(('', element))) else None
 
+    def linq_source_member_value(self, node, method, owner, raw, codec, aliases, depth=0):
+        """Read instance members through the declaration prepass with lexical shadow checks."""
+        if depth > 12:
+            return None
+        if node.type == 'identifier':
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            names = local_names(method, raw, codec)
+            if names is None or not self.implicit_member(node, method, owner, raw, codec, names):
+                return None
+            return self.scalar_member(owner, spelling, owner, False)
+        if node.type != 'member_access_expression':
+            return None
+        expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not expression or not member or member.type != 'identifier':
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if expression.type == 'this':
+            return None if static_scope(method, raw, codec) else self.scalar_member(owner, spelling, owner, False)
+        root = self.receiver(expression, method, owner, raw, codec, aliases) if expression.type == 'identifier' else None
+        if root:
+            reference = root[1] if root[0] == 'type' else None
+        else:
+            value = self.linq_source_member_value(expression, method, owner, raw, codec, aliases, depth + 1)
+            reference = (owner, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        return self.scalar_member(target, spelling, owner, False, reference) if target else None
+
+    def keyed_member_root(self, node, method, owner, raw, codec, aliases, operation):
+        value = self.linq_source_member_value(node, method, owner, raw, codec, aliases)
+        if not value or not value.startswith('@global::'):
+            return None
+        element = self.keyed_collection_element((owner, value[1:]), operation)
+        return ('type', (owner, element + '[]')) if element else None
+
     def declared_linq_collection(self, node, method, owner, raw, codec, aliases, operation, depth=0):
         """Prove the nominal array/List declaration, not just the [] reference suffix."""
         if depth > 12 or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
         if node.type == 'invocation_expression':
             return self.ordered_linq_collection(node, method, owner, raw, codec, aliases, operation, depth)
+        if node.type == 'member_access_expression':
+            return self.keyed_member_root(node, method, owner, raw, codec, aliases, operation)
         if node.type != 'identifier':
             return None
         spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
@@ -1487,6 +1523,8 @@ class ReceiverBindings:
             matches = [p for p in parameters.named_children if p.type == 'parameter' and
                        (name := p.child_by_field_name('name')) and
                        raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
+            if not matches:
+                return self.keyed_member_root(node, method, owner, raw, codec, aliases, operation)
             if len(matches) != 1:
                 return None
             kind = matches[0].child_by_field_name('type')

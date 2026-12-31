@@ -630,6 +630,48 @@ class ScalarBindingTests(unittest.TestCase):
         del external[enumerable]
         self.assertIsNone(bindings.keyed_collection_element(reference, 'FirstOrDefault'))
 
+    def test_linq_collection_member_requires_readable_instance_and_unshadowed_root(self):
+        raw = b'''class Model {
+            void Run(Model other, object Values) {
+                Call(Values);
+                Call(this.Values);
+                Call(other.Values);
+                Call(other.Hidden);
+                Call(other.WriteOnly);
+                Call(other.Static);
+                Call(Unknown);
+                Call(other.Child.Values);
+            }
+            static void StaticRun() { Call(Values); Call(this.Values); }
+        }'''
+        codec, tree = parse_source(raw)
+        bindings = ReceiverBindings(['Model', 'Items', 'Caller'])
+        bindings.classes.update(('Model', 'Items', 'Caller'))
+        def member(value, static=False, readable=True, public=True):
+            return value, static, readable, public, False, False
+        bindings.scalar_members.update({
+            ('Model', 'Values'): member('@global::Items'),
+            ('Model', 'Hidden'): member('@global::Items', public=False),
+            ('Model', 'WriteOnly'): member('@global::Items', readable=False),
+            ('Model', 'Static'): member('@global::Items', static=True),
+            ('Model', 'Child'): member('@global::Model'),
+        })
+        aliases = bindings.aliases(tree, raw, codec)
+        methods = tree.root_node.named_children[0].child_by_field_name('body').named_children
+        def arguments(method, caller):
+            pending, values = [method], []
+            while pending:
+                node = pending.pop()
+                if node.type == 'argument':
+                    value = node.named_children[0]
+                    values.append(bindings.linq_source_member_value(value, method, caller, raw, codec, aliases))
+                pending.extend(reversed(node.named_children))
+            return values
+        self.assertEqual(arguments(methods[0], 'Model'),
+                         [None, '@global::Items', '@global::Items', '@global::Items', None, None, None, '@global::Items'])
+        self.assertEqual(arguments(methods[0], 'Caller')[3], None)
+        self.assertEqual(arguments(methods[1], 'Model'), [None, None])
+
     def test_arithmetic_extension_receiver_requires_proven_primitive_operands(self):
         from csharp_extension_binding import primitive_receiver
         raw = b'''class C {

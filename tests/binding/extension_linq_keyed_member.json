@@ -1,0 +1,94 @@
+{
+  "System.Linq.Enumerable": [
+    "class",
+    [],
+    [
+      "FirstOrDefault",
+      "First",
+      "Last",
+      "LastOrDefault",
+      "Single",
+      "SingleOrDefault",
+      "Where",
+      "Any",
+      "All",
+      "Count",
+      "LongCount",
+      "OrderBy",
+      "OrderByDescending",
+      "ToList"
+    ],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [],
+    [
+      "Count"
+    ],
+    ""
+  ],
+  "System.Linq.IOrderedEnumerable`1": [
+    "interface",
+    [],
+    [
+      "CreateOrderedEnumerable"
+    ],
+    ""
+  ],
+  "System.Collections.ObjectModel.KeyedCollection`2": [
+    "class",
+    [
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      [
+        "System.Collections.ObjectModel.Collection`1",
+        [
+          1
+        ]
+      ],
+      []
+    ]
+  ],
+  "System.Collections.ObjectModel.Collection`1": [
+    "class",
+    [
+      "System.Object",
+      null
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      [
+        [
+          "System.Collections.Generic.IEnumerable`1",
+          [
+            0
+          ]
+        ]
+      ]
+    ]
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}
