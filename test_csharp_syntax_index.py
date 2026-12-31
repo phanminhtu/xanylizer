@@ -18,6 +18,12 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_same_name_anonymous_projection_does_not_read_static_qualifier_or_shadow(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/same_name_field_anonymous_projection_guards.cs.fixture'), 2)
+
     def test_source_string_constant_contexts_abstain_on_unproved_qualifiers_and_nonconst_values(self):
         import runpy
         root = Path(__file__).resolve().parent

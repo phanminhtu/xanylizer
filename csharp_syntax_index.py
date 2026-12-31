@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_anonymous_binding import anonymous_shape
+from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
@@ -1764,6 +1764,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    if (not context and access == 1 and spelling in bindings.simple_type_names and
+                            parent_node.type == 'member_access_expression' and
+                            parent_node.child_by_field_name('expression') == node and
+                            parent_node.parent.type == 'anonymous_object_creation_expression'):
+                        # A direct explicit anonymous property value contains
+                        # an ordinary member receiver, not a projected name.
+                        # Keep the broad identifier-context guard intact and
+                        # admit only a proven own same-name source instance
+                        # value. Final lookup still checks lexical shadows,
+                        # type identity and the accessed instance member.
+                        entries = anonymous_properties_syntax(parent_node.parent, projected, codec)
+                        if entries and any(value == parent_node and explicit for _, _, value, explicit in entries):
+                            candidate = member_context(parent_node, types, projected, codec, bindings, aliases)
+                            if candidate:
+                                parent, owner, _ = candidate
+                                row = bindings.scalar_members.get((owner, spelling))
+                                reference = bindings.reference(node, owner, parent, projected, codec, aliases)
+                                value = row[0] if row and not row[1] and row[2] else None
+                                target = bindings.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+                                if (target in bindings.classes and not bindings.type_parameters.get(target) and
+                                        '<' not in value and target == bindings.resolve(reference)):
+                                    context = candidate
                     nameof_operand = False
                     if not context and parent_node.type == 'argument':
                         argument_list = parent_node.parent

@@ -1,0 +1,29 @@
+using Demo.Models;
+namespace Demo.Models {
+    public class Account {
+        public string Name { get; set; } // target:name
+        public static string Shared { get; } = "shared"; // target:shared
+    }
+}
+namespace Demo.Http {
+    public class Caller {
+        protected Account Account = new Account(); // target:account
+        public object StaticQualifier() {
+            return new {
+                Account =
+                    Account.Shared // read:shared
+            };
+        }
+        public object Shadow(Account Account) {
+            return new {
+                User =
+                    Account.Name // read:name
+            };
+        }
+        public object ProjectedName() {
+            return new {
+                Account = "not a field reference"
+            };
+        }
+    }
+}
