@@ -3458,6 +3458,20 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                             spelling not in switch_names and not any(
                                 spelling in bindings.local_declarations(b, raw, codec) for b in blocks)):
                         return 'int'
+                # String.Length is a runtime Int32 value, not an integral
+                # constant expression. Only exact declared string parameters
+                # and a plain Int32 literal enter this subtraction proof.
+                if (operation == '-' and left == right == 'int' and lhs and rhs and
+                        lhs.type == 'member_access_expression' and rhs.type == 'integer_literal'):
+                    instance, leaf = lhs.child_by_field_name('expression'), lhs.child_by_field_name('name')
+                    if (instance and instance.type == 'identifier' and leaf and text(leaf, raw, codec) == 'Length'):
+                        name = text(instance, raw, codec).removeprefix('@')
+                        info = bindings.external_types.get('System.String', ())
+                        if (parameter_types.get(name) == 'string' and identifier_type(name, instance) == 'string' and
+                                name not in switch_names and not any(name in bindings.local_declarations(b, raw, codec) for b in blocks) and
+                                len(info) > 4 and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                                'System.String' not in bindings.types and 'Length' in info[2] and info[4].get('Length') == 'int'):
+                            return 'int'
                 # Exact built-in floating arithmetic has a floating result;
                 # unlike integral constant expressions it cannot silently
                 # select a narrower integral/enum overload. Keep the existing

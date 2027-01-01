@@ -2844,6 +2844,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'], None,
                                   receiver.type, None, 0))
                     continue
+                private_range = (extensions.private_float_range_call(node, receiver, parent, owner,
+                                 projected, codec, bindings, aliases, extension_scope(owner, node))
+                                 if arity is None and not field_initializer and
+                                 receiver.type == 'parenthesized_expression' else None)
+                if private_range:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension', private_range), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                                  receiver.type, None, 2))
+                    continue
                 exact_byte_pair = (extensions.exact_external_byte_pair_call(node, receiver, parent, owner,
                                    projected, codec, bindings, aliases, extension_scope(owner, node))
                                    if arity is None and not field_initializer else None)

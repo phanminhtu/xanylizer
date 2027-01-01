@@ -1,0 +1,15 @@
+using System;
+namespace N {
+ static class Helpers {
+    public static string Part(this string data, string delimiter, int start, StringComparison compare = StringComparison.Ordinal) => ""; // target:substring
+    public static string Part(this string data, string delimiter, StringComparison compare = StringComparison.Ordinal) {
+        return data.Part(delimiter, data.Length - 1, compare); // call:substring
+    }
+    public static string Part(this string data, string delimiter, string right, int start, StringComparison compare = StringComparison.Ordinal) => "";
+    public static string Part(this string data, string delimiter, string right, StringComparison compare = StringComparison.Ordinal) => "";
+    private static int Adjust(int channel, float light) {
+        return (int)(channel * light).Limit(0, 255); // call:range
+    }
+    private static float Limit(this float x, float low, float high) => x; // target:range
+ }
+}

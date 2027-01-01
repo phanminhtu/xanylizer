@@ -264,6 +264,7 @@ class ExtensionBindings:
         self.byte_vector_returns = set()
         self.object_byte_vector_returns = set()
         self.private_byte_vector_zero = set()
+        self.private_float_range = set()
         self.func_selector_shapes = {}
         self.list_enum_selector_shapes = set()
         self.closed_positional_arities = {}
@@ -397,6 +398,20 @@ class ExtensionBindings:
                     c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                     for c in declaring.named_children)):
             self.private_byte_vector_zero.add(location)
+        # A private scalar extension is callable only from its own static
+        # declaring class. Keep its exact range signature outside the usual
+        # namespace-wide candidate map.
+        if (bindings and receiver == 'float' and modifiers == {'private', 'static'} and
+                not generic and not params and not by_reference and not any(optional) and
+                not method.has_error and '+' not in owner and chr(96) not in owner and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            from csharp_scalar_binding import scalar_signature
+            sig = scalar_signature(method, raw, codec, allow_static=True, extension=True,
+                                   bindings=bindings, owner=owner, aliases=aliases)
+            if sig and list(sig) == ['float', 'float', 'float'] and not any(sig.modes):
+                self.private_float_range.add(location)
         # Exact source enum extension receivers are not scalar/boxed
         # receivers. Keep their zero-argument identity in a dedicated map.
         enum_type = (bindings.resolve((owner, receiver_type[1:])) if bindings and receiver_type and
@@ -648,6 +663,48 @@ class ExtensionBindings:
             return None
         element = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
         return self.resolve_exact_array_zero(name,element,owner,namespaces,bindings) if element else None
+
+    def private_float_range_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """An exact private float range extension on nonconstant arithmetic."""
+        from csharp_scalar_binding import numeric_literal_type
+        if (not self.private_float_range or not namespaces or '' not in namespaces or
+                self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or node.has_error or
+                receiver.type != 'parenthesized_expression'):
+            return None
+        fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        member = fn.child_by_field_name('name') if fn and fn.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or not args:
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        candidates = [row for row in self.methods.get(name, ()) if row[0] in namespaces]
+        from csharp_assembly_types import valid_extension_namespace
+        single = bindings.external_types.get('System.Single', ())
+        value_type = bindings.external_types.get('System.ValueType', ())
+        if (len(candidates) != 1 or candidates[0][1] not in self.private_float_range or
+                candidates[0][1][0] != owner or name in SCALAR_MEMBERS or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                any(t in bindings.types for t in ('System.Single', 'System.ValueType', 'System.Object')) or
+                not single or single[0] != 'struct' or single[1][:1] != ('System.ValueType',) or
+                not value_type or value_type[0] != 'class' or value_type[1][:1] != ('System.Object',) or
+                not self.cli_extension_absent(name, bindings, namespaces) or
+                not bindings.external_extension_safe((owner, 'external::System.Single'), name, 2)):
+            return None
+        parts = [c for c in receiver.named_children if c.type != 'comment']
+        if (len(parts) != 1 or parts[0].type != 'binary_expression' or
+                primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases) != 'float'):
+            return None
+        rows = [row for row in args.named_children if row.type != 'comment']
+        if len(rows) != 2:
+            return None
+        for row in rows:
+            values = [c for c in row.children if c.type != 'comment']
+            if (row.type != 'argument' or row.child_by_field_name('name') or len(values) != 1 or
+                    values[0].type != 'integer_literal' or numeric_literal_type(
+                        'integer_literal', raw[values[0].start_byte:values[0].end_byte].decode(codec)) != 'int'):
+                return None
+        return candidates[0][1]
 
     def exact_external_byte_pair_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
         """Two proved external byte vectors and the exact complete source extension group."""
