@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Emit an opt-in external declaration catalog; never write project indexes."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from csharp_external_catalog import external_member_catalog
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--project', type=Path, required=True,
+                        help='Project location used only to resolve relative reference paths')
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--reference', action='append', help='Exact CLI reference DLL path; repeat')
+    inputs.add_argument('--msbuild-json', type=Path, help='Evaluated MSBuild JSON with ReferencePath items')
+    parser.add_argument('--member', action='append', required=True, help='OWNER::MEMBER; repeat')
+    args = parser.parse_args()
+    requests = {}
+    for item in args.member:
+        owner, separator, name = item.partition('::')
+        if not separator:
+            parser.error('--member requires OWNER::MEMBER')
+        requests.setdefault(owner, set()).add(name)
+    try:
+        if args.msbuild_json:
+            evidence = json.loads(args.msbuild_json.read_text(encoding='utf-8-sig'))
+            project = evidence.get('Properties', {}).get('MSBuildProjectFullPath')
+            if not project or Path(project).resolve() != args.project.resolve():
+                raise ValueError('MSBuild evidence project does not match --project.')
+            items = evidence.get('Items', {}).get('ReferencePath')
+            if not isinstance(items, list):
+                raise ValueError('MSBuild evidence has no ReferencePath items.')
+        else:
+            items = [{'FullPath': path} for path in args.reference]
+        result = external_member_catalog(items, args.project, requests)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
