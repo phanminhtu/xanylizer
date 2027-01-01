@@ -8,6 +8,32 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_nominal_callback_scope_collision_requires_complete_absence(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/extension_scoped_external_nominal_callback_argument.cs.fixture'
+        meta = json.loads(fixture.with_name('extension_scoped_external_nominal_callback_argument.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('extension_scoped_external_nominal_callback_argument.json')
+            source = fixture.read_text().replace('// call:each','// skip')
+            path.write_text(source)
+            for scope_map in (None, {'WriteTo':None}, {}, {'WriteTo':['N']}, {'WriteTo':['']},
+                              {'WriteTo':['Hidden.Tools','N']}):
+                changed = copy.deepcopy(meta)
+                changed['System.Object'][26] = scope_map
+                data.write_text(json.dumps(changed))
+                self.assertEqual(run_case(path),1)
+            data.write_text(json.dumps(meta))
+            path.write_text('using Hidden.Tools;\n'+source)
+            self.assertEqual(run_case(path),1)
+            path.write_text('using static Hidden.Tools.Extensions;\n'+source)
+            self.assertEqual(run_case(path),1)
+            path.write_text(source+'\nnamespace Other { static class E { public static void WriteTo(this object x, object y) {} } }')
+            self.assertEqual(run_case(path),1)
+
     def test_external_list_array_argument_requires_exact_instance_vector_and_source_access(self):
         import copy
         import json

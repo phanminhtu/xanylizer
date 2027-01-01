@@ -1,0 +1,18 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+namespace N {
+    static class Walkers {
+        public static void Each<T>(this IEnumerable<T> source, Action<T> action) {} // target:each
+        public static void Each(this IEnumerable source, Action<object> action) {}
+        public static void Each<T>(this T[] source, Action<T> action) {}
+    }
+    class Reader {
+        class Sink : MemoryStream {}
+        void Run(IList<MemoryStream> streams) {
+            var destination = new Sink();
+            streams.Each(stream => stream.WriteTo(destination)); // call:each
+        }
+    }
+}

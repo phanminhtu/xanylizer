@@ -1399,7 +1399,7 @@ class ExtensionBindings:
         if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot)) or
                 (interface_slot or hashset_slot) and slot.startswith('external::') and bindings.external_types.get(slot[10:], (None,))[0] == 'class'):
             return None
-        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases, namespaces)
         if not shape or shape[0] != 1:
             return None
         pattern_only = (not shape[2] and (interface_slot or hashset_slot) and
@@ -4768,7 +4768,7 @@ def scoped_string_replace_callback(name, values, bindings, namespaces):
                (row[0] not in namespaces or row[2] == 'string') for row in sources)
 
 
-def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None):
+def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None, namespaces=None):
     """An exact external element's void method accepts one captured nominal class."""
     if (not element.startswith('@external::') or element[11:] in bindings.types or
             bindings.external_types.get(element[11:], (None,))[0] != 'class'):
@@ -4780,7 +4780,14 @@ def nominal_callback_argument_requires_element(node, parameter, element, method,
             raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter or not arguments):
         return False
     spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-    if (not no_extension_alternative(spelling, bindings) or
+    # An unrelated CLR extension name does not make the object callback
+    # applicable. Reuse the complete lexical namespace proof, but retain
+    # the original globally absent source extension requirement. Unknown
+    # imports, visible collisions and incomplete inventory still abstain.
+    if (not (no_extension_alternative(spelling, bindings) or
+             namespaces and bindings.source_extension_inventory_complete and
+             spelling not in bindings.source_extension_names and
+             cli_extension_absent(spelling, bindings, namespaces)) or
             not bindings.external_extension_safe((owner,'external::System.Object'), spelling)):
         return False
     rows = [c for c in arguments.named_children if c.type != 'comment']
@@ -4866,7 +4873,7 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
     if values is None:
-        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings)
+        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=namespaces)
     if any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
         return False
     if not no_extension_alternative(spelling, bindings) and not (
