@@ -1,0 +1,20 @@
+using System;
+using System.Linq;
+using System.Data;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
+namespace Sample {
+ public static class Ext {
+  public static bool Match(this string value, string name) => false; // target:text
+  public static bool Match(this object value, object name) => true; // target:obj
+  public static IEnumerable<Group> Where(this MatchCollection values, Func<Group,bool> predicate) => new Group[0]; // target:custom
+ }
+ public class Store {
+  public bool Find(MatchCollection matches, DataTable[] tables) {
+   foreach(var item in matches.Where(m => m.Success))
+    foreach(DataTable table in tables)
+     if(item.Value.Match(table.Columns["ColName"].DefaultValue)) return true; // skip
+   return false;
+  }
+ }
+}

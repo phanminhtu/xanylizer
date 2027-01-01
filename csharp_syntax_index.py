@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
-from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -2827,9 +2827,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         mode = 'strict_scalar_extension' if field_initializer else 'extension'
                         if not field_initializer and values is None and primitive == 'string' and count == 1 and arity is None:
-                            vector_values = scoped_string_vector_arguments(node, parent, owner, projected, codec, bindings, aliases)
-                            if vector_values is not None:
-                                mode, values = 'strict_scalar_extension', vector_values
+                            verified_values = (scoped_string_vector_arguments(node, parent, owner, projected, codec, bindings, aliases) or
+                                               scoped_external_indexed_object_arguments(node, parent, owner, projected, codec, bindings, aliases))
+                            if verified_values is not None:
+                                mode, values = 'strict_scalar_extension', verified_values
                         if field_initializer and values is None and arity is None and bindings.field_lambda_context(
                                 node, parent, owner, projected, codec, aliases) is not None:
                             values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)

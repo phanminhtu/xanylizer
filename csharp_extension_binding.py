@@ -4960,6 +4960,47 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
 
+def scoped_external_indexed_object_arguments(invocation, method, owner, raw, codec, bindings, aliases):
+    """An exact external class indexer then object-valued getter in a foreach body."""
+    if invocation.has_error:
+        return None
+    current, scoped = invocation.parent, False
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'using_statement', 'catch_clause'):
+            return None
+        if current.type == 'foreach_statement':
+            body = current.child_by_field_name('body')
+            scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        current = current.parent
+    if current != method or not scoped:
+        return None
+
+    def value(node):
+        if node.type != 'member_access_expression' or node.has_error:
+            return None
+        indexed = node.child_by_field_name('expression')
+        shape = indexer_key_expression(indexed) if indexed else None
+        if not shape or shape[0].type != 'member_access_expression' or shape[1].type not in (
+                'string_literal', 'verbatim_string_literal', 'raw_string_literal') or raw[
+                    shape[1].start_byte:shape[1].end_byte].decode(codec).lower().endswith('u8'):
+            return None
+        root = shape[0].child_by_field_name('expression')
+        if not root or root.type != 'identifier':
+            return None
+        # Both the collection indexer and the external instance getter
+        # must be proved from exact CLI metadata, not property spelling.
+        nominal = bindings.external_expression_reference(indexed, method, owner, raw, codec, aliases or {})
+        if (not nominal or not nominal[1].startswith('external::') or nominal[1][10:] in bindings.types or
+                bindings.external_types.get(nominal[1][10:], (None,))[0] != 'class'):
+            return None
+        result = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+        return 'object' if result and result[1] == '#object' else None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['object'] else None
+
+
 def scoped_string_vector_arguments(invocation, method, owner, raw, codec, bindings, aliases):
     """One exact string vector argument in a lexical scope, without interface erasure."""
     if invocation.has_error or not bindings.string_vector_sequence_conversion():

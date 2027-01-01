@@ -1563,7 +1563,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
             generic = generic_ancestry(encoded)
             if generic:
                 generic_interfaces.setdefault(owner, []).append(generic)
-            elif interface is None and 'Cast' in member_names:
+            elif interface is None and ('Cast' in member_names or 'Where' in member_names):
                 concrete = concrete_interface_ancestry(encoded)
                 if concrete:
                     concrete_interfaces.setdefault(owner, []).append(concrete)
@@ -2573,7 +2573,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:37] + (proof,) + padded[38:]
-    # Exact closed interfaces supplement only the Cast proof. Keep the
+    # Exact closed interfaces supplement Cast and concrete Where proofs. Keep the
     # existing generic VAR ancestry and every other consumer unchanged.
     for owner, concrete in concrete_interfaces.items():
         declaring = definitions[owner] if 0 < owner < len(definitions) else None
