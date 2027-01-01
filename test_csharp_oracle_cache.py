@@ -11,15 +11,17 @@ from csharp_oracle_cache import canonical, digest, evidence, publish, restore, v
 class OracleCacheTests(unittest.TestCase):
     def test_identity_and_immutable_restore(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / 'source'
+            # Match the verifier's canonical project path, including Windows 8.3 temp aliases.
+            temp = Path(temp).resolve()
+            root = temp / 'source'
             root.mkdir()
             project = root / 'Fixture.csproj'
             project.write_text('<Project/>')
             source = root / 'Case.cs'
             source.write_text('class C {}')
-            reference = Path(temp) / 'Ref.dll'
+            reference = temp / 'Ref.dll'
             reference.write_bytes(b'reference')
-            dll = Path(temp) / 'Analyzer.dll'
+            dll = temp / 'Analyzer.dll'
             dll.write_bytes(b'analyzer')
             (root / '.gitignore').write_text('analysis-out/\n')
             def git(*args):
@@ -73,13 +75,13 @@ class OracleCacheTests(unittest.TestCase):
             git_cache.parent.mkdir(parents=True)
             git_cache.write_bytes(canonical({'Key': 'test', 'SourceFingerprint': 'source',
                                              'ManifestHash': digest(output / 'index.json')}))
-            cache = Path(temp) / 'cache'
+            cache = temp / 'cache'
             self.assertTrue(publish(cache, key, proof, project, output, git_cache))
             self.assertFalse(publish(cache, key, proof, project, output, git_cache))
-            output.rename(Path(temp) / 'cold')
+            output.rename(temp / 'cold')
             self.assertTrue(restore(cache, key, proof, project, output, git_cache))
-            self.assertEqual(digest(output / 'index.json'), digest(Path(temp) / 'cold' / 'index.json'))
-            output.rename(Path(temp) / 'warm')
+            self.assertEqual(digest(output / 'index.json'), digest(temp / 'cold' / 'index.json'))
+            output.rename(temp / 'warm')
             (cache / key / 'types' / 'C.json').write_text('tampered')
             self.assertFalse(restore(cache, key, proof, project, output, git_cache))
             self.assertFalse(output.exists())
