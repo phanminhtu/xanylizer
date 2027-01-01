@@ -1,0 +1,31 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+namespace N {
+    class Map<K,V> {
+        public V this[K key] { get => default; set {} } // target:writekey
+        public K this[V val] { get => default; set {} }
+    }
+    class Base {
+        protected Map<(string,string),(int,int)> Locations = new Map<(string,string),(int,int)>();
+        protected Dictionary<string,int> Columns = new Dictionary<string,int>();
+    }
+    class Runner : Base {
+        void Run(DataTable table, Map<(string,string),(int,int)> locations) {
+            int total = 0;
+            foreach (DataRow row in table.Rows) {
+                Columns.Visit(column => // call:visit
+                    locations[(row["ID"].ToString(),column.Key)] = (total,column.Value)); // write:writekey
+                for (int i = 0; i < 3; i++) {
+                    Columns.Visit(column => // call:visit
+                        locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value)); // write:writekey
+                    Columns.Visit(column => Locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value));
+                }
+            }
+        }
+    }
+    static class E {
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:visit
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+    }
+}

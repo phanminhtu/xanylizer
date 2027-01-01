@@ -570,6 +570,8 @@ class ReceiverBindings:
         self.source_extension_names = set()
         self.source_extension_inventory_complete = True
         self.source_action_methods = {}
+        self.source_slot_callback_methods = {}
+        self.proven_source_slot_callback_calls = {}
         self.source_out_methods = {}
         self.generic_source_methods = {}
         self.unconstrained_nested_types = set()
@@ -730,6 +732,7 @@ class ReceiverBindings:
         self.grouped_linq_cache = {}
         self.proven_nominal_arguments = {}
         self.proven_constrained_action_calls = {}
+        self.proven_source_slot_callback_calls = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.contextual_event_parameters = {}
@@ -1832,10 +1835,10 @@ class ReceiverBindings:
             typename = target[1][0] if target[1] else None
         return True
 
-    def same_external_value_member(self, value, qualifier, name, called=False, count=None):
-        """Prove a same-name value is needed for an exact CLI instance member."""
-        if not value or not qualifier or not name:
-            return False
+    def same_external_nominal_type(self, value, qualifier):
+        """Exact same-name external value/type identity, excluding source collisions."""
+        if not value or not qualifier:
+            return None
         def nominal(reference):
             spelling = reference[1]
             if not spelling.startswith(('external::', 'global::')):
@@ -1843,12 +1846,25 @@ class ReceiverBindings:
             target = spelling.split('::', 1)[1]
             return target if target not in self.types and target in self.external_types else None
         target = nominal(value)
-        if not target or target != nominal(qualifier):
+        return target if target and target == nominal(qualifier) else None
+
+    def same_external_value_member(self, value, qualifier, name, called=False, count=None, arguments=None):
+        """Prove a same-name value is needed for an exact CLI instance member."""
+        target = self.same_external_nominal_type(value, qualifier)
+        if not target or not name:
             return False
         if not called and self.external_member((value[0], 'external::' + target), name):
             return True
         if called and count != 0:
-            return False
+            # Exact DateTime formatting overload: all declared ToString
+            # signatures are non-static CLI instance methods in slot 11.
+            # Only the actual string argument and exact nominal identity
+            # can prove that this qualifier denotes the value.
+            return (target == 'System.DateTime' and name == 'ToString' and count == 1 and
+                    arguments == ['string'] and
+                    not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
+                    not getattr(arguments, 'type_arguments', ()) and
+                    self.external_scalar_method_result((value[0], 'external::' + target), name, arguments) == 'string')
         # Public instance zero-argument method or public instance event, as
         # proved by the existing CLI signature/MethodSemantics inventory.
         current, seen = target, set()
@@ -2063,6 +2079,50 @@ class ReceiverBindings:
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         key = target, name
         return (target, spelling) if key in self.scalar_members and key not in self.nested_names else None
+
+    def own_property_enum_attribute_constant(self, node, method, owner, raw, codec, aliases):
+        """A direct enum constant in its same-name property's attribute argument."""
+        if (node.type != 'member_access_expression' or node.has_error or
+                method.type != 'property_declaration' or method.has_error):
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        declared_name, declared_type = method.child_by_field_name('name'), method.child_by_field_name('type')
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                not declared_name or declared_name.type != 'identifier' or not declared_type or
+                declared_type.type != 'identifier' or
+                any(c.type == 'explicit_interface_specifier' for c in method.named_children)):
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        if any(raw[c.start_byte:c.end_byte].decode(codec).removeprefix('@') != spelling
+               for c in (declared_name, declared_type)):
+            return None
+        argument = node.parent
+        if (not argument or argument.type != 'attribute_argument' or
+                [c for c in argument.children if c.type != 'comment'] != [node]):
+            return None
+        current = argument
+        for kind in ('attribute_argument_list', 'attribute', 'attribute_list'):
+            current = current.parent
+            if not current or current.type != kind:
+                return None
+        if (current.parent != method or any(c.type == 'attribute_target_specifier' for c in current.named_children) or
+                self.static_imports(method)):
+            return None
+        reference = self.reference(qualifier, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if (target not in self.enum_members or name not in self.enum_members[target] or target in self.external_types or
+                self.resolve(self.reference(declared_type, owner, method, raw, codec, aliases)) != target):
+            return None
+        direct = self.resolve((owner, spelling))
+        if (direct and direct != target or direct != target and
+                (self.scoped_type(spelling, owner, method) != target or
+                 self.has_visible_external_type_name(spelling, owner, method))):
+            return None
+        # The attribute is outside the accessor body and the receiver has
+        # the exact same source enum as its property declaration. The enum
+        # constant is on the type, not a read of the instance property.
+        return target
 
     def inherited_same_name_enum_constant(self, node, method, owner, raw, codec, aliases):
         """Prove a static enum member when an inherited value has the exact same type."""
@@ -5165,6 +5225,22 @@ class ReceiverBindings:
                     info and info[0] == 'class' and info[1][:1] == ('System.MulticastDelegate',) and action not in self.types):
                 row = parts[1][0], accessible
         self.source_action_methods[key] = row if key not in self.source_action_methods else None
+        # A direct forwarding callback can apply a unique instance method
+        # with the same class slot and only omitted ordinary boolean tails.
+        # Record all duplicates as blockers, including unsupported overloads.
+        slots = self.type_parameters.get(owner, ())
+        forwarded = None
+        if (len(slots) == 1 and bounds and bounds[0] == 1 and 1 <= bounds[1] <= 4 and
+                'public' in modifiers and 'static' not in modifiers and not node.has_error and
+                not any(c.type in ('type_parameter_list','explicit_interface_specifier') for c in node.named_children)):
+            from csharp_scalar_binding import scalar_signature
+            sig = scalar_signature(node, raw, codec, bindings=self, owner=owner, aliases=aliases)
+            if (sig and not sig.generic_arity and not sig.params and not any(sig.modes) and
+                    sig[0] == '!' + slots[0] and all(t == 'bool' for t in sig[1:]) and
+                    not sig.optional[0] and all(sig.optional[1:])):
+                forwarded = tuple(sig)
+        if len(slots) == 1:
+            self.source_slot_callback_methods[key] = forwarded if key not in self.source_slot_callback_methods else None
 
     def bind_external_event_lambda(self, node, method, owner, raw, codec, aliases):
         """Use verified CLI Event/MethodSemantics and delegate Invoke parameter types."""
@@ -6036,6 +6112,53 @@ class ReceiverBindings:
             inputs, list(signatures), signatures, require_scalar=True, bindings=self))
         return outputs[chosen] if chosen is not None else None
 
+    def direct_closed_source_action_forward(self, expression, parameter, target, reference, bound,
+                                            action_name, method, owner, raw, codec, aliases):
+        """Exact single-statement forwarding to an own method on the same closed class."""
+        if not self.constructed_external_class_name_absent(self.bases.get(target), action_name):
+            return None
+        body = expression.child_by_field_name('body')
+        if body and body.type == 'block':
+            statements = [c for c in body.named_children if c.type != 'comment']
+            if len(statements) != 1 or statements[0].type != 'expression_statement':
+                return None
+            values = [c for c in statements[0].named_children if c.type != 'comment']
+            body = values[0] if len(values) == 1 else None
+        if not body or body.type != 'invocation_expression' or body.has_error:
+            return None
+        fn, args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        receiver = fn.child_by_field_name('expression') if fn and fn.type == 'member_access_expression' else None
+        name = fn.child_by_field_name('name') if receiver else None
+        if not receiver or not name or name.type != 'identifier' or not args:
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        if (len(values) != 1 or values[0].type != 'identifier' or
+                raw[values[0].start_byte:values[0].end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        pending = [receiver]
+        while pending:
+            node = pending.pop()
+            if node.type == 'identifier' and raw[node.start_byte:node.end_byte] == raw[parameter.start_byte:parameter.end_byte]:
+                return None
+            pending.extend(node.named_children)
+        name_text = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        signature = self.source_slot_callback_methods.get((target,name_text))
+        if (not signature or (target,name_text) in self.nested_names or (target,name_text) in self.members or
+                not self.constructed_external_class_name_absent(self.bases.get(target), name_text)):
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        inner = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not inner or not self.resolve(inner):
+            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            inner = (owner,nominal[1:]) if nominal and nominal.startswith('@global::') else None
+        if (not inner or inner[1] != reference[1] or self.resolve(inner) != target or
+                self.substitute(inner,(target,signature[0])) != bound):
+            return None
+        return body, (target,inner,signature,bound,action_name)
+
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
         from csharp_extension_binding import lambda_action_shape
@@ -6075,8 +6198,15 @@ class ReceiverBindings:
             return False
         element = '@' + bound[1]
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, self, aliases)
-        if not shape or shape[0] != 1 or not shape[2]:
+        if not shape or shape[0] != 1:
             return False
+        if not shape[2]:
+            forwarded = self.direct_closed_source_action_forward(values[0], parameter, target, reference, bound,
+                                                                 spelling, method, owner, raw, codec, aliases)
+            if not forwarded:
+                return False
+            call, proof = forwarded
+            self.proven_source_slot_callback_calls[call.id] = proof
         spelling = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
         self.contextual_parameters[values[0].id] = spelling, bound
         return target, reference

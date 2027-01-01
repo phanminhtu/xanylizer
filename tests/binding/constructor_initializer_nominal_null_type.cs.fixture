@@ -1,0 +1,19 @@
+using System;
+using System.Data;
+namespace N {
+    class Table {}
+    sealed class Engine {
+        public Engine(Table table, object value = null, string name = null) : this(table, value, name, null) {} // call:engine
+        private Engine(Table table, object value, string name, DataRow row) {} // target:engine
+        public Engine(string name) {}
+        public Engine(Engine value, object other=null, string name=null) {}
+    }
+    class Item {}
+    class TypeTable {
+        public TypeTable() {}
+        public TypeTable(Type kind) {} // target:type
+        public TypeTable(Item item) : // call:type
+            this(item.GetType()) {}
+        public TypeTable(string text) {}
+    }
+}

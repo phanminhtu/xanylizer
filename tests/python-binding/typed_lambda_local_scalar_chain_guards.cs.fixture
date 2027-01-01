@@ -1,0 +1,16 @@
+using System;
+namespace Sample {
+ public class Result { public string FormatValue(string pattern) => ""; }
+ public static class Ext {
+  public static int ToInt(this object value) => 1; // target:toInt
+  public static Result ToInt(this decimal value) => new Result(); // target:decimalResult
+  public static string FormatValue(this object value, string pattern) => ""; // target:format
+  public static void Run() {
+   Action callback = () => {
+    decimal result = 1;
+    Console.WriteLine(result.ToInt().FormatValue("#,##0")); // call:decimalResult
+   };
+   callback();
+  }
+ }
+}

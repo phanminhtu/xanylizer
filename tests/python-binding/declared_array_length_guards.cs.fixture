@@ -1,0 +1,21 @@
+namespace Demo {
+    static class Error {
+        public static int Greater<T>(string name,T value) where T:struct => 0; // target:greater
+    }
+    class Custom {
+        public int Length {get;}
+    }
+    class Test {
+        void Missing(byte[] bytes, int offset) {
+            Error.Greater("a",bytes.Length); // skip
+            Error.Greater("b",bytes.Length-offset); // skip
+        }
+        void CustomReceiver(Custom bytes, int offset) {
+            Error.Greater( // skip
+                "c",bytes.Length-offset);
+        }
+        void Constants() {
+            Error.Greater("d",4-2); // skip
+        }
+    }
+}

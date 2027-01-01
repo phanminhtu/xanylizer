@@ -1,0 +1,22 @@
+using System;
+using System.Collections.ObjectModel;
+namespace N {
+    public class Item {}
+    public class Group<T> : KeyedCollection<long,T> {
+        protected override long GetKeyForItem(T item) => 0;
+        public void Visit(Action<T> action) {} // target:visit
+        public bool AddIfMissing(T item, bool first=true, bool second=false) => true; // target:add
+    }
+    class Holder {
+        public Group<Item> Cols { get; } = new Group<Item>();
+    }
+    class Reader {
+        void Run(Holder source, Holder destination) {
+            source.Cols
+              .Visit(item => { // call:visit
+                destination.Cols
+                  .AddIfMissing(item); // call:add
+            });
+        }
+    }
+}

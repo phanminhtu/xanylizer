@@ -2677,6 +2677,33 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return chain[1][1:]
         return None
 
+    def declared_parameter_array_length(node):
+        # A direct declared vector parameter and the CLR Array getter
+        # establish Int32 independent of its element type or runtime value.
+        if (not owner or not bindings or contextual_pair or node.type != 'member_access_expression' or
+                method.type not in ('method_declaration', 'constructor_declaration') or node.has_error):
+            return None
+        instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not instance or instance.type != 'identifier' or not member or member.type != 'identifier' or text(
+                member, raw, codec).removeprefix('@') != 'Length':
+            return None
+        spelling = text(instance, raw, codec).removeprefix('@')
+        declarations = [p for p in parameters.named_children if p.type == 'parameter' and
+                        (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == spelling] if parameters else []
+        declared = declarations[0].child_by_field_name('type') if len(declarations) == 1 else None
+        rank = declared.child_by_field_name('rank') if declared and declared.type == 'array_type' else None
+        value = parameter_types.get(spelling)
+        info = bindings.external_types.get('System.Array', ())
+        if (rank and text(rank, raw, codec) == '[]' and value and value.endswith('[]') and
+                '[' not in value[:-2] and not any(c.type == 'modifier' for c in declarations[0].named_children) and
+                identifier_type(spelling, instance) == value and
+                spelling not in switch_names and not any(spelling in bindings.local_declarations(b, raw, codec) for b in blocks) and
+                info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.Array' not in bindings.types and 'Length' in info[2] and len(info) > 4 and
+                isinstance(info[4], dict) and info[4].get('Length') == 'int'):
+            return 'int'
+        return None
+
     def expression(node):
         while node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
@@ -2697,6 +2724,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
+            # A direct constructor-initializer parameter.GetType() has
+            # exact System.Type result only through the existing CLR/source
+            # inheritance and complete member-absence proof.
+            if invocation.type == 'constructor_initializer' and not contextual_pair:
+                function = node.child_by_field_name('function')
+                receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+                member = function.child_by_field_name('name') if receiver else None
+                if (receiver and receiver.type == 'identifier' and member and member.type == 'identifier' and
+                        text(member, raw, codec).removeprefix('@') == 'GetType' and
+                        text(receiver, raw, codec).removeprefix('@') in parameter_types):
+                    kind = type_indexer_operand(node, method, owner, raw, codec, bindings, aliases or {})
+                    if kind:
+                        return kind
             # An ordinary parameterless String.Trim has exact static
             # string result, including as a nested concatenation operand.
             # Require the receiver's lexical declaration and the complete
@@ -2834,6 +2874,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 if (operation == '+' and left in SCALAR_TYPES | {'object'} and
                         right in SCALAR_TYPES | {'object'} and 'string' in (left, right)):
                     return scalar_string_result(left, right)
+                # An array Length is not a compile-time constant, so
+                # subtraction from a declared Int32 parameter cannot acquire
+                # an integral constant-expression conversion to another slot.
+                lhs, rhs = node.child_by_field_name('left'), node.child_by_field_name('right')
+                if (operation == '-' and left == right == 'int' and lhs and rhs and rhs.type == 'identifier' and
+                        declared_parameter_array_length(lhs) == 'int'):
+                    spelling = text(rhs, raw, codec).removeprefix('@')
+                    if (parameter_types.get(spelling) == 'int' and identifier_type(spelling, rhs) == 'int' and
+                            spelling not in switch_names and not any(
+                                spelling in bindings.local_declarations(b, raw, codec) for b in blocks)):
+                        return 'int'
                 # Exact built-in floating arithmetic has a floating result;
                 # unlike integral constant expressions it cannot silently
                 # select a narrower integral/enum overload. Keep the existing
@@ -2866,6 +2917,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     info[1][:1] == ('System.Object',) and 'System.String' not in bindings.types and
                     spelling in info[2] and expression(receiver) == 'string'):
                 return member_value
+            if invocation.type == 'invocation_expression' and declared_parameter_array_length(node) == 'int':
+                return 'int'
             if invocation.type == 'constructor_initializer' and not contextual_pair:
                 # These CLR members are exact only on their intrinsic type,
                 # not similarly named source fields or collection encodings.
@@ -3155,6 +3208,50 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
                 return None
         values.append(value)
     return values or None
+
+
+def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
+    """One exact source extension result as a direct scalar indexer key."""
+    from csharp_extension_binding import (EXTERNAL_PRIMITIVES, PRIMITIVES, cli_extension_absent,
+                                          primitive_receiver)
+    from csharp_assembly_types import valid_extension_namespace
+    if (node.type != 'element_access_expression' or node.has_error or not namespaces or '' not in namespaces or
+            extensions.static_import or not extensions.global_scope_complete or
+            not bindings.source_extension_inventory_complete or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports)):
+        return None
+    subscript = node.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    parts = [c for c in rows[0].children if c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    call = parts[0]
+    function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            not args or any(c.type != 'comment' for c in args.named_children)):
+        return None
+    name = text(member, raw, codec).removeprefix('@')
+    if name not in extensions.methods or not cli_extension_absent(name, bindings, namespaces):
+        return None
+    actual = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases or {})
+    nominal = next((kind for kind, primitive in EXTERNAL_PRIMITIVES.items() if primitive == actual), None)
+    if (actual not in PRIMITIVES or not nominal or nominal[11:] in bindings.types or
+            not bindings.external_extension_safe((owner, nominal[1:]), name)):
+        return None
+    location = extensions.resolve(name, actual, 0, namespaces, [], bindings=bindings, require_applicable=True)
+    candidates = [row for row in extensions.methods[name] if row[1] == location and row[0] in namespaces]
+    if len(candidates) != 1:
+        return None
+    signature = candidates[0][10]
+    result = extensions.scalar_returns.get(location)
+    if (signature is None or signature.generic_arity or signature.params or signature.constraints or
+            any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
+        return None
+    return [result]
 
 
 def closed_source_indexer_arguments(node, method, owner, raw, codec, bindings, aliases):

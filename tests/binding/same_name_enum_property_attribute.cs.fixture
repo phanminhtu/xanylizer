@@ -1,0 +1,24 @@
+using System;
+using System.ComponentModel;
+using External;
+namespace External {
+    public enum Format {
+        Wide, // target:wide
+        Narrow
+    }
+    public enum Tone {
+        Warm, // target:warm
+        Cool
+    }
+}
+namespace N {
+    class FlagAttribute : Attribute {
+        public FlagAttribute(Tone tone) {}
+    }
+    class Reader : Component {
+        [DefaultValue(Format.Wide)] // read:wide
+        public Format Format { get; set; }
+        [Flag(Tone.Warm)] // read:warm
+        public Tone Tone { get; set; }
+    }
+}

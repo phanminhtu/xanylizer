@@ -1357,7 +1357,7 @@ class ExtensionBindings:
         return outer_result(((body, inner_name, target),)) if target else None
 
     def typed_lambda_local_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Exact zero-argument scalar extension on an explicit local inside a lambda."""
+        """Exact scalar extension or one return hop from an explicit lambda local."""
         if (self.static_import or not namespaces or invocation.has_error or
                 method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
             return None
@@ -1365,8 +1365,7 @@ class ExtensionBindings:
         if not function or function.type != 'member_access_expression' or not arguments:
             return None
         receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-        if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
-                any(c.type != 'comment' for c in arguments.named_children)):
+        if not receiver or not name or name.type != 'identifier':
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         if spelling not in self.methods:
@@ -1377,10 +1376,29 @@ class ExtensionBindings:
             current = current.parent
         if not current or current == method or current.type not in ('lambda_expression', 'anonymous_method_expression'):
             return None
-        primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
+        if receiver.type == 'identifier' and not any(c.type != 'comment' for c in arguments.named_children):
+            primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
+            values = []
+        elif receiver.type == 'invocation_expression':
+            inner, inner_args = receiver.child_by_field_name('function'), receiver.child_by_field_name('arguments')
+            root = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
+            # One zero-argument scalar-return hop from the same explicit
+            # local. The outer arguments must be independently exact
+            # positional literals, not invented callback captures.
+            if (not root or root.type != 'identifier' or not inner_args or
+                    any(c.type != 'comment' for c in inner_args.named_children)):
+                return None
+            selected = self.typed_lambda_local_call(receiver, method, owner, raw, codec, bindings, aliases, namespaces)
+            primitive = self.scalar_returns.get(selected[0][2]) if selected else None
+            from csharp_scalar_binding import positional_literal_arguments
+            values = positional_literal_arguments(invocation, raw, codec)
+            if values is None or any(value not in PRIMITIVES | {'null'} for value in values):
+                return None
+        else:
+            return None
         if not primitive:
             return None
-        target = self.resolve(spelling, primitive, 0, namespaces, [], bindings=bindings, require_applicable=True)
+        target = self.resolve(spelling, primitive, len(values), namespaces, values, bindings=bindings, require_applicable=True)
         return [(invocation, name, target)] if target else None
 
     def anonymous_object_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
@@ -3993,6 +4011,89 @@ def scoped_string_replace_callback(name, values, bindings, namespaces):
                (row[0] not in namespaces or row[2] == 'string') for row in sources)
 
 
+def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None):
+    """An exact external element's void method accepts one captured nominal class."""
+    if (not element.startswith('@external::') or element[11:] in bindings.types or
+            bindings.external_types.get(element[11:], (None,))[0] != 'class'):
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    receiver = function.child_by_field_name('expression') if member else None
+    if (not member or member.type != 'identifier' or not receiver or receiver.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter or not arguments):
+        return False
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    if (not no_extension_alternative(spelling, bindings) or
+            not bindings.external_extension_safe((owner,'external::System.Object'), spelling)):
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' and not rows[0].child_by_field_name('name') else []
+    if len(values) != 1 or values[0].type != 'identifier' or raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') == parameter:
+        return False
+    from csharp_receiver_binding import local_names
+    selector = node.parent
+    while selector and selector != method and selector.type != 'lambda_expression':
+        selector = selector.parent
+    body = selector.child_by_field_name('body') if selector and selector != method else None
+    locals_ = local_names(body, raw, codec) if body else None
+    if locals_ is None or parameter in locals_:
+        return False
+    root = bindings.receiver(values[0], method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference:
+        return False
+    if not reference[1].startswith(('global::','external::')):
+        target = bindings.resolve(reference)
+        if target not in bindings.classes or bindings.type_parameters.get(target):
+            return False
+        reference = owner, 'global::' + target.replace('+','.')
+    if not bindings.exact_closed_nominal_slot(owner, reference[1]):
+        return False
+    actual = '@' + reference[1]
+    if any(c in actual for c in ('<','!',chr(96))):
+        return False
+    if reference[1].startswith('global::'):
+        # A private nested captured source type is accessible in this
+        # lexical owner, not from the empty-owner conversion lookup.
+        source, visited = bindings.resolve(reference), set()
+        while source in bindings.classes and source not in visited:
+            visited.add(source)
+            if source in bindings.incomplete_type_bases or bindings.type_parameters.get(source):
+                return False
+            base = bindings.bases.get(source)
+            if not base:
+                return False
+            if base[1].startswith('external::'):
+                actual = '@' + base[1]
+                break
+            source = bindings.resolve(base, base=True)
+        else:
+            return False
+    if (not actual.startswith('@external::') or
+            bindings.external_types.get(actual[11:], (None,))[0] != 'class' or actual[11:] in bindings.types):
+        return False
+    name, seen, found = element[11:], set(), False
+    while name and name not in seen:
+        seen.add(name)
+        info = bindings.external_types.get(name)
+        if not info or name in bindings.types or info[0] != 'class':
+            return False
+        if spelling in info[2]:
+            group = info[11].get(spelling) if len(info)>11 and isinstance(info[11],dict) else None
+            if (found or not group or group[0] != 'void' or len(group[1]) != 1 or len(group[1][0]) != 1):
+                return False
+            formal = group[1][0][0]
+            if (not isinstance(formal,str) or not formal.startswith('@external::') or formal[11:] in bindings.types or
+                    bindings.external_types.get(formal[11:], (None,))[0] != 'class' or
+                    not bindings.implicit_conversion(actual, formal)):
+                return False
+            found = True
+        if name == 'System.Object':
+            return found and not info[1]
+        name = info[1][0] if info[1] else None
+    return False
+
+
 def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=None):
     """A proved instance method on the element excludes the object alternative."""
     if node.type != 'invocation_expression' or node.has_error or element == 'object':
@@ -4007,7 +4108,9 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
-    if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+    if values is None:
+        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings)
+    if any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
         return False
     if not no_extension_alternative(spelling, bindings) and not (
             element == 'string' and scoped_string_replace_callback(spelling, values, bindings, namespaces)):
@@ -4672,6 +4775,47 @@ def path_root_result(node, method, owner, raw, codec, bindings, aliases, infer):
     return 'string' if positional_primitive_arguments(node, infer) == ['string'] else None
 
 
+def captured_for_index_tostring(node, method, owner, raw, codec, bindings, aliases):
+    """CLR ToString() on an exact captured int for-loop variable."""
+    if node.type != 'invocation_expression' or node.has_error:
+        return None
+    function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[member.start_byte:member.end_byte].decode(codec) != 'ToString' or
+            not args or any(c.type != 'comment' for c in args.named_children)):
+        return None
+    name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+    current, callback = node.parent, None
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            return None
+        if current.type == 'lambda_expression':
+            if callback is not None or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                                           for c in current.named_children):
+                return None
+            callback = current
+        if current.type == 'for_statement':
+            initializer = current.child_by_field_name('initializer')
+            body = current.child_by_field_name('body')
+            if not callback or not body or not body.start_byte <= callback.start_byte < body.end_byte:
+                return None
+            if not initializer or initializer.type != 'variable_declaration':
+                return None
+            kind = initializer.child_by_field_name('type')
+            variables = [c for c in initializer.named_children if c.type == 'variable_declarator']
+            variable = variables[0].child_by_field_name('name') if len(variables) == 1 else None
+            if (not kind or primitive_type(kind, raw, codec) != 'int' or not variable or
+                    raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') != name):
+                return None
+            if captured_index_type(receiver, method, owner, raw, codec, bindings, aliases) != 'int':
+                return None
+            return ('string' if bindings.external_scalar_method_result(
+                        (owner, 'external::System.Int32'), 'ToString', []) == 'string' else None)
+        current = current.parent
+    return None
+
+
 def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases, extension_context):
     """Prove scalar or nominal source enum key identity."""
     while node.type == 'parenthesized_expression':
@@ -4682,7 +4826,21 @@ def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases,
     if node.type == 'tuple_expression':
         from csharp_receiver_binding import scalar_tuple_reference
         def expression_type(part):
-            return primitive_receiver(part, method, owner, raw, codec, bindings, aliases, extension_context)
+            value = primitive_receiver(part, method, owner, raw, codec, bindings, aliases, extension_context)
+            if value is not None or part.type != 'binary_expression':
+                return value
+            operator = part.child_by_field_name('operator')
+            left, right = part.child_by_field_name('left'), part.child_by_field_name('right')
+            if not operator or operator.type != '+' or not left or not right:
+                return None
+            # Retain the exact scalar/boxing conversion to the intrinsic
+            # string concatenation operator, including a captured loop key.
+            for scalar, invocation in ((left, right), (right, left)):
+                if (primitive_receiver(scalar, method, owner, raw, codec, bindings, aliases, extension_context)
+                        in PRIMITIVES and captured_for_index_tostring(
+                            invocation, method, owner, raw, codec, bindings, aliases) == 'string'):
+                    return 'string'
+            return None
         ref = scalar_tuple_reference(node, owner, raw, codec, expression_type)
         return ref[1] if ref else None
     key = primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)
@@ -4986,6 +5144,42 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+                # Integral arithmetic is not generally sufficient to select
+                # arbitrary overloads (constant-expression narrowing). The
+                # complete CLR String.Substring group accepts only Int32,
+                # so exact built-in arithmetic can prove its return here.
+                if values is None and name(function.child_by_field_name('name')) == 'Substring':
+                    from csharp_scalar_binding import numeric_expression_type
+                    info = bindings.external_types.get('System.String', ())
+                    obj = bindings.external_types.get('System.Object', ())
+                    signatures = info[11].get('Substring') if len(info) > 11 else None
+                    if (not node.has_error and function.child_by_field_name('name').type == 'identifier' and
+                            info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                            'System.String' not in bindings.types and 'System.Object' not in bindings.types and
+                            obj and obj[0] == 'class' and 'Substring' not in obj[2] and
+                            signatures and signatures[0] == 'string' and
+                            sorted(tuple(row) for row in signatures[1]) == [('int',), ('int', 'int')]):
+                        def exact_operand(operand):
+                            if operand.has_error:
+                                return None
+                            if operand.type == 'parenthesized_expression':
+                                children = [c for c in operand.named_children if c.type != 'comment']
+                                return exact_operand(children[0]) if len(children) == 1 else None
+                            if operand.type in ('binary_expression', 'prefix_unary_expression'):
+                                return numeric_expression_type(operand, exact_operand)
+                            if operand.type == 'member_access_expression':
+                                instance = operand.child_by_field_name('expression')
+                                field = operand.child_by_field_name('name')
+                                if (instance and field and field.type == 'identifier' and
+                                        name(field) in info[2] and info[4].get(name(field)) == 'int' and
+                                        primitive_receiver(instance, method, owner, raw, codec, bindings,
+                                                           aliases, extension_context) == 'string'):
+                                    return 'int'
+                            return primitive_receiver(operand, method, owner, raw, codec, bindings, aliases,
+                                                      extension_context)
+                        exact = positional_primitive_arguments(node, exact_operand)
+                        if exact is not None and tuple(exact) in shapes:
+                            return 'string'
             if receiver and name(function.child_by_field_name('name')) in ('GetCellValue', 'IsNull'):
                 result = bindings.external_indexed_scalar_method_result(node, method, owner, raw, codec, aliases or {})
                 if result:

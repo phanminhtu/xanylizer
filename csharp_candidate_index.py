@@ -148,8 +148,14 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False):
 
     for node in all_nodes:
         if node.type == 'invocation_expression':
-            name = invocation_name(field(node, 'function'))
-            if name is not None and text_of(raw, codec, name).removeprefix('@') in methods:
+            function = field(node, 'function')
+            name = invocation_name(function)
+            # Explicit conditional member calls are syntax candidates even
+            # before a source delegate's synthesized Invoke enters the
+            # indexed method inventory. Preserve the actual token position;
+            # only an exact indexed name/operation/position can mark it bound.
+            if name is not None and (function.type == 'member_binding_expression' or
+                    text_of(raw, codec, name).removeprefix('@') in methods):
                 add(name, node, 'Invocation')
         elif node.type in ('member_access_expression', 'member_binding_expression'):
             name = field(node, 'name')
