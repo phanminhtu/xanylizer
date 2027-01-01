@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_open_constructor_caller_rejects_unknown_constraint_group_and_capture(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/open_constructor_caller_nominal_guards.cs.fixture'), 4)
+
+
     def test_qualified_nameof_does_not_bind_shadowed_or_ambiguous_source_type(self):
         import runpy
         from pathlib import Path

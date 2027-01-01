@@ -994,6 +994,90 @@ def explicit_out_vector_for_open_caller(invocation, method, raw, codec, bindings
     return array, value
 
 
+def open_constructor_caller_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """Forward an explicit caller new()-slot with one exact nominal CLI operand."""
+    from csharp_receiver_binding import local_names, anonymous_shadows, possible_shadows, static_scope
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type != 'generic_name' or method.type != 'method_declaration' or
+            invocation.has_error or method.has_error or owner not in bindings.classes or
+            owner in bindings.base_types or owner in bindings.incomplete_type_bases or bindings.type_parameters.get(owner) or
+            not static_scope(method, raw, codec) or bindings.static_imports(method)):
+        return None
+    name = next((c for c in function.named_children if c.type == 'identifier'), None)
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (not name or len(slots) != 1 or not slots[0] or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', text(slots[0], raw, codec)) or
+            text(slots[0], raw, codec) != text(actual[0], raw, codec)):
+        return None
+    spelling = text(name, raw, codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if (lexical is None or scoped is None or spelling in lexical or spelling in scoped or
+            spelling in possible_shadows(method, raw, codec) or text(slots[0], raw, codec) in scoped):
+        return None
+    current, lambda_seen = invocation.parent, False
+    while current and current != method:
+        if current.type == 'lambda_expression':
+            if (lambda_seen or current.has_error or current.child_by_field_name('body') != invocation or
+                    any(c.type == 'modifier' for c in current.named_children)):
+                return None
+            parameters = current.child_by_field_name('parameters')
+            if not parameters or parameters.type != 'implicit_parameter':
+                return None
+            lambda_seen = True
+        elif current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                             'for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if caller is None or caller.constraints != [(0, None, True)] or any(caller.modes) or caller.params:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(operands) != 1:
+        return None
+    operand = operands[0]
+    root, member = operand, None
+    if operand.type == 'member_access_expression':
+        root, member = operand.child_by_field_name('expression'), operand.child_by_field_name('name')
+        if not member or member.type != 'identifier':
+            return None
+    if not root or root.type != 'identifier':
+        return None
+    parameter = text(root, raw, codec).removeprefix('@')
+    if parameter not in caller.names or parameter in scoped:
+        return None
+    declared = caller[caller.names.index(parameter)]
+    if (not declared.startswith('@external::') or not bindings.exact_closed_nominal_slot(owner, declared[1:]) or
+            bindings.external_types.get(declared[11:], (None,))[0] != 'class'):
+        return None
+    receiver = bindings.receiver(root, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+    if not reference or reference[1] != declared[1:]:
+        return None
+    kind = bindings.external_member(reference, text(member, raw, codec).removeprefix('@')) if member else declared
+    if (not kind or not kind.startswith('@external::') or not bindings.exact_closed_nominal_slot(owner, kind[1:]) or
+            bindings.external_types.get(kind[11:], (None,))[0] != 'class'):
+        return None
+    group = bindings.generic_source_methods.get((owner, spelling), ())
+    if len(group) != 1 or (owner, spelling) in bindings.members or (owner, spelling) in bindings.nested_names:
+        return None
+    arity, bounds, signature, _, _, static = group[0]
+    if (arity != 1 or not static or not signature or signature.params or any(signature.modes) or
+            any(c != caller.constraints[0] for c in signature.constraints) or list(signature) != [kind]):
+        return None
+    values = ScalarArguments([kind], [None], ('!caller',))
+    values.caller_generic_constraint = caller.constraints[0]
+    values.caller_generic_owner = owner
+    return values
+
+
 def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Bind an explicit single caller slot without pretending it is a concrete type."""
     function = invocation.child_by_field_name('function')
@@ -1361,6 +1445,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return list(proved)
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases) or open_constructor_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
