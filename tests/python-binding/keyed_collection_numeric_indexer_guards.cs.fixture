@@ -1,0 +1,24 @@
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace Demo {
+    class Entry { public List<string> Flags {get;} = new List<string>(); } // target:flags
+    class Other { public List<string> Flags {get;} = new List<string>(); }
+    class ObjectStore<T>:KeyedCollection<long,T> {
+        protected override long GetKeyForItem(T item) => 0;
+        public Other this[object key] => new Other();
+    }
+    class TextStore<T>:KeyedCollection<string,T> {
+        protected override string GetKeyForItem(T item) => "";
+        public T this[bool key] => throw new System.NotImplementedException();
+    }
+    class Load {
+        ObjectStore<Entry> Records {get;} = new ObjectStore<Entry>();
+        TextStore<Entry> Text {get;} = new TextStore<Entry>();
+        void Run(long id,int index) {
+            var first = Records[id];
+            first.Flags.Add("v"); // skip
+            var second = Text[index];
+            second.Flags.Add("v"); // skip
+        }
+    }
+}

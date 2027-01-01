@@ -2797,7 +2797,44 @@ class ReceiverBindings:
         values = closed_source_indexer_arguments(node, method, owner, raw, codec, self, aliases)
         match = self.closed_source_indexer_match(reference, self.source_indexers.get(target), values, 1, owner)
         result = self.substitute(reference, match[4]) if match else None
-        return result if result and '!' not in result[1] else None
+        return (result if result and '!' not in result[1] else
+                self.keyed_source_indexer_result(reference, values, owner))
+
+    def keyed_source_indexer_result(self, reference, arguments, caller):
+        """Exact inherited numeric indexers of a closed source KeyedCollection."""
+        if (not reference or arguments not in (['long'], ['int']) or
+                any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ()))):
+            return None
+        target = self.resolve(reference)
+        base = self.bases.get(target)
+        if (target not in self.classes or target in self.incomplete_type_bases or not base or
+                self.type_bases.get(target) != [base]):
+            return None
+        # Every direct source indexer must have a known string-only
+        # parameter, which cannot accept an Int32 or Int64 key. Keep other
+        # source overloads and unsupported signatures excluded.
+        rows = self.source_indexers.get(target, ())
+        if not rows or any(row[1] != ['string'] for row in rows):
+            return None
+        specialized = self.substitute(reference, base)
+        parts = generic_parts(specialized[1]) if specialized else None
+        keyed = 'System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2'
+        collection = 'System.Collections.ObjectModel.Collection' + chr(96) + '1'
+        info, coll, obj = (self.external_types.get(name) for name in (keyed, collection, 'System.Object'))
+        if (not parts or parts[0] != 'external::' + keyed or len(parts[1]) != 2 or
+                parts[1][0] != '#long' or any(name in self.types for name in (keyed, collection, 'System.Object')) or
+                not all(row and row[0] == 'class' for row in (info, coll, obj)) or
+                len(info) <= 9 or len(coll) <= 17 or tuple(info[9] or ()) != (1, 0) or
+                type(coll[17]) is not int or coll[17] != 0 or not info[7][0] or
+                info[7][0][0] != collection or tuple(info[7][0][1]) != (1,) or
+                coll[1][:1] != ('System.Object',) or coll[7][0] or obj[1] or
+                obj[3] != ''):
+            return None
+        # Int64 uses the exact keyed getter; Int32 can use the inherited
+        # positional getter. Both return the same substituted TItem.
+        result = caller, parts[1][1]
+        return (result if result[1].startswith('global::') and not any(c in result[1] for c in '<!~?[') and
+                self.resolve(result) in self.classes else None)
 
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""

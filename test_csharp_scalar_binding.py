@@ -8,6 +8,24 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_keyed_collection_inherited_numeric_result_requires_complete_metadata_and_inapplicable_direct_group(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/keyed_collection_numeric_indexer_guards.cs.fixture'), 2)
+        positive = root / 'tests/binding/keyed_collection_numeric_indexer_local.cs.fixture'
+        metadata = json.loads(positive.with_name('keyed_collection_numeric_indexer_local.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / positive.name
+            path.write_text(positive.read_text().replace('// read:entryflags','// skip').replace('// read:tableflags','// skip'))
+            for key, slot in (('System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2',9),
+                              ('System.Collections.ObjectModel.Collection' + chr(96) + '1',17)):
+                altered = json.loads(json.dumps(metadata))
+                altered[key][slot] = None
+                path.with_name('keyed_collection_numeric_indexer_local.json').write_text(json.dumps(altered))
+                self.assertEqual(run_case(path),2)
+
     def test_open_pair_slot_requires_exact_getter_and_complete_own_group(self):
         import runpy
         from pathlib import Path

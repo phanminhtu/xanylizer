@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace Demo {
+    interface IItem { long ID {get;} }
+    class Entry:IItem {
+        public long ID {get;set;}
+        public List<string> Flags {get;} = new List<string>(); // target:entryflags
+    }
+    class Table:IItem {
+        public long ID {get;set;}
+        public List<string> Flags {get;} = new List<string>(); // target:tableflags
+    }
+    class Store<T> : KeyedCollection<long,T> where T:IItem {
+        protected override long GetKeyForItem(T item) => item.ID;
+        public T this[string key] => throw new KeyNotFoundException();
+    }
+    class Loader {
+        public Store<Entry> Entries {get;} = new Store<Entry>();
+        public Store<Table> Tables {get;} = new Store<Table>();
+        void Load(IDisposable resource, IEnumerable<long> ids) {
+            using (resource) {
+                foreach (long input in ids) {
+                    long id = input;
+                    int key = (int)id;
+                    var entry = Entries[id];
+                    entry.Flags.Add("value"); // read:entryflags
+                    var table = Tables[key];
+                    table.Flags.Add("value"); // read:tableflags
+                }
+            }
+        }
+    }
+}
