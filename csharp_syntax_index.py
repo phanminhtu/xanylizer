@@ -2176,6 +2176,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     target = pair_target
                         else:
                             target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                            if (receiver.type == 'identifier' and parent.type == 'method_declaration' and
+                                    not any(c.type == 'type_parameter_list' for c in parent.named_children) and
+                                    target and target[0] == 'type' and target[1][0] == owner and
+                                    target[1][1].startswith('!') and owner not in bindings.base_types and
+                                    owner not in bindings.incomplete_type_bases):
+                                # Reuse the exact effective class constraint
+                                # already recorded for C<T> where T:C<T>.
+                                # Only an own nonstatic declared value in
+                                # this lexical class is admitted; ordinary
+                                # instance accessibility checks run below.
+                                slot = target[1][1][1:]
+                                bound = bindings.recursive_class_constraints.get((owner,slot))
+                                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                                value = bindings.scalar_members.get((owner,spelling))
+                                if bound and bindings.resolve(bound) == owner and value and not value[1]:
+                                    target = ('type',bound)
                             if not target:
                                 key = parent.id, 'member_chain'
                                 if key not in shadows:

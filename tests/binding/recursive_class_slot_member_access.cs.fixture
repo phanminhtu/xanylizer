@@ -1,0 +1,17 @@
+namespace Sample {
+    public abstract class Factory<T> where T : Factory<T>, new() {
+        protected string cachedFileName; // target:cached
+        private string privateName; // target:privateName
+        public string Name { get; private set; } // target:name
+        public static T Create(string fileName) {
+            T instance;
+            instance = new T();
+            instance.cachedFileName = fileName; // write:cached
+            instance.privateName = fileName; // write:privateName
+            instance.Name = fileName; // write:name
+            return instance;
+        }
+        public string Read(T instance) => instance.cachedFileName; // read:cached
+        public string ReadPrivate(T instance) => instance.privateName; // read:privateName
+    }
+}
