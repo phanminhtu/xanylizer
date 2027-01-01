@@ -3592,6 +3592,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
+            if (contained := bindings.hashset_contains_result(node, method, owner, raw, codec, aliases or {})):
+                return contained
             # A direct constructor-initializer parameter.GetType() has
             # exact System.Type result only through the existing CLR/source
             # inheritance and complete member-absence proof.

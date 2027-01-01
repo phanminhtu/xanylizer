@@ -9546,6 +9546,36 @@ class ReceiverBindings:
         return operation is None or (operation not in info[2] and
                                      self.external_extension_safe((owner, 'external::' + enumerable), operation))
 
+    def hashset_contains_result(self, invocation, method, owner, raw, codec, aliases):
+        """Exact closed CLR HashSet<T>.Contains(T) boolean result."""
+        if invocation.type != 'invocation_expression' or invocation.has_error:
+            return None
+        function = invocation.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if receiver else None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'Contains' or
+                len(values) != 1 or values[0].type != 'member_access_expression'):
+            return None
+        nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+        definition = 'System.Collections.Generic.HashSet' + chr(96) + '1'
+        parts = generic_parts(nominal) if nominal else None
+        info = self.external_types.get(definition)
+        if (not parts or parts[0] != '@external::' + definition or len(parts[1]) != 1 or
+                not info or definition in self.types or info[0] != 'class' or
+                'Contains' not in info[2] or len(info) <= 25 or not info[25] or
+                type(info[25].get('Contains')) is not int or info[25]['Contains'] != 0):
+            return None
+        slot = parts[1][0]
+        if (not slot.startswith('external::') or slot[10:] in self.types or
+                self.external_types.get(slot[10:], (None,))[0] != 'class'):
+            return None
+        argument = self.exact_external_getter_chain(values[0], method, owner, raw, codec, aliases)
+        return 'bool' if argument and argument[1] == slot else None
+
     def source_linq_predicate_body(self, body, parameter, reference, method, owner, raw, codec, aliases, depth=0):
         """Retain the element of a framework Where through proved boolean predicate shapes."""
         if not body or depth > 8 or body.has_error:

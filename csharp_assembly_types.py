@@ -950,8 +950,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return 0 if slot == 0 and cursor == end else None
 
     def generic_linq_member_signature(at, arity, name):
-        """Verify exact standard dictionary key predicate / ILookup indexer VAR slots."""
-        if not blobs or arity != 2:
+        """Verify exact standard collection predicate / ILookup indexer VAR slots."""
+        if not blobs or arity != (1 if name == 'Contains' else 2):
             return None
         value = integer(at + 8 + string_size, blob_size)
         if not value or value >= blobs_size:
@@ -963,7 +963,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         count, cursor = compressed(cursor + 1, end)
         if count != 1 or cursor >= end:
             return None
-        if name == 'ContainsKey':
+        if name in ('ContainsKey', 'Contains'):
             if number('B', cursor) != 0x02:
                 return None
             cursor += 1
@@ -1473,7 +1473,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return tuple(formals) if cursor == end else None
 
-    def required_instance_formals(row, append_format=None, static=False, native_scalar=False, protected=False):
+    def required_instance_formals(row, append_format=None, static=False, native_scalar=False, protected=False, known_signature=None):
         """Exact ordinary public signature with no omittable formals."""
         if rows[7]:
             return None
@@ -1481,7 +1481,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         flags = number('H', at + 6)
         if flags & 7 not in ((6, 4) if protected else (6,)) or bool(flags & 0x10) != static or flags & 0x800:
             return None
-        signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
+        signature = (known_signature if known_signature is not None else
+                     ('@external::System.Text.StringBuilder', append_format) if append_format else
                      method_signature(at, allow_void=True, static=static, native_scalar=native_scalar))
         if not signature:
             return None
@@ -2004,9 +2005,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if ((name == 'ContainsKey' and definitions[i] in
                      ('System.Collections.Generic.Dictionary' + chr(96) + '2',
                       'System.Collections.Generic.IDictionary' + chr(96) + '2')) or
-                        (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2')):
+                        (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2') or
+                        (name == 'Contains' and definitions[i] == 'System.Collections.Generic.HashSet' + chr(96) + '1')):
                     generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
-                                                 if method_flags & 7 == 6 and not method_flags & 0x10 else None))
+                                                 if method_flags & 7 == 6 and not method_flags & 0x10 and
+                                                 (name != 'Contains' or not method_flags & 0x800 and
+                                                  required_instance_formals(row, known_signature=('bool', ('!0',))) == 1) else None))
                 if name == 'ForEach' and name in member_names and definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1':
                     list_action_methods.append(concrete_list_action_signature(at, arity)
                                                if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
@@ -2470,7 +2474,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (nominal_properties,)
-        if len(generic_linq_members) == 1 and generic_linq_members[0][1] is not None:
+        if (len(generic_linq_members) == 1 and generic_linq_members[0][1] is not None and
+                (generic_linq_members[0][0] != 'Contains' or
+                 'Contains' not in non_method_names and 'Contains' not in nested_names.get(i, ()) and
+                 'Contains' not in events_by_owner.get(i, {}))):
             name, proof = generic_linq_members[0]
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,

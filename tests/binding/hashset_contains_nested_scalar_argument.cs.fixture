@@ -1,0 +1,21 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+namespace N {
+    static class Keys { public const string Camera = "camera"; }
+    class ToolbarBase {
+        public void Visible(string name, bool visible = true) {} // target:visible
+        public void Visible(string[] names, bool visible = true) {}
+    }
+    class Toolbar : ToolbarBase {}
+    class Grid {
+        readonly HashSet<Type> cachedTypes = new HashSet<Type>();
+        Toolbar toolbar;
+        void Run(PropertyInfo cell) {
+            if (toolbar != null)
+                toolbar.
+                    Visible( // call:visible
+                        Keys.Camera, cachedTypes.Contains(cell.DeclaringType));
+        }
+    }
+}
