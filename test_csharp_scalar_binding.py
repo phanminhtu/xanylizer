@@ -8,6 +8,27 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_overloaded_capture_callback_requires_complete_object_exclusion(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/extension_array_overloaded_capture_callback.cs.fixture'
+        meta = json.loads(fixture.with_name('extension_array_overloaded_capture_callback.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('extension_array_overloaded_capture_callback.json')
+            path.write_text(fixture.read_text().replace('// call:array', '// skip'))
+            for signature in (['object'], ['object', 'int'], [], ['string']):
+                modified = copy.deepcopy(meta)
+                modified['System.Data.DataRow'][11]['IsNull'][1].append(signature)
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path), 1)
+            modified = copy.deepcopy(meta)
+            modified['System.Data.DataRow'][11].pop('IsNull')
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 1)
+
     def test_dictionary_struct_key_assignment_requires_exact_writable_slot_and_projection(self):
         import runpy, tempfile, json
         from pathlib import Path

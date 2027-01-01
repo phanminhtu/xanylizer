@@ -1,0 +1,15 @@
+{
+  "System.Data.DataRow": ["class", ["System.Object"], ["IsNull"], "object", {}, {}, [["int"], ["string"]], [null, []], {}, null, null, {"IsNull": ["bool", [["int"], ["string"], ["@external::System.Data.DataColumn"], ["@external::System.Data.DataColumn", "@external::System.Data.DataRowVersion"]]]}, [], null, false, [], null, null, {}, null, {}, {}, []],
+  "System.Action`1": ["class", [], [], ""],
+  "System.Collections.IEnumerable": ["interface", [], [], ""],
+  "System.Collections.Generic.IEnumerable`1": ["interface", [], [], ""],
+  "System.Collections.Generic.List`1": ["class", [], [], ""],
+  "System.Collections.Generic.Queue`1": ["class", [], [], ""],
+  "System.Collections.Generic.Stack`1": ["class", [], [], ""],
+  "System.Collections.Generic.HashSet`1": ["class", [], [], ""],
+  "System.Collections.Generic.Dictionary`2": ["class", [], [], ""],
+  "System.Object": ["class", [], ["ToString"], "", {}, {}, [], [null, []], {}, null, null, {}, ["ToString"], null, false, [], null, null, {}, null, {}, {}, []],
+  "System.Data.DataColumn": ["class", ["System.ComponentModel.MarshalByValueComponent"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.ComponentModel.MarshalByValueComponent": ["class", ["System.Object"], [], "", {}, {}, [], [null, []], {}, null, null, {}, [], null, false, []],
+  "System.Data.DataRowVersion": ["enum", ["System.Enum"], [], ""]
+}

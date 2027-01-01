@@ -4449,7 +4449,11 @@ def qualified_callback_requires_element(node, parameter, element, method, owner,
             return False
         if spelling in info[2]:
             group = info[11].get(spelling) if len(info) > 11 and info[11] else None
-            if (not group or not group[1] or any(len(sig) != 1 or
+            # All recorded signatures are ordinary positional scalar/nominal
+            # signatures, not params vectors. A longer overload cannot
+            # make the object delegate applicable if its first formal
+            # likewise excludes object, even if trailing formals are optional.
+            if (not group or not group[1] or any(not sig or
                     not callback_conversion_excluded('object', sig[0], bindings) for sig in group[1])):
                 return False
             if not exact:
