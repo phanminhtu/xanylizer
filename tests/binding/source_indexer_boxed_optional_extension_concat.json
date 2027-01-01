@@ -1,0 +1,156 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {},
+    [],
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "ToList": [],
+      "Cast": [],
+      "OfType": [],
+      "AsEnumerable": [],
+      "Field": [],
+      "Select": [],
+      "Where": [],
+      "GroupBy": [],
+      "First": [],
+      "FirstOrDefault": [],
+      "ToDictionary": [],
+      "Count": [],
+      "OrderBy": []
+    }
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "AcceptChanges",
+      "Table"
+    ],
+    "",
+    {
+      "Table": "@external::System.Data.DataTable"
+    }
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.ComponentModel.MarshalByValueComponent"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.ComponentModel.MarshalByValueComponent": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Data.InternalDataCollectionBase"
+    ],
+    [],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.InternalDataCollectionBase": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ],
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    false,
+    []
+  ]
+}

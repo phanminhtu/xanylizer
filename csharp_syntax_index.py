@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_datetime_extension_argument, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (ScalarArguments, source_control_point_vector_arguments, interface_callback_nominal_arguments, guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (ScalarArguments, source_control_point_vector_arguments, interface_callback_nominal_arguments, guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, extension_indexer_concat_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -1810,6 +1810,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target = source_indexer_receiver(expression, parent, owner, projected, codec, bindings, aliases) if expression else None
             if target and target[1]:
                 arguments = indexer_scalar_arguments(receiver, parent, owner, projected, codec, bindings, aliases)
+                if arguments is None:
+                    arguments = extension_indexer_concat_arguments(receiver, parent, owner, projected, codec,
+                                                                    bindings, aliases, extensions,
+                                                                    extension_scope(owner, receiver))
                 if arguments is not None:
                     return 'source_indexer_result', (target, arguments, fallback)
             return fallback
