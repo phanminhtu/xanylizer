@@ -11,7 +11,7 @@ from csharp_external_catalog import external_member_catalog
 
 
 def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
-            optional=False, private_overload=False, static=False, self_nominal=False, wrong_self_ref=False):
+            optional=False, private_overload=False, static=False, self_nominal=False, wrong_self_ref=False, self_formal_only=False):
     strings, blobs = bytearray(b'\0'), bytearray(b'\0')
     def string(value):
         offset = len(strings)
@@ -29,8 +29,9 @@ def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
     sig1 = blob(convention + (b'\x01\x08\x13\x00' if unknown else b'\x01\x08\x08'))
     if self_nominal:
         self_sig = b'\x11\x08'  # TypeDef row 2, VALUETYPE
-        sig0 = blob(convention + b'\x00' + self_sig)
-        sig1 = blob(convention + b'\x01' + self_sig + (b'\x11\x09' if wrong_self_ref else self_sig))
+        result_sig = b'\x01' if self_formal_only else self_sig
+        sig0 = blob(convention + b'\x00' + result_sig)
+        sig1 = blob(convention + b'\x01' + result_sig + (b'\x11\x09' if wrong_self_ref else self_sig))
     psig = blob(b'\x28\x00\x08')
     rows = {
         0: [struct.pack('<HHHHH', 0, module, 1, 0, 0)],

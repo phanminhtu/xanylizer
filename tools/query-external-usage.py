@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from csharp_external_usage import query_group,query_usage
+from csharp_external_query import ExternalUsageSession,read_json
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sidecar',required=True,type=Path)
+    parser.add_argument('--batch',type=Path,help='JSON array of group or full exact identity queries')
+    parser.add_argument('--sidecar-sha256',help='Require exact trusted snapshot SHA-256')
     parser.add_argument('--member',help='OWNER::MEMBER group discovery, without usage claims')
     parser.add_argument('--sha256')
     parser.add_argument('--mvid')
@@ -19,17 +21,21 @@ def main():
     parser.add_argument('--owner')
     args=parser.parse_args()
     try:
-        data=json.loads(args.sidecar.read_bytes())
+        session=ExternalUsageSession.open(args.sidecar,args.sidecar_sha256)
         key=(args.sha256,args.mvid,args.token,args.kind,args.owner)
-        if args.member is not None:
+        if args.batch is not None:
+            if args.member is not None or any(v is not None for v in key):
+                raise ValueError('Batch and individual query arguments cannot be combined.')
+            result=session.batch(read_json(args.batch.read_bytes()))
+        elif args.member is not None:
             if any(v is not None for v in key):
                 raise ValueError('Group discovery and exact identity query are separate.')
             owner,sep,name=args.member.partition('::')
             if not sep:
                 raise ValueError('--member requires OWNER::MEMBER')
-            result=query_group(data,owner,name)
+            result=session.group(owner,name)
         else:
-            result=query_usage(data,*key)
+            result=session.usage(*key)
     except (OSError,ValueError,TypeError,KeyError,IndexError) as error:
         parser.error(str(error))
     print(json.dumps(result,sort_keys=True,ensure_ascii=False,indent=2))

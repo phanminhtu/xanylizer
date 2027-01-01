@@ -1889,16 +1889,26 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                             method, owner, _ = context
                             external_usage.observe(node, method, owner, raw, projected, codec,
                                                    bindings, aliases, file, anchors[0], 'Constructor')
+                elif node.type == 'element_access_expression' and external_usage.requested('Item','Indexer'):
+                    context = member_context(node, types, projected, codec, bindings, aliases)
+                    if context:
+                        method, owner, _ = context
+                        external_usage.observe(node, method, owner, raw, projected, codec,
+                                               bindings, aliases, file, node, 'Indexer')
                 elif node.type == 'invocation_expression':
                     fn = node.child_by_field_name('function')
                     if fn and fn.type == 'member_access_expression':
+                        access_node, kind = fn, 'Method'
+                    elif fn and fn.type == 'identifier':
+                        # The inherited method binder additionally demands
+                        # an explicit hierarchy and complete source shadows.
                         access_node, kind = fn, 'Method'
                 elif node.type == 'member_access_expression':
                     p = node.parent
                     if not (p and p.type == 'invocation_expression' and p.child_by_field_name('function') == node):
                         access_node, kind = node, 'Property'
                 if access_node is not None:
-                    name = access_node.child_by_field_name('name')
+                    name = access_node if access_node.type == 'identifier' else access_node.child_by_field_name('name')
                     if name and name.type == 'identifier':
                         spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         if external_usage.requested(spelling, kind):

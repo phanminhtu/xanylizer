@@ -1580,3 +1580,5 @@ This supports ordinary receiver/member typing and scalar argument typing
 without assuming a particular return value of TryGet.
 
 Indexed named preview remains read-only and may prove unqualified ordinary own-source required primitive calls after exact declaration and local shadowing checks. Compiler validation remains mandatory before any application.
+
+Read-only designer scan now distinguishes harmless region directives, including labeled endregion, from conditional compilation. It still requires a fresh Roslyn semantic index for constructor/ancestry evidence; do not treat this as pure Python designer move or apply parity.

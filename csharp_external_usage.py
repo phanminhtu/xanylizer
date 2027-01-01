@@ -143,25 +143,37 @@ def _member(row):
     supported = INTRINSICS
     if 'SelfTypeToken' in row or 'SelfTypeKind' in row:
         owner = row['MetadataOwner']
-        if (row['Kind'] != 'Method' or row['MetadataName']=='.ctor' or row.get('IsStatic') is not True or owner in INTRINSICS or
+        if (row['Kind'] != 'Method' or row['MetadataName']=='.ctor' or type(row.get('IsStatic')) is not bool or owner in INTRINSICS or
+                row['IsStatic'] is False and result == owner or
                 not _token(row.get('SelfTypeToken'), 0x02) or row.get('SelfTypeKind') not in ('class', 'struct') or
                 not isinstance(types, list) or owner not in [result, *types]):
             raise ValueError('Invalid exact same-owner signature identity.')
         supported = supported | {owner}
     method=row['Kind']=='Method'
     constructor=row['MetadataName']=='.ctor'
+    indexer=row.get('Indexer') is True
     if (not isinstance(types,list) or any(not isinstance(t,str) or t=='System.Void' for t in types) or
             not isinstance(result,str) or type(row.get('IsStatic')) is not bool):
         raise ValueError('Unsupported catalog signature.')
     if constructor:
         nominal=row.get('NominalParameters')
-        if (not method or row.get('Constructor') is not True or row['IsStatic'] or result!='System.Void' or
+        if ('Indexer' in row or not method or row.get('Constructor') is not True or row['IsStatic'] or result!='System.Void' or
                 not isinstance(nominal,list) or any(type(i) is not int or not 0<=i<len(types) for i in nominal) or
                 nominal!=[i for i,t in enumerate(types) if t not in INTRINSICS] or
                 any(not _identifier(types[i],OWNER) for i in nominal) or
                 type(row.get('RequiredParameters')) is not bool or 'ReturnTypeIdentity' in row):
             raise ValueError('Invalid exact constructor declaration.')
-    elif ('Constructor' in row or 'NominalParameters' in row or any(t not in supported for t in types) or
+    elif indexer:
+        nominal=row.get('NominalParameters')
+        if (method or 'Constructor' in row or row['IsStatic'] or not types or
+                row.get('RequiredParameters') is not True or not isinstance(nominal,list) or
+                any(type(i) is not int or not 0<=i<len(types) for i in nominal) or
+                nominal!=[i for i,t in enumerate(types) if t not in INTRINSICS] or
+                any(not _identifier(types[i],OWNER) for i in nominal) or
+                result not in INTRINSICS and (not _identifier(result,OWNER) or
+                                              not isinstance(row.get('ReturnTypeIdentity'),dict))):
+            raise ValueError('Invalid exact indexer declaration.')
+    elif ('Indexer' in row or 'Constructor' in row or 'NominalParameters' in row or any(t not in supported for t in types) or
             result not in supported and (method or not _identifier(result,OWNER) or
                                           not isinstance(row.get('ReturnTypeIdentity'),dict))):
         raise ValueError('Unsupported ordinary catalog signature.')
@@ -172,7 +184,7 @@ def _member(row):
         raise ValueError('Catalog documentation identity differs from exact signature.')
     if not method:
         setter=row.get('SetterMetadataToken')
-        if (types or result=='System.Void' or 'SetterMetadataToken' not in row or 'SetterIsPublic' not in row or
+        if (types and not indexer or result=='System.Void' or 'SetterMetadataToken' not in row or 'SetterIsPublic' not in row or
                 not _token(row.get('GetterMetadataToken'),0x06) or
                 setter is not None and not _token(setter,0x06) or
                 (setter is None and row.get('SetterIsPublic') is not None or
@@ -188,6 +200,8 @@ def validate_catalog(catalog):
     if (not isinstance(catalog,dict) or catalog.get('Format')!='ExternalMemberCatalog/v1' or
             any(not isinstance(catalog.get(k),list) for k in ('References','Members','Unresolved'))):
         raise ValueError('Expected ExternalMemberCatalog/v1.')
+    if 'Indexers' in catalog and catalog['Indexers'] is not True:
+        raise ValueError('Indexer catalog mode must be explicitly true.')
     refs=set()
     for row in catalog['References']:
         if (not isinstance(row,dict) or not _mvid(row.get('ModuleMvid')) or
@@ -207,6 +221,8 @@ def validate_catalog(catalog):
     groups={}
     for row in catalog['Members']:
         key=_member(row)
+        if row.get('Indexer') is True and catalog.get('Indexers') is not True:
+            raise ValueError('Indexer declaration requires opt-in catalog mode.')
         if (_reference(row['DefiningReference']),row['ModuleMvid'],row['AssemblyIdentity']) not in refs:
             raise ValueError('Target does not match a catalog reference.')
         _validate_forwarding(row,refs)
@@ -256,14 +272,18 @@ def validate_catalog(catalog):
 
 
 class ExternalUsageCollector:
-    def __init__(self,catalog,evidence=None):
-        self.catalog=copy.deepcopy(catalog)
+    def __init__(self,catalog,evidence=None,*,_owned_catalog=False):
+        # The private query loader owns a newly parsed JSON object exclusively.
+        # All public collector callers retain defensive catalog copying.
+        self.catalog=catalog if _owned_catalog else copy.deepcopy(catalog)
         groups,self.unresolved=validate_catalog(self.catalog)
         self._groups={k:tuple(v) for k,v in groups.items()}
         self._names={kind:{row['MetadataName'] for row in self.catalog['Members'] if row['Kind']==kind and
-                           row['MetadataName']!='.ctor'} for kind in ('Method','Property')}
+                           row['MetadataName']!='.ctor' and row.get('Indexer') is not True} for kind in ('Method','Property')}
         self._names['Constructor']={row['MetadataName'] for row in self.catalog['Members']
                                     if row.get('Constructor') is True}
+        self._names['Indexer']={row['MetadataName'] for row in self.catalog['Members']
+                                if row.get('Indexer') is True}
         self._hierarchy=None
         if 'Hierarchy' in self.catalog:
             from csharp_external_inherited import ExternalPropertyHierarchy
@@ -289,6 +309,10 @@ class ExternalUsageCollector:
         row=self._hierarchy.property(owner,name,source_types) if self._hierarchy is not None else None
         return copy.deepcopy(row) if row is not None else None
 
+    def inherited_method_group(self,owner,name,source_types=()):
+        rows = self._hierarchy.method_group(owner,name,source_types) if self._hierarchy is not None else None
+        return copy.deepcopy(rows) if rows is not None else None
+
     def requested(self,name,kind):
         return name in self._names.get(kind,())
 
@@ -296,13 +320,23 @@ class ExternalUsageCollector:
         target=self._ids.get(identity(row))
         if target is None or row!=self._targets[target]:
             raise ValueError('Usage is not an exact catalog member row.')
+        _file(file)
+        self._record_target(target,file,line,column,operation)
+
+    def _record_target(self,target,file,line,column,operation):
+        # Internal path only: exact target index and normalized file are
+        # already validated by the caller. Operation and coordinates are
+        # still checked identically to catalog-row insertion.
+        row=self._targets[target]
         if type(line) is not int or type(column) is not int or min(line,column)<1:
             raise ValueError('Invalid usage coordinate.')
-        _file(file)
         constructor=row.get('Constructor') is True
         expected=(operation=='Read' and row.get('RequiredParameters') is True and row.get('NominalParameters')==[]
                   if constructor else operation=='Invocation' if row['Kind']=='Method'
                   else operation in ('Read','Write','ReadWrite'))
+        if row.get('Indexer') is True and (self.catalog.get('Indexers') is not True or
+                row['MetadataName']!='Item' or row['NominalParameters']):
+            raise ValueError('Unsupported indexer usage proof.')
         if (operation not in OPS or not expected or
                 operation in ('Write','ReadWrite') and not row.get('SetterIsPublic')):
             raise ValueError('Incompatible usage operation.')
@@ -322,6 +356,12 @@ class ExternalUsageCollector:
             operation='Read'
             if row is not None and (anchor!=name or anchor.type!='new'):
                 raise ValueError('Constructor proof changed the exact new-keyword anchor.')
+        elif kind=='Indexer':
+            from csharp_external_indexer_binding import bind_external_indexer
+            selected=bind_external_indexer(node,method,owner,projected,codec,bindings,aliases,self)
+            row,operation,anchor=selected if selected else (None,None,None)
+            if row is not None and (anchor!=name or anchor!=node or anchor.type!='element_access_expression'):
+                raise ValueError('Indexer proof changed the exact receiver anchor.')
         elif kind=='Method':
             from csharp_external_method_binding import bind_external_invocation
             row=bind_external_invocation(node,method,owner,projected,codec,bindings,aliases,self)
@@ -421,14 +461,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:
@@ -439,6 +479,10 @@ def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nomi
 
 
 def validate_sidecar(data):
+    return _validate_sidecar(data)
+
+
+def _validate_sidecar(data,*,_owned_catalog=False):
     if (not isinstance(data,dict) or data.get('Format')!=FORMAT or data.get('Coverage')!=COVERAGE or
             not isinstance(data.get('SourceCommit'),str) or not COMMIT.fullmatch(data['SourceCommit']) or
             any(not _hash(data.get(k)) for k in ('SourceFingerprint','CompilationFingerprint','EvidenceSha256')) or
@@ -448,7 +492,7 @@ def validate_sidecar(data):
             data['DefineConstants']!=sorted(set(data['DefineConstants'])) or
             not isinstance(data.get('ReferenceInputs'),list)):
         raise ValueError('Invalid external usage sidecar.')
-    collector=ExternalUsageCollector(data.get('Catalog'))
+    collector=ExternalUsageCollector(data.get('Catalog'),_owned_catalog=_owned_catalog)
     if data.get('Targets')!=list(collector._targets):
         raise ValueError('Target list must equal complete catalog members.')
     inputs=[_reference(r) for r in data['ReferenceInputs']]
@@ -469,7 +513,7 @@ def validate_sidecar(data):
         target=row['TargetId']
         if type(target) is not int or not 0<=target<len(collector._targets) or row['File'] not in files:
             raise ValueError('Unknown usage target or source file.')
-        collector.add(collector._targets[target],row['File'],row['Line'],row['Column'],row['Operation'])
+        collector._record_target(target,row['File'],row['Line'],row['Column'],row['Operation'])
     if len(collector._edges)!=len(data['Positions']):
         raise ValueError('Duplicate external usage.')
     return collector

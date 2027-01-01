@@ -12,6 +12,24 @@ from query_index import Index
 CONTROL = 'System.Windows.Forms.Control'
 
 
+def region_only_directives(tree):
+    """Distinguish descriptive region labels from any conditional projection."""
+    if tree.root_node.has_error:
+        return False
+    pending, seen = [tree.root_node], False
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if not node.type.startswith('preproc_'):
+            continue
+        if node.type in ('preproc_region','preproc_endregion'):
+            seen = True
+        elif not (node.type == 'preproc_arg' and node.parent and
+                  node.parent.type in ('preproc_region','preproc_endregion')):
+            return False
+    return seen
+
+
 def designer_scan(project, evaluated, index, root=None, file=None):
     project = Path(project).resolve()
     root = Path(root).resolve() if root else project.parent
@@ -78,6 +96,7 @@ def designer_scan(project, evaluated, index, root=None, file=None):
         if hashlib.sha256(raw).hexdigest() != entry['sha256']:
             raise ValueError('Source changed during scan: ' + relative)
         codec, tree = parse_source(raw)
+        conditional = entry['preprocessor_present'] and not region_only_directives(tree)
 
         def text(node):
             return raw[node.start_byte:node.end_byte].decode(codec) if node else ''
@@ -119,7 +138,7 @@ def designer_scan(project, evaluated, index, root=None, file=None):
             if state is None:
                 unresolved.append({'file': relative, 'line': position(node)['line'], 'reason': 'owner_hierarchy_unknown'})
                 continue
-            if entry['preprocessor_present']:
+            if conditional:
                 unresolved.append({'file': relative, 'line': position(node)['line'], 'reason': 'conditional_source'})
                 continue
             if not verified:

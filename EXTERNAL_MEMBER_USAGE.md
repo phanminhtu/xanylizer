@@ -65,3 +65,39 @@ separate full source-index parity gate.
 The standalone scripts under `tools/` remain supported. The optional .NET CLI forwards these two commands to the same Python implementation; it is not needed to execute the Python workflow.
 
 Additional opt-in proof modes: `--resolve-forwarders` (exact assembly chain only), `--nominal-properties` (verified return TypeDef identity), and `--inherit-property NAME` (exact external and complete source subclass hierarchy with hiding guards). Request constructors as `OWNER::.ctor`; the exact bounded binder recognizes explicit positional scalar constructions at the `new` keyword. Direct static calls and same-owner nominal static signatures require exact qualifier and scalar arguments. Use the grouped report tool described in [coverage report](tools/EXTERNAL_COVERAGE_REPORT.md) to classify unbound and unsupported positions independently from observed usages.
+
+## Repeated and batch queries
+
+For repeated FindUsage, avoid re-reading and validating the entire sidecar for
+each identity. A JSON batch file contains an ordered, nonempty array; each
+element is either a group discovery object or a full exact identity object:
+
+```json
+[
+  {"member": "System.String::Substring"},
+  {"sha256": "<64 lowercase hex>", "mvid": "<canonical UUID>",
+   "token": 100663297, "kind": "Method", "owner": "System.String"}
+]
+```
+
+Use actual identity values from a catalog response (the values above are
+illustrative only; the token in a batch is a JSON integer). One process
+validates the snapshot once, builds a target-to-position index, and returns
+one result per request in the same order. Group responses still contain
+declarations, not combined overload usage.
+
+```console
+python xanylizer.py external-findusage --sidecar external-usage.json \
+  --batch requests.json --sidecar-sha256 <trusted sidecar file SHA-256>
+```
+
+The batch wrapper includes the exact sidecar byte SHA-256 and independent
+compilation/source fingerprints. The optional SHA pin rejects different bytes.
+It is a snapshot identity check, not a signature authenticating an untrusted
+file. Python clients can reuse `ExternalUsageSession.open(path, expected_sha256)`
+from `csharp_external_query` and call `group`, `usage`, or `batch`. Returned
+objects are copies; an open session represents only the original snapshot,
+never a live view of disk. Reopen after rebuilding the sidecar. There is no
+persistent query cache that could survive an index change.
+
+B45 expands exact inherited method lookup (`--inherit-method NAME`), conservative `var` object creation and one-hop typed aliases, exact nominal property receiver chains, and opt-in direct indexer groups (`--indexers`, requested `OWNER::Item`). Indexer keys remain scalar-identity only, and unsupported nominal keys are cataloged but not selected. No name-only fallback.

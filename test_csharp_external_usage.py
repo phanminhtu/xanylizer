@@ -118,6 +118,42 @@ class ExternalUsageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ExternalUsageCollector(changed)
 
+    def test_opt_in_indexer_identity_and_nominal_key_abstention(self):
+        catalog=copy.deepcopy(self.collector.catalog)
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        row.update(MetadataName='Item',MetadataToken=0x1700abc1,
+                   DocumentationId='P:Example.Thing.Item(System.Int32)',
+                   ParameterTypes=['System.Int32'],Indexer=True,
+                   RequiredParameters=True,NominalParameters=[])
+        nominal=copy.deepcopy(row)
+        nominal.update(MetadataToken=0x1700abc2,
+                       DocumentationId='P:Example.Thing.Item(Example.Key)',
+                       ParameterTypes=['Example.Key'],NominalParameters=[0])
+        catalog['Members'] += [row,nominal]
+        with self.assertRaises(ValueError):
+            ExternalUsageCollector(catalog)
+        catalog['Indexers']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        self.assertTrue(collector.requested('Item','Indexer'))
+        self.assertFalse(collector.requested('Item','Property'))
+        collector.add(row,'Case.cs',1,1,'Read')
+        report=self.finish(collector)
+        self.assertEqual(len(report['Positions']),1)
+        validate_sidecar(report)
+        for selected,operation in ((nominal,'Read'),(row,'Invocation'),(row,'Write')):
+            with self.assertRaises(ValueError):
+                collector.add(selected,'Case.cs',1,2,operation)
+        for key,value in (('Indexer',False),('RequiredParameters',False),('IsStatic',True),
+                          ('ParameterTypes',[]),('NominalParameters',[False]),('NominalParameters',[0])):
+            changed=copy.deepcopy(catalog)
+            changed['Members'][-2][key]=value
+            with self.assertRaises(ValueError):
+                ExternalUsageCollector(changed)
+        changed=copy.deepcopy(report)
+        changed['Positions'][0]['TargetId']=len(catalog['Members'])-1
+        with self.assertRaises(ValueError):
+            validate_sidecar(changed)
+
     def test_forwarder_and_nominal_type_proofs_require_exact_physical_chain(self):
         catalog=copy.deepcopy(self.collector.catalog)
         prop=next(row for row in catalog['Members'] if row['Kind']=='Property')

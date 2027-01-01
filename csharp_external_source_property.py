@@ -2,7 +2,7 @@
 
 The source declaration prepass records complete ordinary direct names
 (including unsupported, private, static, and hidden declarations). Only a
-lexically proved this/base/explicit source local/parameter can enter the
+lexically proved this/base/source declaration or direct source member can enter the
 bridge. It returns the first external class; the CLR hierarchy/catalog
 resolver must independently prove the exact external property.
 """
@@ -71,7 +71,7 @@ def record_source_class_inventory(bindings, owner, node, raw, codec):
     inventory[owner] = frozenset(names)
 
 
-def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name):
+def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True):
     inventory = getattr(bindings, 'external_source_class_names', None)
     if (not inventory or not receiver or receiver.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS or not isinstance(name, str) or not name):
@@ -108,11 +108,72 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
         return target if reference and bindings.resolve(reference) == target and not any(
             c in reference[1] for c in ('<','!','~','?','[',chr(96))) else None
 
+    def direct_source_member(member, qualified=False):
+        """Nearest complete source declaration, never inferred from a name."""
+        if not member or member.type != 'identifier' or static_scope(method, raw, codec):
+            return None
+        value_name = spelling(member, raw, codec)
+        if not value_name or not re.fullmatch(r'[^\W\d]\w*', value_name):
+            return None
+        if not qualified:
+            shadows = local_names(method, raw, codec)
+            if (shadows is None or value_name in shadows or
+                    not bindings.implicit_member(member, method, owner, raw, codec, shadows)):
+                return None
+        declaring, seen = owner, set()
+        while safe_source_class(declaring) and declaring not in seen and len(seen) < 64:
+            seen.add(declaring)
+            key = declaring, value_name
+            if value_name in inventory[declaring]:
+                row = bindings.scalar_members.get(key)
+                # Scalar inventory records actual readable value declarations,
+                # never call results or a guessed field type. A competing
+                # hidden method/type or inaccessible declaration blocks lookup.
+                if (not row or row[1] or not row[2] or key in bindings.nested_names or
+                        key in bindings.method_returns):
+                    return None
+                value = bindings.scalar_member(owner, value_name, owner, False)
+                if (not value or value != row[0] or not value.startswith('@global::') or
+                        any(c in value for c in ('<','!','~','?','[',chr(96)))):
+                    return None
+                target = bindings.resolve((owner, value[1:]))
+                return target if safe_source_class(target) else None
+            # Unknown declaration data cannot be treated as absence.
+            if (key in bindings.scalar_members or key in bindings.nested_names or
+                    key in bindings.method_returns or key in bindings.members):
+                return None
+            reference = bindings.bases.get(declaring)
+            if (declaring not in bindings.base_types or not reference or
+                    any(c in reference[1] for c in ('<','!','~','?','[',chr(96)))):
+                return None
+            declaring = bindings.resolve(reference, base=True)
+        return None
+
     skip_own = receiver.type == 'base'
-    if receiver.type in ('this','base'):
+    if implicit_this:
+        # An ordinary unqualified call starts at this class only when a
+        # local/parameter/local-function/anonymous scope cannot bind it.
+        # The caller supplies the invocation's identifier, not a value
+        # expression reinterpreted as 'this'.
+        parent = receiver.parent
+        names = local_names(method, raw, codec)
+        if (receiver.type != 'identifier' or not parent or parent.type != 'invocation_expression' or
+                parent.child_by_field_name('function') != receiver or spelling(receiver, raw, codec) != name or
+                method.type not in ('method_declaration','constructor_declaration') or
+                names is None or name in names or static_scope(method,raw,codec) or not safe_source_class(owner)):
+            return None
+        current = owner
+    elif receiver.type in ('this','base'):
         if static_scope(method,raw,codec) or not safe_source_class(owner):
             return None
         current = owner
+    elif receiver.type == 'member_access_expression':
+        expression = receiver.child_by_field_name('expression')
+        if not expression or expression.type != 'this':
+            return None
+        current = direct_source_member(receiver.child_by_field_name('name'), qualified=True)
+        if not current:
+            return None
     elif receiver.type == 'identifier':
         variable = spelling(receiver,raw,codec)
         if variable == 'value' and method.type in ('property_declaration','indexer_declaration'):
@@ -122,14 +183,23 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
             entry = bindings.local_declarations(block,raw,codec).get(variable)
             if not entry:
                 continue
-            statement,declaration,variables,_ = entry
+            statement,declaration,variables,declared_variable = entry
             ranges = local_scope_ranges(method,raw,codec)
             visible = [r for r in (ranges or {}).get(variable) or () if r[0] <= receiver.start_byte < r[1]]
             if (statement.has_error or statement.end_byte > receiver.start_byte or len(variables) != 1 or
                     any(c.type not in ('variable_declaration',';','comment') for c in statement.children) or
                     visible != [(block.start_byte,block.end_byte)]):
                 return None
-            current = exact_source_type(declaration.child_by_field_name('type'))
+            kind = declaration.child_by_field_name('type')
+            if allow_inferred and kind and kind.type == 'implicit_type':
+                from csharp_external_var_receiver import inferred_local_initializer, explicit_creation_type
+                initializer = inferred_local_initializer(receiver, method, statement, declaration,
+                                                         declared_variable, raw, codec, bindings, aliases)
+                kind = explicit_creation_type(initializer)
+                if not kind and initializer and initializer.type in ('identifier','member_access_expression'):
+                    return source_external_property_owner(initializer, method, owner, raw, codec,
+                                                          bindings, aliases, name, allow_inferred=False)
+            current = exact_source_type(kind)
             if not current:
                 return None
             break
@@ -137,15 +207,18 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
             parameters = method.child_by_field_name('parameters')
             matches = [p for p in parameters.named_children if p.type=='parameter' and
                        spelling(p.child_by_field_name('name'),raw,codec)==variable] if parameters else []
-            if len(matches) != 1:
+            if not matches:
+                current = direct_source_member(receiver)
+            elif len(matches) == 1:
+                parameter = matches[0]
+                body = method.child_by_field_name('body')
+                body_names = local_names(body,raw,codec) if body else set()
+                if (body_names is None or variable in body_names or any(c.type=='modifier' or c.type in
+                        ('ref','out','in','params','this','scoped') for c in parameter.children)):
+                    return None
+                current = exact_source_type(parameter.child_by_field_name('type'))
+            else:
                 return None
-            parameter = matches[0]
-            body = method.child_by_field_name('body')
-            body_names = local_names(body,raw,codec) if body else set()
-            if (body_names is None or variable in body_names or any(c.type=='modifier' or c.type in
-                    ('ref','out','in','params','this','scoped') for c in parameter.children)):
-                return None
-            current = exact_source_type(parameter.child_by_field_name('type'))
             if not current:
                 return None
     else:

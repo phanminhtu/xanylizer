@@ -25,7 +25,7 @@ class ExternalSourcePropertyTests(unittest.TestCase):
         codec,tree=parse_source(raw)
         node=tree.root_node.named_children[0]
         record_source_class_inventory(bound,'Demo.Child',node,raw,codec)
-        method=next(n for n in node.child_by_field_name('body').named_children if n.type=='method_declaration')
+        method=next(n for n in node.child_by_field_name('body').named_children if n.type=='method_declaration' and raw[n.child_by_field_name('name').start_byte:n.child_by_field_name('name').end_byte]==b'Run')
         pending=[method]; values=[]
         while pending:
             n=pending.pop()
@@ -39,7 +39,7 @@ class ExternalSourcePropertyTests(unittest.TestCase):
             values.append(source_external_property_owner(receiver,method,'Demo.Child',raw,codec,bound,{},'Name'))
         return values
 
-    def test_this_base_parameter_explicit_local_only(self):
+    def test_this_base_parameter_explicit_and_inferred_local(self):
         bound=self.bindings()
         self.record(bound,'Demo.Parent','class Parent : Widget {}')
         uses=self.uses(bound,'''class Child:Parent {
@@ -53,7 +53,46 @@ class ExternalSourcePropertyTests(unittest.TestCase):
                 inferred.Name = "e";
             }
         }''')
-        self.assertEqual(uses,['Vendor.Widget']*4+[None])
+        self.assertEqual(uses,['Vendor.Widget']*5)
+
+    def test_direct_source_field_getter_and_inherited_declaration(self):
+        bound=self.bindings()
+        self.record(bound,'Demo.Parent','class Parent : Widget { protected Child inherited; }')
+        for owner,name in (('Demo.Child','field'),('Demo.Child','Property'),('Demo.Parent','inherited')):
+            bound.scalar_members[(owner,name)]=('@global::Demo.Child',False,True,False,False,True)
+        uses=self.uses(bound,'''partial class Child:Parent {
+            Child field;
+            Child Property => field;
+            void Run() {
+                field.Name = "a";
+                this.field.Name = "b";
+                Property.Name = "c";
+                this.Property.Name = "d";
+                inherited.Name = "e";
+                this.inherited.Name = "f";
+                var alias = this.field; alias.Name = "g";
+            }
+        }''')
+        self.assertEqual(uses,['Vendor.Widget']*7)
+
+    def test_source_member_receiver_hiding_and_readability_guards(self):
+        def resolve(extra, parent_extra='', body='field.Name = "x";', row=None):
+            bound=self.bindings()
+            self.record(bound,'Demo.Parent','class Parent:Widget {'+parent_extra+'}')
+            if parent_extra:
+                bound.scalar_members[('Demo.Parent','field')]=('@global::Demo.Parent',False,True,False,False,True)
+            if row is not None:
+                bound.scalar_members[('Demo.Child','field')]=row
+            return self.uses(bound,'class Child:Parent { '+extra+' void Run(){ '+body+' } }')
+        ordinary=('@global::Demo.Parent',False,True,True,False,False)
+        self.assertEqual(resolve('Child field;',row=ordinary),['Vendor.Widget'])
+        self.assertEqual(resolve('Child field;',body='int field=0; _=field.Name;',row=ordinary),[None])
+        self.assertEqual(resolve('Child field;',body='var alias=Get(); _=alias.Name;',row=ordinary),[None])
+        self.assertEqual(resolve('Child field;',body='other.field.Name="x";',row=ordinary),[None])
+        self.assertEqual(resolve('Child field {set{}}',row=('@global::Demo.Parent',False,False,True,False,False)),[None])
+        self.assertEqual(resolve('static Child field;',row=('@global::Demo.Parent',True,True,True,False,False)),[None])
+        self.assertEqual(resolve('private void field() {}', parent_extra='protected Child field;'),[None])
+        self.assertEqual(resolve('Child field;',parent_extra='protected Child field;'),[None])
 
     def test_complete_partial_names_block_source_hiding_but_base_skips_own(self):
         bound=self.bindings()
@@ -68,6 +107,31 @@ class ExternalSourcePropertyTests(unittest.TestCase):
                 self.record(bound,'Demo.Parent','class Parent : Widget { '+body+' }')
                 self.assertEqual(self.uses(bound,'class Child:Parent { void Run(){ this.Name = "x"; base.Name = "y"; } }'),
                                  [None,None])
+
+    def test_unqualified_method_source_shadow_and_implicit_this(self):
+        def resolve(body, parent_body='', extra='', static=''):
+            bound=self.bindings()
+            self.record(bound,'Demo.Parent','class Parent:Widget {'+parent_body+'}')
+            raw=f'class Child:Parent {{ {extra} {static} void Run() {{ {body} }} }}'.encode()
+            codec,tree=parse_source(raw)
+            node=tree.root_node.named_children[0]
+            record_source_class_inventory(bound,'Demo.Child',node,raw,codec)
+            method=next(n for n in node.child_by_field_name('body').named_children
+                        if n.type=='method_declaration' and raw[n.child_by_field_name('name').start_byte:n.child_by_field_name('name').end_byte]==b'Run')
+            pending=[method]
+            while pending:
+                n=pending.pop()
+                if n.type=='invocation_expression':
+                    fn=n.child_by_field_name('function')
+                    if fn.type=='identifier' and raw[fn.start_byte:fn.end_byte]==b'Visit':
+                        return source_external_property_owner(fn,method,'Demo.Child',raw,codec,bound,{},'Visit',implicit_this=True)
+                pending.extend(n.named_children)
+        self.assertEqual(resolve('Visit();'),'Vendor.Widget')
+        for kwargs in ({'parent_body':'private void Visit() {}'}, {'extra':'public void Visit() {}'}, {'static':'static'}):
+            self.assertIsNone(resolve('Visit();',**kwargs))
+        self.assertIsNone(resolve('System.Action Visit = () => {}; Visit();'))
+        self.assertIsNone(resolve('void Visit() {} Visit();'))
+        self.assertIsNone(resolve('System.Action f = () => Visit();'))
 
     def test_incomplete_scope_and_primary_constructor_abstain(self):
         bound=self.bindings()

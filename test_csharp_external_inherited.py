@@ -10,7 +10,7 @@ from csharp_external_catalog import external_member_catalog
 from csharp_external_inherited import ExternalPropertyHierarchy
 
 
-def fixture(assembly='Base', defect=None):
+def fixture(assembly='Base', defect=None, method_group=False):
     strings, blobs = bytearray(b'\0'), bytearray(b'\0')
     def string(value):
         if not value:return 0
@@ -33,6 +33,11 @@ def fixture(assembly='Base', defect=None):
         rows[21]=[struct.pack('<HH',2,1)]
         rows[23]=[struct.pack('<HHH',0,string('Name'),blob(b'\x28\x00\x0e'))]
         rows[24]=[struct.pack('<HHH',2,1,3),struct.pack('<HHH',1,2,3)]
+        if method_group:
+            # Replace property with two fixed scalar ordinary methods.
+            rows[6]=[meth('Visit',6,b'\x20\x00\x01'),meth('Visit',6,b'\x20\x01\x01\x02')]
+            rows[8]=[struct.pack('<HHH',0,1,string('condition'))]
+            del rows[21]; del rows[23]; del rows[24]
     else:
         rows[1]=[struct.pack('<HHH',6,string('Widget'),ns)] # AssemblyRef row1, TypeRef row1
         rows[35]=[struct.pack('<HHHHIHHHH',2 if defect=='wrong_version' else 1,0,0,0,
@@ -49,6 +54,18 @@ def fixture(assembly='Base', defect=None):
             rows[21]=[struct.pack('<HH',2,1)]
             rows[23]=[struct.pack('<HHH',0,string('Name'),blob(b'\x28\x00\x0e'))]
             rows[24]=[struct.pack('<HHH',2,1,3)]
+        if method_group and defect in ('private_method','field','override','static_method','optional_method'):
+            for table in (4,6,8,21,23,24):
+                rows.pop(table,None)
+            if defect=='field':
+                rows[4]=[struct.pack('<HHH',6,string('Visit'),blob(b'\x06\x08'))]
+            elif defect=='static_method':
+                rows[6]=[meth('Visit',0x16,b'\x00\x00\x01')]
+            elif defect=='optional_method':
+                rows[6]=[meth('Visit',6,b'\x20\x01\x01\x02')]
+                rows[8]=[struct.pack('<HHH',0x10,1,string('condition'))]
+            else:
+                rows[6]=[meth('Visit',1 if defect=='private_method' else 6,b'\x20\x00\x01')]
     tables=bytearray(struct.pack('<IBBBBQQ',0,2,0,0,1,sum(1<<tag for tag in rows),0))
     for tag in sorted(rows):tables.extend(struct.pack('<I',len(rows[tag])))
     for tag in sorted(rows):tables.extend(b''.join(rows[tag]))
@@ -80,7 +97,7 @@ class ExternalInheritedPropertyTests(unittest.TestCase):
                 path=root/f'tiny{i}.dll';path.write_bytes(data)
                 items.append({'FullPath':str(path)})
             return external_member_catalog(items,root/'Fixture.csproj',requests or {'Vendor.Widget':['Name']},
-                                            inheritance_names=['Name'] if enabled else ())
+                                            inheritance_names=sorted({name for names in (requests or {'Vendor.Widget':['Name']}).values() for name in names}) if enabled else ())
 
     def test_local_and_exact_assembly_ref_base(self):
         catalog=self.catalog(fixture(),fixture('Derived'))
@@ -105,6 +122,29 @@ class ExternalInheritedPropertyTests(unittest.TestCase):
             requests={'Vendor.Widget':['Name'],'Vendor.RemoteLeaf':['Name']})
         row=ExternalPropertyHierarchy(catalog).property('Vendor.RemoteLeaf','Name')
         self.assertEqual(row['MetadataOwner'],'Vendor.RemoteLeaf')
+
+    def test_inherited_complete_method_group_and_nearest_declared_blockers(self):
+        from csharp_external_method_binding import bind_external_scalar_method
+        from csharp_external_usage import ExternalUsageCollector
+        base = fixture(method_group=True)
+        requests = {'Vendor.Widget':['Visit']}
+        value = self.catalog(base, fixture('Derived',method_group=True), requests=requests)
+        collector = ExternalUsageCollector(value)
+        group = collector.inherited_method_group('Vendor.RemoteLeaf','Visit')
+        self.assertEqual(len(group),2)
+        self.assertTrue(all(row['MetadataOwner']=='Vendor.Widget' for row in group))
+        for args in ([], ['System.Boolean']):
+            row = bind_external_scalar_method(collector,'Vendor.Widget','Visit',args,proven_rows=group)
+            self.assertEqual(row['ParameterTypes'],args)
+        self.assertIsNone(bind_external_scalar_method(collector,'Vendor.Widget','Visit',['System.Int32'],proven_rows=group))
+        for defect in ('private_method','field','override','static_method','optional_method','wrong_version'):
+            with self.subTest(defect=defect):
+                value=self.catalog(base,fixture('Derived',defect,method_group=True),requests=requests)
+                self.assertIsNone(ExternalUsageCollector(value).inherited_method_group('Vendor.RemoteLeaf','Visit'))
+        value=self.catalog(base,fixture('Derived','override',method_group=True),
+                           requests={'Vendor.Widget':['Visit'],'Vendor.RemoteLeaf':['Visit']})
+        group=ExternalUsageCollector(value).inherited_method_group('Vendor.RemoteLeaf','Visit')
+        self.assertEqual([row['MetadataOwner'] for row in group],['Vendor.RemoteLeaf'])
 
     def test_wrong_assembly_ref_or_forwarded_duplicate_owner_abstains(self):
         for defect in ('wrong_version','retargetable'):

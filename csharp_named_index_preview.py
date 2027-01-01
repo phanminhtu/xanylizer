@@ -10,7 +10,7 @@ from pathlib import Path
 
 from csharp_method_candidates import SCALAR_TYPES
 from csharp_index_evidence import verify_tracked_source
-from csharp_preprocessor import symbol_names
+from csharp_preprocessor import preprocess, symbol_names
 from csharp_scalar_binding import numeric_literal_type
 from csharp_receiver_binding import local_names
 from csharp_syntax import parse_source, source_position
@@ -27,6 +27,62 @@ def nodes(root):
         yield node
         pending.extend(reversed(node.named_children))
 
+
+
+def conditional_method_spans(raw, tree, symbols):
+    """Allow only balanced, statement-block-local conditionals in ordinary methods.
+
+    Return method spans that must not supply preview candidates. Declarations,
+    using directives, projected coordinates and all other directives stay
+    outside this proof. The evaluated projection must independently parse.
+    """
+    if tree.root_node.has_error:
+        return None
+    stack, spans, directive_lines = [], set(), []
+    for node in nodes(tree.root_node):
+        if not node.type.startswith('preproc_'):
+            continue
+        if node.type in ('preproc_region','preproc_endregion'):
+            directive_lines.append((node.type.removeprefix('preproc_'),node.start_point.row+1))
+            continue
+        if node.type == 'preproc_arg' and node.parent and node.parent.type in ('preproc_region','preproc_endregion'):
+            continue
+        if node.type not in ('preproc_if','preproc_endif') or not node.parent or node.parent.type != 'block':
+            return None
+        method = node.parent
+        while method and method.type not in ('method_declaration','constructor_declaration','accessor_declaration',
+                                             'local_function_statement','lambda_expression','anonymous_method_expression'):
+            method = method.parent
+        if not method or method.type != 'method_declaration':
+            return None
+        span = method.start_byte, method.end_byte
+        directive_lines.append((node.type.removeprefix('preproc_'),node.start_point.row+1))
+        if node.type == 'preproc_if':
+            # The raw parser must see a standalone directive, not a wrapper
+            # around declaration or syntax whose scope could cross the block.
+            if [c.type for c in node.children] != ['if','identifier']:
+                return None
+            stack.append((node.parent.id,span))
+        elif not stack or stack.pop() != (node.parent.id,span):
+            return None
+        spans.add(span)
+    if stack:
+        return None
+    if not spans:
+        return spans
+    try:
+        projected, evidence = preprocess(raw,symbols)
+        _, projected_tree = parse_source(projected)
+    except (ValueError, UnicodeError):
+        return None
+    if (projected_tree.root_node.has_error or len(projected) != len(raw) or
+            [(d['name'],d['line']) for d in evidence['directives']] != directive_lines):
+        return None
+    def method_spans(t):
+        return {(n.start_byte,n.end_byte) for n in nodes(t.root_node) if n.type == 'method_declaration'}
+    # The evaluated projection must preserve every declaration extent. No
+    # invocation in a conditional-bearing method is proposed in either branch.
+    return spans if method_spans(tree) == method_spans(projected_tree) else None
 
 def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=False):
     project = Path(project).resolve()
@@ -60,7 +116,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             sorted(data.get('PythonDefineConstants', []))):
         raise ValueError('The evaluated inputs differ from the syntax index.')
 
-    documents = {}
+    documents, conditional_methods = {}, {}
     def read(name):
         if name not in hashes:
             raise ValueError('Source is absent from the syntax index: ' + name)
@@ -73,16 +129,9 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 raise ValueError('Source changed since indexing: ' + name)
             verify_tracked_source(root,name,raw)
             codec, tree = parse_source(raw)
-            # This narrow mode does not map projected/inactive syntax.
-            # Regions are descriptive only, not conditional projection.
-            # All other preprocessor syntax remains outside this mode.
-            if tree.root_node.has_error or any(n.type.startswith('preproc_') and not (
-                    n.type in ('preproc_region','preproc_endregion') or
-                    n.type == 'preproc_arg' and n.parent and n.parent.type in ('preproc_region','preproc_endregion'))
-                    for n in nodes(tree.root_node)):
-                documents[name] = raw, codec, None
-            else:
-                documents[name] = raw, codec, tree
+            spans = conditional_method_spans(raw,tree,symbol_names(evidence['properties']['DefineConstants']))
+            conditional_methods[name] = spans
+            documents[name] = raw, codec, tree if spans is not None else None
         return documents[name]
 
     path = (root / file).resolve()
@@ -219,6 +268,9 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     any(c.type == 'type_parameter_list' for c in caller.named_children)):
                 skip('unsupported_scope')
                 continue
+            if (method.start_byte,method.end_byte) in conditional_methods[relative]:
+                skip('conditional_caller_body')
+                continue
             caller_anchor = type_anchor(caller,raw,codec,relative,caller_types)
             formal = ordinary_parameters(method,raw,codec)
             if not caller_anchor or formal is None:
@@ -332,6 +384,9 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 skip('unverified_target_declaration')
                 continue
             target_method = matches[0]
+            if (target_method.start_byte,target_method.end_byte) in conditional_methods[target_file]:
+                skip('conditional_target_body')
+                continue
             target_class = target_method.parent.parent if target_method.parent else None
             target_class_anchor = (type_anchor(target_class,target_raw,target_codec,target_file,[target_type])
                                    if target_class and target_class.type == 'class_declaration' else None)

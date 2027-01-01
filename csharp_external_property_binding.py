@@ -39,10 +39,10 @@ def external_owner(value, bindings):
     return name
 
 
-def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases):
+def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases, allow_inferred=True):
     """Exact compile-time CLI owner from explicit ordinary lexical declarations.
 
-    Ref/var, constructed generic, inferred/cast, captured and opaque scopes
+    Ref, constructed generic, arbitrary inferred/cast, captured and opaque scopes
     abstain. An exact direct source value member may supply its declared type.
     """
     if (not node or node.has_error or not method or method.has_error or
@@ -79,14 +79,28 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
         entry = bindings.local_declarations(block, raw, codec).get(name)
         if not entry:
             continue
-        statement, declaration, variables, _ = entry
+        statement, declaration, variables, variable = entry
         ranges = local_scope_ranges(method, raw, codec)
         visible = [r for r in (ranges or {}).get(name) or () if r[0] <= node.start_byte < r[1]]
         if (statement.has_error or statement.end_byte > node.start_byte or len(variables) != 1 or
                 any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
                 visible != [(block.start_byte, block.end_byte)]):
             return None
-        return explicit_type(declaration.child_by_field_name('type'))
+        kind = declaration.child_by_field_name('type')
+        if allow_inferred and kind and kind.type == 'implicit_type':
+            from csharp_external_var_receiver import inferred_local_initializer, explicit_creation_type
+            initializer = inferred_local_initializer(node, method, statement, declaration, variable,
+                                                     raw, codec, bindings, aliases)
+            creation = explicit_creation_type(initializer)
+            if creation:
+                return explicit_type(creation)
+            if initializer and initializer.type in ('identifier', 'member_access_expression'):
+                # One hop only, through existing explicit lexical/source value
+                # proof at the initializer's own location.
+                return declared_external_receiver(initializer, method, owner, raw, codec,
+                                                  bindings, aliases, allow_inferred=False)
+            return None
+        return explicit_type(kind)
 
     parameters = method.child_by_field_name('parameters')
     matches = [p for p in parameters.named_children if p.type == 'parameter' and
@@ -131,7 +145,17 @@ def external_property_operation(node, method, raw, codec):
         if current.type == 'assignment_expression':
             left = current.child_by_field_name('left')
             if left and left != node and left.start_byte <= node.start_byte < left.end_byte:
-                return None
+                # A property used solely as the receiver of an ordinary
+                # member chain on the left is a getter read, not a write.
+                # Do not extend this to casts, argument/index expressions,
+                # tuple assignments, or unproved lvalue transformations.
+                receiver_path = node
+                while receiver_path != left:
+                    outer = receiver_path.parent
+                    if (not outer or outer.type != 'member_access_expression' or
+                            outer.child_by_field_name('expression') != receiver_path):
+                        return None
+                    receiver_path = outer
         current = current.parent
     if current != method:
         return None
@@ -168,7 +192,9 @@ def exact_catalog_return_type(row, bindings, catalog):
             target['MetadataToken'] >> 24 != 2 or not target['MetadataToken'] & 0xffffff or
             external_owner('@external::' + value, bindings) != value):
         return False
-    if bindings.external_types[value][0] != target.get('TypeKind'):
+    info = bindings.external_types[value]
+    if (info[0] != target.get('TypeKind') and
+            not (target.get('TypeKind') == 'enum' and info[0] == 'struct' and info[1] == ('System.Enum',))):
         return False
     # The nested TypeDef assertion must refer to a cataloged exact binary,
     # not merely a matching type spelling in reference_types().
@@ -177,9 +203,9 @@ def exact_catalog_return_type(row, bindings, catalog):
                for reference in payload.get('References', ()))
 
 
-def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog):
+def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
     """Return (exact catalog row, Read/Write/ReadWrite) or abstain."""
-    if not access_node or access_node.type != 'member_access_expression' or access_node.has_error:
+    if _depth >= 16 or not access_node or access_node.type != 'member_access_expression' or access_node.has_error:
         return None
     receiver, member = access_node.child_by_field_name('expression'), access_node.child_by_field_name('name')
     if not receiver or not member or member.type != 'identifier':
@@ -190,6 +216,18 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
             name in (getattr(catalog, 'catalog', {}).get('Hierarchy') or {}).get('Names', ())):
         from csharp_external_source_property import source_external_property_owner
         actual = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name)
+    receiver_identity = None
+    if not actual and receiver.type == 'member_access_expression':
+        previous = bind_external_property(receiver, method, owner, raw, codec, bindings, aliases, catalog, _depth+1)
+        if previous and previous[1] == 'Read':
+            result = previous[0].get('ReturnTypeIdentity')
+            # Only an exact nominal TypeDef (not a name or primitive
+            # intrinsic spelling) can feed an independently cataloged
+            # ordinary instance member. The preceding getter is itself
+            # proved by the same lexical and accessibility checks.
+            if isinstance(result, dict) and result.get('TypeKind') in ('class', 'struct', 'interface'):
+                actual = result['MetadataOwner']
+                receiver_identity = result
     if not actual or not name:
         return None
     candidates = catalog.members(actual, name)
@@ -214,10 +252,24 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
             type(row.get('MetadataToken')) is not int or row['MetadataToken'] >> 24 != 0x17 or
             type(row.get('GetterMetadataToken')) is not int or row['GetterMetadataToken'] >> 24 != 6):
         return None
+    if receiver_identity is not None:
+        # A selected direct property must physically belong to the exact
+        # TypeDef returned by the previous getter. Inherited chain edges
+        # need an independently verified receiver-root identity as well.
+        if inherited:
+            root = (getattr(catalog, 'catalog', {}).get('Hierarchy') or {}).get('Owners', {}).get(actual)
+            if (not root or root.get('AssemblyIdentity') != receiver_identity['AssemblyIdentity'] or
+                    root.get('ModuleMvid') != receiver_identity['ModuleMvid'] or
+                    root.get('ReferenceSha256') != receiver_identity['DefiningReference']['Sha256']):
+                return None
+        elif any(row.get(key) != receiver_identity.get(key) for key in
+                 ('AssemblyIdentity', 'ModuleMvid', 'DefiningReference')):
+            return None
     operation = external_property_operation(access_node, method, raw, codec)
     if not operation:
         return None
     if operation in ('Write', 'ReadWrite') and (
+            receiver_identity is not None and receiver_identity['TypeKind'] not in ('class', 'interface') or
             row.get('SetterIsPublic') is not True or type(row.get('SetterMetadataToken')) is not int or
             row['SetterMetadataToken'] >> 24 != 6):
         return None

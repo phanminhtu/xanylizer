@@ -65,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -380,8 +380,9 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             static = bool(flags & 0x10)
             sig = signature(integer(at + 8 + string_size, blob_size), {0 if static else 0x20},
                             allow_nominal=identity_nominal_properties and accessor,
-                            self_owner_row=self_owner_row if static and not accessor else None)
-            if sig is None:
+                            self_owner_row=self_owner_row if not accessor else None)
+            if sig is None or (self_owner_row is not None and not static and
+                               sig[1] == definitions[self_owner_row] and sig[1] not in primitive.values()):
                 return None
             return name, flags, static, sig[1], sig[2]
 
@@ -511,6 +512,131 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             assembly = assembly_reference(scope >> 2)
             return {'owner': name, 'assembly': assembly, 'same_module': False} if assembly else None
 
+        def exact_default_member(o, name):
+            # C# element access is a default-member lookup, not an arbitrary
+            # property named Item. Prove the actual declared CLR attribute,
+            # its exact string constructor and serialized single argument.
+            parent_tables = (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43)
+            parent_width = coded(5, parent_tables)
+            ctor_width = coded(3, (6, 10))
+            member_ref_width = coded(3, (2, 1, 26, 6, 27))
+            found = 0
+            for r in range(rows[12]):
+                at = offsets[12] + r * sizes[12]
+                if integer(at, parent_width) != (o << 5 | 3):
+                    continue
+                ctor = integer(at + parent_width, ctor_width)
+                ctor_row, tag = ctor >> 3, ctor & 7
+                descriptor = None
+                if tag == 3 and 1 <= ctor_row <= rows[10]:
+                    local = offsets[10] + (ctor_row - 1) * sizes[10]
+                    parent = integer(local, member_ref_width)
+                    ptag, prow = parent & 7, parent >> 3
+                    if ptag not in (0, 1):
+                        return False
+                    descriptor = exact_type_identity(prow << 2 | ptag)
+                    member_name = string(integer(local + member_ref_width, string_size))
+                    sig_index = integer(local + member_ref_width + string_size, blob_size)
+                elif tag == 2 and 1 <= ctor_row <= rows[6]:
+                    # MethodDef owner is known from the complete method lists.
+                    from bisect import bisect_right
+                    owner_row = bisect_right(methods_start, ctor_row)
+                    if not 1 <= owner_row <= rows[2]:
+                        return False
+                    descriptor = exact_type_identity(owner_row << 2)
+                    local = offsets[6] + (ctor_row - 1) * sizes[6]
+                    member_name = string(integer(local + 8, string_size))
+                    sig_index = integer(local + 8 + string_size, blob_size)
+                else:
+                    return False
+                if not descriptor:
+                    # Other top-level or nested attribute names cannot be
+                    # our exact default-member type; unresolved identity
+                    # itself is not evidence of absence.
+                    return False
+                if descriptor['owner'] != 'System.Reflection.DefaultMemberAttribute':
+                    continue
+                assembly = descriptor['assembly']
+                if (assembly['name'], assembly['public_key_token']) not in (
+                        ('mscorlib', 'b77a5c561934e089'), ('System.Runtime', 'b03f5f7f11d50a3a'),
+                        ('netstandard', 'cc7b13ffcd2ddd51')):
+                    return False
+                if (member_name != '.ctor' or
+                        signature(sig_index, {0x20}) != (0x20, 'System.Void', ('System.String',))):
+                    return False
+                value_index = integer(at + parent_width + ctor_width, blob_size)
+                if not blobs or not 0 < value_index < blobs_size:
+                    return False
+                length, start = compressed(blobs + value_index, blobs + blobs_size)
+                end = start + length
+                encoded = name.encode('ascii')
+                if end > blobs + blobs_size or not 0 < len(encoded) < 128 or bytes(data[start:end]) != (
+                        b'\x01\x00' + bytes([len(encoded)]) + encoded + b'\x00\x00'):
+                    return False
+                found += 1
+            return found == 1
+
+        def exact_indexer_group(o, owner, name, props, method_start, end_methods, accessor_names):
+            if not props or not exact_default_member(o, name):
+                return None
+            members, signatures, claimed = [], set(), set()
+            for prop in props:
+                at = offsets[23] + (prop - 1) * sizes[23]
+                if number('H', at) != 0:
+                    return None
+                sig = signature(integer(at + 2 + string_size, blob_size), {0x28}, allow_nominal=True)
+                accessors = semantics.get(prop, {})
+                if (not sig or sig[1] == 'System.Void' or not sig[2] or
+                        set(accessors) not in ({2}, {1, 2}) or any(len(v) != 1 for v in accessors.values()) or
+                        any(not method_start <= v[0] < end_methods for v in accessors.values())):
+                    return None
+                result, args = sig[1:]
+                if isinstance(result, dict) and not identity_nominal_properties:
+                    return None
+                nominal = [i for i, value in enumerate(args) if isinstance(value, dict)]
+                if any(args[i]['owner'] in primitive.values() for i in nominal):
+                    return None
+                names = tuple(value['owner'] if isinstance(value, dict) else value for value in args)
+                if names in signatures:
+                    return None
+                signatures.add(names)
+                getter = accessors[2][0]
+                setter = accessors.get(1, [None])[0]
+                def accessor(row, prefix, expected_result, expected_args):
+                    at = offsets[6] + (row - 1) * sizes[6]
+                    flags = number('H', at + 6)
+                    if (row in generic_methods or flags & 0x10 or not flags & 0x800 or
+                            associated_methods.get(row, 0) != 1 or row in claimed or
+                            string(integer(at + 8, string_size)) != prefix + name or
+                            signature(integer(at + 8 + string_size, blob_size), {0x20}, allow_nominal=True)
+                            != (0x20, expected_result, expected_args) or
+                            not required_parameters(row, len(expected_args))):
+                        return None
+                    claimed.add(row)
+                    return flags
+                getter_flags = accessor(getter, 'get_', result, args)
+                if getter_flags is None or getter_flags & 7 != 6:
+                    return None
+                setter_public = None
+                if setter is not None:
+                    setter_flags = accessor(setter, 'set_', 'System.Void', args + (result,))
+                    if setter_flags is None:
+                        return None
+                    setter_public = setter_flags & 7 == 6
+                member = {'kind':'property','name':name,'static':False,
+                          'return_type':result['owner'] if isinstance(result,dict) else result,
+                          'parameter_types':list(names),'nominal_parameters':nominal,
+                          'indexer':True,'required_parameters':True,
+                          'metadata_token':0x17000000 | prop,'getter_token':0x06000000 | getter,
+                          'setter_token':(0x06000000 | setter) if setter is not None else None,
+                          'setter_public':setter_public}
+                if isinstance(result,dict):
+                    member['nominal_return'] = result
+                members.append(member)
+            if claimed != set(accessor_names):
+                return None
+            return members
+
         output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
         if identity_nominal_properties:
             # Complete, public top-level nongeneric nominal TypeDef identities
@@ -629,10 +755,22 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                             method_rows.append(row)
                         else:
                             complete_group = False
-                    if (identity_hierarchy_names or identity_nominal_properties) and method_name in ('get_' + name, 'set_' + name):
+                    if (identity_hierarchy_names or identity_nominal_properties or identity_indexers) and method_name in ('get_' + name, 'set_' + name):
                         accessor_names.append(row)
                 props = [r for r in range(*maps[23].get(o, (0, 0)))
                          if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
+                if identity_indexers and props and not all_named_methods:
+                    # Attempt only genuinely indexed default-member rows.
+                    # Ordinary non-indexed properties retain the old path.
+                    indexed = []
+                    for prop in props:
+                        at = offsets[23] + (prop - 1) * sizes[23]
+                        sig = signature(integer(at + 2 + string_size, blob_size), {0x28}, allow_nominal=True)
+                        indexed.append(bool(sig and sig[2]))
+                    if any(indexed):
+                        if all(indexed):
+                            groups[name] = exact_indexer_group(o, owner, name, props, method_start, end_methods, accessor_names)
+                        continue
                 if name == '.ctor':
                     # Public instance construction only. All declared
                     # constructor candidates must be accounted for; do not

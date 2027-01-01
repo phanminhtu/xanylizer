@@ -87,12 +87,14 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
     A forwarded or multiply defined owner is not attributed to any assembly.
     """
+    if type(indexers) is not bool:
+        raise ValueError("Indexer mode must be explicit.")
     if type(nominal_properties) is not bool:
         raise ValueError('Nominal property mode must be explicit.')
     if type(resolve_forwarders) is not bool:
@@ -137,7 +139,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             if pe_info(data)['format'] != 'managed_pe':
                 raise ValueError('Expected managed CLI reference.')
             payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=hierarchy_names,
-                                     identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders)
+                                     identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers)
         except (OSError, UnicodeError, struct.error, OverflowError, ValueError) as error:
             raise ValueError(f'Cannot decode reference {path.name}: {error}') from error
         identity = payload['assembly']
@@ -177,6 +179,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             if member_reason:
                 result['Unresolved'].append({'MetadataOwner': owner, 'MetadataName': name, 'Reason': member_reason})
                 continue
+            group_rows = []
+            group_failed = False
             for member in members:
                 kind = 'Method' if member['kind'] == 'method' else 'Property'
                 doc = ('M:' if kind == 'Method' else 'P:') + owner + ('.#ctor' if name == '.ctor' else '.' + name)
@@ -197,17 +201,24 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 if kind == 'Property':
                     row.update(GetterMetadataToken=member['getter_token'], SetterMetadataToken=member['setter_token'],
                                SetterIsPublic=member['setter_public'])
+                    if member.get('indexer'):
+                        row.update(Indexer=True, RequiredParameters=True, NominalParameters=member['nominal_parameters'])
                     if 'nominal_return' in member:
                         return_identity = _resolve_nominal_type(member['nominal_return'], reference, parsed,
                                                                 resolve_forwarders=resolve_forwarders, alias_only=alias_only)
                         if return_identity is None:
                             result['Unresolved'].append({'MetadataOwner': owner, 'MetadataName': name,
                                                          'Reason': 'unproved_nominal_type_definition'})
-                            continue
+                            group_failed = True
+                            break
                         row['ReturnTypeIdentity'] = return_identity
-                result['Members'].append(row)
+                group_rows.append(row)
+            if not group_failed:
+                result['Members'].extend(group_rows)
     if nominal_properties:
         result['NominalProperties'] = True
+    if indexers:
+        result['Indexers'] = True
     if hierarchy_names:
         from csharp_external_inherited import make_hierarchy
         result['Hierarchy'] = make_hierarchy(parsed, hierarchy_names)

@@ -143,6 +143,38 @@ class ExternalComparisonTest(unittest.TestCase):
         bad["Targets"]=list(bad["Catalog"]["Members"])
         with self.assertRaises(ValueError):compare(oracle,bad)
 
+    def test_indexer_parameterized_property_proof_and_nominal_abstention(self):
+        oracle,usage,pos=fixture()
+        base=usage["Catalog"]["Members"][2]
+        indexer=dict(base, MetadataName="Item", MetadataToken=0x17000009,
+                     DocumentationId="P:Example.Type.Item(System.Int32)", ParameterTypes=["System.Int32"],
+                     Indexer=True,RequiredParameters=True,NominalParameters=[],GetterMetadataToken=0x06000010,
+                     SetterMetadataToken=0x06000011)
+        nominal=dict(indexer,MetadataToken=0x1700000a,DocumentationId="P:Example.Type.Item(Example.Key)",
+                     ParameterTypes=["Example.Key"],NominalParameters=[0],GetterMetadataToken=0x06000012,
+                     SetterMetadataToken=0x06000013)
+        oracle_ref=oracle["Targets"][0]["DefiningReference"]
+        oracle["Targets"] += [dict(row,DefiningReference=oracle_ref,Attribution="exact_definition_reference")
+                              for row in (indexer,nominal)]
+        oracle["Positions"] += [pos(9,len(oracle["Targets"])-2,"ReadWrite"),pos(10,len(oracle["Targets"])-1,"Read")]
+        usage["Catalog"]["Indexers"]=True
+        usage["Catalog"]["Members"] += [indexer,nominal]
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-2,"ReadWrite"))
+        result=compare(oracle,usage)
+        self.assertEqual((result["matched"],result["missing_supported"]),(3,3))
+        bad=copy.deepcopy(usage)
+        bad["Positions"].append(pos(10,len(bad["Targets"])-1,"Read"))
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        for field,value in (("Indexer",False),("RequiredParameters",False),("GetterMetadataToken",0x17000010),
+                             ("NominalParameters",[0]),("DocumentationId","P:Example.Type.Item")):
+            bad=copy.deepcopy(usage)
+            bad["Catalog"]["Members"][-2][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["Indexers"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
     def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
         oracle,usage,_=fixture()
         usage["Positions"]=[]

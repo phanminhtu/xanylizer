@@ -19,6 +19,8 @@ def main():
     parser.add_argument('--resolve-forwarders',action='store_true',help='Opt in to exact forwarding chains')
     parser.add_argument('--nominal-properties',action='store_true',help='Opt in to exact nominal property type declarations')
     parser.add_argument('--inherit-property',action='append',default=[],help='Requested property name for exact inheritance lookup; repeat')
+    parser.add_argument('--inherit-method',action='append',default=[],help='Requested ordinary method name for exact inheritance lookup; repeat')
+    parser.add_argument('--indexers',action='store_true',help='Opt in to exact directly declared indexer groups')
     args=parser.parse_args()
     requests={}
     for item in args.member:
@@ -31,8 +33,8 @@ def main():
             raise ValueError('Output must be a new ordinary file.')
         project=args.project.resolve()
         collector=collector_from_evidence(project,args.msbuild_json.resolve(),requests,
-                                          inheritance_names=args.inherit_property,nominal_properties=args.nominal_properties,
-                                          resolve_forwarders=args.resolve_forwarders)
+                                          inheritance_names=args.inherit_property+args.inherit_method,nominal_properties=args.nominal_properties,
+                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers)
         value=build_index(project,args.msbuild_json.resolve(),external_usage=collector)
         raw=(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\n').encode('utf8')
         with args.output.open('xb') as stream:

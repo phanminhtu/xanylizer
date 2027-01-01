@@ -61,6 +61,20 @@ class Other { void Run() { var x = new Button(); } }
             self.assertEqual(result['issues'], [])
             self.assertFalse(result['writes_source'])
             verify_source.assert_called_once()
+            # Regions and their trailing labels do not change the compiled
+            # source; conditional directives still prohibit raw-syntax scan.
+            source = source.replace('    void Run() { button', '    #region Build controls\n    void Run() { button').replace(
+                'var x = new Unknown(); }','var x = new Unknown(); }\n    #endregion Build controls')
+            (root / 'T.cs').write_text(source, encoding='utf-8')
+            region = designer_scan(project, export, FakeIndex(), file='T.cs')
+            self.assertEqual([c['Target'] for c in region['controls']], ['button','local','ext'])
+            self.assertEqual([u['reason'] for u in region['unresolved']], ['creation_hierarchy_unknown'])
+            source = source.replace('#region Build controls','#if DEBUG').replace('#endregion Build controls','#endif')
+            (root / 'T.cs').write_text(source, encoding='utf-8')
+            conditional = designer_scan(project, export, FakeIndex(), file='T.cs')
+            self.assertEqual(conditional['controls'],[])
+            self.assertTrue(conditional['unresolved'])
+            self.assertTrue(all(u['reason']=='conditional_source' for u in conditional['unresolved']))
             with self.assertRaises(ValueError):
                 designer_scan(project, export, FakeIndex(), file='../outside.cs')
 

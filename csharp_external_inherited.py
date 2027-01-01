@@ -1,4 +1,4 @@
-"""Optional exact public external class property ancestry.
+"""Optional exact public external class member ancestry.
 
 A direct declaration name, including an inaccessible/unsupported one, is
 a hard blocker. Source names, ambiguous owners, forwarded owners, unknown
@@ -41,7 +41,7 @@ def make_hierarchy(parsed, names):
 
 
 class ExternalPropertyHierarchy:
-    """Resolve only a requested exact declaration through a proved base chain."""
+    """Resolve only requested exact declarations through a proved base chain."""
 
     def __init__(self, catalog):
         self.catalog = catalog
@@ -57,7 +57,7 @@ class ExternalPropertyHierarchy:
             if not ref.get('EmbedInteropTypes') and 'global' in ref.get('Aliases', ()):
                 self.references.add((row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')))
 
-    def property(self, actual, name, source_types=()):
+    def declaring_group(self, actual, name, source_types=()):
         h = self.hierarchy
         if (not h or not isinstance(actual, str) or not OWNER.fullmatch(actual) or
                 not isinstance(name, str) or not MEMBER.fullmatch(name) or
@@ -88,15 +88,14 @@ class ExternalPropertyHierarchy:
                 # member not in the exact requested catalog cannot be
                 # rebound to the older base symbol.
                 groups = self.groups.get((current, name), ())
-                if len(groups) != 1:
+                if not groups:
                     return None
-                row = groups[0]
-                ref = row.get('DefiningReference', {})
-                if (row.get('Kind') != 'Property' or row.get('Attribution') != 'exact' or
-                        row.get('IsStatic') is not False or row.get('ParameterTypes') != [] or
-                        (row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')) != identity):
-                    return None
-                return row
+                for row in groups:
+                    ref = row.get('DefiningReference', {})
+                    if (row.get('Attribution') != 'exact' or
+                            (row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')) != identity):
+                        return None
+                return tuple(groups)
             base = owner.get('Base')
             if (not isinstance(base, dict) or not isinstance(base.get('MetadataOwner'), str) or
                     not OWNER.fullmatch(base['MetadataOwner']) or type(base.get('SameModule')) is not bool or
@@ -105,3 +104,24 @@ class ExternalPropertyHierarchy:
             previous = base, identity
             current = base['MetadataOwner']
         return None
+
+    def property(self, actual, name, source_types=()):
+        groups = self.declaring_group(actual, name, source_types)
+        if not groups or len(groups) != 1:
+            return None
+        row = groups[0]
+        if (row.get('Kind') != 'Property' or row.get('IsStatic') is not False or
+                row.get('ParameterTypes') != []):
+            return None
+        return row
+
+    def method_group(self, actual, name, source_types=()):
+        groups = self.declaring_group(actual, name, source_types)
+        # The nearest exact group must be complete even for an overload
+        # with different arguments. Keep unsupported/private/static
+        # competitors as blockers; do not jump to a lower base group.
+        if (not groups or any(row.get('Kind') != 'Method' or row.get('Constructor') is True or
+                              row.get('IsStatic') is not False or row.get('RequiredParameters') is not True
+                              for row in groups)):
+            return None
+        return groups

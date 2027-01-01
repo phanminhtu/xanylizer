@@ -18,7 +18,7 @@ SCALARS = {
 CLR_TO_SCALAR = {value: key for key, value in SCALARS.items()}
 
 
-def bind_external_scalar_method(catalog, reference, name, argument_types, static=False):
+def bind_external_scalar_method(catalog, reference, name, argument_types, static=False, proven_rows=None):
     """Select one exact all-identity, fixed-arity public ordinary signature.
 
     A complete direct declared group proves no inherited or extension
@@ -27,21 +27,23 @@ def bind_external_scalar_method(catalog, reference, name, argument_types, static
     """
     if argument_types is None or any(value not in CLR_TO_SCALAR for value in argument_types):
         return None
-    rows = catalog.members(reference, name)
+    rows = catalog.members(reference, name) if proven_rows is None else proven_rows
     if not rows or any(row.get('Kind') != 'Method' or row.get('Attribution') != 'exact' or
                        row.get('RequiredParameters') is not True or
                        row.get('MetadataOwner') != reference or row.get('MetadataName') != name
                        for row in rows):
         return None
-    # Same-owner CLI TypeDef signatures are supported only as exact
-    # static method declarations. Arguments remain intrinsic-only; a
-    # nominal formal is retained as a competitor, never a conversion.
+    # Same-owner CLI TypeDef signatures support exact static returns
+    # and nominal formals in ordinary methods. Instance nominal
+    # returns remain unsupported. Actual arguments stay intrinsic-only;
+    # a nominal formal is a competitor, never a conversion.
     for row in rows:
         nominal = {value for value in [row.get('ReturnType'), *row['ParameterTypes']]
                    if value not in CLR_TO_SCALAR and value not in ('System.Void', 'System.IntPtr', 'System.UIntPtr')}
         if nominal:
             token = row.get('SelfTypeToken')
-            if (not static or nominal != {reference} or row.get('IsStatic') is not True or
+            if (nominal != {reference} or row.get('IsStatic') is not static or
+                    not static and row.get('ReturnType') == reference or
                     type(token) is not int or not 0x02000001 <= token <= 0x02ffffff or
                     row.get('SelfTypeKind') not in ('class', 'struct')):
                 return None
@@ -108,24 +110,40 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if not node or node.type != 'invocation_expression' or node.has_error:
         return None
     function = node.child_by_field_name('function')
-    if not function or function.type != 'member_access_expression':
+    if not function or function.type not in ('identifier', 'member_access_expression'):
         return None
-    receiver = function.child_by_field_name('expression')
-    name = function.child_by_field_name('name')
+    implicit_this = function.type == 'identifier'
+    receiver = function if implicit_this else function.child_by_field_name('expression')
+    name = function if implicit_this else function.child_by_field_name('name')
     if not receiver or not name or name.type != 'identifier':
         return None
-    # Direct lexical receiver or exact unshadowed static type only. No method
-    # groups, conditional access, inferred var, casts or generic slots.
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    hierarchy = getattr(catalog, 'catalog', {}).get('Hierarchy') or {}
+    inherited_enabled = spelling in hierarchy.get('Names', ())
+    if implicit_this and not inherited_enabled:
+        return None
+    # Ordinary lexical receivers or exact explicit static types. Source
+    # class and unqualified this bridges require the complete opt-in
+    # source/CLI declaration inventories.
     reference = (declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
-                 if receiver.type == 'identifier' else None)
+                 if not implicit_this and receiver.type in ('identifier', 'member_access_expression') else None)
     static = False
-    if not reference:
+    if not reference and inherited_enabled:
+        from csharp_external_source_property import source_external_property_owner
+        reference = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases,
+                                                    spelling, implicit_this=implicit_this)
+    if not reference and not implicit_this:
         reference = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases)
         static = True
     if not reference:
         return None
-    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-    if not catalog.members(reference, spelling):
+    rows = catalog.members(reference, spelling)
+    if not rows and inherited_enabled and not static:
+        resolver = getattr(catalog, 'inherited_method_group', None)
+        rows = resolver(reference, spelling, bindings.types) if resolver else None
+        if rows:
+            reference = rows[0]['MetadataOwner']
+    if not rows:
         return None
 
     def scoped_value(value):
@@ -138,4 +156,4 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if arguments is None or any(value not in SCALARS for value in arguments):
         return None
     return bind_external_scalar_method(catalog, reference, spelling,
-                                       tuple(SCALARS[value] for value in arguments), static=static)
+                                       tuple(SCALARS[value] for value in arguments), static=static, proven_rows=rows)

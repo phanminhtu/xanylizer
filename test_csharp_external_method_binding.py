@@ -93,12 +93,13 @@ class ExternalMethodBindingTests(unittest.TestCase):
             return bind_external_invocation(call, method, 'Owner', raw, codec, bindings, aliases, catalog)
         for body, token in (('item.Read();', 0x06000001), ('item.Read(1);', 0x06000002),
                             ('item.Read(n);', 0x06000002),
-                            ('Example.Thing local = item; local.Read(1);', 0x06000002)):
+                            ('Example.Thing local = item; local.Read(1);', 0x06000002),
+                            ('var local = item; local.Read(1);', 0x06000002)):
             with self.subTest(body=body):
                 self.assertEqual(bind(body)['MetadataToken'], token)
         for body in ('item.Read(1L);', 'item.Read(arg: 1);', 'item.Read(ref n);',
                      'item.Read<int>(1);', 'item?.Read();', 'Example.Thing.Read();',
-                     'var local = item; local.Read(1);', 'System.Action f = () => item.Read();'):
+                     'var local = item; local = item; local.Read(1);', 'System.Action f = () => item.Read();'):
             with self.subTest(body=body):
                 self.assertIsNone(bind(body))
 
@@ -166,6 +167,24 @@ class ExternalMethodBindingTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
                     validate_catalog(tampered)
+
+    def test_instance_self_formal_only_retained_as_competitor(self):
+        from csharp_external_usage import validate_catalog
+        catalog = self.make_catalog(data=fixture(self_nominal=True, self_formal_only=True))
+        rows = catalog.members('Example.Thing', 'Read')
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]['SelfTypeToken'], 0x02000002)
+        self.assertEqual(rows[1]['ReturnType'], 'System.Void')
+        self.assertEqual(rows[1]['ParameterTypes'], ['Example.Thing'])
+        validate_catalog(catalog.value)
+        self.assertEqual(bind_external_scalar_method(catalog,'Example.Thing','Read',[]),rows[0])
+        self.assertIsNone(bind_external_scalar_method(catalog,'Example.Thing','Read',['Example.Thing']))
+        self.assertFalse(self.make_catalog(data=fixture(self_nominal=True,self_formal_only=True,
+                                                        wrong_self_ref=True)).members('Example.Thing','Read'))
+        invalid=deepcopy(catalog.value)
+        invalid['Members'][1]['ReturnType']='Example.Thing'
+        with self.assertRaises(ValueError):
+            validate_catalog(invalid)
 
     def test_real_color_when_supplied(self):
         drawing = os.environ.get('XANY_CATALOG_NET48_DRAWING')

@@ -100,6 +100,47 @@ def validate_constructor(row):
     require(row.get("DocumentationId") == doc, "Constructor documentation identity mismatch")
 
 
+INDEXER_INTRINSICS = frozenset({
+    "System.Boolean", "System.Char", "System.SByte", "System.Byte", "System.Int16",
+    "System.UInt16", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64",
+    "System.Single", "System.Double", "System.String", "System.Object", "System.IntPtr",
+    "System.UIntPtr",
+})
+INDEXER_SCALAR_PROOF = INDEXER_INTRINSICS - {"System.IntPtr", "System.UIntPtr"}
+
+
+def validate_indexer(row, catalog):
+    """Do not reinterpret an arbitrary parameterized property as an indexer."""
+    marked = row.get("Indexer") is True
+    if row.get("Kind") != "Property":
+        require(not marked, "Indexer flag on non-property target")
+        return
+    parameters = row.get("ParameterTypes")
+    # Older ordinary property rows may omit ParameterTypes in validation
+    # fixtures; only parameterized PropertyDef targets use this proof.
+    if not marked and parameters in (None, []):
+        return
+    require(marked and catalog.get("Indexers") is True and
+            row.get("RequiredParameters") is True and row.get("IsStatic") is False and
+            isinstance(parameters, list) and bool(parameters) and
+            all(isinstance(value, str) and value for value in parameters), "Invalid exact indexer proof")
+    nominal = row.get("NominalParameters")
+    require(isinstance(nominal, list) and all(type(i) is int and 0 <= i < len(parameters) for i in nominal)
+            and nominal == sorted(set(nominal)) and nominal == [i for i,value in enumerate(parameters)
+                                                              if value not in INDEXER_INTRINSICS],
+            "Invalid nominal indexer parameter evidence")
+    require(all(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", parameters[i], re.ASCII) and
+                parameters[i] != "System.Void" for i in nominal), "Unsupported nominal indexer key")
+    require(row.get("DocumentationId") == "P:" + string(row, "MetadataOwner") + "." +
+            string(row, "MetadataName") + "(" + ",".join(parameters) + ")", "Indexer documentation identity mismatch")
+    getter, setter = row.get("GetterMetadataToken"), row.get("SetterMetadataToken")
+    def accessor_token(value):
+        return type(value) is int and value >> 24 == 6 and bool(value & 0xffffff)
+    require(accessor_token(getter) and (setter is None or accessor_token(setter) and setter != getter)
+            and (row.get("SetterIsPublic") is None if setter is None else type(row.get("SetterIsPublic")) is bool),
+            "Invalid exact indexer accessor tokens")
+
+
 def valid_operation(row, operation, *, oracle=False):
     if constructor_row(row):
         # Roslyn records explicit object creation as constructor Read at
@@ -205,6 +246,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
     for row in members:
         require(row.get("Attribution") == "exact", "Catalog target is not exact")
         validate_constructor(row)
+        validate_indexer(row, catalog)
         key, ref = identity(row)
         require(ref in catalog_refs and not ref[-1] and "global" in ref[-2], "Catalog target lacks eligible reference evidence")
         require(key not in catalog_ids and key[:4] not in seen_tokens, "Duplicate or ambiguous catalog identity")
@@ -287,6 +329,11 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         require(valid_operation(catalog_ids[key], pos[3]), "Unsupported Python emitted operation")
         require(not constructor_row(catalog_ids[key]) or not catalog_ids[key]["NominalParameters"],
                 "Python constructor emission uses unsupported nominal parameter")
+        if catalog_ids[key].get("Indexer") is True:
+            require(catalog_ids[key]["MetadataName"] == "Item" and
+                    not catalog_ids[key]["NominalParameters"] and
+                    all(value in INDEXER_SCALAR_PROOF for value in catalog_ids[key]["ParameterTypes"]),
+                    "Python indexer emission uses unsupported nominal or non-proof key")
         require(pos[3] not in ("Write","ReadWrite") or catalog_ids[key].get("SetterIsPublic") is True,
                 "Python property write lacks public setter proof")
         edge = (pos, key)

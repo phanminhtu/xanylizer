@@ -82,14 +82,14 @@ class ExternalPropertyTests(unittest.TestCase):
         } }'''
         fields = {('Sample.C', 'field'): ('@external::Example.Thing', False, True, False, False, False)}
         rows = collect(raw, types, Catalog(catalog), fields=fields)
-        self.assertEqual([(line, op) for line, _, row, op in rows], [(4, 'Read'), (4, 'Read'), (7, 'Read')])
+        self.assertEqual([(line, op) for line, _, row, op in rows], [(4, 'Read'), (4, 'Read'), (6, 'Read'), (7, 'Read')])
 
-    def test_abstains_inferred_cast_dynamic_namedof_ref_and_readonly_write(self):
+    def test_abstains_cast_dynamic_namedof_ref_and_readonly_write(self):
         types, catalog = self.metadata()
         raw = b'''namespace Sample { class C {
             void Use(ref int n) {}
             void Run(Example.Thing thing, dynamic unknown) {
-                var guessed = thing; _ = guessed.Size;
+                var guessed = GetThing(); _ = guessed.Size;
                 _ = ((Example.Thing)unknown).Size;
                 _ = unknown.Size;
                 _ = nameof(thing.Size);
@@ -99,6 +99,38 @@ class ExternalPropertyTests(unittest.TestCase):
                 System.Action callback = () => { _ = thing.Size; };
             }
         } }'''
+        self.assertFalse(collect(raw, types, Catalog(catalog)))
+
+    def test_var_creation_and_one_exact_alias(self):
+        types, catalog = self.metadata()
+        raw = b"""namespace Sample { class C {
+            Example.Thing field;
+            void Run(Example.Thing thing) {
+                var constructed = new Example.Thing(); _ = constructed.Size;
+                var alias = thing; _ = alias.Size;
+                var fromField = this.field; _ = fromField.Size;
+                var chain = alias; _ = chain.Size;
+                var changed = thing; changed = thing; _ = changed.Size;
+                var cast = (Example.Thing)thing; _ = cast.Size;
+                var opaque = GetThing(); _ = opaque.Size;
+                var later = thing; _ = later.Size; Mutate(ref later);
+                { var shadow = thing; _ = shadow.Size; }
+                { var shadow = thing; _ = shadow.Size; }
+            }
+        } }"""
+        fields = {('Sample.C', 'field'): ('@external::Example.Thing', False, True, False, False, False)}
+        rows = collect(raw, types, Catalog(catalog), fields=fields)
+        self.assertEqual([line for line, _, _, _ in rows], [4, 5, 6])
+
+    def test_var_type_name_or_alias_collision(self):
+        types, catalog = self.metadata()
+        raw = b"""namespace Sample { class C { void Run() {
+            var constructed = new Example.Thing(); _ = constructed.Size;
+        } } }"""
+        self.assertFalse(collect(raw, types, Catalog(catalog), source_types=('Sample.C','Sample.var')))
+        raw = b"""using var = Example.Thing; namespace Sample { class C { void Run() {
+            var constructed = new Example.Thing(); _ = constructed.Size;
+        } } }"""
         self.assertFalse(collect(raw, types, Catalog(catalog)))
 
     def test_catalog_kind_visibility_and_operation_gate(self):
