@@ -188,6 +188,92 @@ def static_result_candidate(node, method, owner, raw, codec, bindings, aliases):
     return None
 
 
+def deferred_result_arguments(node, method, owner, raw, codec, bindings, aliases):
+    """Ordinary exact arguments, or a captured class-constrained method slot.
+
+    The latter is an object-conversion witness only for a sole source method
+    whose formal is object. It is never passed to ordinary overload ranking.
+    """
+    values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+    if values is not None:
+        return values if not any(getattr(values,'names',())) and not any(
+            getattr(values,'modes',())) and not getattr(values,'type_arguments',()) else None
+    if method.type != 'method_declaration' or node.has_error:
+        return None
+    from csharp_receiver_binding import scope_shadows, SCOPED_EXPRESSIONS
+    arguments = node.child_by_field_name('arguments')
+    parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'),None)
+    if not arguments or not parameters:
+        return None
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    if len(rows) != 2:
+        return None
+    operands = []
+    for row in rows:
+        children = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(children) != 1 or children[0].type != 'identifier':
+            return None
+        operands.append(children[0])
+    first, second = operands
+    reference = bindings.receiver(first,method,owner,raw,codec,aliases)
+    actual = reference[1][1] if reference and reference[0]=='type' else None
+    if (not actual or not actual.startswith('external::') or actual[10:] in bindings.types or
+            bindings.external_types.get(actual[10:],(None,))[0] != 'class' or
+            any(c in actual for c in ('<','!','~','?',chr(96)))):
+        return None
+    def spelling(n):
+        return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+    name = spelling(second)
+    scoped = anonymous_shadows(second,method,raw,codec)
+    if (scoped is None or bindings.positive_pattern_kind(second,method,raw,codec) or
+            bindings.visible_out_declaration(second,method,raw,codec)):
+        return None
+    kind = None
+    current = second.parent
+    while current and current != method:
+        if current.type == 'block':
+            entry = bindings.local_declarations(current,raw,codec).get(name)
+            if entry:
+                statement, declaration, _, _ = entry
+                if (statement.end_byte > second.start_byte or
+                        any(c.type not in ('variable_declaration',';') for c in statement.children)):
+                    return None
+                kind = declaration.child_by_field_name('type')
+                break
+        elif current.type in ('lambda_expression','anonymous_method_expression'):
+            local = local_names(current,raw,codec)
+            if local is None or name in local:
+                return None
+        elif current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if not variable or variable.type!='identifier' or spelling(variable)==name:
+                return None
+        elif current.type in ('for_statement','using_statement','catch_clause'):
+            if scope_shadows(current,name,raw,codec) is not False:
+                return None
+        elif current.type in SCOPED_EXPRESSIONS or current.type in (
+                'switch_section','labeled_statement','local_function_statement','query_expression'):
+            return None
+        current = current.parent
+    if kind is None and current == method:
+        ordinary = method.child_by_field_name('parameters')
+        declared = [p for p in ordinary.named_children if p.type=='parameter' and
+                    spelling(p.child_by_field_name('name'))==name] if ordinary else []
+        if len(declared)==1 and not any(c.type=='modifier' for c in declared[0].named_children):
+            kind = declared[0].child_by_field_name('type')
+    if not kind or kind.type != 'identifier':
+        return None
+    slot = spelling(kind)
+    slots = {spelling(p.child_by_field_name('name')) for p in parameters.named_children
+             if p.type=='type_parameter'}
+    if slot not in slots or not any(
+            c.type=='type_parameter_constraints_clause' and re.fullmatch(
+                r'where\s+@?'+re.escape(slot)+r'\s*:\s*class',spelling(c))
+            for c in method.named_children):
+        return None
+    return ['@'+actual, '!class-object']
+
+
 def bound_source_call_return(bindings, rows_by_owner, selected, exact_declaration=False):
     """Return a unique already-bound source call's exact closed nominal result."""
     if len(selected) != 1:
@@ -746,6 +832,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     nearest_using_arguments = {}
     source_extensions = []
+    deferred_result_consumers = []
+    exact_object_results = set()
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
     indexer_declarations, indexer_accesses = {}, []
@@ -1004,6 +1092,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                      bindings.reference(returns, owner, node, projected, codec, aliases))
                         supported = (reference and node.child_by_field_name('parameters') and not any(
                             c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children))
+                        if supported and primitive == 'object' and not any(
+                                c.type == 'ref_type' for c in node.named_children):
+                            at = source_position(projected, name, codec, file)
+                            exact_object_results.add((owner, file, at['line'], at['column']))
                         if supported and not reference[1].startswith(('#', 'external::')) and not reference[1].endswith(('[]', '[key]')):
                             # The call selector will later prove the exact
                             # declaration. Unlike name/count inference this
@@ -2168,6 +2260,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
+            if (arity is None and receiver is not None and member and not field_initializer and
+                    receiver.type == 'invocation_expression' and not node.has_error):
+                producer = receiver.child_by_field_name('function')
+                called = (producer.child_by_field_name('name')
+                          if producer and producer.type == 'member_access_expression' else producer)
+                if (called and called.type == 'identifier' and
+                        projected[called.start_byte:called.end_byte].decode(codec).removeprefix('@') in source_call_names):
+                    values = deferred_result_arguments(node,parent,owner,projected,codec,bindings,aliases)
+                    if values is not None:
+                        producer_at = source_position(raw, called, codec, file)
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        target = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        deferred_result_consumers.append(((owner,file,producer_at['line'],producer_at['column']),
+                           target, values, extension_scope(owner,node), (owner,file,at['line'],at['column']),
+                           (owner,file,enclosing['line'],enclosing['column'])))
             if receiver is None and arity is not None and not field_initializer and bindings.nested_open_generic_call_definition(
                     node, parent, owner, projected, codec, aliases):
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -2690,6 +2798,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             root_receiver = bindings.receiver(current, parent, owner, projected, codec, aliases)
                         if root_receiver and names:
                             target_owner = target_owner or ('chain', (root_receiver, tuple(reversed(names)), owner))
+                if not target_owner and arity is None and receiver.type == 'identifier' and not node.has_error:
+                    called = bindings.local_bound_call_initializer(receiver, parent, projected, codec, aliases)
+                    if called and projected[called.start_byte:called.end_byte].decode(codec).removeprefix('@') in source_call_names:
+                        values = deferred_result_arguments(node,parent,owner,projected,codec,bindings,aliases)
+                        if values is not None:
+                            producer_at = source_position(raw,called,codec,file)
+                            at = source_position(raw,name,codec,file)
+                            enclosing = source_position(raw,member,codec,file)
+                            target = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            deferred_result_consumers.append(((owner,file,producer_at['line'],producer_at['column']),
+                              target,values,extension_scope(owner,node),(owner,file,at['line'],at['column']),
+                              (owner,file,enclosing['line'],enclosing['column'])))
                 if not target_owner:
                     continue
             target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -3799,12 +3919,59 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         # need a call-site map. Reuse the already selected symbol, not a new
         # name/count-only overload guess for the result receiver.
         result_sites = {receiver[1][0] for receiver, *_ in accesses if receiver[0] in ('bound_call_result', 'bound_local_call_result')}
+        for producer_site, _, _, _, outer_site, _ in deferred_result_consumers:
+            result_sites.update((producer_site,outer_site))
         bound_results = {}
         if result_sites:
             for declaring, target_id, caller, _, source_file, source_line, source_column, kind in edges:
                 site = caller, source_file, source_line, source_column
                 if kind == 0 and site in result_sites:
                     bound_results.setdefault(site, set()).add((declaring, target_id))
+        for producer_site, name, arguments, namespaces, outer_site, enclosing_site in deferred_result_consumers:
+            selected = bound_results.get(producer_site, ())
+            if len(selected) != 1 or bound_results.get(outer_site):
+                continue
+            producer_owner, producer_id = next(iter(selected))
+            producer_row = rows_by_owner[producer_owner][producer_id]
+            if producer_row[1] != 'Method':
+                continue
+            producer_location = producer_owner, *producer_row[2:5]
+            reference = bound_source_call_return(bindings, rows_by_owner, selected, exact_declaration=True)
+            receiver_owner = bindings.resolve(reference)
+            owner, file, line, column = outer_site
+            location = None
+            if (receiver_owner in bindings.classes and receiver_owner not in bindings.base_types and
+                    receiver_owner not in bindings.incomplete_type_bases and not bindings.type_parameters.get(receiver_owner) and
+                    not receiver_owner.startswith('file:') and '+' not in receiver_owner and
+                    (receiver_owner,'.'+name) not in nonmethods and (receiver_owner,name) not in bindings.nested_names):
+                group = methods.get((receiver_owner,'.'+name),())
+                if len(group) == 1:
+                    row = rows_by_owner[receiver_owner][group[0]]
+                    key = receiver_owner, *row[2:5]
+                    info = method_info.get(key,{})
+                    sig = all_signatures.get(key)
+                    if (info.get('public') and not info.get('static') and not info.get('override') and
+                            info.get('supported') and sig is not None and not sig.generic_arity and
+                            not sig.params and not sig.constraints and not any(sig.modes) and not any(sig.optional) and
+                            len(sig)==len(arguments) and
+                            (('!class-object' not in arguments and
+                              select_overload(arguments,group,{group[0]:sig},require_scalar=True,bindings=bindings)==group[0]) or
+                             (len(arguments)==2 and arguments[1]=='!class-object' and sig[1]=='object' and
+                              sig[0].startswith('@external::') and
+                              bindings.external_types.get(sig[0][11:],(None,))[0] in ('class','interface') and
+                              sig[0][11:] not in bindings.types and bindings.implicit_conversion(arguments[0],sig[0])))):
+                        location = key
+            elif ('!class-object' not in arguments and producer_location in exact_object_results and namespaces and not extensions.static_import and
+                    extensions.global_scope_complete and bindings.source_extension_inventory_complete and
+                    extensions.cli_extension_absent(name,bindings,namespaces) and
+                    bindings.external_extension_safe((owner,'external::System.Object'),name)):
+                location = extensions.resolve(name,'object',len(arguments),namespaces,arguments,bindings=bindings,
+                                               require_applicable=True)
+            target_id = ids.get(location) if location else None
+            enclosing = ids.get(enclosing_site)
+            if target_id is not None and enclosing is not None:
+                edges.append((location[0],target_id,owner,enclosing,file,line,column,0))
+                bound_results.setdefault(outer_site,set()).add((location[0],target_id))
         for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
             if receiver[0] in ('bound_call_result', 'bound_local_call_result'):
                 site, fallback = receiver[1]

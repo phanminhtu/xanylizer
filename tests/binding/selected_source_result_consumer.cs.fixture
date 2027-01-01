@@ -1,0 +1,38 @@
+using System;
+using System.IO;
+namespace N {
+    class Mapper {
+        public void Apply(Stream input, object model) {} // target:apply
+    }
+    class OtherMapper {
+        public void Apply(Stream input, object model) {} // target:otherapply
+    }
+    class Producer {
+        public Mapper Build(Stream input) => new Mapper(); // target:build
+        public Mapper Choose(int value) => new Mapper(); // target:choosefirst
+        public OtherMapper Choose(string value) => new OtherMapper(); // target:choosesecond
+        public object Read(string key) => null; // target:read
+    }
+    static class Extensions {
+        public static int Number(this object value) => 0; // target:number
+        public static int Number(this DateTime value) => 0;
+    }
+    class Test {
+        void Run<T>(Producer source, MemoryStream reader, T model) where T : class {
+            source.Build(reader).Apply(reader, model); // call:build,apply
+            var mapper = source.Build(reader); // call:build
+            T obj = model;
+            mapper.Apply(reader, obj); // call:apply
+            source.Choose(1).Apply(reader, model); // call:choosefirst,apply
+            source.Choose("A").Apply(reader, model); // call:choosesecond,otherapply
+            source.Read(key:"A").Number(); // call:read,number
+            T captured = model;
+            Action<MemoryStream> action = (MemoryStream streamed) => {
+                source.Build(streamed).Apply(streamed, captured); // call:build,apply
+                var local = source.Build(streamed); // call:build
+                T item = model;
+                local.Apply(streamed, item); // call:apply
+            };
+        }
+    }
+}
