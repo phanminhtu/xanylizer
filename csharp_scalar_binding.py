@@ -1209,6 +1209,10 @@ def own_params_capture_argument(invocation, method, raw, codec, bindings, owner,
 
 
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None:
+        predicate = bindings.contextual_generic_predicate_arguments(invocation, method, owner, raw, codec, aliases or {})
+        if predicate is not None:
+            return predicate
     if bindings and contextual_pair is None and inferred_out is None:
         proved = bindings.proven_nominal_arguments.get(invocation.id)
         if proved is not None:

@@ -5221,6 +5221,144 @@ class ReceiverBindings:
         self.generic_source_methods.setdefault((owner, name), []).append(
             (len(names), bounds, signature, template, public, static))
 
+    def contextual_generic_predicate_arguments(self, invocation, method, owner, raw, codec, aliases):
+        """Exact named expression-tree predicate on a created source receiver."""
+        from csharp_scalar_binding import ScalarArguments, constraints_satisfied, value_type, substitute_external_parameter, select_overload
+        from csharp_extension_binding import primitive_receiver, cli_extension_absent
+
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression' or invocation.has_error:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'object_creation_expression' or not name or name.type != 'generic_name':
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        row = rows[0] if len(rows) == 1 and rows[0].type == 'argument' else None
+        label = row.child_by_field_name('name') if row else None
+        operands = [c for c in row.named_children if c != label and c.type != 'comment'] if row else []
+        if not label or len(operands) != 1 or operands[0].type != 'lambda_expression':
+            return None
+        expression = operands[0]
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'binary_expression' or
+                expression.has_error or any(c.type == 'modifier' for c in expression.named_children) or
+                not (operator := body.child_by_field_name('operator')) or operator.type not in ('==', '!=')):
+            return None
+        def text(node):
+            return raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        items = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        types = [c for c in items.named_children if c.type != 'comment'] if items else []
+        if not identifier or len(types) != 1 or self.static_imports(method):
+            return None
+        element = value_type(types[0], raw, codec, self, owner, method, aliases)
+        reference = self.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases)
+        actual = self.resolve(reference)
+        target = self.resolve((owner, element[1:])) if element and element.startswith('@global::') else None
+        if (not target or target != actual or target not in self.classes or
+                any(c in element for c in ('!', '~', '?', '<', '[', chr(96)))):
+            return None
+        spelling, label_name = text(identifier), text(label)
+        # An ordinary explicit generic instance call must have one complete
+        # source declaring group, including an interface-only external base.
+        current, seen, group, declaring = actual, set(), None, None
+        while current:
+            if current in seen or current not in self.classes or current in self.incomplete_type_bases:
+                return None
+            seen.add(current)
+            key = current, spelling
+            if key in self.method_returns:
+                if group is not None or key not in self.generic_source_methods:
+                    return None
+                group = self.generic_source_methods[key]
+                declaring = current
+            elif key in self.scalar_members or key in self.nested_names:
+                return None
+            if current not in self.base_types:
+                break
+            base = self.bases.get(current)
+            current = self.resolve(base, base=True)
+            if not current:
+                if base and base[1].startswith('external::') and self.external_extension_safe(base, spelling):
+                    break
+                return None
+        expected = '@external::System.Linq.Expressions.Expression' + chr(96) + '1<external::System.Func' + chr(96) + '2<#~0,#bool>>'
+        func_name = 'System.Func' + chr(96) + '2'
+        expr_name = 'System.Linq.Expressions.Expression' + chr(96) + '1'
+        if (not group or func_name in self.types or expr_name in self.types or
+                self.external_types.get(func_name, (None, ()))[0:2] != ('class', ('System.MulticastDelegate',)) or
+                self.external_types.get(expr_name, (None, ()))[0:2] != ('class', ('System.Linq.Expressions.LambdaExpression',))):
+            return None
+        candidates, signatures = [], {}
+        for index, (arity, bounds, signature, _, public, static) in enumerate(group):
+            if arity != 1 or bounds and not bounds[0] <= 1 <= bounds[1]:
+                continue
+            if signature is None:
+                return None
+            signatures[index] = signature
+            if label_name not in signature.names:
+                continue
+            position = signature.names.index(label_name)
+            if any(not omit for index, omit in enumerate(signature.optional) if index != position):
+                continue
+            if (not public or static or signature.params or any(signature.modes) or signature[position] != expected or
+                    not constraints_satisfied(signature, {0: element}, self)):
+                return None
+            candidates.append(index)
+        if len(candidates) != 1:
+            return None
+        closed = substitute_external_parameter(expected, {0: element})
+        values = ScalarArguments([closed], [label_name], (element,))
+        if select_overload(values, list(signatures), signatures, require_scalar=True,
+                           bindings=self, receiver=reference, declaring=declaring) != candidates[0]:
+            return None
+
+        left, right = body.child_by_field_name('left'), body.child_by_field_name('right')
+        parameter_name = text(parameter)
+        def member_kind(node):
+            if not node or node.type != 'member_access_expression':
+                return None
+            instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not instance or instance.type != 'identifier' or text(instance) != parameter_name or not member or member.type != 'identifier':
+                return None
+            return self.scalar_member(target, text(member), owner, False, (owner, element[1:]))
+        kind = member_kind(left)
+        if not kind:
+            left, right = right, left
+            kind = member_kind(left)
+        if kind not in ('int', 'long', 'short', 'byte', 'uint', 'ulong', 'ushort', 'sbyte', 'bool', 'char', 'string') or not right:
+            return None
+        pending = [right]
+        while pending:
+            current = pending.pop()
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression') or (
+                    current.type == 'identifier' and text(current) == parameter_name):
+                return None
+            pending.extend(current.named_children)
+        context = None
+        if right.type == 'invocation_expression':
+            member = right.child_by_field_name('function')
+            member = member.child_by_field_name('name') if member and member.type == 'member_access_expression' else None
+            namespaces = self.grouped_linq_namespaces(right, owner, raw, codec)
+            if (not member or member.type != 'identifier' or not namespaces or
+                    not cli_extension_absent(text(member), self, namespaces)):
+                return None
+            context = self.extension_bindings, namespaces
+        elif right.type not in ('member_access_expression', 'identifier', 'integer_literal', 'boolean_literal', 'character_literal', 'string_literal'):
+            return None
+        other = (self.linq_source_member_value(right, method, owner, raw, codec, aliases) or
+                 primitive_receiver(right, method, owner, raw, codec, self, aliases, context))
+        if other != kind:
+            return None
+        binding = parameter_name, (owner, element[1:])
+        previous = self.contextual_parameters.get(expression.id)
+        if previous and previous != binding:
+            return None
+        self.contextual_parameters[expression.id] = binding
+        return values
+
+
     def generic_source_result_reference(self, invocation, method, owner, raw, codec, aliases):
         if invocation.id not in self.generic_result_cache:
             self.generic_result_cache[invocation.id] = None
