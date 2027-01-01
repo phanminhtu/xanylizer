@@ -34,6 +34,8 @@ on:
       - 'test_csharp_scope_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
+      - 'test_implicit_open_caller_generic.py'
+      - 'test_cli_nominal_datetime_receiver_chain.py'
       - 'test_csharp_assembly_types.py'
       - 'test_csharp_extension_out_binding.py'
       - 'test_csharp_generic_out_binding.py'
@@ -95,6 +97,8 @@ on:
       - 'test_csharp_scope_cache.py'
       - 'test_csharp_scalar_binding.py'
       - 'test_csharp_syntax_index.py'
+      - 'test_implicit_open_caller_generic.py'
+      - 'test_cli_nominal_datetime_receiver_chain.py'
       - 'test_csharp_assembly_types.py'
       - 'test_csharp_extension_out_binding.py'
       - 'test_csharp_generic_out_binding.py'
@@ -165,7 +169,7 @@ jobs:
           fi
           python tools/test-binding-cases.py "${args[@]}"
       - name: Test binding units
-        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_file_model_cache test_csharp_scope_cache test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_primitive_string_path_chain test_csharp_list_for_indexer test_csharp_dictionary_list_scalar_element test_csharp_event_conditional_trim_local test_csharp_external_class_for_offset test_csharp_enum_external_class_competitor test_csharp_optional_enum_extension_result test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_csharp_preprocessor test_csharp_external_select_foreach_indexer test_csharp_scoped_datarow_object_argument test_csharp_string_equality_ternary test_csharp_return_only_extension test_csharp_constrained_internal_callback test_csharp_constrained_local_capture test_csharp_constrained_materialized_foreach test_csharp_static_inherited_count test_csharp_static_extension_numeric test_open_caller_nominal_generic test_type_position_shadow_array test_open_caller_explicit_out_array test_private_nested_list_select test_contextual_byte_nominal_local test_datarow_where_nominal_string_key test_own_protected_params_capture test_static_inaccessible_numeric_overload test_compare_csharp_catalog
+        run: python -m unittest test_csharp_scalar_binding test_csharp_syntax_index test_csharp_assembly_types test_csharp_file_model_cache test_csharp_scope_cache test_csharp_extension_out_binding test_csharp_generic_out_binding test_csharp_loop_ref_binding test_csharp_nominal_overload_arguments test_csharp_generic_conditional_arguments test_csharp_inherited_generic_arity test_csharp_switch_pattern_nominal_getter test_csharp_source_enum_boxing test_csharp_primitive_string_path_chain test_csharp_list_for_indexer test_csharp_dictionary_list_scalar_element test_csharp_event_conditional_trim_local test_csharp_external_class_for_offset test_csharp_enum_external_class_competitor test_csharp_optional_enum_extension_result test_csharp_scoped_scalar_receiver test_csharp_enum_dictionary_delegate test_csharp_preprocessor test_csharp_external_select_foreach_indexer test_csharp_scoped_datarow_object_argument test_csharp_string_equality_ternary test_csharp_return_only_extension test_csharp_constrained_internal_callback test_csharp_constrained_local_capture test_csharp_constrained_materialized_foreach test_csharp_static_inherited_count test_csharp_static_extension_numeric test_open_caller_nominal_generic test_type_position_shadow_array test_open_caller_explicit_out_array test_private_nested_list_select test_contextual_byte_nominal_local test_datarow_where_nominal_string_key test_own_protected_params_capture test_static_inaccessible_numeric_overload test_compare_csharp_catalog test_implicit_open_caller_generic test_cli_nominal_datetime_receiver_chain
       - name: Compare changed fixtures with Roslyn
         if: github.event_name == 'push'
         shell: bash

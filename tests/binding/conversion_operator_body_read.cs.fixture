@@ -1,0 +1,10 @@
+class Stamp
+{
+    public int A; // target:a
+    public int B; // target:b
+    public static implicit operator int(Stamp x) => x.A; // read:a
+    public static explicit operator string(Stamp x)
+    {
+        return x.B.ToString(); // read:b
+    }
+}

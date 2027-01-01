@@ -1,0 +1,23 @@
+using System;
+using E;
+namespace N {
+    class Model { public DateTime FromDate; }
+    class Input { public DateTime DateTime {get; set;} }
+    class Reader {
+        Model model;
+        Input input;
+        void Run(DateTime time) {
+            _ = DateTime.Now.AddDays(1).Begin(); // call:date
+            _ = model.FromDate.AddHours(-6).AddDays(1).Begin(); // call:date
+            _ = input.DateTime.AddHours(-7).Label(); // call:label
+            _ = time.AddYears(-20).AddDays(2).Begin(); // call:date
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DateTime Begin(this DateTime date) => date; // target:date
+        public static DateTime Begin(this object value) => default;
+        public static string Label(this DateTime date) => ""; // target:label
+    }
+}

@@ -1,0 +1,16 @@
+using System.Threading.Tasks;
+class Example
+{
+    int size = 3; // target:size
+    Task<bool> ready = Task.FromResult(true); // target:ready
+    async Task Run()
+    {
+        var a = new byte[size]; // read:size
+        if (await ready) { } // read:ready
+    }
+    async Task Shadow(int size, Task<bool> ready)
+    {
+        var a = new byte[size]; // skip
+        if (await ready) { } // skip
+    }
+}

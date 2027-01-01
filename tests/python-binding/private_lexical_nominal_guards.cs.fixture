@@ -5,14 +5,14 @@ namespace N {
         private void SetGrid(Grid target) {} // target:private
         private void Overloaded(Grid target) {}
         private void Overloaded(Other target) {}
-        private void ByRef(ref Grid target) {}
+        private void ByRef(ref Grid target) {} // target:byref
         protected void Protected(Grid target) {}
         void Run(Engine engine, Grid grid, Other other, dynamic unknown) {
             engine.SetGrid(grid); // call:private
             engine.SetGrid(unknown); // skip
             engine.SetGrid(other); // skip
             engine.Overloaded(grid); // skip
-            engine.ByRef(ref grid); // skip
+            engine.ByRef(ref grid); // call:byref
             engine.Protected(grid); // skip
         }
     }

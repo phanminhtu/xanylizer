@@ -18,6 +18,43 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
+        from csharp_scalar_binding import ScalarArguments, ScalarSignature
+        from csharp_syntax_index import exact_closed_nonpublic_instance_access
+        bindings = ReceiverBindings(['N.Model', 'N.Other', 'N.Record'])
+        bindings.classes.update(('N.Model', 'N.Other', 'N.Record'))
+        bindings.kinds.update({name: 'class' for name in bindings.classes})
+        ref = ('N.Other', 'global::N.Model')
+        info = {'supported': True, 'assembly_accessible': True}
+        args = ScalarArguments(['string'], [None], [], ['out'])
+        sig = ScalarSignature(['string'], ['value'], [False], modes=['out'])
+        def check(arguments=args, signature=sig, receiver=ref, caller='N.Other',
+                  metadata=info, declaring='N.Model'):
+            return exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller,
+                                                         declaring, metadata, bindings)
+        self.assertEqual(check(), 'assembly')
+        self.assertEqual(check(metadata={'supported': True, 'lexical_private': True},
+                               caller='N.Model+Nested'), 'private')
+        self.assertIsNone(check(metadata={'supported': True, 'lexical_private': True}))
+        self.assertIsNone(check(metadata={'supported': True}))  # protected/unknown
+        self.assertIsNone(check(metadata=dict(info, override=True)))
+        self.assertIsNone(check(metadata=dict(info, static=True)))
+        self.assertIsNone(check(receiver=('N.Other', 'global::N.Other')))
+        self.assertIsNone(check(arguments=None))
+        self.assertIsNone(check(arguments=ScalarArguments(['string'], [None], [], ['ref'])))
+        self.assertIsNone(check(arguments=ScalarArguments(['object'], [None], [], ['out'])))
+        self.assertIsNone(check(arguments=ScalarArguments(['string'], ['value'], [], ['out'])))
+        self.assertIsNone(check(signature=ScalarSignature(['string'], ['value'], [False], 1, ['out'])))
+        self.assertIsNone(check(arguments=['@external::Unverified.Type'],
+            signature=ScalarSignature(['@external::Unverified.Type'], ['value'], [False])))
+        bindings.incomplete_type_bases.add('N.Model')
+        self.assertIsNone(check())
+    def test_lexical_pattern_and_return_out_guards_abstain_on_unproved_paths(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/lexical_pattern_and_return_out_guards.cs.fixture'), 9)
+
     def test_ordered_group_foreach_requires_exact_comparer_overload_and_slots(self):
         import runpy
         root = Path(__file__).resolve().parent

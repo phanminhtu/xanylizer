@@ -366,7 +366,8 @@ def static_scope(method, raw, codec):
     while current and current.type not in ('class_declaration', 'struct_declaration',
                                            'record_declaration', 'interface_declaration'):
         if current.type in ('method_declaration', 'constructor_declaration', 'local_function_statement',
-                            'property_declaration', 'indexer_declaration', 'event_declaration') and any(
+                            'property_declaration', 'indexer_declaration', 'event_declaration',
+                            'conversion_operator_declaration') and any(
                 c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                 for c in current.named_children):
             return True
@@ -3977,6 +3978,11 @@ class ReceiverBindings:
                         nominal[11:] in self.external_types or self.concurrent_dictionary_slots((owner, nominal[1:]))):
                     return owner, nominal[1:]
             if node.type == 'member_access_expression':
+                # Reuse the complete static nominal getter/type-qualifier
+                # proof as a receiver root, including struct properties.
+                static = self.static_external_member_value(node, method, owner, raw, codec, aliases)
+                if static:
+                    return owner, static[1:]
                 receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
                 if receiver and member and member.type == 'identifier':
                     instance = self.receiver(receiver, method, owner, raw, codec, aliases)
@@ -4007,17 +4013,20 @@ class ReceiverBindings:
             function = node.child_by_field_name('function')
             if function and function.type == 'member_access_expression':
                 receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-                if receiver and name and name.type == 'identifier' and raw[name.start_byte:name.end_byte].decode(codec) == 'AddDays':
+                operation = raw[name.start_byte:name.end_byte].decode(codec) if name and name.type == 'identifier' else ''
+                if receiver and operation in ('AddDays', 'AddHours', 'AddYears'):
                     reference = self.external_expression_reference(receiver, method, owner, raw, codec, aliases)
                     if not reference or not reference[1].startswith('external::'):
                         value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
                         reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+                    if operation != 'AddDays' and (not reference or reference[1] != 'external::System.DateTime'):
+                        return None
                     values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
                     if values is None and reference:
                         values = contextual_scalar_arguments(node, method, owner, raw, codec, self, aliases)
                     if (values is not None and not any(getattr(values, 'names', ())) and
                             not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ())):
-                        return self.external_nominal_method_result(reference, 'AddDays', values)
+                        return self.external_nominal_method_result(reference, operation, values)
             return None
         if node.type == 'identifier':
             if root:
@@ -5683,7 +5692,7 @@ class ReceiverBindings:
         for statement in block.named_children:
             if statement.type == 'if_statement':
                 pending = [statement.child_by_field_name('condition')]
-            elif statement.type in ('expression_statement', 'local_declaration_statement'):
+            elif statement.type in ('expression_statement', 'local_declaration_statement', 'return_statement'):
                 pending = [statement]
             else:
                 continue
@@ -5801,6 +5810,27 @@ class ReceiverBindings:
                 entries.append((kind, declaration, condition, statement))
         return entries[0] if len(entries) == 1 else None
 
+    def return_out_conjunction_dominates(self, left, call):
+        """A true && chain necessarily evaluates the exact out-producing call."""
+        current = call
+        while current and current != left:
+            parent = current.parent
+            if not parent:
+                return False
+            if parent.type == 'parenthesized_expression':
+                values = [c for c in parent.named_children if c.type != 'comment']
+                if values != [current]:
+                    return False
+            elif parent.type == 'binary_expression':
+                op = parent.child_by_field_name('operator')
+                if not op or op.type != '&&' or current not in (
+                        parent.child_by_field_name('left'), parent.child_by_field_name('right')):
+                    return False
+            else:
+                return False
+            current = parent
+        return current == left
+
     def visible_out_declaration(self, node, method, raw, codec):
         """A lexically visible out local with a dominating declaration."""
         if node.type != 'identifier':
@@ -5830,7 +5860,7 @@ class ReceiverBindings:
                     if node.start_byte <= declaration.end_byte:
                         return None
                     if node.start_byte >= statement.end_byte:
-                        return entry
+                        return entry if statement.type != 'return_statement' else None
                     if statement.type == 'if_statement':
                         for branch in ('consequence', 'alternative'):
                             body = statement.child_by_field_name(branch)
@@ -5843,6 +5873,9 @@ class ReceiverBindings:
                             if (op and op.type in ('&&', '||') and left and right and
                                     left.start_byte <= call.start_byte < left.end_byte and
                                     right.start_byte <= node.start_byte < right.end_byte):
+                                if statement.type == 'return_statement' and (kind.type == 'implicit_type' or op.type != '&&' or
+                                        not self.return_out_conjunction_dominates(left, call)):
+                                    return None
                                 return entry
                         ancestor = ancestor.parent
                     return None
@@ -5914,6 +5947,9 @@ class ReceiverBindings:
         if not ranges or spelling not in ranges or ranges[spelling] is not None:
             return None
         parameters = method.child_by_field_name('parameters')
+        if (parameters and parameters.type == 'implicit_parameter' and
+                raw[parameters.start_byte:parameters.end_byte].decode(codec).removeprefix('@') == spelling):
+            return None
         if any(p.type == 'parameter' and p.child_by_field_name('name') and
                raw[p.child_by_field_name('name').start_byte:p.child_by_field_name('name').end_byte].decode(codec).removeprefix('@') == spelling
                for p in (parameters.named_children if parameters else ())):
@@ -6023,7 +6059,9 @@ class ReceiverBindings:
             if current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
                     current, spelling, raw, codec) is not False:
                 return None
-            if not captured and current.type == 'if_statement':
+            if not captured and current.type in ('if_statement', 'conditional_expression'):
+                if current.type == 'conditional_expression' and current.has_error:
+                    return None
                 for role, truth in (('consequence', True), ('alternative', False)):
                     branch = current.child_by_field_name(role)
                     if branch and branch.start_byte <= node.start_byte < branch.end_byte:
@@ -6188,7 +6226,7 @@ class ReceiverBindings:
                          self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
             if not reference and function and function.type == 'member_access_expression' and text(
-                    function.child_by_field_name('name')) in ('AddDays', 'GetOrAdd'):
+                    function.child_by_field_name('name')) in ('AddDays', 'AddHours', 'AddYears', 'GetOrAdd'):
                 reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'ToArray':
@@ -6265,7 +6303,7 @@ class ReceiverBindings:
             parameters = self.field_lambda_context(node, method, owner, raw, codec, aliases)
             reference = parameters.get(name) if parameters is not None else None
             return ('type', reference) if reference else None
-        blocks, current = [], node
+        blocks, current, lambda_scope_checked = [], node, False
         while current != method:
             current = current.parent
             if not current:
@@ -6290,6 +6328,16 @@ class ReceiverBindings:
                         if not ref:
                             ref = self.contextual_event_parameters.get(current.id, {}).get(name)
                         return ('type', ref) if ref else None
+                if not lambda_scope_checked and current.type == 'lambda_expression' and not current.has_error:
+                    body = current.child_by_field_name('body')
+                    if body and body.start_byte <= node.start_byte < body.end_byte:
+                        # Local to this lambda, not a captured pattern from
+                        # the containing method or another anonymous scope.
+                        pattern_kind = self.positive_pattern_kind(node, current, raw, codec)
+                        if pattern_kind and pattern_kind.type != 'implicit_type':
+                            ref = self.reference(pattern_kind, owner, method, raw, codec, aliases)
+                            return ('type', ref) if ref else None
+                lambda_scope_checked = True
             elif current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
                 if not variable or variable.type != 'identifier':

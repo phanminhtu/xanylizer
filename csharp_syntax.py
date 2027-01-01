@@ -217,6 +217,11 @@ def analyze(raw, parsed=None):
                 extra['this_parameter'] = bool(first and any(text(c) == 'this' for c in first.named_children
                                                               if c.type == 'modifier'))
             name = add(node, kind, name_node, name, owner, modifiers=modifiers, **extra)
+            if kind == 'conversion_operator' and name:
+                # Conversion declarations have no identifier name node; use
+                # the actual implicit/explicit keyword as the anchor.
+                anchor = next((c for c in node.children if c.type in ('implicit', 'explicit')), None)
+                declarations[-1]['name_span'] = span(anchor) if anchor else None
             if kind in SCOPES and name:
                 owner = qualified(owner, name)
 

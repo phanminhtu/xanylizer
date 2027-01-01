@@ -41,6 +41,45 @@ def assembly_accessible(modifiers):
     return bool(modifiers & {'public', 'internal'}) and 'private' not in modifiers
 
 
+def exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller, declaring, info, bindings):
+    """An exact own source signature permits ordinary C# lexical/assembly access."""
+    if (arguments is None or signature is None or not receiver or
+            declaring not in bindings.classes or declaring in bindings.incomplete_type_bases or
+            bindings.type_parameters.get(declaring) or declaring.startswith('file:') or
+            bindings.resolve(receiver) != declaring or any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
+            info.get('static') or info.get('override') or not info.get('supported') or
+            signature.generic_arity or signature.params or signature.constraints or
+            any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ()) or
+            getattr(arguments, 'own_params_capture', False) or list(signature) != list(arguments) or
+            tuple(signature.modes) != tuple(getattr(arguments, 'modes', [''] * len(arguments)))):
+        return None
+
+    def closed(value):
+        if type(value) is not str:
+            return False
+        if value.endswith('[]'):
+            value = value[:-2]
+        if value in PRIMITIVES:
+            return True
+        if any(c in value for c in ('<', '!', '~', '?', '[', chr(96))):
+            return False
+        if value.startswith('@global::'):
+            target = bindings.resolve(('', value[1:]))
+            return (target in bindings.types and target not in bindings.incomplete_type_bases and
+                    not bindings.type_parameters.get(target))
+        return (value.startswith('@external::') and value[11:] in bindings.external_types and
+                value[11:] not in bindings.types)
+
+    if not all(closed(value) for value in arguments):
+        return None
+    if info.get('assembly_accessible'):
+        return 'assembly'
+    if (info.get('lexical_private') and
+            (caller == declaring or caller.startswith(declaring + '+'))):
+        return 'private'
+    return None
+
+
 def accessor_protected(accessor, inherited, raw, codec):
     if accessor is None:
         return False
@@ -219,6 +258,8 @@ def member_name_node(node):
         return None
     if node.type == 'indexer_declaration':
         return next((child for child in node.children if child.type == 'this'), None)
+    if node.type == 'conversion_operator_declaration':
+        return next((child for child in node.children if child.type in ('implicit', 'explicit')), None)
     return node.child_by_field_name('name')
 
 
@@ -226,7 +267,8 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
     parent, property_body = node.parent, False
     complex_initializer = False
     while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-            'local_function_statement', 'property_declaration', 'indexer_declaration', 'event_declaration'):
+            'local_function_statement', 'property_declaration', 'indexer_declaration', 'event_declaration',
+            'conversion_operator_declaration'):
         if parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and (
                 parent.parent.parent.type == 'field_declaration'):
             # The exact variable (not the whole field declaration) owns its
@@ -269,8 +311,12 @@ def member_context(node, types, raw, codec, bindings=None, aliases=None):
         parent = parent.parent
     if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
                                          'local_function_statement', 'property_declaration', 'indexer_declaration',
-                                         'event_declaration', 'variable_declarator'):
+                                         'event_declaration', 'variable_declarator', 'conversion_operator_declaration'):
         return None
+    if parent.type == 'conversion_operator_declaration':
+        body = parent.child_by_field_name('body')
+        if not body or not body.start_byte <= node.start_byte < body.end_byte:
+            return None
     if parent.type in ('indexer_declaration', 'event_declaration') and not property_body:
         return None
     if parent.type == 'property_declaration' and not property_body:
@@ -1750,6 +1796,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     parent_node.type in ('lock_statement', 'switch_expression') and
                     next((c for c in parent_node.named_children if c.type != 'comment'), None) == node or
                     parent_node.type == 'conditional_access_expression' and parent_node.child_by_field_name('condition') == node)
+                # Direct array size or awaited expression is an ordinary read.
+                # Restrict array rank to named expression children, never the
+                # array element type, and await to its unique value operand.
+                direct_value_operand = (parent_node.type == 'array_rank_specifier' and
+                    parent_node.parent.type == 'array_type' and node in parent_node.named_children or
+                    parent_node.type == 'await_expression' and
+                    [c for c in parent_node.named_children if c.type != 'comment'] == [node])
                 # A bare switch case constant is a value reference only
                 # when the final lookup proves an actual const field. Do
                 # not reinterpret a type pattern or a scoped local constant.
@@ -1758,7 +1811,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     spelling not in bindings.simple_type_names and spelling not in external_simple_names)
                 delegate_operand = (spelling in delegate_value_names and parent_node.type == 'invocation_expression' and
                                     parent_node.child_by_field_name('function') == node)
-                role = (parent_node.type in expression_roles or control_operand or delegate_operand or constant_case or
+                role = (parent_node.type in expression_roles or control_operand or direct_value_operand or delegate_operand or constant_case or
                         parent_node.type == 'property_declaration' and parent_node.child_by_field_name('value') == node or
                         parent_node.type == 'member_access_expression' and
                         parent_node.child_by_field_name('expression') == node)
@@ -2549,6 +2602,86 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         def receiver_target(receiver, caller):
             return bindings.resolve(receiver_ref(receiver, caller)) if has_indexer(receiver) else bindings.resolve_receiver(receiver)
 
+        def nearest_exact_static_destination(receiver, name, arguments, count):
+            # A type-qualified call has no instance receiver. A complete,
+            # applicable ordinary static group on that exact type wins before
+            # inherited overloads. Do not infer an inherited destination or
+            # cross an opaque nearest group.
+            if (receiver not in bindings.classes or receiver in bindings.incomplete_type_bases or
+                    bindings.type_parameters.get(receiver) or (receiver, name) in nonmethods or
+                    (receiver, name.removeprefix('.')) in bindings.nested_names or
+                    arguments is None or count != len(arguments) or any(getattr(arguments, 'names', ())) or
+                    any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+                return None
+            hierarchy = bindings.source_hierarchy(receiver)
+            if (not hierarchy or any(item in bindings.incomplete_type_bases or
+                                     bindings.type_parameters.get(item) for item in hierarchy)):
+                return None
+            group = methods.get((receiver, name), ())
+            signatures = {}
+            for target in group:
+                row = rows_by_owner[receiver][target]
+                key = receiver, *row[2:5]
+                info, sig = method_info.get(key, {}), all_signatures.get(key)
+                if (not info.get('static') or not info.get('public') or not info.get('supported') or
+                        info.get('arity') or sig is None or sig.params or any(sig.modes)):
+                    return None
+                signatures[target] = sig
+            selected = select_overload(arguments, group, signatures, require_scalar=True, bindings=bindings)
+            return receiver if selected is not None and list(signatures[selected]) == list(arguments) else None
+
+        def lexical_outer_static_destination(caller, name, arguments, count):
+            # Simple-name lookup inside a nested class proceeds to its containing
+            # class only after the inner class and its base path have no group.
+            # Prove absence rather than treating an ambiguous lookup as absence.
+            from csharp_extension_binding import OBJECT_MEMBERS
+            spelling = name.removeprefix('.')
+            if ('+' not in caller or spelling in OBJECT_MEMBERS or arguments is None or
+                    count != len(arguments) or any(getattr(arguments, 'names', ())) or
+                    any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+                return None
+            current = caller
+            while '+' in current:
+                if current not in bindings.classes or bindings.type_parameters.get(current):
+                    return None
+                base, seen = current, set()
+                while base:
+                    if (base in seen or base not in bindings.classes or base in bindings.incomplete_type_bases or
+                            bindings.type_parameters.get(base) or (base, name) in methods or
+                            (base, name) in nonmethods or (base, spelling) in bindings.nested_names):
+                        return None
+                    seen.add(base)
+                    if base not in bindings.base_types:
+                        break
+                    reference = bindings.bases.get(base)
+                    base = bindings.resolve(reference, base=True)
+                    if not base and not (bindings.external_extension_safe(reference, spelling) and
+                                         bindings.external_nested_type_absent(reference, spelling)):
+                        return None
+                current = current.rsplit('+', 1)[0]
+                if (current not in bindings.classes or current in bindings.incomplete_type_bases or
+                        bindings.type_parameters.get(current) or (current, name) in nonmethods or
+                        (current, spelling) in bindings.nested_names):
+                    return None
+                group = methods.get((current, name), ())
+                if not group:
+                    continue
+                signatures = {}
+                for target in group:
+                    row = rows_by_owner[current][target]
+                    key = current, *row[2:5]
+                    info = method_info.get(key, {})
+                    signature = all_signatures.get(key)
+                    if (not info.get('static') or not info.get('supported') or info.get('arity') or
+                            signature is None or signature.params or any(signature.modes)):
+                        return None
+                    signatures[target] = signature
+                selected = select_overload(arguments, group, signatures, require_scalar=True, bindings=bindings)
+                if selected is not None and list(signatures[selected]) == list(arguments):
+                    return current
+                return None
+            return None
+
         def nearest_exact_inherited_destination(caller, name, arguments, count, static_context, typed=False):
             # With an applicable most-derived source member group, deeper
             # class overloads do not compete. Keep the existing exact
@@ -2837,6 +2970,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             is_base = receiver_kind == 'base'
             lookup_mode, static_context = None, False
             typed_nearest_exact = False
+            lexical_outer_exact = False
+            static_nearest_exact = False
             exact_source_out = isinstance(target_owner, tuple) and target_owner[0] == 'source_out_type'
             constrained_type = isinstance(target_owner, tuple) and target_owner[0] == 'constrained_type'
             if isinstance(target_owner, tuple):
@@ -2862,6 +2997,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             if not target_owner and static_context and lookup_mode == 'unqualified':
                                 target_owner = static_count_mismatch_destination(
                                     owner_key, target, arguments, count)
+                    if (not target_owner and lookup_mode == 'unqualified' and arity is None and
+                            not filtered_lookup and not (imports and imports[0])):
+                        target_owner = lexical_outer_static_destination(owner_key, target, arguments, count)
+                        lexical_outer_exact = bool(target_owner)
                     if (not target_owner and lookup_mode == 'unqualified' and imports and imports[0] and
                             owner_key not in bindings.base_types and (owner_key, target) not in methods and
                             (owner_key, target) not in nonmethods and owner_key + '+' + target[1:] not in bindings.types):
@@ -2947,7 +3086,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         target_owner = bindings.resolve(target_owner[1])
                         lookup_mode = 'static_type'
                     if lookup_mode == 'static_type' and target_owner:
+                        static_receiver = target_owner
                         target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, 'typed')
+                        if not target_owner and arity is None and not filtered_lookup:
+                            target_owner = nearest_exact_static_destination(static_receiver, target, arguments, count)
+                            static_nearest_exact = bool(target_owner)
                 else:
                     if target_owner[0] in ('chain', 'element', 'type', 'member', 'iteration', 'linq_iteration',
                                                 'call_result', 'source_indexer_result', 'source_tuple_item'):
@@ -3071,6 +3214,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         (signature := all_signatures.get(info_key(targets[0]))) is not None and
                         not signature.generic_arity and not signature.params and not any(signature.modes) and
                         list(signature) == list(arguments))
+                    # Recover exact zero-, scalar-, multi- and ref/out calls
+                    # through the same verified own receiver. Never relax
+                    # ambiguity: the entire source method group has one
+                    # declaration and both full signature and modes match.
+                    if (not is_base and not constrained_type and arity is None and len(targets) == 1 and
+                            len(methods.get((target_owner, target), ())) == 1):
+                        accessibility = exact_closed_nonpublic_instance_access(
+                            arguments, all_signatures.get(info_key(targets[0])), receiver_reference,
+                            owner, target_owner, infos[0], bindings)
+                        typed_internal_exact |= accessibility == 'assembly'
+                        typed_private_exact |= accessibility == 'private'
                 if getattr(arguments, 'own_params_capture', False):
                     typed_own_params_exact = bool(
                         lookup_mode == 'typed' and owner == target_owner and not is_base and arity is None and
@@ -3084,7 +3238,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if not typed_own_params_exact:
                         arguments = None  # Preserve the pre-existing behavior outside this exact group.
                 if any((arity is None and not info.get('supported')) or
-                       target_owner != owner and not info.get('inherited') and not typed_private_exact or
+                       target_owner != owner and not info.get('inherited') and not (typed_private_exact or lexical_outer_exact) or
                        lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact or typed_own_params_exact) or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
@@ -3099,7 +3253,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             target_id = select_overload(arguments, targets, {
                 i: candidate_signatures.get((target_owner, rows_by_owner[target_owner][i][2],
                                    rows_by_owner[target_owner][i][3], rows_by_owner[target_owner][i][4]))
-                for i in targets}, require_scalar=bool(source_tuple_item or typed_nearest_exact or typed_internal_exact or typed_private_exact or typed_own_params_exact or static_access_filtered or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
+                for i in targets}, require_scalar=bool(source_tuple_item or lexical_outer_exact or static_nearest_exact or typed_nearest_exact or typed_internal_exact or typed_private_exact or typed_own_params_exact or static_access_filtered or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
             if source_tuple_item and target_id is not None:

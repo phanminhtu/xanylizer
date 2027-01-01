@@ -1,0 +1,29 @@
+using System;
+namespace N {
+    class Model : Exception {
+        private bool Parse(string value) => true; // target:parse
+        private void ByRef(ref Record target) {} // target:byref
+        private bool SaveCore() => true; // target:save
+        private bool Validate(out string value) { value = ""; return true; } // target:validate
+        internal void Refresh() {} // target:refresh
+        internal void SetValue(Record item, object value) {} // target:set
+        internal void WithDate(DateTime value) {} // target:date
+        void Own(Model other, string text, Record record) {
+            other.Parse(text); // call:parse
+            other.ByRef(ref record); // call:byref
+            other?.SaveCore(); // call:save
+            other?.Validate(out text); // call:validate
+        }
+        class Nested {
+            void Own(Model parent, string text) { parent.Parse(text); } // call:parse
+        }
+    }
+    class Record {}
+    class Caller {
+        void Run(Model model, Record item, object value, DateTime when) {
+            model.Refresh(); // call:refresh
+            model.SetValue(item, value); // call:set
+            model.WithDate(when); // call:date
+        }
+    }
+}
