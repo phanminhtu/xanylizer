@@ -18,6 +18,29 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_source_this_external_zero_extension_requires_complete_scope_and_base(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_this_external_zero_extension.cs.fixture'
+        source = original.read_text()
+        skipped = source.replace('// call:paint', '// skip')
+        metadata = json.loads(original.with_name('source_this_external_zero_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(skipped.replace('public static void Paint(this Exception value) {}', 'public static void Paint<T>(this T value) {}'))
+            self.assertEqual(run_case(case), 1)
+            case.write_text(skipped)
+            metadata['System.Object'][22] = ['Paint']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][22] = []
+            metadata['System.Exception'][2] = ['Paint']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_enum_initializer_bitwise_members_reject_unknown_and_forward_values(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -120,6 +143,48 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/internal_inherited_zero_chain.cs.fixture'
+        source = original.read_text()
+        meta = original.with_name('internal_inherited_zero_chain.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(meta)
+            save_skip = source.replace('// call:save', '// skip')
+            update_skip = source.replace('// call:update', '// skip')
+            for variant in (
+                    save_skip.replace('internal bool Save()', 'private bool Save()'),
+                    save_skip.replace('internal bool Save()', 'protected bool Save()'),
+                    save_skip.replace('internal bool Save()', 'internal bool Save(int count = 0)'),
+                    save_skip.replace('internal bool Save() => true;', 'internal bool Save() => true; internal bool Save(int count = 0) => true;'),
+                    save_skip.replace('class Editor : ControlRoot', 'class Editor : MissingBase'),
+                    update_skip.replace('public Engine DDE', 'private Engine DDE'),
+                    update_skip.replace('internal bool Update()', 'private bool Update()')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 3)
+    def test_recursive_class_slot_requires_single_effective_self_bound_and_exact_public_signature(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/recursive_class_constraint_receiver.cs.fixture'
+        source = original.read_text().replace('// call:after', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    source.replace('where T : Root<T>, new()', 'where T : class, new()'),
+                    source.replace('where T : Root<T>, new()', 'where T : Root<T>, IExtra, new()').replace('namespace N {', 'namespace N { interface IExtra {}'),
+                    source.replace('protected static T Make(bool flag)', 'protected static T Make<T>(bool flag)'),
+                    source.replace('public virtual void After(bool', 'protected virtual void After(bool'),
+                    source.replace('void After(bool', 'void After(object'),
+                    source.replace('public virtual void After(bool loadedFromFile) {}',
+                        'public virtual void After(bool loadedFromFile) {} public void After(object value) {}'),
+                    source.replace('abstract class Root<T>', 'abstract class Root<T> : MissingBase')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_closed_generic_source_own_method_requires_complete_fixed_identity(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -448,6 +513,26 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Linq.Enumerable'][31].pop('Select')
             info.write_text(json.dumps(metadata), encoding='utf-8')
             self.assertEqual(run_case(case), 5)
+    def test_source_delegate_conditional_invoke_requires_applicable_declared_signature(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        source = """namespace N {
+            public delegate void Callback(object value, bool edit, bool option = false);
+            class Reader {
+                public Callback callback; // target:field
+                void Run(object value, bool edit) {
+                    callback?.Invoke(value, edit); // read:field
+                }
+            }
+        }"""
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'delegate_guards.cs.fixture'
+            for bad in (source.replace('value, edit);', 'value, "wrong");'),
+                        source.replace('bool option = false', 'bool option'),
+                        source.replace('value, edit);', 'value: value, edit: edit);')):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 1)
 
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature

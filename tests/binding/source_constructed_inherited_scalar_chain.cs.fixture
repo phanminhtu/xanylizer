@@ -1,0 +1,21 @@
+using E;
+using System;
+namespace N {
+    public class Query {}
+    public class Base : IDisposable {
+        public void Dispose() {}
+        public object Largest(string column = null, object whereColumn = null, object whereValue = null, Query query = null) => "value"; // target:largest
+    }
+    public class Record : Base {}
+    public static class Columns { public const string Id = "Id"; }
+    class Reader {
+        protected string Account = "ABC";
+        string Direct() => new Record().Largest(Columns.Id, "Account", Account).Display("default"); // call:largest,display
+        string Chain() => new Record().Largest(Columns.Id, "Account", Account).ToString().Substring(Account.Length, 6).Display("default"); // call:largest,display
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Display(this object value, object fallback) => value?.ToString() ?? fallback.ToString(); // target:display
+    }
+}

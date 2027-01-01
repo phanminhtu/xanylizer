@@ -1,0 +1,20 @@
+namespace N {
+    static class Factory {
+        public delegate void Refresh(object value, bool edit, bool option = false); // target:invoke
+    }
+    class Base { protected object ValueOut { get; set; } }
+    class Reader : Base {
+        public Factory.Refresh Refresh; // target:field
+        void Run(object value, bool edit) {
+            Refresh?.Invoke(value, edit); // call:invoke
+            Refresh?.Invoke(ValueOut, edit); // call:invoke
+            Refresh(value, edit); // read:field
+        }
+    }
+    class Other {
+        public void Invoke(object value, bool edit) {} // target:ordinary
+        void Run(Other other) {
+            other?.Invoke(null, false); // call:ordinary
+        }
+    }
+}

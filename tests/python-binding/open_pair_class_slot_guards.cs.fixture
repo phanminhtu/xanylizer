@@ -1,0 +1,14 @@
+using System.Collections.Generic;
+namespace N {
+public class Map<K,V> {
+    public bool Remove(K key) => true; // target:key
+    public bool Remove(KeyValuePair<K,V> pair) => Remove(pair.Value); // skip
+    public bool Other(K key) => true; // target:other
+    public bool Other(KeyValuePair<K,V> pair) => Other(pair.Key); // skip
+    public bool Other(object key) => true;
+}
+public class Body<K,V> {
+    public bool Remove(K key) => true; // target:body
+    public bool Remove(KeyValuePair<K,V> pair) { return Remove(pair.Key); } // skip
+}
+}

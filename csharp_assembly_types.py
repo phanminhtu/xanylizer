@@ -1369,7 +1369,49 @@ def assembly_types(data, member_names=(), extension_methods=None):
         name = type_name(encoded)
         return '@external::' + name if name and cursor == end else None
 
-    interfaces, generic_interfaces = {}, {}
+    def concrete_interface_ancestry(encoded):
+        """Decode a complete closed generic interface TypeSpec, never a VAR."""
+        tag, row = encoded & 3, encoded >> 2
+        if tag != 2 or not 1 <= row <= rows[27] or not blobs:
+            return None
+        value = integer(offsets[27] + (row - 1) * sizes[27], blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor + 2 > end or (
+                number('B',cursor), number('B',cursor+1)) != (0x15,0x12):
+            return None
+        primitives = {2:'#bool',3:'#char',4:'#sbyte',5:'#byte',6:'#short',7:'#ushort',
+                      8:'#int',9:'#uint',10:'#long',11:'#ulong',12:'#float',13:'#double',
+                      14:'#string',28:'#object'}
+
+        def decode(depth):
+            nonlocal cursor
+            if depth > 8 or cursor >= end:
+                return None
+            kind = number('B', cursor)
+            cursor += 1
+            if kind in primitives:
+                return primitives[kind]
+            if kind in (0x11,0x12):
+                token, cursor = compressed(cursor, end)
+                name = type_name(token)
+                return 'external::' + name if name and chr(96) not in name else None
+            if kind != 0x15 or cursor >= end or number('B', cursor) not in (0x11,0x12):
+                return None
+            token, cursor = compressed(cursor + 1, end)
+            name = type_name(token)
+            count, cursor = compressed(cursor, end)
+            if not name or not 1 <= count <= 16 or not name.endswith(chr(96) + str(count)):
+                return None
+            arguments = [decode(depth + 1) for _ in range(count)]
+            return 'external::' + name + '<' + ','.join(arguments) + '>' if all(arguments) else None
+
+        result = decode(0)
+        return result if result and cursor == end else None
+
+    interfaces, generic_interfaces, concrete_interfaces = {}, {}, {}
     for i in range(rows[9]):
         at = offsets[9] + i * sizes[9]
         owner = integer(at, index(2))
@@ -1380,6 +1422,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
             generic = generic_ancestry(encoded)
             if generic:
                 generic_interfaces.setdefault(owner, []).append(generic)
+            elif interface is None and 'Cast' in member_names:
+                concrete = concrete_interface_ancestry(encoded)
+                if concrete:
+                    concrete_interfaces.setdefault(owner, []).append(concrete)
     # Exact EventMap/Event and MethodSemantics associations; accessor-like
     # method names alone are not an event declaration. EventPtr indirection
     # is outside this restricted proof.
@@ -2285,6 +2331,18 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:37] + (proof,) + padded[38:]
+    # Exact closed interfaces supplement only the Cast proof. Keep the
+    # existing generic VAR ancestry and every other consumer unchanged.
+    for owner, concrete in concrete_interfaces.items():
+        declaring = definitions[owner] if 0 < owner < len(definitions) else None
+        if declaring not in result:
+            continue
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:38] + ({'ConcreteInterfaces': tuple(concrete)},) + padded[39:]
     return result
 
 

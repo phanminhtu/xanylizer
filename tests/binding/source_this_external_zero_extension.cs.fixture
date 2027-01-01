@@ -1,0 +1,15 @@
+using System;
+namespace N
+{
+    class Widget : Exception
+    {
+        void Run()
+        {
+            this.Paint(); // call:paint
+        }
+    }
+    static class Extensions
+    {
+        public static void Paint(this Exception value) {} // target:paint
+    }
+}

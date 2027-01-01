@@ -1,0 +1,27 @@
+using E;
+namespace N {
+    class Payload {}
+    class Base {
+        public object Largest(string column = null, object value = null) => "";
+    }
+    class Derived : Base {
+        public new Payload Largest(string column = null, object value = null) => new Payload();
+    }
+    class FakeString {
+        public object Length => new object();
+    }
+    class Reader {
+        protected FakeString Account = new FakeString();
+        string Hidden() => new Derived().Largest("id", "")
+            .Display("default"); // skip
+        string Shadow(string text) => text.Substring(Account.Length, 6)
+            .Display("default"); // skip
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Display(this object value, object fallback) => ""; // target:object
+        public static string Display(this N.Payload value, object fallback) => ""; // target:payload
+        public static N.Payload Substring(this string input, object offset, int length) => new N.Payload();
+    }
+}

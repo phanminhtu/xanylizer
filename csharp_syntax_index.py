@@ -42,17 +42,35 @@ def assembly_accessible(modifiers):
 
 
 def exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller, declaring, info, bindings):
-    """An exact own source signature permits ordinary C# lexical/assembly access."""
+    """An exact source signature permits ordinary C# lexical/assembly access."""
     if (arguments is None or signature is None or not receiver or
             declaring not in bindings.classes or declaring in bindings.incomplete_type_bases or
             bindings.type_parameters.get(declaring) or declaring.startswith('file:') or
-            bindings.resolve(receiver) != declaring or any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
+            any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
             info.get('static') or info.get('override') or not info.get('supported') or
             signature.generic_arity or signature.params or signature.constraints or
             any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ()) or
             getattr(arguments, 'own_params_capture', False) or list(signature) != list(arguments) or
             tuple(signature.modes) != tuple(getattr(arguments, 'modes', [''] * len(arguments)))):
         return None
+
+    receiver_owner = bindings.resolve(receiver)
+    if receiver_owner != declaring:
+        # An internal zero-argument member selected by the ordinary
+        # method-group lookup is accessible on a known derived receiver.
+        # Private/protected/override/generic paths stay excluded.
+        if (not info.get('assembly_accessible') or arguments or signature or
+                getattr(arguments, 'own_fixed_capture', False)):
+            return None
+        current, seen = receiver_owner, set()
+        while current != declaring:
+            if (current not in bindings.classes or current in seen or
+                    current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                    current.startswith('file:')):
+                return None
+            seen.add(current)
+            current = bindings.resolve(bindings.bases.get(current), base=True)
+        return 'assembly'
 
     def closed(value):
         if type(value) is not str:
@@ -729,6 +747,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     nearest_using_arguments = {}
     source_extensions = []
     anonymous_declarations, anonymous_accesses = {}, []
+    delegate_invoke_declarations, delegate_invocations = {}, []
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
     base_constructors, base_initializers = {}, []
@@ -825,6 +844,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
                      for c in node.named_children if c.type == 'modifier'}
         bindings.add_type(key, 'delegate', None, None, modifiers)
+        # Roslyn anchors a synthesized Invoke at the delegate identifier,
+        # exactly like its named type. Keep the restricted scalar declaration
+        # signature separate; only a proved explicit invocation uses it.
+        signature = scalar_signature(node, projected, codec)
+        if (signature is not None and not signature.generic_arity and not signature.params and
+                not any(signature.modes) and all(value in PRIMITIVES | {'object'} for value in signature)):
+            anchor = source_position(projected, name, codec, declaration['file'])
+            delegate_invoke_declarations[key] = (signature, declaration['file'], anchor['line'], anchor['column'])
 
     # Collect source type and scalar member declarations before binding any calls.
     # Compile item order must not change the result.
@@ -1640,6 +1667,33 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     if context:
                         parent, owner, member = context
+                        call = node.parent if node.parent.type == 'invocation_expression' else None
+                        if (call and call.child_by_field_name('function') == node and condition.type == 'identifier' and
+                                projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == 'Invoke' and
+                                call.parent and call.parent.type == 'conditional_access_expression' and
+                                call.parent.child_by_field_name('condition') == condition):
+                            delegate_receiver = bindings.receiver(condition, parent, owner, projected, codec, aliases)
+                            reference = (bindings.receiver_reference(delegate_receiver, owner)
+                                         if delegate_receiver and delegate_receiver[0] == 'type' else None)
+                            if not delegate_receiver:
+                                value = bindings.linq_source_member_value(condition, parent, owner, projected, codec, aliases)
+                                if bindings.declared_source_delegate_value(value, owner):
+                                    reference = owner, value[1:]
+                            delegate = bindings.resolve(reference)
+                            proof = delegate_invoke_declarations.get(delegate)
+                            if proof:
+                                values = scalar_arguments(call, parent, projected, codec, bindings, owner, aliases)
+                                if values is None:
+                                    values = contextual_scalar_arguments(call, parent, owner, projected, codec, bindings, aliases)
+                                if (values is not None and not any(getattr(values, 'names', ())) and
+                                        not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
+                                        select_overload(values, [delegate], {delegate: proof[0]}, require_scalar=True,
+                                                        bindings=bindings) == delegate):
+                                    at = source_position(raw, name, codec, file)
+                                    enclosing = source_position(raw, member, codec, file)
+                                    delegate_invocations.append((delegate, owner, file, at['line'], at['column'],
+                                                                 enclosing['line'], enclosing['column']))
+                                    continue
                         target = conditional_source_receiver(condition, parent, owner, projected, codec, bindings, aliases)
                         if target:
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -2136,7 +2190,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   None, receiver.type, None, 1))
                     continue
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
-                selected = (extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
+                selected = (extensions.source_this_external_zero_call(node, parent, owner, projected, codec, bindings,
+                                                                      aliases, extension_scope(owner, node)) or
+                            extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
                                                                      aliases, extension_scope(owner, node)) or
                             extensions.source_this_func_getter_call(node, parent, owner, projected, codec, bindings,
                                                                     aliases, extension_scope(owner, node)))
@@ -2537,6 +2593,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if (arity is None and receiver.type == 'identifier' and parent.type == 'method_declaration' and
+                        not any(c.type == 'type_parameter_list' for c in parent.named_children) and
+                        target_owner and target_owner[0] == 'type' and target_owner[1][0] == owner and
+                        target_owner[1][1].startswith('!')):
+                    slot = target_owner[1][1][1:]
+                    bound = bindings.recursive_class_constraints.get((owner, slot))
+                    member_spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    if (bound and (owner, member_spelling) in bindings.method_returns and
+                            owner not in bindings.base_types and owner not in bindings.incomplete_type_bases):
+                        target_owner = 'recursive_class_constraint', bound
+
                 if not target_owner and arity is None and receiver.type == 'member_access_expression':
                     reference = bindings.nominal_source_tuple_item_receiver(receiver, parent, owner, projected, codec, aliases)
                     if reference:
@@ -2694,6 +2761,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     for synthetic, properties in anonymous_declarations.items():
         groups[synthetic] = [(name, 'Property', *min(locations)) for name, locations in properties.items()]
 
+    synthetic_delegate_methods = {item[0] for item in delegate_invocations}
+    for delegate in synthetic_delegate_methods:
+        _, file, line, column = delegate_invoke_declarations[delegate]
+        groups[delegate].append(('.Invoke', 'Method', file, line, column))
+
     if not groups:
         raise ValueError('No source types or top-level functions were found.')
     output.parent.mkdir(exist_ok=True)
@@ -2708,7 +2780,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             for i, (name, kind, file, line, column) in enumerate(rows):
                 ids[(owner, file, line, column)] = i
                 if kind == 'Method':
-                    if (owner, file, line, column) not in local_declarations:
+                    # Synthetic delegate Invoke shares a declaration anchor
+                    # with its NamedType and is only consumed by the explicit
+                    # delegate proof, not ordinary source method selection.
+                    if (owner, file, line, column) not in local_declarations and not (
+                            owner in synthetic_delegate_methods and name == '.Invoke'):
                         methods.setdefault((owner, name), []).append(i)
         nonmethods = {(owner, name) for owner, rows in rows_by_owner.items()
                       for name, kind, *_ in rows if kind in ('Field', 'Property', 'Event')}
@@ -3318,6 +3394,29 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             exact_source_out = isinstance(target_owner, tuple) and target_owner[0] == 'source_out_type'
             constrained_type = isinstance(target_owner, tuple) and target_owner[0] == 'constrained_type'
             if isinstance(target_owner, tuple):
+                if target_owner[0] == 'recursive_class_constraint':
+                    reference = target_owner[1]
+                    declaring = bindings.resolve(reference)
+                    group = methods.get((declaring, target), ())
+                    enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                    if (declaring != owner or len(group) != 1 or enclosing is None or
+                            (declaring, target) in nonmethods or
+                            (declaring, target.removeprefix('.')) in bindings.nested_names or
+                            arity is not None or arguments is None or len(arguments) != count or
+                            any(type(value) is not str or value not in PRIMITIVES for value in arguments) or
+                            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                            getattr(arguments, 'type_arguments', ())):
+                        continue
+                    row = rows_by_owner[declaring][group[0]]
+                    key = declaring, *row[2:5]
+                    info, signature = method_info.get(key, {}), all_signatures.get(key)
+                    if (not info.get('public') or info.get('static') or info.get('override') or
+                            not info.get('supported') or signature is None or signature.generic_arity or
+                            signature.params or signature.constraints or any(signature.optional) or
+                            any(signature.modes) or list(signature) != list(arguments)):
+                        continue
+                    edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
+                    continue
                 if constrained_type:
                     receiver_reference = target_owner[1]
                     lookup_mode = 'typed'
@@ -3387,8 +3486,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 elif target_owner[0] == 'qualified_receiver':
                     owner_key, spelling, names, reference, root_reference, instance = target_owner[1]
                     if bindings.member_owner(owner_key, '.' + spelling, methods, nonmethods):
-                        target_owner = (bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
-                                        if instance else None)
+                        chain = ('chain', (('member', (owner_key, spelling)), names, owner_key)) if instance else None
+                        target_owner = bindings.resolve_receiver(chain) if chain else None
+                        if (target_owner and arguments is not None and not arguments and arity is None):
+                            receiver_reference = receiver_ref(chain, owner)
+                            # The existing chain resolution proved each
+                            # readable source member; retain its exact final
+                            # type for nonpublic zero-argument access only.
                         lookup_mode = 'typed'
                     elif (bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
                           (member := bindings.static_chain_reference(root_reference, names, owner_key))):
@@ -3901,6 +4005,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 enclosing = ids.get(enclosing_location)
                 if target_id is not None and enclosing is not None:
                     edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
+        for delegate, owner, file, line, column, enclosing_line, enclosing_column in delegate_invocations:
+            # Do not look up by location: the NamedType and synthesized
+            # method have the same Roslyn declaration location.
+            targets = [i for i, row in enumerate(rows_by_owner[delegate])
+                       if row[:2] == ('.Invoke', 'Method')]
+            enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+            if len(targets) == 1 and enclosing is not None:
+                edges.append((delegate, targets[0], owner, enclosing, file, line, column, 0))
         for synthetic, name, owner, file, line, column, enclosing_line, enclosing_column, kind in anonymous_accesses:
             location = min(anonymous_declarations[synthetic][name])
             target_id = ids.get((synthetic, *location))
