@@ -1,0 +1,20 @@
+using System.Collections.Generic;
+using Alias = N.Other;
+namespace N {
+public class Model {
+    public string Name {get;set;} // target:name
+    public int Id {get;set;} // target:id
+    public static string Category {get;set;} // target:category
+}
+public class Other { public int Id {get;set;} } // target:other
+public class Caller {
+    public static void Read(Dictionary<string,object> values) {
+        var aliasName = nameof(Alias.Id); // read:other
+        foreach(var value in values) {
+            string property = nameof(Model.Name); // read:name
+            var id = values[nameof(Model.Id)]; // read:id
+            var category = nameof(Model.Category); // read:category
+        }
+    }
+}
+}

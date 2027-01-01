@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+namespace N
+{
+    enum Header { First }
+    static class Http
+    {
+        internal static readonly Dictionary<Header,string> Headers = new Dictionary<Header,string>();
+    }
+    class Request
+    {
+        string saved;
+        public string this[string name] { get => saved; set => saved = value; } // target:item
+        public string this[Header header]
+        {
+            get => this[ // read:item
+                Http.Headers[header]];
+            set => this[ // write:item
+                Http.Headers[header]] = value;
+        }
+    }
+}

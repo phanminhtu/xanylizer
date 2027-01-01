@@ -1,0 +1,28 @@
+using System;
+namespace N
+{
+    class Model : Exception {}
+    class Shadow : Exception { public new string InnerException => ""; } // target:shadow
+    class Engine
+    {
+        Model field = new Model();
+        dynamic unknown;
+        private void Expand(Model value) {} // target:model
+        private void Expand(Exception value) {} // target:exception
+        private void Expand(string value) {} // target:string
+        void Read()
+        {
+            var target = field;
+            Expand(target); // call:model
+        }
+        void Dynamic()
+        {
+            var target = unknown;
+            Expand(target); // skip
+        }
+        void Shadowed(Shadow target)
+        {
+            Expand(target.InnerException); // read:shadow
+        }
+    }
+}

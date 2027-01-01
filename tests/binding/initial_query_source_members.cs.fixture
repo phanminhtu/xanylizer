@@ -1,0 +1,24 @@
+using System.Linq;
+namespace N {
+    class Store {
+        public int[] Rows = new[] {1,2}; // target:rows
+    }
+    class Container {
+        public Store Data = new Store(); // target:data
+    }
+    class Reader {
+        public Container Grid = new Container(); // target:grid
+        public int Run() {
+            var records = from int row in Grid.Data.Rows // read:grid,data,rows
+                          where row > 0
+                          select row;
+            return records.Count();
+        }
+        public int Shadow(int[] Grid) {
+            var records = from int row in Grid // skip
+                          where row > 0
+                          select row;
+            return records.Count();
+        }
+    }
+}

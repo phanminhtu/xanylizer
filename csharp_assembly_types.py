@@ -1441,6 +1441,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                 number('B', cursor) in (0x08, 0x28)):
                             convention = number('B', cursor)
                             count, cursor = compressed(cursor + 1, end_blob)
+                            # An intrinsic string property is encoded with
+                            # ELEMENT_TYPE_STRING, not a nominal TypeDefOrRef.
+                            # Preserve the exact static signature for its
+                            # associated getter proof below.
+                            if (convention == 0x08 and count == 0 and cursor + 1 == end_blob and
+                                    number('B', cursor) == 0x0e):
+                                static_property_types[prop] = 'string'
                             if count == 0 and cursor < end_blob and number('B', cursor) in (0x11, 0x12):
                                 encoded, cursor = compressed(cursor + 1, end_blob)
                                 if cursor == end_blob:
@@ -1653,7 +1660,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return proofs
 
     result = {}
-    zero_overload_proofs, string_setter_proofs, append_format_proofs = {}, {}, {}
+    zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1681,7 +1688,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
         path_root_signatures, base64_signatures = [], []
-        static_callback_methods, append_format_methods = [], []
+        static_callback_methods, append_format_methods, static_predicate_methods = [], [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
@@ -1759,6 +1766,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     exact = (method_signature(at, static=True)
                              if first and first[0] == 1 and method_flags & 7 == 6 else None)
                     static_callback_methods.append((first, exact))
+                if name == 'IsDefined' and definitions[i] == 'System.Attribute' and name in member_names and method_flags & 7 == 6:
+                    static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
@@ -1797,8 +1806,18 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if not arity and kind == 'class':
                         signature = (method_signature(at, zero_only=True, static=True)
                                      if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
-                        static_values.setdefault(name[4:], []).append(
-                            signature[0] if signature and signature[0].startswith('@external::') else None)
+                        nominal = signature[0] if signature and signature[0].startswith('@external::') else None
+                        if signature == ('string', ()):
+                            # Require Property/MethodSemantics identity, not
+                            # an arbitrary method named get_X or an instance getter.
+                            entries = properties_by_owner.get(i, {}).get(name[4:], ())
+                            if len(entries) == 1:
+                                prop = entries[0][0]
+                                accessors = property_accessors.get(prop, {})
+                                if (static_property_types.get(prop) == 'string' and
+                                        set(accessors) == {2} and accessors[2] == [row]):
+                                    nominal = '@external::System.String'
+                        static_values.setdefault(name[4:], []).append(nominal)
                 if arity and name == 'Item':
                     direct_names.add(name)
                 if arity and (name.startswith('get_') or name == 'set_Item'):
@@ -1927,7 +1946,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if valid:
                         string_setter_proofs.setdefault(definitions[i], {})[name] = 'string'
             static_nominal = static_property_types.get(prop)
-            if (kind == 'struct' and not arity and static_nominal and set(accessors) == {2} and
+            if (kind == 'struct' and not arity and static_nominal and static_nominal.startswith('@external::') and
+                    set(accessors) == {2} and
                     len(getter_rows) == 1 and methods <= getter_rows[0] < end_methods):
                 # A struct's static nominal property (e.g. Color.Black)
                 # requires the actual property signature and associated
@@ -2163,6 +2183,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
             if competing:
                 proof['CreateInstanceOtherFormals'] = competing
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (proof,)
+        if (static_predicate_methods and all(static_predicate_methods) and
+                kind == 'class' and not arity and parent == 'System.Object' and
+                'IsDefined' not in non_method_names and 'IsDefined' not in nested_names.get(i, ())):
+            static_predicate_proofs[definitions[i]] = {'IsDefined': tuple(static_predicate_methods)}
         static_sequence_methods = {name: methods[0] for name, methods in (
             ('Cast', static_cast_methods), ('OfType', static_oftype_methods)) if len(methods) == 1 and methods[0] and
             name not in non_method_names and name not in nested_names.get(i, ())}
@@ -2247,6 +2271,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:36] + (proof,) + padded[37:]
+    for declaring, proof in static_predicate_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:37] + (proof,) + padded[38:]
     return result
 
 

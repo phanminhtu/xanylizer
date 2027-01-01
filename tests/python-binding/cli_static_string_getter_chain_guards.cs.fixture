@@ -1,0 +1,20 @@
+using System;
+using E;
+namespace N {
+    class FakeEnvironment {
+        public object NewLine => new object();
+    }
+    class Payload {}
+    class Reader {
+        public string Run(string input, FakeEnvironment Environment) =>
+            input.Replace(Environment.NewLine, "")
+                .Decode(); // skip
+    }
+}
+namespace E {
+    static class Ext {
+        public static N.Payload Replace(this string text, object oldValue, string newValue) => new N.Payload();
+        public static string Decode(this string value) => value; // target:stringDecode
+        public static string Decode(this N.Payload value) => ""; // target:payloadDecode
+    }
+}

@@ -1,0 +1,25 @@
+using System;
+namespace N
+{
+    class Model : Exception
+    {
+        public void Resize(Exception child) {} // target:resize
+        public void Resize(Model child) {}
+    }
+    class Engine
+    {
+        Model field = new Model();
+        private void Expand(Model value) {} // target:model
+        private void Expand(Exception value) {} // target:external
+        void Run()
+        {
+            var target = field;
+            target.Resize(target.InnerException); // call:resize
+            Expand(target); // call:model
+        }
+        void Forward(Model target)
+        {
+            Expand(target.InnerException); // call:external
+        }
+    }
+}

@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+public class Parent {
+    public List<T> Read<T>(Expression<Func<T,bool>> expression) where T:Parent => null; // target:read
+    public List<T> Read<T>(Func<T,bool> expression) where T:Parent => null; // target:delegate
+    public List<T> Query<T>(Expression<Func<T,bool>> expression) where T:Parent => null; // target:query
+}
+public class Item : Parent { public int Group {get;set;} // target:group
+}
+public class Caller {
+    public void Ambiguous() {
+        new Item().Read<Item>( // skip
+            expression: item => item.Group == 1); // skip
+    }
+    public void UnprovedBody(Func<int> value) {
+        new Item().Query<Item>( // skip
+            expression: item => item.Group == value()); // skip
+    }
+    public void UnprovedParameterUse() {
+        new Item().Query<Item>( // skip
+            expression: item => item.Group == item.Group); // skip
+    }
+}
+}

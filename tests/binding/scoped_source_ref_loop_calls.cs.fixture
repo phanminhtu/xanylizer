@@ -1,0 +1,36 @@
+using System.Collections.Generic;
+using System.Threading.Tasks;
+namespace N {
+    class Result {}
+    class Caller {
+        void Run(int kind) {
+            switch (kind) {
+                case 1:
+                    Result Result = new Result();
+                    List<string> texts = new List<string>();
+                    Importer importer = new Importer();
+                    Task.Run(() => {
+                        importer.Start(texts, ref Result); // call:list
+                    });
+                    break;
+            }
+        }
+    }
+    class Importer {
+        public void Start(List<string> texts, ref Result Result) { // target:list
+            foreach (string text in texts) {
+                try { Start(text, ref Result); } // call:text
+                catch {}
+            }
+        }
+        public void Start(string text, ref Result Result) { // target:text
+            foreach (object value in new object[1]) {
+                if (value is Importer) {
+                    Importer importer = (Importer)value;
+                    if (importer.Parse(text, ref Result)) break; // call:parse
+                }
+            }
+        }
+        private bool Parse(string text, ref Result Result) => true; // target:parse
+    }
+}

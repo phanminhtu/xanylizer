@@ -1,0 +1,17 @@
+using System.Collections.ObjectModel;
+namespace N {
+    public interface IItem { string Name { get; } }
+    public class Items<T> : KeyedCollection<long,T> where T : IItem {
+        protected override long GetKeyForItem(T item) => 0;
+        private void Map(T item) {} // target:map
+        private void Overload(T item) {} // target:overload
+        private void Overload(object item) {}
+        private void Run(T item) {
+            Overload(item); // skip
+            System.Action callback = () => Map(item); // skip
+        }
+        private void Other<U>(U item) where U : T {
+            Map(item); // skip
+        }
+    }
+}

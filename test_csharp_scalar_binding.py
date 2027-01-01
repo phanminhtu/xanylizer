@@ -8,6 +8,54 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_qualified_nameof_does_not_bind_shadowed_or_ambiguous_source_type(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/qualified_nameof_source_property_guards.cs.fixture'), 4)
+
+    def test_exact_source_ref_identity_requires_complete_ordinary_and_ref_slots(self):
+        from csharp_scalar_binding import exact_source_ref_identity_winner
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Result', 'N.Other'], external_types={
+            definition: ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        bindings.classes.update(('N.Result', 'N.Other'))
+        ref = '@global::N.Result'
+        seq = '@external::' + definition + '<#string>'
+        args = ScalarArguments(['string', ref], [None, None], [], ['', 'ref'])
+        def sig(value, result=ref, modes=('', 'ref'), **kwargs):
+            return ScalarSignature([value, result], ['value', 'result'], [False, False],
+                                   modes=modes, **kwargs)
+        def choose(rows, arguments=args):
+            return exact_source_ref_identity_winner(arguments, list(rows), rows, bindings)
+        self.assertEqual(choose({1: sig('string'), 2: sig(seq)}), 1)
+        self.assertEqual(choose({1: sig('string'), 2: sig(seq)},
+                                ScalarArguments([seq, ref], [None, None], [], ['', 'ref'])), 2)
+        self.assertIsNone(choose({1: sig('string'), 2: None}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig('string')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, '@global::N.Other')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, modes=('', 'out'))}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, generic_arity=1)}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig('@external::Missing.Type')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq)},
+                                 ScalarArguments(['string', ref], [None, None], [], ['', 'in'])))
+
+    def test_named_generic_predicate_does_not_publish_ambiguous_or_unproved_context(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/named_generic_predicate_guards.cs.fixture'), 6)
+
+    def test_inferred_source_alias_and_hidden_external_getter_guards(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/inferred_source_local_nominal_argument_guards.cs.fixture'), 3)
+
     def test_open_caller_forwarding_requires_exact_unambiguous_target_signature(self):
         owner, target, data = 'N.Parent', 'N.Service', 'N.Filter'
         values = ['object', 'string',

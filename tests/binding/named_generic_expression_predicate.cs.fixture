@@ -1,0 +1,38 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+public class Filter {}
+public class Parent {
+    public List<T> Find<T>(object value=null,string name=null,Expression<Func<T,bool>> expression=null,Filter filter=null) where T:Parent => null; // target:find
+    public List<T> Find<T>(string other) where T:Parent => null; // target:other
+}
+public class Item : Parent {
+    public int Group {get;set;} // target:group
+    public string Name {get;set;} // target:name
+}
+public class Settings {
+    public static Item Current {get;set;} = new Item(); // target:current
+}
+public class Capture { public object Value { get; set; } } // target:value
+public static class Helpers {
+    public static int AsInt(this object value) => 0; // target:asint
+}
+public class Caller {
+    public void ReadCapture(Capture capture) {
+        var items = new Item().Find<Item>( // call:find
+            expression: item => item.Group == capture.Value.AsInt()); // call:asint
+        foreach (var result in items) {
+            var str = result.Name; // read:name
+        }
+    }
+    public void Read() {
+        var items = new Item().Find<Item>( // call:find
+            expression: item => item.Group == Settings.Current.Group); // read:group,current
+        foreach(var result in items) {
+            var str = result.Name; // read:name
+        }
+        var other = new Item().Find<Item>(other: "x"); // call:other
+    }
+}
+}

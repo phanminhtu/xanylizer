@@ -1,0 +1,21 @@
+namespace N {
+public class Model { public int Id {get;set;} } // target:model
+public class Other { public int Id {get;set;} } // target:other
+public class Caller {
+    public string LocalValue(Other Model) => nameof(Model.Id); // skip
+    public string DelegateShadow(System.Func<int,string> nameof, Other Model) => nameof(Model.Id); // skip
+}
+public class Hidden {
+    private int Id {get;set;} // target:hidden
+}
+public class Invalid {
+    public string Inaccessible() => nameof(Hidden.Id); // skip
+}
+public class Duplicated {
+    public int Id {get;set;} // target:duplicate
+    public int Id {get;set;}
+}
+public class Ambiguous {
+    public string Unknown() => nameof(Duplicated.Id); // skip
+}
+}

@@ -1,0 +1,25 @@
+using System;
+using System.Collections.ObjectModel;
+namespace N {
+    public class Item { public string Name { get; set; } }
+    public class Items<T> : KeyedCollection<long,T> {
+        protected override long GetKeyForItem(T item) => 0;
+        public void ForEach(Action<T> action) {} // target:action
+    }
+    class Table { public Items<Item> Cols { get; } }
+    class Reader {
+        public void Run(Items<Item> items) {
+            items.ForEach(item => Console.WriteLine(item.Name)); // call:action
+        }
+        public void Chain(Table table) {
+            table.Cols.ForEach(item => Console.WriteLine(item.Name)); // call:action
+        }
+        Items<Item> Cols { get; } = new Items<Item>();
+        string Text {
+            get {
+                Cols.ForEach(item => Console.WriteLine(item.Name)); // call:action
+                return "";
+            }
+        }
+    }
+}

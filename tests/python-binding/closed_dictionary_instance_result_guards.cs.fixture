@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Store {
+        public static Store Instance { get; } = new Store();
+        public Dictionary<string,string> Get(Uri address) => new Dictionary<string,string>(); // target:get
+        public string Get<T>(T address) => "";
+        public Dictionary<string,int> Other(Uri address) => new Dictionary<string,int>(); // target:other
+    }
+    class Reader {
+        public Uri Address { get; } = new Uri("https://example.invalid");
+        void Run(Dictionary<string,string> headers) {
+            headers.Combine( // skip
+                Store.Instance.Get(Address))
+                ;
+            headers.Accept( // skip
+                Store.Instance.Other(Address))
+                ;
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Combine(this Dictionary<string,string> main, Dictionary<string,string> other) {} // target:combine
+        public static void Accept(this Dictionary<string,string> main, Dictionary<string,string> other) {}
+        public static void Accept(this Dictionary<string,string> main, object other) {} // target:acceptObject
+    }
+}

@@ -16,7 +16,7 @@ class ClosedDictionaryExtensionTests(unittest.TestCase):
             fixture = Path(directory) / 'guard.cs.fixture'
             shutil.copyfile(ROOT / 'tests/python-binding/closed_dictionary_extension_guards.cs.fixture', fixture)
             shutil.copyfile(ROOT / 'tests/binding/closed_dictionary_extension.json', fixture.with_name('guard.json'))
-            self.assertEqual(CASES.run_case(fixture), 4)
+            self.assertEqual(CASES.run_case(fixture), 5)
 
 
 if __name__ == '__main__':

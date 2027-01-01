@@ -870,6 +870,8 @@ class ExtensionBindings:
                      bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
         if not reference and receiver.type == 'invocation_expression':
             reference = bindings.linq_cast_sequence_reference(receiver, method, owner, raw, codec, aliases, namespaces)
+        if not reference:
+            reference = bindings.framework_external_array_where_reference(receiver, method, owner, raw, codec, aliases, namespaces)
         if not reference and receiver.type in ('identifier', 'member_access_expression'):
             value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
             value_parts = generic_parts(value) if value else None
@@ -968,7 +970,7 @@ class ExtensionBindings:
         if not function or function.type != 'member_access_expression' or not arguments:
             return None
         receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-        if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'identifier':
+        if not receiver or receiver.type not in ('identifier', 'member_access_expression', 'invocation_expression') or not name or name.type != 'identifier':
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         candidates = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
@@ -976,7 +978,13 @@ class ExtensionBindings:
                 spelling in OBJECT_MEMBERS or not cli_extension_absent(spelling, bindings, namespaces)):
             return None
         definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
-        reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+        def exact_dictionary(node):
+            if node.type == 'invocation_expression':
+                value = bindings.source_instance_dictionary_result(node, method, owner, raw, codec, aliases)
+                return (owner, value[1:]) if value else None
+            return bindings.declared_dictionary_reference(node, method, owner, raw, codec, aliases)
+
+        reference = exact_dictionary(receiver)
         slots = generic_parts(reference[1]) if reference else None
         if (not slots or slots[0] != 'external::' + definition or len(slots[1]) != 2 or
                 definition in bindings.types or
@@ -988,9 +996,9 @@ class ExtensionBindings:
                 continue
             children = [c for c in argument.children if c.type != 'comment']
             if (argument.type != 'argument' or argument.child_by_field_name('name') or
-                    len(children) != 1 or children[0].type not in ('identifier', 'member_access_expression')):
+                    len(children) != 1 or children[0].type not in ('identifier', 'member_access_expression', 'invocation_expression')):
                 return None
-            ref = bindings.declared_dictionary_reference(children[0], method, owner, raw, codec, aliases)
+            ref = exact_dictionary(children[0])
             if not ref or ref[1] != reference[1]:
                 return None
             values.append('@' + ref[1])
@@ -998,6 +1006,13 @@ class ExtensionBindings:
         possible = []
         for row in candidates:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            # Extension receiver conversions do not use user-defined
+            # operators. A proven non-object primitive receiver (including
+            # CLR string) cannot accept a closed CLR Dictionary reference.
+            signature = row[10]
+            if (row[2] in PRIMITIVES - {'object'} and signature and signature[0] == row[2] and
+                    not signature.generic_arity and not signature.params and not any(signature.modes)):
                 continue
             shape = self.closed_dictionary_signatures.get(row[1])
             # An unknown visible declaration could have nearer lexical
@@ -3006,7 +3021,7 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
     if not function or function.type != 'member_access_expression':
         return None
     receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-    if not receiver or receiver.type not in ('identifier', 'typeof_expression', 'member_access_expression') or not name or name.type != 'identifier':
+    if not receiver or receiver.type not in ('identifier', 'typeof_expression', 'member_access_expression', 'invocation_expression') or not name or name.type != 'identifier':
         return None
     if receiver.type == 'typeof_expression':
         # typeof(T), including open/generic operands, has exact System.Type
@@ -3018,6 +3033,11 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
         reference = owner, 'external::System.Type'
     elif receiver.type == 'member_access_expression':
         reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases or {})
+    elif receiver.type == 'invocation_expression':
+        from csharp_scalar_binding import type_indexer_operand
+        if type_indexer_operand(receiver, method, owner, raw, codec, bindings, aliases or {}) != '@external::System.Type':
+            return None
+        reference = owner, 'external::System.Type'
     else:
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
         if not root or root[0] != 'type':

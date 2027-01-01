@@ -1,0 +1,21 @@
+using System.Collections.ObjectModel;
+namespace N {
+    public interface IItem { string Name { get; } }
+    public class Items<T> : KeyedCollection<long,T> where T : IItem {
+        protected override long GetKeyForItem(T item) => 0;
+        public bool ContainsName(string name) => false; // target:contains
+        private void AddToMap(T item) {} // target:map
+        public bool Check(T item) {
+            if (ContainsName(item.Name)) return false; // call:contains
+            return true;
+        }
+        protected override void InsertItem(int index, T item) {
+            base.InsertItem(index, item);
+            AddToMap(item); // call:map
+        }
+        private void Rebuild() {
+            foreach (T item in this)
+                AddToMap(item); // call:map
+        }
+    }
+}
