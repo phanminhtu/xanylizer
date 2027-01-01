@@ -968,7 +968,7 @@ class ExtensionBindings:
         if not function or function.type != 'member_access_expression' or not arguments:
             return None
         receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-        if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'identifier':
+        if not receiver or receiver.type not in ('identifier', 'member_access_expression', 'invocation_expression') or not name or name.type != 'identifier':
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         candidates = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
@@ -976,7 +976,13 @@ class ExtensionBindings:
                 spelling in OBJECT_MEMBERS or not cli_extension_absent(spelling, bindings, namespaces)):
             return None
         definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
-        reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+        def exact_dictionary(node):
+            if node.type == 'invocation_expression':
+                value = bindings.source_instance_dictionary_result(node, method, owner, raw, codec, aliases)
+                return (owner, value[1:]) if value else None
+            return bindings.declared_dictionary_reference(node, method, owner, raw, codec, aliases)
+
+        reference = exact_dictionary(receiver)
         slots = generic_parts(reference[1]) if reference else None
         if (not slots or slots[0] != 'external::' + definition or len(slots[1]) != 2 or
                 definition in bindings.types or
@@ -988,9 +994,9 @@ class ExtensionBindings:
                 continue
             children = [c for c in argument.children if c.type != 'comment']
             if (argument.type != 'argument' or argument.child_by_field_name('name') or
-                    len(children) != 1 or children[0].type not in ('identifier', 'member_access_expression')):
+                    len(children) != 1 or children[0].type not in ('identifier', 'member_access_expression', 'invocation_expression')):
                 return None
-            ref = bindings.declared_dictionary_reference(children[0], method, owner, raw, codec, aliases)
+            ref = exact_dictionary(children[0])
             if not ref or ref[1] != reference[1]:
                 return None
             values.append('@' + ref[1])

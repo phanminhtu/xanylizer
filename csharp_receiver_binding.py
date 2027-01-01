@@ -472,6 +472,8 @@ class ReceiverBindings:
         self.grouped_source_returns = {}
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.closed_dictionary_result_methods = {}
+        self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
         self.nominal_result_names = set()
         self.static_scalar_result_methods = {}
@@ -2686,7 +2688,19 @@ class ReceiverBindings:
         """Resolve a closed source nominal result after exact overload applicability."""
         return self._source_instance_result(node, method, owner, raw, codec, aliases, nominal=True)
 
-    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal):
+    def closed_dictionary_value(self, value):
+        """Exact closed CLR Dictionary<K,V> value, not a lossy [key] reference."""
+        parts = generic_parts(value) if value else None
+        definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        return bool(parts and parts[0] == '@external::' + definition and len(parts[1]) == 2 and
+                    '!' not in value and '~' not in value and definition not in self.types and
+                    self.external_types.get(definition, (None,))[0] == 'class')
+
+    def source_instance_dictionary_result(self, node, method, owner, raw, codec, aliases):
+        """Prove an exact closed Dictionary instance result with identity arguments."""
+        return self._source_instance_result(node, method, owner, raw, codec, aliases, nominal=True, dictionary=True)
+
+    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False):
         from csharp_scalar_binding import scalar_arguments, select_overload, known_enum
         from csharp_method_candidates import SCALAR_TYPES
 
@@ -2699,7 +2713,7 @@ class ReceiverBindings:
         if not receiver or not member or member.type != 'identifier':
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-        if nominal and name not in self.nominal_result_names:
+        if nominal and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
             return None
         reference = None
         if receiver.type == 'identifier':
@@ -2736,7 +2750,13 @@ class ReceiverBindings:
                 return None
             current = parent
         key = target, name
-        rows = (self.nominal_result_methods if nominal else self.scalar_result_methods).get(key)
+        rows = (self.closed_dictionary_result_methods if dictionary else
+                self.nominal_result_methods if nominal else self.scalar_result_methods).get(key)
+        # Every overload must be represented by an exact closed-result
+        # signature. Unknown, generic, params and non-dictionary results
+        # remain blockers, even if another overload is easy to identify.
+        if dictionary and len(rows or ()) != len(self.nominal_result_methods.get(key, ())):
+            return None
         if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
             return None
         # Do not discard an inaccessible or unsupported competing signature:
@@ -2772,12 +2792,24 @@ class ReceiverBindings:
                     return ref[1][1:]
                 return None
             values = positional_literal_arguments(node, raw, codec, scoped_value=typed_operand, allow_element=True)
+        def exact_argument(value):
+            if value in SCALAR_TYPES | {'object', 'null'} or known_enum(value, self):
+                return True
+            return bool(dictionary and isinstance(value, str) and value.startswith('@external::') and value[11:] not in self.types and
+                        self.external_types.get(value[11:], (None,))[0] in ('class', 'struct', 'interface'))
+
         if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ()) or
-                any(value not in SCALAR_TYPES | {'object', 'null'} and not known_enum(value, self) for value in values)):
+                any(not exact_argument(value) for value in values)):
             return None
         signatures = {i: row[0] for i, row in enumerate(rows)}
         selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=self)
         value = rows[selected][1] if selected is not None else None
+        if dictionary:
+            if (selected is not None and list(signatures[selected]) == list(values) and
+                    self.closed_dictionary_value(value)):
+                self.proven_nominal_arguments[node.id] = tuple(values)
+                return value
+            return None
         if nominal:
             if value and self.resolve(('', value[1:])) in self.classes:
                 # Reuse the exact positional argument types only after the

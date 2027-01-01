@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    sealed class Store {
+        public static Store Instance { get; } = new Store(); // target:instance
+        public Dictionary<string,string> GetHeaders(Uri address) => new Dictionary<string,string>(); // target:get
+        public Dictionary<string,string> GetHeaders(string name) => new Dictionary<string,string>(); // target:getText
+    }
+    class Reader {
+        public Uri Address { get; private set; } = new Uri("https://example.invalid"); // target:address
+        void Run(Dictionary<string,string> headers) {
+            headers.Combine(Store.Instance.GetHeaders(Address)); // call:combine,get
+            Store.Instance.GetHeaders(Address).Combine(headers); // call:combine,get
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Combine(this Dictionary<string,string> main, Dictionary<string,string> target) {} // target:combine
+        public static string Combine(this string left, string right) => left + right;
+    }
+}

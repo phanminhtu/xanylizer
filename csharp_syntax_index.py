@@ -946,6 +946,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        if (supported and not node.has_error and 'static' not in modifiers and
+                                returns.type in ('generic_name', 'qualified_name')):
+                            value = bindings.value_type(returns, projected, codec, owner, node, aliases)
+                            if bindings.closed_dictionary_value(value):
+                                signature = scalar_signature(node, projected, codec, bindings=bindings,
+                                                             owner=owner, aliases=aliases)
+                                if (signature is not None and not signature.params and not any(signature.modes) and
+                                        not any(signature.optional)):
+                                    bindings.closed_dictionary_result_methods.setdefault((owner, spelling), []).append(
+                                        (signature, value, assembly_accessible(modifiers)))
+                                    bindings.closed_dictionary_result_names.add(spelling)
                         if supported and 'static' in modifiers and not primitive and reference and '<' not in reference[1]:
                             static_nominal_target = bindings.resolve(reference)
                             static_nominal_signature = scalar_signature(
