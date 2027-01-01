@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (guarded_out_callback_arguments, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -3439,6 +3439,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('verified_array_callback', owner)
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if receiver is not None and receiver.type == 'identifier' and bindings.captured_guard_out_kind(
+                    receiver, parent, projected, codec):
+                # Do not let an inferred captured receiver take the ordinary
+                # arity-only fallback when its callback arguments are unknown.
+                ordinary_arguments = guarded_out_callback_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                if ordinary_arguments is None or arity is not None:
+                    continue
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] in ('name', 'static_type')):
                 type_reference = target_owner[1][2] if target_owner[0] == 'name' else target_owner[1]
@@ -4451,6 +4458,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if not target_owner:
                     continue
             if getattr(arguments, 'nested_lambda_capture', False) and not lexical_outer_exact:
+                continue
+            if hasattr(arguments, 'guarded_out_callback') and (
+                    lookup_mode != 'typed' or target_owner != arguments.guarded_out_callback or
+                    len(methods.get((target_owner, target), ())) != 1):
                 continue
             targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arity is None:

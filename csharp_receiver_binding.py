@@ -7005,6 +7005,67 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def captured_guard_out_kind(self, node, method, raw, codec):
+        """Explicit out local captured after a direct terminating negative guard."""
+        if node.type != 'identifier' or method.type != 'method_declaration' or method.has_error:
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        ranges = local_scope_ranges(method, raw, codec)
+        if not ranges or spelling not in ranges or ranges[spelling] is not None:
+            return None
+        current, callback = node.parent, None
+        while current and current != method:
+            if current.type == 'lambda_expression':
+                if (callback is not None or current.has_error or
+                        any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                            for c in current.named_children)):
+                    return None
+                callback = current
+                shadows = anonymous_shadows(node, method, raw, codec)
+                if shadows is None or spelling in shadows:
+                    return None
+            elif current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                                  'switch_statement', 'labeled_statement'):
+                return None
+            if current.type == 'foreach_statement':
+                variable = current.child_by_field_name('left')
+                if not variable or variable.type != 'identifier' or raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling:
+                    return None
+            elif current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                    current, spelling, raw, codec) is not False:
+                return None
+            if current.type == 'block':
+                if spelling in self.local_declarations(current, raw, codec):
+                    return None
+                if callback is not None:
+                    declarations = self.explicit_out_declarations(current, raw, codec)
+                    if spelling in declarations:
+                        entry = declarations[spelling]
+                        if not entry:
+                            return None
+                        kind, declaration, call, statement = entry
+                        if (kind.type == 'implicit_type' or statement.type != 'if_statement' or
+                                statement.has_error or statement.end_byte > callback.start_byte or
+                                statement.child_by_field_name('alternative')):
+                            return None
+                        condition = statement.child_by_field_name('condition')
+                        if (not condition or condition.type != 'prefix_unary_expression' or
+                                not any(c.type == '!' for c in condition.children)):
+                            return None
+                        negated = [c for c in condition.named_children if c.type != 'comment']
+                        if negated != [call]:
+                            return None
+                        branch = statement.child_by_field_name('consequence')
+                        items = [c for c in branch.named_children if c.type != 'comment'] if branch and branch.type == 'block' else [branch]
+                        if (not items or not items[-1] or items[-1].type not in ('return_statement', 'throw_statement') or
+                                any(c.type != 'expression_statement' for c in items[:-1]) or
+                                any(c.type == 'labeled_statement' and statement.end_byte < c.start_byte < callback.start_byte
+                                    for c in current.named_children)):
+                            return None
+                        return kind
+            current = current.parent
+        return None
+
     def explicit_out_kind(self, node, method, raw, codec):
         entry = self.visible_out_declaration(node, method, raw, codec)
         return entry[0] if entry and entry[0].type != 'implicit_type' else None
@@ -7775,7 +7836,8 @@ class ReceiverBindings:
 
         name = text(node)
         declared_kind = (self.positive_pattern_kind(node, method, raw, codec) or
-                         self.explicit_deconstruction_kind(node, method, raw, codec))
+                         self.explicit_deconstruction_kind(node, method, raw, codec) or
+                         self.captured_guard_out_kind(node, method, raw, codec))
         entry = self.visible_out_declaration(node, method, raw, codec) if not declared_kind else None
         if entry and entry[0].type != 'implicit_type':
             declared_kind = entry[0]

@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+namespace N {
+    class Record {}
+    class Table {
+        public Record Create(object value = null, string name = null) => new Record(); // target:create
+        public int Insert(IEnumerable<Record> rows, ref string message) => 0; // target:insert
+    }
+    class Caller {
+        async Task Run(Dictionary<string,Table> tables, string[] files) {
+            if(!tables.TryGetValue("raw",out Table table)) {
+                Console.WriteLine("missing");
+                return;
+            }
+            try {
+                for(int i=0;i<files.Length;i++) {
+                    try {
+                        var result = await Task.Run(() => {
+                            List<Record> rows = new List<Record>();
+                            foreach(string file in files) {
+                                Record row = table.Create(); // call:create
+                                rows.Add(row);
+                            }
+                            string message = string.Empty;
+                            int inserted = table.Insert(rows,ref message); // call:insert
+                            return inserted;
+                        });
+                    } catch { }
+                }
+            } catch { }
+        }
+    }
+}
