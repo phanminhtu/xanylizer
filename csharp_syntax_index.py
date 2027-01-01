@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_type_position_only_shadow, type_position_only_shadow)
@@ -1091,6 +1091,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 elif (reference and reference[1].startswith('#') and reference[1].endswith('[]') and
                       readable and not modifiers & {'static', 'const', 'fixed'}):
                     bindings.scalar_element_members[key] = reference
+                if key in bindings.scalar_members:
+                    bindings.mutable_instance_fields.pop(key, None)
+                elif (node.type == 'field_declaration' and scalar and
+                        not modifiers & {'static', 'readonly', 'const', 'fixed'}):
+                    bindings.mutable_instance_fields[key] = (scalar, assembly_readable or protected_readable)
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
                 if (node.type == 'property_declaration' and not readable and accessors and scalar and
                         scalar.startswith('@global::') and kind and kind.type == 'identifier' and
@@ -2516,6 +2521,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 ordinary_arguments = (own_params_capture_argument(
                     node, parent, projected, codec, bindings, owner, aliases) or
                     own_fixed_capture_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if (ordinary_arguments is None and arity is None and receiver is not None and
+                    isinstance(target_owner, tuple) and target_owner[0] == 'type'):
+                ordinary_arguments = switch_ref_field_arguments(node, parent, projected, codec,
+                                                                 bindings, owner, aliases)
             if (ordinary_arguments is None and isinstance(target_owner, tuple) and
                     target_owner[0] == 'constrained_type' and parent.type == 'local_function_statement'):
                 ordinary_arguments = bindings.constrained_local_function_arguments(
@@ -2752,6 +2761,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             # positional proof; typed calls can additionally use a known
             # ordinary scalar-to-object vector with validated named slots.
             named = any(getattr(arguments, 'names', ()))
+            if getattr(arguments, 'switch_ref_fields', False):
+                if not typed or static_context:
+                    return None
+                declaring = bindings.method_owner(caller, name, methods, nonmethods, 'typed', nearest_known_group=True)
+                if declaring != caller:
+                    return None
+                group = methods.get((declaring, name), ())
+                if len(group) != 1:
+                    return None
+                row = rows_by_owner[declaring][group[0]]
+                info = method_info.get((declaring, *row[2:5]), {})
+                sig = all_signatures.get((declaring, *row[2:5]))
+                if (not info.get('public') or info.get('static') or info.get('override') or
+                        not info.get('supported') or sig is None or sig.generic_arity or sig.params or
+                        sig.constraints or any(sig.optional) or list(sig) != list(arguments) or
+                        tuple(sig.modes) != tuple(arguments.modes)):
+                    return None
+                return declaring
             if (static_context or arguments is None or len(arguments) != count or named and not typed or
                     any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
                 return None
@@ -3395,6 +3422,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 candidate_signatures = generic_signatures if arity is not None else all_signatures
             else:
                 candidate_signatures = generic_signatures if arity is not None else base_signatures if is_base else signatures
+            if getattr(arguments, 'switch_ref_fields', False):
+                if (lookup_mode != 'typed' or not receiver_reference or
+                        bindings.resolve(receiver_reference) != target_owner or
+                        len(methods.get((target_owner, target), ())) != 1 or len(targets) != 1):
+                    continue
+                info = method_info.get((target_owner, *rows_by_owner[target_owner][targets[0]][2:5]), {})
+                if not info.get('public') or info.get('static') or info.get('override'):
+                    continue
             has_generic = any(method_info.get((target_owner, *rows_by_owner[target_owner][i][2:5]), {}).get('arity', 0)
                               for i in targets)
             target_id = select_overload(arguments, targets, {

@@ -1354,6 +1354,94 @@ def own_class_slot_arguments(invocation, method, raw, codec, bindings, owner, al
     return result
 
 
+def switch_ref_field_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Direct switch case, explicit initialized local and mutable source fields passed by ref."""
+    from csharp_receiver_binding import local_names, static_scope
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) < 2 or not all(c.type == 'argument' and any(p.type == 'ref' for p in c.children) for c in rows):
+        return None
+    if (method.type != 'method_declaration' or method.has_error or invocation.has_error or
+            static_scope(method, raw, codec) or owner not in bindings.classes):
+        return None
+    statement = invocation.parent
+    scope = statement.parent if statement and statement.type == 'expression_statement' else None
+    if not scope or scope.type != 'switch_section' or scope.has_error:
+        return None
+    current = scope.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'switch_section'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    function = invocation.child_by_field_name('function')
+    instance = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    if not instance or instance.type != 'identifier':
+        return None
+    root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(reference) if reference else None
+    if target not in bindings.classes or bindings.type_parameters.get(target):
+        return None
+    names = local_names(method, raw, codec)
+    if names is None:
+        return None
+    values, found_local, found_field = [], False, False
+    for row in rows:
+        children = [c for c in row.children if c.type != 'comment']
+        if len(children) != 2 or children[0].type != 'ref' or children[1].type != 'identifier':
+            return None
+        operand = children[1]
+        spelling = text(operand, raw, codec).removeprefix('@')
+        entry = bindings.local_declarations(scope, raw, codec).get(spelling)
+        if entry:
+            decl_stmt, declaration, variables, variable = entry
+            kind = declaration.child_by_field_name('type')
+            n = variable.child_by_field_name('name')
+            if (decl_stmt.end_byte > statement.start_byte or len(variables) != 1 or not kind or
+                    kind.type == 'implicit_type' or
+                    any(c.type not in ('variable_declaration',';', 'comment') for c in decl_stmt.children) or
+                    not any(c != n and c.type != 'comment' for c in variable.named_children)):
+                return None
+            value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+            if value not in SCALAR_TYPES | {'object'}:
+                return None
+            found_local = True
+        else:
+            if spelling in names:
+                return None
+            declaring, seen, value = owner, set(), None
+            while declaring in bindings.classes and declaring not in seen:
+                seen.add(declaring)
+                key = declaring, spelling
+                if key in bindings.scalar_members:
+                    field = bindings.mutable_instance_fields.get(key)
+                    if not field or declaring != owner and not field[1]:
+                        return None
+                    candidate = field[0]
+                    if candidate in SCALAR_TYPES | {'object'}:
+                        value = candidate
+                    elif (candidate.startswith('@external::') and candidate[11:] not in bindings.types and
+                          bindings.external_types.get(candidate[11:], (None,))[0] == 'struct'):
+                        value = candidate
+                    break
+                if (key in bindings.method_returns or key in bindings.nested_names or key in bindings.static_member_types or
+                        declaring in bindings.incomplete_type_bases or bindings.type_parameters.get(declaring)):
+                    return None
+                declaring = bindings.resolve(bindings.bases.get(declaring), base=True)
+            if value is None:
+                return None
+            found_field = True
+        values.append(value)
+    if not found_local or not found_field:
+        return None
+    result = ScalarArguments(values, [None] * len(values), [], ['ref'] * len(values))
+    result.switch_ref_fields = True
+    return result
+
+
 def own_fixed_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Identity types of ordinary captured locals/parameters in one lexical lambda."""
     from csharp_receiver_binding import anonymous_shadows, local_names
@@ -3121,6 +3209,13 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'switch_ref_fields', False):
+        if len(targets) != 1:
+            return None
+        sig = signatures.get(targets[0])
+        return targets[0] if (isinstance(sig, ScalarSignature) and not sig.generic_arity and not sig.params and
+                              not sig.constraints and not any(sig.optional) and list(sig) == list(arguments) and
+                              tuple(sig.modes) == tuple(arguments.modes)) else None
     if hasattr(arguments, 'own_class_slot_identity'):
         if (not bindings or declaring != arguments.own_class_slot_identity or len(targets) != 1 or
                 len(arguments) != 1 or any(arguments.names) or any(arguments.modes) or arguments.type_arguments):

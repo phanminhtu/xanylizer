@@ -494,6 +494,7 @@ class ReceiverBindings:
         self.public_members = set()
         self.instance_members = set()
         self.writable_members = set()
+        self.mutable_instance_fields = {}
         self.public_writable_members = set()
         self.assembly_instance_readable = set()
         self.assembly_instance_writable = set()

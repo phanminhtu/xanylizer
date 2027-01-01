@@ -57,6 +57,28 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_switch_ref_fields_require_mutability_identity_and_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/explicit_ref_field_switch.cs.fixture'
+        source = original.read_text().replace('// call:dialog', '// skip')
+        metadata = original.with_name('explicit_ref_field_switch.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            for variant in (
+                    source.replace('protected DateTime Start, End;', 'protected readonly DateTime Start, End;'),
+                    source.replace('protected DateTime Start, End;', 'protected DateTime Start { get; set; } protected DateTime End;'),
+                    source.replace('protected DateTime Start, End;', 'private DateTime Start, End;'),
+                    source.replace('bool flag = false;', 'var flag = false;'),
+                    source.replace('bool flag = false;', 'bool flag = false; break; case 1:'),
+                    source.replace('void Run(int choice)', 'static void Run(int choice)'),
+                    source.replace('ref DateTime end)', 'out DateTime end)'),
+                    source.replace('ref DateTime end) {}', 'ref DateTime end) {}\n        public void ShowDialog(ref bool flag, ref DateTime start, ref object end) {}')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_own_protected_capture_requires_closed_lexical_scope_and_unique_signature(self):
         import runpy
         root = Path(__file__).resolve().parent
