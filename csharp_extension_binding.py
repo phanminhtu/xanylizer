@@ -1357,7 +1357,7 @@ class ExtensionBindings:
         return outer_result(((body, inner_name, target),)) if target else None
 
     def typed_lambda_local_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Exact zero-argument scalar extension on an explicit local inside a lambda."""
+        """Exact scalar extension or one return hop from an explicit lambda local."""
         if (self.static_import or not namespaces or invocation.has_error or
                 method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
             return None
@@ -1365,8 +1365,7 @@ class ExtensionBindings:
         if not function or function.type != 'member_access_expression' or not arguments:
             return None
         receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-        if (not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier' or
-                any(c.type != 'comment' for c in arguments.named_children)):
+        if not receiver or not name or name.type != 'identifier':
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         if spelling not in self.methods:
@@ -1377,10 +1376,29 @@ class ExtensionBindings:
             current = current.parent
         if not current or current == method or current.type not in ('lambda_expression', 'anonymous_method_expression'):
             return None
-        primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
+        if receiver.type == 'identifier' and not any(c.type != 'comment' for c in arguments.named_children):
+            primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
+            values = []
+        elif receiver.type == 'invocation_expression':
+            inner, inner_args = receiver.child_by_field_name('function'), receiver.child_by_field_name('arguments')
+            root = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
+            # One zero-argument scalar-return hop from the same explicit
+            # local. The outer arguments must be independently exact
+            # positional literals, not invented callback captures.
+            if (not root or root.type != 'identifier' or not inner_args or
+                    any(c.type != 'comment' for c in inner_args.named_children)):
+                return None
+            selected = self.typed_lambda_local_call(receiver, method, owner, raw, codec, bindings, aliases, namespaces)
+            primitive = self.scalar_returns.get(selected[0][2]) if selected else None
+            from csharp_scalar_binding import positional_literal_arguments
+            values = positional_literal_arguments(invocation, raw, codec)
+            if values is None or any(value not in PRIMITIVES | {'null'} for value in values):
+                return None
+        else:
+            return None
         if not primitive:
             return None
-        target = self.resolve(spelling, primitive, 0, namespaces, [], bindings=bindings, require_applicable=True)
+        target = self.resolve(spelling, primitive, len(values), namespaces, values, bindings=bindings, require_applicable=True)
         return [(invocation, name, target)] if target else None
 
     def anonymous_object_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
