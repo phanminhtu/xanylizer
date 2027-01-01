@@ -166,7 +166,8 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
     cache[node.id] = None
     grouped_values = {}
     if extension_context:
-        if not bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1]):
+        if (not bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1]) and
+                not bindings.bind_external_array_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1])):
             grouped_values = bindings.framework_grouped_anonymous_values(
                 node, method, owner, raw, codec, aliases, extension_context[1]) or {}
 

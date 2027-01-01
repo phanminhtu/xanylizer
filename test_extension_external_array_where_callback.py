@@ -37,5 +37,30 @@ class ExternalArrayWhereCallbackTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 3)
 
+class ExternalArrayAnonymousSelectorTests(unittest.TestCase):
+    def test_unknown_select_inventory_and_array_member_abstain(self):
+        fixture = ROOT / 'tests/binding/anonymous_external_array_selector.cs.fixture'
+        source = fixture.read_text().replace('Value = p.Name });', 'Value = p.Name }); // skip')
+        metadata = json.loads(fixture.with_name('anonymous_external_array_selector.json').read_text())
+        for problem in ('select', 'array', 'source'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                if problem == 'select':
+                    data['System.Object'][29].pop('Select')
+                elif problem == 'array':
+                    data['System.Array'][2].append('Select')
+                else:
+                    text = text.replace('class Reader {', '''
+    static class Alternate {
+        public static R Select<R>(this PropertyInfo[] source, Func<Item,R> callback) => default;
+    }
+    class Item { public int Name { get; set; } }
+    class Reader {''')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 2)
+
 if __name__ == '__main__':
     unittest.main()
