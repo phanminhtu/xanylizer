@@ -37,7 +37,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dll', type=Path, required=True)
     parser.add_argument('--project', type=Path, required=True)
+    parser.add_argument('--oracle-cache', type=Path, help='Opt-in trusted local immutable Roslyn oracle cache; same exact compiler inputs only')
     parser.add_argument('--memory', action='store_true', help='Measure Python index allocations')
+    parser.add_argument('--model-cache', type=Path,
+                        help='Reuse validated Python syntax declaration and CLR metadata models in an external SQLite file; all semantic bindings are rebuilt.')
     parser.add_argument('--require-complete', action='store_true', help='Fail on any missed invocation or member access')
     args = parser.parse_args()
     tool_root = Path(__file__).resolve().parent.parent
@@ -46,8 +49,11 @@ def main():
     root = project.parent
     if not project.is_file() or project.suffix.lower() != '.csproj':
         parser.error('A C# project file is required.')
+    model_cache = args.model_cache.absolute() if args.model_cache else None
+    if model_cache is not None and (model_cache.is_symlink() or model_cache.resolve().is_relative_to(root)):
+        parser.error('Keep the model cache outside the project checkout, and do not use a symbolic link.')
     output = root / 'analysis-out'
-    if output.exists():
+    if output.exists() or output.is_symlink():
         parser.error('analysis-out already exists. Run in a clean checkout to preserve existing indexes.')
     dll = args.dll.resolve()
     if not dll.is_file():
@@ -56,11 +62,11 @@ def main():
     env.pop('XANYLIZER_INDEX_PROJECT', None)
     env.pop('XANYLIZER_DEEPFULL', None)
 
-    def run(command):
+    def run(command, return_process=False):
         result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, encoding='utf-8')
         if result.returncode:
             raise RuntimeError((result.stdout + '\n' + result.stderr)[-6000:])
-        return result.stdout
+        return result if return_process else result.stdout
 
     try:
         dirty = run(['git', 'status', '--porcelain', '--untracked-files=normal', '--', '.',
@@ -73,9 +79,25 @@ def main():
         if run(['git', 'status', '--porcelain', '--untracked-files=normal', '--', '.',
                 ':(exclude,glob)**/analysis-out/**', ':(exclude)AGENTS.md']).strip():
             raise ValueError('Build changed tracked or unignored project files.')
+        oracle = None
+        if args.oracle_cache:
+            from csharp_oracle_cache import evidence, restore, publish
+            cache = args.oracle_cache.resolve()
+            if cache.is_relative_to(root) or root.is_relative_to(cache):
+                raise ValueError('Specify a dedicated oracle cache outside the project checkout and its parents.')
+            try:
+                oracle = evidence(project, dll, export)
+                key, proof, git_cache = oracle
+                if restore(cache, key, proof, project, output, git_cache):
+                    print('Verified local oracle restored; C# compiler identity will be checked.')
+                env['XANYLIZER_CSHARP_CACHE'] = '1'
+            except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.CalledProcessError) as error:
+                print('Oracle cache unavailable; full Roslyn:', error)
+                oracle = None
         started = time.perf_counter()
-        run(['dotnet', str(dll), 'index', str(project)])
+        roslyn = run(['dotnet', str(dll), 'index', str(project)], return_process=True)
         roslyn_seconds = time.perf_counter() - started
+        oracle_hit = 'C#: whole index cache hit; manifest and all shards verified' in roslyn.stderr
         evaluated = output / 'msbuild-python.json'
         evaluated.write_text(export, encoding='utf-8')
         compare = runpy.run_path(str(tool_root / 'tools/compare-csharp-catalog.py'))['compare_catalog']
@@ -95,7 +117,7 @@ def main():
             tracemalloc.start()
         started = time.perf_counter()
         try:
-            syntax = Index(build_index(project, evaluated))
+            syntax = Index(build_index(project, evaluated, model_cache=model_cache))
             syntax_seconds = time.perf_counter() - started
             peak_bytes = tracemalloc.get_traced_memory()[1] if args.memory else None
         finally:
@@ -119,6 +141,21 @@ def main():
                    'compiler_inputs': inputs,
                    'roslyn_cli_seconds': round(roslyn_seconds, 3),
                    'python_build_index_seconds': round(syntax_seconds, 3), 'peak_python_bytes': peak_bytes}
+        if args.oracle_cache:
+            summary['roslyn_oracle_cache'] = 'reused' if oracle_hit else 'full'
+            if (oracle and inputs['verified'] and result['matched_positions'] and not result['issues'] and
+                    not any(result[name] for name in ('name_mismatches_count', 'roslyn_only_count', 'catalog_only_count'))):
+                try:
+                    # Recompute input identity after analysis (including refs)
+                    # before publishing a persistent immutable oracle.
+                    if evidence(project, dll, export)[:2] == oracle[:2]:
+                        publish(cache, *oracle[:2], project, output, oracle[2])
+                except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.CalledProcessError) as error:
+                    print('Oracle cache publication skipped:', error)
+        if model_cache is not None:
+            summary['python_model_cache'] = syntax.data['PythonFileModelCache']
+            if 'PythonAssemblyMetadataCache' in syntax.data:
+                summary['python_assembly_metadata_cache'] = syntax.data['PythonAssemblyMetadataCache']
         (output / 'csharp-verification-summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         print(json.dumps(summary, ensure_ascii=False))
         if any(kind != 'matched' for kind in edges['counts']):

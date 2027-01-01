@@ -1,7 +1,7 @@
 name: Verify
 on:
   push:
-    branches: [main]
+    branches: [main, xany-013-b25-cache-verified-candidate-20270101]
     paths-ignore:
       - 'csharp_receiver_binding.py'
       - 'csharp_scalar_binding.py'
@@ -62,6 +62,11 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/verify-windows-python-migration.ps1
+      - name: Verify opt-in binding diagnostics preserve index bytes
+        run: |
+          python tools/test_diagnose_invocation_gap_groups.py
+          python tools/test_diagnose_access_gap_groups.py
+          python tools/test_diagnose_binding_gap_groups.py
       - if: runner.os != 'Windows' && github.event_name == 'workflow_dispatch' && inputs.full_index
         run: python tools/verify-csharp-self.py --dll bin/Debug/net9.0/Xanylizer.dll
       - if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.full_index
