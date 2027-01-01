@@ -43,7 +43,16 @@ def value_type(node, raw, codec, bindings, owner, context, aliases):
     if node.type == 'predefined_type':
         spelling = text(node, raw, codec)
         return spelling if spelling in SCALAR_TYPES or spelling == 'object' else None
-    return bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
+    value = bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
+    if value == '@external::System.String':
+        # The CLR nominal name and C# predefined keyword describe the
+        # same overload type. Normalize only the exact resolved framework
+        # identity; source String classes/aliases remain nominal.
+        info = bindings.external_types.get('System.String', ())
+        if (info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.String' not in bindings.types):
+            return 'string'
+    return value
 
 
 def external_enum(value, bindings):

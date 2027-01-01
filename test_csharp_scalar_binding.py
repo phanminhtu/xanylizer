@@ -8,6 +8,25 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_clr_string_alias_requires_exact_framework_identity(self):
+        from csharp_scalar_binding import value_type
+        from types import SimpleNamespace
+        node = SimpleNamespace(type='identifier')
+        info = ('class', ('System.Object',), frozenset(), '')
+        bindings = SimpleNamespace(value_type=lambda *args: '@external::System.String',
+                                   external_types={'System.String': info}, types=set())
+        call = lambda: value_type(node, b'', 'utf-8', bindings, 'N.Consumer', None, {})
+        self.assertEqual(call(), 'string')
+        bindings.external_types.clear()
+        self.assertEqual(call(), '@external::System.String')
+        bindings.external_types['System.String'] = ('class', ('Other.Base',), frozenset(), '')
+        self.assertEqual(call(), '@external::System.String')
+        bindings.external_types['System.String'] = info
+        bindings.types.add('System.String')
+        self.assertEqual(call(), '@external::System.String')
+        bindings.value_type = lambda *args: '@global::N.String'
+        self.assertEqual(call(), '@global::N.String')
+
     def test_scoped_named_explicit_generic_creation_argument_requires_closed_nominal_types(self):
         owner, model, filter_type = 'N.Caller', 'N.Model', 'N.Filter'
         for expression, expected in (
