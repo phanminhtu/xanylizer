@@ -1067,15 +1067,35 @@ class ReceiverBindings:
         """A complete external class path has no nested type with this name."""
         if not reference or not reference[1].startswith('external::'):
             return False
-        current, seen = reference[1][10:], set()
+        parts = generic_parts(reference[1])
+        current, arity = ((parts[0][10:], len(parts[1])) if parts else (reference[1][10:], 0))
+        seen = set()
         while current and current not in seen:
             info = self.external_types.get(current)
-            if not info or info[0] != 'class' or len(info) <= 15 or name in info[15]:
+            match = re.search(r'`(\d+)$', current)
+            if (not info or current in self.types or info[0] != 'class' or len(info) <= 15 or
+                    name in info[15] or (int(match.group(1)) if match else 0) != arity or len(seen) >= 64):
                 return False
             seen.add(current)
+            generic_base = info[7][0] if len(info) >= 8 and isinstance(info[7], (tuple, list)) and len(info[7]) == 2 else None
             if current == 'System.Object':
-                return True
-            current = info[1][0] if info[1] else None
+                return not info[1] and not generic_base
+            if not info[1]:
+                return False
+            if info[1][0] is None:
+                # A generic CLR base is encoded separately from the nominal
+                # parent. Only a proved direct VAR substitution may continue
+                # this nested-name absence search through its definition.
+                if (not isinstance(generic_base, (tuple, list)) or len(generic_base) != 2 or
+                        not isinstance(generic_base[0], str) or not isinstance(generic_base[1], (tuple, list)) or
+                        not generic_base[1] or
+                        not all(type(i) is int and 0 <= i < arity for i in generic_base[1])):
+                    return False
+                current, arity = generic_base[0], len(generic_base[1])
+            elif generic_base:
+                return False
+            else:
+                current, arity = info[1][0], 0
         return False
 
     def nested_type_visible(self, target, caller=None):

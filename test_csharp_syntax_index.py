@@ -214,6 +214,29 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 2)
 
+    def test_external_generic_nested_absence_requires_complete_base_slots_and_inventory(self):
+        base = Path(__file__).resolve().parent
+        metadata = json.loads((base / 'tests/binding/lexical_nested_type_generic_cli_base.json').read_text())
+        types = {name: tuple(info) for name, info in metadata.items()}
+        bindings = ReceiverBindings(['N.Outer'], external_types=types)
+        reference = ('N.Outer', 'external::System.ComponentModel.BindingList' + chr(96) + '1<global::N.Outer>')
+        self.assertTrue(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        self.assertFalse(bindings.external_nested_type_absent(
+            ('N.Outer', 'external::System.ComponentModel.BindingList' + chr(96) + '1<global::N.Outer,#int>'), 'Descriptor'))
+        parent = 'System.Collections.ObjectModel.Collection' + chr(96) + '1'
+        original = types[parent]
+        types[parent] = original[:15] + (['Descriptor'],) + original[16:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[parent] = original[:15]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[parent] = original
+        child = 'System.ComponentModel.BindingList' + chr(96) + '1'
+        original = types[child]
+        types[child] = original[:7] + ((None, ()),) + original[8:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[child] = original[:7] + (((parent, (1,)), ()),) + original[8:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
