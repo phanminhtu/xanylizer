@@ -224,6 +224,16 @@ Lệnh chỉ xuất bản xem trước và SHA-256 của tệp, không ghi mã n
 được xác nhận bằng binding của trình biên dịch. Dùng `replace --named-arguments`
 khi cần chỉnh sửa có kiểm tra bằng Roslyn.
 
+Xem trước có giới hạn từ index Python Syntax V2 đã được tạo và còn mới:
+
+```powershell
+python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE.cs --syntax-index analysis-out/python-syntax/index.json --diff
+```
+
+Chỉ hỗ trợ lời gọi trực tiếp qua tham số có kiểu source rõ ràng và các đối số
+nguyên thủy khớp chính xác với chữ ký public bắt buộc. Kết quả vẫn là gợi ý,
+không xác nhận binding của trình biên dịch và không dùng để apply mã nguồn.
+
 Để xem trước một số trường hợp bỏ `RuntimeHelpers.GetObjectValue`
 
 ```powershell

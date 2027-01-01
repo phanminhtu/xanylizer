@@ -81,9 +81,14 @@ if __name__ == '__main__':
     parser.add_argument('--root', type=Path)
     parser.add_argument('--file', type=Path, required=True)
     parser.add_argument('--diff', action='store_true')
+    parser.add_argument('--syntax-index', type=Path, help='Read-only bounded source invocation hints from a fresh Python Syntax V2 index; never authorizes apply.')
     args = parser.parse_args()
     try:
-        result = named_preview(args.project, args.evaluated, args.file, args.root, args.diff)
-    except (ImportError, OSError, ValueError) as error:
+        if args.syntax_index:
+            from csharp_named_index_preview import indexed_named_preview
+            result = indexed_named_preview(args.project, args.evaluated, args.file, args.syntax_index, args.root, args.diff)
+        else:
+            result = named_preview(args.project, args.evaluated, args.file, args.root, args.diff)
+    except (ImportError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
         parser.exit(1, 'Named argument preview failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

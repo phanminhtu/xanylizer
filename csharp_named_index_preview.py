@@ -1,0 +1,309 @@
+"""Read-only named-argument hints from a fresh Python Syntax V2 source index.
+
+The index records candidate source invocations, not compiler binding. This
+module independently requires a narrow exact lexical receiver and primitive
+identity signature before proposing edit bytes. It never authorizes apply.
+"""
+import difflib
+import hashlib
+from pathlib import Path
+
+from csharp_method_candidates import SCALAR_TYPES
+from csharp_index_evidence import verify_tracked_source
+from csharp_preprocessor import symbol_names
+from csharp_scalar_binding import numeric_literal_type
+from csharp_syntax import parse_source, source_position
+from csharp_type_uses import TYPE_DECLARATIONS
+from project_evidence import local_path, msbuild_evidence
+from query_index import Index
+
+
+def nodes(root):
+    """Walk one already verified source file."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(node.named_children))
+
+
+def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=False):
+    project = Path(project).resolve()
+    root = Path(root).resolve() if root else project.parent
+    index = Index(index_path)
+    data = index.data
+    if (data.get('Format') != 2 or data.get('Engine') != 'PythonTreeSitter' or
+            data.get('AnalysisLevel') != 'Syntax' or data.get('Project') != project.name or
+            not project.is_file() or project.parent != root or
+            (index.path.parent / data.get('SourceRoot', '')).resolve() != root or
+            data.get('WorkspaceDiagnostics') or data.get('CompilerErrors') or
+            not index.query('status')['fresh']):
+        raise ValueError('A fresh Python Syntax V2 index for this project is required.')
+    hashes = data.get('PythonSyntaxSources')
+    if not isinstance(hashes, dict) or not hashes:
+        raise ValueError('The syntax index has no source hashes.')
+    # Verify the same supplied compile list and preprocessor options without
+    # re-evaluating the project or opening unrelated source for this feature.
+    evidence = msbuild_evidence(evaluated, project)
+    compile_items = evidence['items'].get('Compile')
+    if compile_items is None or 'DefineConstants' not in evidence['properties']:
+        raise ValueError('Evaluated Compile items and DefineConstants are required.')
+    files = []
+    for row in compile_items:
+        path = local_path(row.get('FullPath') or row['Identity'], project.parent)
+        if not path or not path.is_relative_to(root):
+            raise ValueError('An evaluated source lies outside the project.')
+        files.append(path.relative_to(root).as_posix())
+    if (len(files) != len(set(files)) or set(files) != set(hashes) or
+            sorted(symbol_names(evidence['properties']['DefineConstants'])) !=
+            sorted(data.get('PythonDefineConstants', []))):
+        raise ValueError('The evaluated inputs differ from the syntax index.')
+
+    documents = {}
+    def read(name):
+        if name not in hashes:
+            raise ValueError('Source is absent from the syntax index: ' + name)
+        path = (root / name).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError('Source is outside the project.')
+        if name not in documents:
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != hashes[name]:
+                raise ValueError('Source changed since indexing: ' + name)
+            verify_tracked_source(root,name,raw)
+            codec, tree = parse_source(raw)
+            # This narrow mode does not map projected/inactive syntax.
+            if tree.root_node.has_error or any(n.type.startswith('preproc_') for n in nodes(tree.root_node)):
+                documents[name] = raw, codec, None
+            else:
+                documents[name] = raw, codec, tree
+        return documents[name]
+
+    path = (root / file).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError('File is outside the project root.')
+    relative = path.relative_to(root).as_posix()
+    raw, codec, tree = read(relative)
+
+    def text(node, source=raw, encoding=codec):
+        return source[node.start_byte:node.end_byte].decode(encoding) if node else ''
+
+    def position(node, source, encoding, name):
+        pos = source_position(source,node,encoding,name)
+        return pos['line'],pos['column']
+
+    type_entries = {r[0]: r for r in data['Types']}
+    # Only source types whose verified index shard covers this particular
+    # file are candidates for the lexical caller owner.
+    caller_types = [r[0] for r in data['Types'] if len(r) > 8 and relative in r[8]]
+    anchor_cache, method_cache, group_cache = {}, {}, {}
+    def type_anchor(declaration, source, encoding, name, candidates):
+        ident = declaration.child_by_field_name('name')
+        if not ident:
+            return None
+        line,column = position(ident,source,encoding,name)
+        key = name,line,column,tuple(candidates)
+        if key in anchor_cache:
+            return anchor_cache[key]
+        matches = []
+        for owner in candidates:
+            if (chr(96) in owner or '+' in owner or owner.startswith('file:') or
+                    owner.rpartition('.')[2] != text(ident,source,encoding).removeprefix('@')):
+                continue
+            for item in index.at(owner,name,line,column,limit=0)['items']:
+                symbol = item.get('symbol') or {}
+                if item['relation'] == 'declaration' and symbol.get('kind') == 'NamedType' and symbol.get('id'):
+                    matches.append((owner,symbol['id']))
+        anchor_cache[key] = matches[0] if len(matches) == 1 else None
+        return anchor_cache[key]
+
+    def ordinary_parameters(method, source, encoding):
+        params = method.child_by_field_name('parameters')
+        if (not params or any(c.type in ('type_parameter_list','explicit_interface_specifier') for c in method.named_children) or
+                any(c.type == 'params' for c in params.children)):
+            return None
+        result = []
+        for param in params.named_children:
+            if param.type == 'comment':
+                continue
+            kind, name = param.child_by_field_name('type'),param.child_by_field_name('name')
+            if (param.type != 'parameter' or not kind or not name or name.type != 'identifier' or
+                    [c for c in param.children if c.type != 'comment'] != [kind,name]):
+                return None
+            spelling = text(name,source,encoding)
+            if not spelling.removeprefix('@').isidentifier():
+                return None
+            result.append((text(kind,source,encoding),spelling,kind))
+        return result if len({n.removeprefix('@') for _,n,_ in result}) == len(result) else None
+
+    def literal_kind(node):
+        if node.type in ('integer_literal','real_literal'):
+            return numeric_literal_type(node.type,text(node))
+        if node.type in ('string_literal','verbatim_string_literal','raw_string_literal'):
+            return 'string' if not text(node).lower().endswith('u8') else None
+        return {'boolean_literal':'bool','character_literal':'char'}.get(node.type)
+
+    def references(owner,node):
+        line,column = position(node,raw,codec,relative)
+        return [item for item in index.at(owner,relative,line,column,limit=0)['items']
+                if item.get('relation') == 'reference' and item.get('kind') == 'SyntaxInvocation']
+
+    skipped, edits = {}, []
+    def skip(reason):
+        skipped[reason] = skipped.get(reason, 0) + 1
+
+    if tree is None:
+        skip('unsupported_source_projection_or_syntax')
+    else:
+        for call in nodes(tree.root_node):
+            if call.type != 'invocation_expression':
+                continue
+            function = call.child_by_field_name('function')
+            receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+            member = function.child_by_field_name('name') if receiver else None
+            args = call.child_by_field_name('arguments')
+            rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            if not rows:
+                continue
+            if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                    not call.parent or call.parent.type not in ('expression_statement','return_statement')):
+                skip('unsupported_call_shape')
+                continue
+            block = call.parent.parent
+            method = block.parent if block and block.type == 'block' else None
+            caller = method.parent.parent if method and method.type == 'method_declaration' and method.parent else None
+            if (not caller or caller.type != 'class_declaration' or method.child_by_field_name('body') != block or
+                    any(c.type == 'type_parameter_list' for c in caller.named_children)):
+                skip('unsupported_scope')
+                continue
+            caller_anchor = type_anchor(caller,raw,codec,relative,caller_types)
+            formal = ordinary_parameters(method,raw,codec)
+            if not caller_anchor or formal is None:
+                skip('unverified_caller_or_receiver')
+                continue
+            parameters = {n.removeprefix('@'):(t,k) for t,n,k in formal}
+            receiver_name = text(receiver).removeprefix('@')
+            if receiver_name not in parameters:
+                skip('unverified_caller_or_receiver')
+                continue
+            values = [r for r in rows if r.type == 'argument' and not r.child_by_field_name('name') and
+                      len([c for c in r.children if c.type != 'comment']) == 1]
+            if len(values) != len(rows):
+                skip('unsupported_argument_shape')
+                continue
+            operands = [next(c for c in r.children if c.type != 'comment') for r in values]
+            kinds = [literal_kind(n) if n.type != 'identifier' else
+                     parameters.get(text(n).removeprefix('@'),(None,None))[0] for n in operands]
+            if any(k not in SCALAR_TYPES for k in kinds):
+                skip('unsupported_argument_type')
+                continue
+            # Reject any other lexical declaration of the receiver or an
+            # argument parameter, even in unsupported scopes.
+            protected = {receiver_name} | {text(n).removeprefix('@') for n in operands if n.type == 'identifier'}
+            parameter_nodes = {n.id for n in method.child_by_field_name('parameters').named_children}
+            shadow = any(n.id not in parameter_nodes and n.type in (
+                'parameter','variable_declarator','declaration_expression','declaration_pattern','type_parameter',
+                'catch_declaration','local_function_statement','foreach_statement','implicit_parameter') and
+                text(n if n.type == 'implicit_parameter' else n.child_by_field_name('left' if n.type == 'foreach_statement' else 'name')).removeprefix('@') in protected
+                for n in nodes(method))
+            if shadow:
+                skip('lexical_shadow')
+                continue
+            caller_owner = caller_anchor[0]
+            source_refs = references(caller_owner,member)
+            if len(source_refs) != 1:
+                skip('missing_or_ambiguous_invocation')
+                continue
+            source_symbol = source_refs[0].get('symbol') or {}
+            target_type = source_symbol.get('type')
+            if (source_symbol.get('kind') != 'Method' or target_type not in type_entries or
+                    target_type == caller_owner or any(c in target_type for c in ('+',chr(96),'<')) or
+                    target_type.startswith('file:')):
+                skip('unsupported_target')
+                continue
+            receiver_type, _ = parameters[receiver_name]
+            # Exact global qualification or a simple source type in the
+            # caller's own namespace. The latter excludes inherited/nested
+            # type lookup and aliases in this file.
+            same_namespace = (target_type.rpartition('.')[0] == caller_owner.rpartition('.')[0] and
+                              receiver_type == target_type.rpartition('.')[2] and
+                              not any(c.type == 'base_list' or c.type == 'modifier' and text(c) == 'partial'
+                                      for c in caller.named_children) and
+                              not any(n.type == 'using_directive' and '=' in text(n) for n in nodes(tree.root_node)) and
+                              not any(n.type in TYPE_DECLARATIONS and n != caller and
+                                      text(n.child_by_field_name('name')) == receiver_type for n in nodes(caller)))
+            if receiver_type != 'global::' + target_type and not same_namespace:
+                skip('unverified_static_receiver_type')
+                continue
+            target_refs = references(target_type,member)
+            if (len(target_refs) != 1 or (target_refs[0].get('symbol') or {}).get('name') != source_symbol.get('name') or
+                    (target_refs[0].get('owner') or {}).get('type') != caller_owner):
+                skip('unverified_target_reference')
+                continue
+            target_id = target_refs[0]['symbol'].get('id')
+            details = index.query('symbol',target_id,detail=True,limit=0) if target_id else []
+            if len(details) != 1 or len(details[0].get('declarations',[])) != 1:
+                skip('unverified_target_declaration')
+                continue
+            target_file,target_line,target_col = details[0]['declarations'][0]
+            target_raw,target_codec,target_tree = read(target_file)
+            if target_tree is None:
+                skip('unsupported_target_projection_or_syntax')
+                continue
+            if target_file not in method_cache:
+                anchors = {}
+                for n in nodes(target_tree.root_node):
+                    if n.type == 'method_declaration' and n.child_by_field_name('name'):
+                        anchor = position(n.child_by_field_name('name'),target_raw,target_codec,target_file)
+                        anchors.setdefault(anchor,[]).append(n)
+                method_cache[target_file] = anchors
+            matches = method_cache[target_file].get((target_line,target_col),[])
+            if len(matches) != 1:
+                skip('unverified_target_declaration')
+                continue
+            target_method = matches[0]
+            target_class = target_method.parent.parent if target_method.parent else None
+            target_class_anchor = (type_anchor(target_class,target_raw,target_codec,target_file,[target_type])
+                                   if target_class and target_class.type == 'class_declaration' else None)
+            declarations = index.query('symbol',target_class_anchor[1],detail=True,limit=0) if target_class_anchor else []
+            if target_type not in group_cache:
+                group_cache[target_type] = index.query('members',target_type,limit=0,detail=True)
+            groups = group_cache[target_type]
+            group = [r for r in groups[0]['items'] if r['name'] == text(member).removeprefix('@')] if len(groups) == 1 else []
+            modifiers = {text(c,target_raw,target_codec) for c in target_method.named_children if c.type == 'modifier'}
+            target_modifiers = {text(c,target_raw,target_codec) for c in target_class.named_children if c.type == 'modifier'} if target_class else set()
+            name = text(target_method.child_by_field_name('name'),target_raw,target_codec).removeprefix('@')
+            if (not target_class_anchor or len(declarations) != 1 or len(declarations[0].get('declarations',[])) != 1 or
+                    'partial' in target_modifiers or len(group) != 1 or group[0]['id'] != target_id or
+                    name != text(member).removeprefix('@') or 'public' not in modifiers or
+                    modifiers & {'static','override','abstract','partial','extern'} or
+                    len([n for n in target_class.child_by_field_name('body').named_children
+                         if n.type == 'method_declaration' and text(n.child_by_field_name('name'),target_raw,target_codec).removeprefix('@') == name]) != 1):
+                skip('incomplete_or_competing_source_group')
+                continue
+            signature = ordinary_parameters(target_method,target_raw,target_codec)
+            if signature is None or [t for t,_,_ in signature] != kinds or any(k.type != 'predefined_type' for _,_,k in signature):
+                skip('unsupported_or_nonidentity_signature')
+                continue
+            edits.extend({'byte':arg.start_byte,'text':formal_name + ': '} for arg,(_,formal_name,_) in zip(rows,signature))
+
+    # Every source file actually opened is hash checked again; the verified
+    # index stamp must remain stable during preview.
+    for name in documents:
+        if hashlib.sha256((root / name).read_bytes()).hexdigest() != hashes[name]:
+            raise ValueError('Source changed during preview: ' + name)
+    if index._stamp() != index.stamp:
+        raise ValueError('Index changed during preview.')
+    if len({e['byte'] for e in edits}) != len(edits):
+        raise ValueError('Duplicate insertion offsets.')
+    edits.sort(key=lambda e:e['byte'])
+    output = {'semantic':False,'evidence':'Python Syntax V2 source invocation candidates',
+              'writes_source':False,'compiler_validation_required':True,'file':relative,'sha256':hashes[relative],
+              'edits':edits,'skipped_calls':sum(skipped.values()),'skipped_reasons':skipped}
+    if diff:
+        from csharp_named_preview import apply_insertions
+        after = apply_insertions(raw,edits,codec)
+        output['diff'] = ''.join(difflib.unified_diff(
+            raw.decode(codec).removeprefix('\ufeff').splitlines(keepends=True),
+            after.decode(codec).removeprefix('\ufeff').splitlines(keepends=True),fromfile=relative,tofile=relative))
+    return output
