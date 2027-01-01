@@ -113,5 +113,34 @@ class AnonymousReflectionPipelineTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 2)
 
+class NominalCallbackArgumentTests(unittest.TestCase):
+    def test_method_group_or_conversion_uncertainty_abstains(self):
+        fixture = ROOT / 'tests/binding/extension_external_nominal_callback_argument.cs.fixture'
+        source = fixture.read_text().replace('// call:each','// skip')
+        metadata = json.loads(fixture.with_name('extension_external_nominal_callback_argument.json').read_text())
+        for problem in ('missing_group','competing_group','base','external_extension','source_extension'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                if problem == 'missing_group':
+                    data['System.IO.MemoryStream'][11].pop('WriteTo')
+                elif problem == 'competing_group':
+                    data['System.IO.MemoryStream'][11]['WriteTo'][1].append(['object'])
+                elif problem == 'base':
+                    data['System.IO.MemoryStream'][1][0] = 'Unknown.Stream'
+                elif problem == 'external_extension':
+                    data['System.Object'][22].append('WriteTo')
+                    data['System.Object'][26]['WriteTo'] = ['System.IO']
+                else:
+                    text = text.replace('static class Walkers {', '''
+    static class Alternative {
+        public static void WriteTo(this object receiver, Stream target) {}
+    }
+    static class Walkers {''')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 1)
+
 if __name__ == '__main__':
     unittest.main()
