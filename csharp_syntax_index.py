@@ -2848,6 +2848,42 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 return None
             return None
 
+        def closed_generic_own_scalar_destination(receiver, reference, name, arguments, count):
+            # A constructed source class's applicable own nonoverride
+            # method wins over base CLI methods. All formal types here are
+            # closed intrinsic scalars, independent of class slot inference.
+            from csharp_receiver_binding import generic_parts
+            if (receiver not in bindings.classes or receiver in bindings.incomplete_type_bases or
+                    not reference or not reference[1].startswith('global::') or
+                    bindings.resolve(reference) != receiver or arguments is None or len(arguments) != count or
+                    any(type(value) is not str or value not in PRIMITIVES for value in arguments) or
+                    any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                    getattr(arguments, 'type_arguments', ()) or
+                    (receiver, name) in nonmethods or (receiver, name.removeprefix('.')) in bindings.nested_names):
+                return None
+            parts = generic_parts(reference[1])
+            parameters = bindings.type_parameters.get(receiver, ())
+            if (not parts or not parameters or len(parts[1]) != len(parameters) or
+                    not all(bindings.exact_closed_nominal_slot(reference[0], slot) for slot in parts[1])):
+                return None
+            base = bindings.substitute(reference, bindings.bases.get(receiver))
+            base_parts = generic_parts(base[1]) if base else None
+            if (not base_parts or not base_parts[0].startswith('external::') or
+                    bindings.external_types.get(base_parts[0][10:], (None,))[0] != 'class' or
+                    not bindings.exact_closed_nominal_slot(base[0], base[1])):
+                return None
+            group = methods.get((receiver, name), ())
+            if len(group) != 1:
+                return None
+            row = rows_by_owner[receiver][group[0]]
+            key = receiver, *row[2:5]
+            info, sig = method_info.get(key, {}), all_signatures.get(key)
+            if (not info.get('public') or info.get('static') or info.get('override') or
+                    not info.get('supported') or sig is None or sig.generic_arity or sig.params or
+                    sig.constraints or any(sig.optional) or any(sig.modes) or list(sig) != list(arguments)):
+                return None
+            return receiver
+
         def nearest_exact_inherited_destination(caller, name, arguments, count, static_context, typed=False):
             # With an applicable most-derived source member group, deeper
             # class overloads do not compete. Keep the existing exact
@@ -3358,6 +3394,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if lookup_mode == 'typed' and target_owner:
                         receiver_owner = target_owner
                         target_owner = bindings.method_owner(target_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
+                        if (not target_owner and arity is None and not is_base and count is not None and
+                                receiver_reference and '<' in receiver_reference[1]):
+                            target_owner = closed_generic_own_scalar_destination(
+                                receiver_owner, receiver_reference, target, arguments, count)
+                            typed_nearest_exact = bool(target_owner)
                         if (not target_owner and arity is None and not is_base and count is not None and
                                 receiver_reference and bindings.resolve(receiver_reference) == receiver_owner and
                                 '<' not in receiver_reference[1] and not receiver_owner.startswith('file:')):

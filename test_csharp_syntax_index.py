@@ -57,6 +57,30 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_closed_generic_source_own_method_requires_complete_fixed_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/closed_source_generic_own_method.cs.fixture'
+        source = original.read_text().replace('// call:contains', '// skip')
+        metadata = json.loads(original.with_name('closed_source_generic_own_method.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('bool Contains(string name)', 'bool Contains(object name)'),
+                    source.replace('bool Contains(string name)', 'bool Contains(string name, int optional = 1)'),
+                    source.replace('bool Contains(string name)', 'bool Contains(T name)'),
+                    source.replace('public bool Contains(string name)', 'private bool Contains(string name)'),
+                    source.replace('bool Contains(string name) => true;', 'bool Contains(string name) => true;\n        public bool Contains(object name) => false;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata.pop('System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_switch_ref_fields_require_mutability_identity_and_scope(self):
         import runpy
         root = Path(__file__).resolve().parent
