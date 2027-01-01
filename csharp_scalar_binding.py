@@ -2256,6 +2256,84 @@ def exact_external_identity_winner(arguments, targets, signatures, bindings=None
     return winners[0] if len(winners) == 1 else None
 
 
+def exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings):
+    """Identity across invariant, closed CLI class constructions.
+
+    Do not infer variance, generic slots, user conversions or unknown
+    competitors. Every other argument has the same exact scalar type.
+    """
+    from csharp_receiver_binding import generic_parts
+    if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
+            any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ()) or
+            any(type(value) is not str for value in arguments)):
+        return None
+
+    def identity(value):
+        # These are closed nominal slots, not variance or assignability.
+        if any(c in value for c in ('!', '~', '?', '<', '>', '[', chr(96))):
+            return None
+        if value.startswith('external::'):
+            name = value[10:]
+            if name not in bindings.types and bindings.external_types.get(name, (None,))[0] in (
+                    'class', 'struct', 'interface'):
+                return ('external', name)
+        elif value.startswith('global::'):
+            # The already-bound nominal slot can be a private nested
+            # type. Resolve its canonical qualified identity, not an
+            # artificial access from an unrelated empty caller.
+            matches = bindings.qualified_types.get(value[8:], ())
+            name = next(iter(matches)) if len(matches) == 1 else None
+            if (name in bindings.types and name not in bindings.incomplete_type_bases and
+                    not bindings.type_parameters.get(name) and
+                    bindings.kinds.get(name) in ('class', 'struct', 'record', 'interface', 'enum')):
+                return ('source', name)
+        return None
+
+    def construction(value):
+        if not value.startswith('@external::'):
+            return None
+        parts = generic_parts(value)
+        if not parts:
+            return None
+        definition = parts[0][11:]
+        _, marker, arity = definition.rpartition(chr(96))
+        info = bindings.external_types.get(definition)
+        # CLI generic classes directly based on Object cannot carry
+        # interface/delegate variance. Do not treat a class-like delegate
+        # metadata entry or source shadow as invariant evidence.
+        if (not marker or not arity.isascii() or not arity.isdecimal() or int(arity) != len(parts[1]) or
+                definition in bindings.types or not info or info[0] != 'class' or
+                info[1][:1] != ('System.Object',)):
+            return None
+        slots = tuple(identity(slot) for slot in parts[1])
+        return (definition, slots) if all(slots) else None
+
+    constructed = [construction(value) for value in arguments]
+    if not any(constructed) or any(not shape and value not in SCALAR_TYPES | {'object'}
+                                    for value, shape in zip(arguments, constructed)):
+        return None
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if (not isinstance(signature, ScalarSignature) or signature.generic_arity or signature.params or
+                signature.constraints or any(signature.modes) or any(signature.optional) or
+                len(signature) != len(arguments)):
+            return None
+        same = True
+        for actual, formal, shape in zip(arguments, signature, constructed):
+            if not shape:
+                if actual != formal:
+                    return None
+                continue
+            other = construction(formal)
+            if not other or other[0] != shape[0]:
+                return None
+            same &= shape == other
+        if same:
+            exact.append(target)
+    return exact[0] if len(exact) == 1 else None
+
+
 def exact_source_identity_winner(arguments, targets, signatures, bindings):
     """Exact source class identity against closed nominal conversion competitors."""
     if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
@@ -2563,6 +2641,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_external_identity_winner(arguments, targets, signatures, bindings)
+    if identity is None:
+        identity = exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_source_identity_winner(arguments, targets, signatures, bindings)
     if identity is not None:

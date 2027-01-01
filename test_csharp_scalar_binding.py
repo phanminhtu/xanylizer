@@ -8,6 +8,40 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_closed_generic_class_identity_requires_invariant_complete_group(self):
+        from csharp_scalar_binding import exact_closed_generic_class_identity_winner
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Consumer', 'N.Consumer+Item'], external_types={
+            definition: ('class', ('System.Object',), frozenset(), ''),
+            'System.Exception': ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        bindings.kinds['N.Consumer+Item'] = 'class'
+        a = '@external::' + definition + '<external::System.Exception>'
+        b = '@external::' + definition + '<global::N.Consumer.Item>'
+        def sig(value, scalar='int', **kwargs):
+            return ScalarSignature([value, scalar], ['values', 'status'], [False, False], **kwargs)
+        def select(args, signatures):
+            return exact_closed_generic_class_identity_winner(args, list(signatures), signatures, bindings)
+        known = {1: sig(a), 2: sig(b)}
+        self.assertEqual(select([a, 'int'], known), 1)
+        self.assertEqual(select([b, 'int'], known), 2)
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: None}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(a)}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, 'long')}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, generic_arity=1)}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, params=True)}))
+        self.assertIsNone(select(['dynamic', 'int'], known))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b.replace('global::N.Consumer.Item', 'global::Unknown'))}))
+        self.assertIsNone(select(ScalarArguments([a, 'int'], ['values', None], [], ['', '']), known))
+        original = bindings.external_types[definition]
+        bindings.external_types[definition] = ('interface', (), frozenset(), '')
+        self.assertIsNone(select([a, 'int'], known))
+        bindings.external_types[definition] = ('class', ('System.MulticastDelegate',), frozenset(), '')
+        self.assertIsNone(select([a, 'int'], known))
+        bindings.external_types[definition] = original
+        bindings.types.add(definition)
+        self.assertIsNone(select([a, 'int'], known))
+
     def test_scoped_named_explicit_generic_creation_argument_requires_closed_nominal_types(self):
         owner, model, filter_type = 'N.Caller', 'N.Model', 'N.Filter'
         for expression, expected in (

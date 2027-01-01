@@ -1,0 +1,17 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Consumer {
+        class Item {}
+        bool Select(List<Exception> values, int status) => true; // target:external
+        bool Select(List<Item> values, int status) => false; // target:source
+        bool Run(List<Exception> input) {
+            List<Exception> values = input;
+            return Select(values, 1); // call:external
+        }
+        bool Run2() {
+            List<Item> values = new List<Item>();
+            return Select(values, 1); // call:source
+        }
+    }
+}
