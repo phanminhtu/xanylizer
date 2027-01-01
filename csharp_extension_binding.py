@@ -2473,6 +2473,45 @@ class ExtensionBindings:
                 candidates.append(row)
         return candidates[0][1] if len(candidates) == 1 else None
 
+    def explicit_datatable_list_scope_safe(self, reference, name, namespaces, bindings):
+        """Exclude every visible CLI ToList candidate for an exact DataTable."""
+        from csharp_assembly_types import valid_extension_namespace
+        if (name != 'ToList' or reference[1] != 'external::System.Data.DataTable' or
+                not namespaces or '' not in namespaces or not self.global_scope_complete or self.static_import or
+                not bindings.source_extension_inventory_complete or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                any(not valid_extension_namespace(ns) for ns in namespaces)):
+            return False
+        ancestry = bindings.framework_receiver_definitions(reference, name)
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        parallel = 'System.Linq.ParallelQuery' + chr(96) + '1'
+        if not ancestry or enumerable in ancestry or parallel in ancestry:
+            return False
+        if cli_extension_absent(name, bindings, namespaces):
+            return True
+        obj = bindings.external_types.get('System.Object', ())
+        if (len(obj) <= 29 or not isinstance(obj[22], (tuple, list, set, frozenset)) or
+                not isinstance(obj[26], dict) or set(obj[26]) != set(obj[22]) or not isinstance(obj[29], dict)):
+            return False
+        origins, shapes = obj[26].get(name), obj[29].get(name)
+        if (not isinstance(origins, (tuple, list)) or not origins or
+                not isinstance(shapes, (tuple, list)) or not shapes or
+                any(not isinstance(row, str) or row.count('|') != 2 for row in shapes)):
+            return False
+        rows = [row.split('|') for row in shapes]
+        standard = {'System.Linq.Enumerable', 'System.Linq.ParallelEnumerable'}
+        if (set(origins) != {ns for ns, _, _ in rows} or
+                any(not valid_extension_namespace(ns) or tag not in ('standard', '?') or
+                    tag == 'standard' and (ns != 'System.Linq' or declaring not in standard)
+                    for ns, declaring, tag in rows)):
+            return False
+        visible = [(declaring, tag) for ns, declaring, tag in rows if ns in namespaces]
+        owners = [declaring for declaring, _ in visible]
+        return bool(visible and all(tag == 'standard' for _, tag in visible) and
+                    len(owners) == len(set(owners)) and set(owners) <= standard and
+                    ('System.Linq.ParallelEnumerable' not in owners or
+                     parallel not in bindings.types and bindings.external_types.get(parallel, (None,))[0] == 'class'))
+
     def explicit_nominal_zero_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """An explicit generic zero-argument extension on an exact CLI class."""
         from csharp_scalar_binding import constraints_satisfied, scalar_signature, value_type
@@ -2519,6 +2558,23 @@ class ExtensionBindings:
             reference = (owner, value[1:]) if value and value.startswith('@external::') else None
         if not reference and receiver.type == 'member_access_expression':
             reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+        if (not reference and spelling == 'ToList' and len(slots) == 1 and not open_class and
+                receiver.type == 'member_access_expression'):
+            # Preserve an exact closed Dictionary<TKey,TValue> indexer
+            # result and independently read its direct source DataTable
+            # property. Scope and competing CLI methods remain guarded.
+            instance, member = receiver.child_by_field_name('expression'), receiver.child_by_field_name('name')
+            if instance and instance.type == 'element_access_expression' and member and member.type == 'identifier':
+                item = dictionary_element_reference(instance, method, owner, raw, codec, bindings, aliases)
+                target = bindings.resolve(item)
+                prop = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+                if (target in bindings.classes and target not in bindings.incomplete_type_bases and
+                        (target, prop) in bindings.scalar_members and
+                        bindings.scalar_member(target, prop, owner, False, item) == '@external::System.Data.DataTable'):
+                    trial = owner, 'external::System.Data.DataTable'
+                    if (not bindings.static_imports(invocation) and self.explicit_datatable_list_scope_safe(
+                            trial, spelling, namespaces, bindings)):
+                        reference = trial
         if not reference or not reference[1].startswith('external::') or not bindings.external_extension_safe(reference, spelling):
             return None
         actual = '@' + reference[1]

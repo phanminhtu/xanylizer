@@ -8,6 +8,26 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_explicit_dictionary_datatable_extension_rejects_unknown_cli_collision_and_wrong_slot(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        positive = root / 'tests/binding/explicit_generic_dictionary_datatable_getter.cs.fixture'
+        metadata = json.loads(positive.with_name('explicit_generic_dictionary_datatable_getter.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / positive.name
+            meta = path.with_name('explicit_generic_dictionary_datatable_getter.json')
+            source = positive.read_text().replace('// call:list','// skip')
+            path.write_text(source)
+            changed = json.loads(json.dumps(metadata))
+            changed['System.Object'][29]['ToList'].append('System.Linq|Unknown.Extensions|?')
+            meta.write_text(json.dumps(changed))
+            self.assertEqual(run_case(path),1)
+            meta.write_text(json.dumps(metadata))
+            path.write_text(source.replace('ToList<Record>()','ToList<int>()'))
+            self.assertEqual(run_case(path),1)
+
     def test_keyed_property_selector_rejects_hidden_instance_method_and_unknown_cli_candidates(self):
         import runpy, tempfile, json
         from pathlib import Path
