@@ -1,0 +1,19 @@
+using System;
+using E;
+namespace N {
+    static class Config {
+        public static class Paths {
+            public static string Source = "input";
+        }
+    }
+    class Reader {
+        public string Run() => Config.Paths.Source.ReadContent().Replace(Environment.NewLine, "").Decode(); // call:read,decode
+        public string Plain(string input) => input.Replace(Environment.NewLine, "").Decode(); // call:decode
+    }
+}
+namespace E {
+    public static class Extensions {
+        public static string ReadContent(this string path) => path; // target:read
+        public static string Decode(this string text) => text; // target:decode
+    }
+}

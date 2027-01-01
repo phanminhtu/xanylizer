@@ -8808,6 +8808,16 @@ class ReceiverBindings:
             return None
         return value
 
+    def static_external_argument_value(self, node, method, owner, raw, codec, aliases):
+        """Use a verified static nominal getter as its intrinsic scalar argument."""
+        value = self.static_external_member_value(node, method, owner, raw, codec, aliases)
+        if value == '@external::System.String':
+            info = self.external_types.get('System.String')
+            if (info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                    'System.String' not in self.types):
+                return 'string'
+        return value
+
     def static_source_member_value(self, node, method, owner, raw, codec, aliases):
         """Read a static source scalar via a proven unshadowed type qualifier."""
         if node.type != 'member_access_expression':

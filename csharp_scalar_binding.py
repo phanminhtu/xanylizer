@@ -1514,7 +1514,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
 
         def scoped_named_value(node):
-            value = (scoped_value(node) or bindings.static_external_member_value(
+            value = (scoped_value(node) or bindings.static_external_argument_value(
                 node, method, owner, raw, codec, aliases or {}) or scoped_external_enum(node))
             if value or node.type != 'identifier':
                 return value
@@ -1969,7 +1969,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     return '@' + source_enum if source_enum else None
                 if target:
                     return bindings.scalar_member(target, spelling, owner, True, reference)
-                return (bindings.static_external_member_value(node, method, owner, raw, codec, aliases or {}) or
+                return (bindings.static_external_argument_value(node, method, owner, raw, codec, aliases or {}) or
                         exact_external_scalar(node))
             if target:
                 return bindings.scalar_member(target, spelling, owner, False, reference,
