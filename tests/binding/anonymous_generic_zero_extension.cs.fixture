@@ -1,0 +1,13 @@
+namespace Sample {
+    static class Extensions {
+        public static string Encode<T>(this T value) => ""; // target:encode
+    }
+    class Store {
+        public string Run(string user, string pass) {
+            var request = new { username = user, password = pass };
+            return request.Encode(); // call:encode
+        }
+        public string Direct(string user) => new { username = user }
+            .Encode(); // call:encode
+    }
+}

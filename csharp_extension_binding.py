@@ -272,6 +272,7 @@ class ExtensionBindings:
         self.extension_generic_arities = {}
         self.implicit_zero_inapplicable = set()
         self.return_only_generic = set()
+        self.anonymous_generic_zero_shapes = set()
         self.explicit_nominal_zero_shapes = {}
         self.constrained_sequence_enum_shapes = {}
         self.open_sequence_scalar_shapes = {}
@@ -406,6 +407,16 @@ class ExtensionBindings:
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
             if full_signature and receiver != 'generic':
                 full_signature[0] = receiver
+        if (receiver == 'generic' and base_simple and full_signature and list(full_signature) == ['~0'] and
+                full_signature.generic_arity == 1 and not full_signature.constraints and not full_signature.params and
+                not any(full_signature.modes) and not any(full_signature.optional) and not method.has_error and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            # The only method slot is inferred directly from the receiver.
+            # An anonymous type has an exact compile-time reference identity
+            # even when some property value types are not indexed.
+            self.anonymous_generic_zero_shapes.add(location)
         # Keep closed Dictionary identity separate from legacy scalar/boxed
         # resolution: the latter loses the CLR generic receiver slots.
         if (bindings and receiver_type and receiver_type.startswith('@external::') and
@@ -1581,12 +1592,24 @@ class ExtensionBindings:
                 any(c.type != 'comment' for c in arguments.named_children)):
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-        if not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(spelling, ())):
+        visible = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        generic = [row for row in visible if row[1] in self.anonymous_generic_zero_shapes]
+        if not generic and not any(row[2] == 'object' for row in visible):
             return None
         initializer = anonymous_local_initializer(receiver, method, raw, codec, bindings, aliases)
         entries = anonymous_properties_syntax(initializer, raw, codec)
         if entries is None or any(property[0] == spelling for property in entries):
             return None
+        # A sole visible unconstrained this T method infers the anonymous
+        # type by identity. No other overload, instance member, alias or
+        # assembly extension may compete for this new proof.
+        if (len(generic) == len(visible) == 1 and self.global_scope_complete and
+                bindings.source_extension_inventory_complete and
+                self.cli_extension_absent(spelling, bindings, namespaces) and
+                bindings.external_extension_safe((owner, 'external::System.Object'), spelling)):
+            if receiver.type != 'identifier' or (not bindings.positive_pattern_kind(receiver, method, raw, codec) and
+                    not bindings.visible_out_declaration(receiver, method, raw, codec)):
+                return [(invocation,name,generic[0][1])]
         # Anonymous types are sealed reference types with Object ancestry.
         # Their exact property types are irrelevant to zero-argument object
         # extension applicability. Unknown/generic overloads still block it.
