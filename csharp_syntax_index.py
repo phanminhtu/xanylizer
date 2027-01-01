@@ -748,6 +748,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     source_extensions = []
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
+    own_delegate_events = {}
     indexer_declarations, indexer_accesses = {}, []
     constructors, constructor_initializers = {}, []
     base_constructors, base_initializers = {}, []
@@ -848,8 +849,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         # exactly like its named type. Keep the restricted scalar declaration
         # signature separate; only a proved explicit invocation uses it.
         signature = scalar_signature(node, projected, codec)
+        if signature is None:
+            signature = scalar_signature(node, projected, codec, bindings=bindings,
+                                         owner=key, aliases=bindings.aliases(tree, projected, codec))
+
+        def closed_cli_event_formal(value):
+            # Only exact non-generic CLR structs and single-dimensional
+            # class vectors; no nominal conversion or unknown metadata.
+            if not value.startswith('@external::') or any(c in value for c in ('<', '!', '?', '~')):
+                return False
+            vector = value.endswith('[]')
+            definition = value[11:-2] if vector else value[11:]
+            info = external_types.get(definition)
+            return bool(info and definition not in bindings.types and
+                        info[0] == ('class' if vector else 'struct'))
+
         if (signature is not None and not signature.generic_arity and not signature.params and
-                not any(signature.modes) and all(value in PRIMITIVES | {'object'} for value in signature)):
+                not any(signature.modes) and all(value in PRIMITIVES | {'object'} or
+                    closed_cli_event_formal(value) for value in signature) and
+                (all(value in PRIMITIVES | {'object'} for value in signature) or not any(signature.optional))):
             anchor = source_position(projected, name, codec, declaration['file'])
             delegate_invoke_declarations[key] = (signature, declaration['file'], anchor['line'], anchor['column'])
 
@@ -1203,6 +1221,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 elif (node.type == 'field_declaration' and scalar and
                         not modifiers & {'static', 'readonly', 'const', 'fixed'}):
                     bindings.mutable_instance_fields[key] = (scalar, assembly_readable or protected_readable)
+                if key in bindings.scalar_members:
+                    own_delegate_events.pop(key, None)
+                elif (node.type == 'event_field_declaration' and value and
+                      not modifiers & {'static', 'abstract', 'extern', 'virtual', 'override'} and
+                      bindings.declared_source_delegate_value(scalar, owner)):
+                    # The event's backing value is readable only inside its
+                    # own declaring type. Do not change scalar_members.
+                    own_delegate_events[key] = scalar
                 bindings.scalar_members[key] = value if key not in bindings.scalar_members else None
                 if (node.type == 'property_declaration' and not readable and accessors and scalar and
                         scalar.startswith('@global::') and kind and kind.type == 'identifier' and
@@ -1672,6 +1698,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') == 'Invoke' and
                                 call.parent and call.parent.type == 'conditional_access_expression' and
                                 call.parent.child_by_field_name('condition') == condition):
+                            event_proved = False
                             delegate_receiver = bindings.receiver(condition, parent, owner, projected, codec, aliases)
                             reference = (bindings.receiver_reference(delegate_receiver, owner)
                                          if delegate_receiver and delegate_receiver[0] == 'type' else None)
@@ -1679,14 +1706,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 value = bindings.linq_source_member_value(condition, parent, owner, projected, codec, aliases)
                                 if bindings.declared_source_delegate_value(value, owner):
                                     reference = owner, value[1:]
+                                elif (parent.type in ('method_declaration', 'constructor_declaration',
+                                                      'property_declaration', 'indexer_declaration') and
+                                      owner in bindings.classes):
+                                    spelling = projected[condition.start_byte:condition.end_byte].decode(codec).removeprefix('@')
+                                    event = own_delegate_events.get((owner, spelling))
+                                    shadows = local_names(parent, projected, codec)
+                                    if (event and shadows is not None and spelling not in shadows and
+                                            bindings.implicit_member(condition, parent, owner, projected, codec, shadows)):
+                                        reference = owner, event[1:]
+                                        event_proved = True
                             delegate = bindings.resolve(reference)
                             proof = delegate_invoke_declarations.get(delegate)
-                            if proof:
+                            if proof and (event_proved or all(value in PRIMITIVES | {'object'} for value in proof[0])):
                                 values = scalar_arguments(call, parent, projected, codec, bindings, owner, aliases)
                                 if values is None:
                                     values = contextual_scalar_arguments(call, parent, owner, projected, codec, bindings, aliases)
                                 if (values is not None and not any(getattr(values, 'names', ())) and
                                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
+                                        all(not formal.startswith('@external::') or actual == formal
+                                            for actual, formal in zip(values, proof[0])) and
                                         select_overload(values, [delegate], {delegate: proof[0]}, require_scalar=True,
                                                         bindings=bindings) == delegate):
                                     at = source_position(raw, name, codec, file)

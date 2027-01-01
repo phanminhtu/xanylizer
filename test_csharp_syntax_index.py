@@ -534,6 +534,49 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
 
+    def test_own_fieldlike_event_delegate_invoke_declines_unproved_values(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        fixture = base / 'tests/binding/own_fieldlike_event_delegate_invoke.json'
+        metadata = json.loads(fixture.read_text(encoding='utf-8'))
+        source = """using System.Drawing;
+        namespace N {
+            class C {
+                public delegate void Callback(object sender, Rectangle rect); // target:invoke
+                public event Callback Changed;
+                void Run(Rectangle rect) {
+                    Changed?.Invoke(this, rect); // call:invoke
+                }
+            }
+        }"""
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'event_guards.cs.fixture'
+            info = case.with_name('event_guards.json')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source, encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+            for rejected in (
+                source.replace('this, rect', 'this, 1'),
+                source.replace('this, rect', 'sender: this, rect: rect'),
+                source.replace('public event Callback Changed;', 'public event Callback Changed { add {} remove {} }'),
+                source.replace('void Run(Rectangle rect)', 'void Run(Rectangle rect, object Changed)'),
+                source.replace('void Run(Rectangle rect)', 'static void Run(Rectangle rect)'),
+                source.replace('void Run(Rectangle rect)', '} class Derived : C { void Run(Rectangle rect)'),
+                source.replace('public event Callback Changed;', 'public event Callback Changed; public event Callback Changed;'),
+            ):
+                with self.subTest(rejected=rejected):
+                    case.write_text(rejected.replace('// call:invoke', '// skip'), encoding='utf-8')
+                    self.assertEqual(run_case(case), 1)
+            ordinary = source.replace('public event Callback Changed;', 'public Callback Changed; // target:field')
+            case.write_text(ordinary.replace('// call:invoke', '// read:field'), encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+            # A missing CLR declaration must not create a guessed signature.
+            metadata.pop('System.Drawing.Rectangle')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source.replace('// call:invoke', '// skip'), encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
