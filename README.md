@@ -549,6 +549,9 @@ The installed tool also forwards these commands directly, e.g.
 
 The build parses verified source files once and stores source-name invocation,
 field/property access and indexer candidates with the five structural facets.
+Explicit conditional member calls (`callback?.Invoke(...)`) are also kept even
+if that name has no indexed method declaration yet; they remain unbound unless
+there is an exact inferred reference at the same name, position and operation.
 Exact `--name` lookup uses a SQLite index; all queries are read-only and do not
 read source or run Roslyn. Filter by operation, receiver, argument and statement
 counts, name regex, scope, declared type/mode/category, file and binding status.

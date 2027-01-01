@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from csharp_candidate_index import SCHEMA, INDEXES, INSERT, build, db_row, query, decode_payload
+from csharp_candidate_index import SCHEMA, INDEXES, INSERT, build, db_row, query, decode_payload, discover
 from csharp_syntax_index import build_index
 from query_index import Index
 
@@ -121,6 +121,84 @@ class Reader {
             with self.assertRaisesRegex(ValueError, 'fresh'):
                 build(index_path, root / 'analysis-out/stale.sqlite')
             self.assertFalse((root / 'analysis-out/stale.sqlite').exists())
+
+    def test_conditional_calls_without_declared_method_inventory(self):
+        raw = ("""class C {
+    void Run(dynamic callback, dynamic other) {
+        callback?.Invoke(1, 2);
+        var label = "😀"; callback?.@Invoke(3);
+        callback?.Missing<int>(1);
+        callback?.Property;
+        other.Invoke(1);
+        Unknown();
+    }
+}""").encode('utf-8')
+        rows = list(discover(raw, 'Case.cs', [], set(), set(), {}))
+        expected = [(3, 19, 'Invoke', 2), (4, 37, 'Invoke', 1), (5, 19, 'Missing', 1)]
+        self.assertEqual([(row['line'], row['column'], row['identifier']['name'], row['argument']['count'])
+                          for row in rows], expected)
+        self.assertTrue(all(row['operation'] == 'Invocation' and row['anchor'] == 'matched' and
+                            row['expression']['form'] == 'conditional' and
+                            row['identifier']['receiver'] == 'callback' and
+                            row['binding_status'] == 'unbound_candidate' and not row['targets']
+                            for row in rows))
+        # Only exact target name, operation and UTF-16 position can change
+        # an explicit syntax candidate into indexed inference.
+        exact = {'id': 'N.Callback#1', 'owner': 'N.Callback', 'name': '.Invoke(int,int)', 'kind': 'Method'}
+        wrong = {'id': 'N.Callback#2', 'owner': 'N.Callback', 'name': '.Different()', 'kind': 'Method'}
+        bound = {(3, 19, 'Invocation'): [exact], (4, 37, 'Invocation'): [wrong],
+                 (5, 19, 'Read'): [exact]}
+        rows = list(discover(raw, 'Case.cs', [], set(), set(), bound))
+        calls = [row for row in rows if row['operation'] == 'Invocation' and
+                 row['identifier']['name'] in ('Invoke', 'Missing')]
+        self.assertEqual([row['binding_status'] for row in calls],
+                         ['indexed_inferred', 'unbound_candidate', 'unbound_candidate'])
+        self.assertEqual(calls[0]['targets'], [exact])
+        self.assertEqual([row['line'] for row in discover(raw, 'Case.cs', [], set(), set(), bound,
+                                                        unbound_only=True)], [4, 5])
+        # Inactive preprocessor branch cannot create a candidate.
+        inactive = b'class C { void Run(dynamic x) {\n#if OFF\n x?.Invoke();\n#endif\n } }'
+        self.assertEqual(list(discover(inactive, 'Case.cs', [], set(), set(), {})), [])
+
+    def test_conditional_candidates_published_and_queryable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'A.csproj'
+            project.write_text('<Project />', encoding='utf-8')
+            (root / 'A.cs').write_text("""namespace N;
+class Item { public void Touch(int x) {} }
+class Reader {
+    void Run(Item item, dynamic unknown) {
+        item?.Touch(1);
+        unknown?.Invoke(2, 3);
+        unknown?.Other<int>(4);
+    }
+}""", encoding='utf-8')
+            (root / '.gitignore').write_text('analysis-out/\nmsbuild.json\n', encoding='utf-8')
+            for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Test', '-c',
+                          'user.email=test@example.invalid', 'commit', '-qm', 'fixture']):
+                subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+            evidence = root / 'msbuild.json'
+            evidence.write_text(json.dumps({'Properties': {'MSBuildProjectFullPath': str(project),
+                                                           'DefineConstants': ''},
+                                            'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
+            index = build_index(project, evidence)
+            output = root / 'analysis-out/candidates.sqlite'
+            build(index, output)
+            known = query(output, name='Touch', expression='conditional', operation='Invocation')
+            self.assertEqual(known['total'], 1)
+            self.assertEqual(known['items'][0]['binding_status'], 'indexed_inferred')
+            self.assertEqual(known['items'][0]['targets'][0]['owner'], 'N.Item')
+            for name, count in (('Invoke', 2), ('Other', 1)):
+                found = query(output, name=name, expression='conditional', operation='Invocation',
+                              binding_status='unbound_candidate', argument_min=count, argument_max=count)
+                self.assertEqual(found['total'], 1)
+                self.assertEqual(found['items'][0]['targets'], [])
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError('unexpected source read')):
+                self.assertEqual(query(output, name='Invoke')['total'], 1)
+            previous = root / 'analysis-out/candidates2.sqlite'
+            self.assertEqual(build(index, previous, previous=output)['file_model_reuse'], {'hits': 1, 'misses': 0})
+            self.assertEqual(query(output, limit=0)['items'], query(previous, limit=0)['items'])
 
     def test_incremental_candidates_require_source_and_bound_target_parity(self):
         with tempfile.TemporaryDirectory() as directory:
