@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (interface_callback_nominal_arguments, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -2067,9 +2067,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     first_type = (all_signatures[key][0] if all_signatures[key] else
                                   bindings.value_type(first.child_by_field_name('type'), projected, codec, owner, node, aliases)
                                   if first else None)
+                    implicit_interface_method = (bindings.kinds.get(owner) == 'interface' and
+                        not modifiers.intersection(('public', 'private', 'protected', 'internal', 'static')) and
+                        node.child_by_field_name('body') is None and
+                        not any(c.type == 'explicit_interface_specifier' for c in node.named_children))
                     base_signatures[key] = signature if (modifiers.intersection(('public', 'protected'))
                                                         and 'private' not in modifiers) else None
                     method_info[key] = {
+                        'implicit_interface_method': implicit_interface_method,
                         'static': 'static' in modifiers,
                         'public': 'public' in modifiers,
                         'override': 'override' in modifiers,
@@ -3440,6 +3445,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
             if (ordinary_arguments is None and arity is None and receiver is not None and
+                    receiver.type == 'identifier' and isinstance(target_owner, tuple) and target_owner[0] == 'type'):
+                ordinary_arguments = interface_callback_nominal_arguments(node, parent, projected, codec, bindings, owner, aliases)
+            if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] in ('name', 'static_type')):
                 type_reference = target_owner[1][2] if target_owner[0] == 'name' else target_owner[1]
                 if bindings.resolve(type_reference) in bindings.classes:
@@ -4598,9 +4606,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         not signature.constraints and list(signature) == ['object[]'])
                     if not typed_own_params_exact:
                         arguments = None  # Preserve the pre-existing behavior outside this exact group.
+                implicit_interface_exact = bool(lookup_mode == 'typed' and
+                    getattr(arguments, 'interface_callback_nominal', None) == target_owner and
+                    bindings.kinds.get(target_owner) == 'interface' and len(targets) == 1 and
+                    len(methods.get((target_owner, target), ())) == 1 and infos[0].get('implicit_interface_method') and
+                    (iface_sig := all_signatures.get(info_key(targets[0]))) is not None and not iface_sig.generic_arity and
+                    not iface_sig.params and not iface_sig.constraints and not any(iface_sig.optional) and
+                    not any(iface_sig.modes) and list(iface_sig) == list(arguments))
+                if hasattr(arguments, 'interface_callback_nominal') and not implicit_interface_exact:
+                    if all(info.get('public') for info in infos):
+                        arguments = None  # Keep prior explicit-public interface behavior unchanged.
+                    else:
+                        continue
                 if any((arity is None and not info.get('supported')) or
-                       target_owner != owner and not info.get('inherited') and not (typed_private_exact or lexical_outer_exact) or
-                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact or typed_own_params_exact) or
+                       target_owner != owner and not info.get('inherited') and not (typed_private_exact or lexical_outer_exact or implicit_interface_exact) or
+                       lookup_mode == 'typed' and not info.get('public') and not (typed_internal_exact or typed_private_exact or typed_own_params_exact or implicit_interface_exact) or
                        lookup_mode in ('base', 'this', 'typed') and info.get('static') or
                        lookup_mode == 'static_type' and (not info.get('static') or
                            target_owner != owner and not info.get('assembly_accessible')) or

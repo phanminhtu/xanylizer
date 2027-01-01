@@ -2496,6 +2496,93 @@ def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindin
     return result
 
 
+def interface_callback_nominal_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact declared parameter and closed source indexer inside a callback."""
+    from csharp_receiver_binding import anonymous_shadows
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error:
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [[c for c in row.children if c.type != 'comment'] if row.type == 'argument' else [] for row in rows]
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            len(parts) != 2 or any(len(p) != 1 for p in parts) or
+            parts[0][0].type != 'identifier' or parts[1][0].type != 'element_access_expression'):
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(reference)
+    if (bindings.kinds.get(target) != 'interface' or bindings.type_parameters.get(target) or
+            any(c in reference[1] for c in '<!~?[')):
+        return None
+    first, index = parts[0][0], parts[1][0]
+    spelling = text(first, raw, codec).removeprefix('@')
+    current, callback = first.parent, None
+    while current and current != method:
+        if current.type == 'lambda_expression':
+            if callback is not None or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                           for c in current.named_children):
+                return None
+            callback = current
+        elif current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method or callback is None:
+        return None
+    shadows = anonymous_shadows(first, method, raw, codec)
+    if shadows is None or spelling in shadows:
+        return None
+    params = method.child_by_field_name('parameters')
+    matching = [p for p in params.named_children if p.type == 'parameter' and
+                (name := p.child_by_field_name('name')) and text(name, raw, codec).removeprefix('@') == spelling] if params else []
+    if len(matching) != 1 or any(c.type == 'modifier' for c in matching[0].named_children):
+        return None
+    declared = bindings.reference(matching[0].child_by_field_name('type'), owner, method, raw, codec, aliases or {})
+    root = bindings.receiver(first, method, owner, raw, codec, aliases or {})
+    actual = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    first_type = bindings.resolve(declared)
+    if not first_type or first_type != bindings.resolve(actual):
+        return None
+    second = bindings.source_indexer_result_reference(index, method, owner, raw, codec, aliases or {})
+    if not second:
+        # The index argument is a direct typed local in the same callback
+        # block. Its declared scalar type does not need contextual lambda
+        # parameter inference (e.g. string key = entry.Key).
+        from csharp_receiver_binding import local_scope_ranges
+        subscript = index.child_by_field_name('subscript')
+        entries = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        keys = [c for c in entries[0].children if c.type != 'comment'] if len(entries) == 1 and entries[0].type == 'argument' else []
+        block = callback.child_by_field_name('body')
+        if not block or block.type != 'block' or len(keys) != 1 or keys[0].type != 'identifier':
+            return None
+        key = text(keys[0], raw, codec).removeprefix('@')
+        ranges = local_scope_ranges(callback, raw, codec)
+        entry = bindings.local_declarations(block, raw, codec).get(key)
+        if not entry or not ranges or ranges.get(key) != ((block.start_byte, block.end_byte),):
+            return None
+        statement, declaration, variables, variable = entry
+        kind, name = declaration.child_by_field_name('type'), variable.child_by_field_name('name')
+        if (not kind or kind.type != 'predefined_type' or text(kind, raw, codec) != 'string' or
+                statement.end_byte > index.start_byte or len(variables) != 1 or
+                any(c.type not in ('variable_declaration',';','comment') for c in statement.children) or
+                len([c for c in variable.named_children if c != name and c.type != 'comment']) != 1):
+            return None
+        instance = index.child_by_field_name('expression')
+        ref = bindings.closed_source_indexer_receiver(instance, method, owner, raw, codec, aliases or {}) if instance else None
+        definition = bindings.resolve(ref)
+        match = bindings.closed_source_indexer_match(ref, bindings.source_indexers.get(definition), ['string'], 1, owner) if ref else None
+        second = bindings.substitute(ref, match[4]) if match else None
+    second_type = bindings.resolve(second)
+    if any(t not in bindings.classes or bindings.type_parameters.get(t) or
+           t in bindings.incomplete_type_bases for t in (first_type, second_type)):
+        return None
+    result = ScalarArguments(['@global::' + first_type.replace('+','.'), '@global::' + second_type.replace('+','.')], [None,None])
+    result.interface_callback_nominal = target
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         captured = nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases)

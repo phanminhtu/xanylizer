@@ -18,6 +18,32 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_implicit_interface_callback_requires_exact_source_parameter_indexer_and_key(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/implicit_interface_callback_indexer.cs.fixture'
+        source = original.read_text().replace('// call:bind', '// skip')
+        metadata = json.loads(original.with_name('implicit_interface_callback_indexer.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('void Bind(Record record, Column column);', 'private void Bind(Record record, Column column) {}'),
+                    source.replace('void Bind(Record record, Column column);', 'void Bind(Record record, object column);'),
+                    source.replace('string columnName =', 'var columnName ='),
+                    source.replace('string columnName =', 'dynamic columnName ='),
+                    source.replace('entries.ForEach(entry =>', 'entries.ForEach(static entry =>'),
+                    source.replace('Record record)', 'object record)'),
+                    source.replace('public T this[string key]', 'public object this[string key]')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata.pop('System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_internal_inherited_cli_argument_requires_exact_base_and_single_group(self):
         import runpy
         root = Path(__file__).resolve().parent
