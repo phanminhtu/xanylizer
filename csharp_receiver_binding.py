@@ -1722,6 +1722,18 @@ class ReceiverBindings:
             definition = info[1][0] if info[1] else None
         return False
 
+    def string_vector_sequence_conversion(self):
+        """Static CLR string[] implements IEnumerable<string> with exact identities."""
+        expected = {'System.String': ('class', 'System.Object'), 'System.Array': ('class', 'System.Object'),
+                    'System.Object': ('class', None),
+                    'System.Collections.Generic.IEnumerable' + chr(96) + '1': ('interface', None)}
+        for name, (kind, base) in expected.items():
+            info = self.external_types.get(name, ())
+            if (not info or info[0] != kind or name in self.types or
+                    base and info[1][:1] != (base,)):
+                return False
+        return True
+
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import SCALAR_TYPES, WIDENING
         if source == target or target in WIDENING.get(source, ()):
@@ -1732,7 +1744,9 @@ class ReceiverBindings:
         if target.startswith('@external::System.Nullable' + chr(96) + '1<'):
             underlying = self.external_nullable_underlying(target)
             return bool(underlying and source in ('null', underlying))
-        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.string_collection_enumerable(source):
+        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and (
+                self.string_collection_enumerable(source) or
+                source == 'string[]' and self.string_vector_sequence_conversion()):
             return True
         if target == 'object':
             return source != 'void'

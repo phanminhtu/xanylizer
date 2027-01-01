@@ -59,7 +59,8 @@ def incompatible_string_sequence(source, target, bindings=None):
     # String implements IEnumerable<char>, which cannot vary to IEnumerable<string>.
     # A verified nominal HashSet<string> is also unrelated to sealed string.
     return ((source, target) in (('string', STRING_SEQUENCE), (STRING_SEQUENCE, 'string')) or
-            target == 'string' and bindings and bindings.string_collection_enumerable(source))
+            target == 'string' and bindings and (bindings.string_collection_enumerable(source) or
+                                                source == 'string[]' and bindings.string_vector_sequence_conversion()))
 
 
 def namespace_import(spelling):
@@ -2960,7 +2961,7 @@ class ExtensionBindings:
             if (not actual_receiver or arguments is None or named or explicit or by_reference or special or
                     len({row[0] for row in matches}) != 1 or not all(
                         row[10] and row[2] in (receiver, 'object') and
-                        all(t in PRIMITIVES or bindings and (external_enum(t, bindings) or t == STRING_SEQUENCE or
+                        all(t in PRIMITIVES or t == 'string[]' and 'string[]' in arguments or bindings and (external_enum(t, bindings) or t == STRING_SEQUENCE or
                             # An omitted optional source enum needs no argument
                             # conversion; still require exact declaration identity.
                             position > len(arguments) and row[10].optional[position] and
@@ -4671,6 +4672,24 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
             same_object_extension_callback_use(receiver, element, raw, codec, bindings, namespaces)):
         primitive = 'object'  # The same source target in both receiver views.
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
+
+
+def scoped_string_vector_arguments(invocation, method, owner, raw, codec, bindings, aliases):
+    """One exact string vector argument in a lexical scope, without interface erasure."""
+    if invocation.has_error or not bindings.string_vector_sequence_conversion():
+        return None
+    def value(operand):
+        if operand.type not in ('identifier', 'member_access_expression'):
+            return None
+        nominal = bindings.linq_source_member_value(operand, method, owner, raw, codec, aliases or {})
+        if nominal in ('string[]', '@external::System.String[]'):
+            return 'string[]'
+        if operand.type == 'identifier' and declared_array_element(
+                operand, method, owner, raw, codec, bindings, aliases or {}) in ('string', '@external::System.String'):
+            return 'string[]'
+        return None
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['string[]'] else None
 
 
 def contextual_scalar_arguments(invocation, method, owner, raw, codec, bindings, aliases):
