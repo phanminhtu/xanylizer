@@ -2860,6 +2860,41 @@ class ReceiverBindings:
             exact = primitive_receiver(index, method, owner, raw, codec, self, aliases) == 'int'
         return reference if exact else None
 
+    def closed_list_array_value(self, node, method, owner, raw, codec, aliases):
+        """Exact instance List<T>.ToArray() CLR class vector result in argument position."""
+        function = node.child_by_field_name('function') if node and node.type == 'invocation_expression' else None
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if (
+            function and function.type == 'member_access_expression') else (None, None)
+        args = node.child_by_field_name('arguments') if function else None
+        if (not receiver or receiver.type not in ('identifier','member_access_expression') or
+                not name or name.type != 'identifier' or node.has_error or
+                raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'ToArray' or
+                not args or any(c.type != 'comment' for c in args.named_children)):
+            return None
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        info, obj = self.external_types.get(definition), self.external_types.get('System.Object')
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or definition in self.types or
+                len(info) <= 49 or type(info[49].get('ToArray')) is not int or info[49]['ToArray'] != 0 or
+                'ToArray' not in info[2] or len(info) <= 15 or 'ToArray' in info[15] or
+                not obj or obj[0] != 'class' or obj[1] or 'System.Object' in self.types or
+                'ToArray' in obj[2] or len(obj) <= 15 or 'ToArray' in obj[15]):
+            return None
+        reference = self.declared_nominal_collection_reference(receiver, method, owner, raw, codec, aliases,
+                                                               {definition}, allow_nominal=True)
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1:
+            return None
+        slot = parts[1][0]
+        if (not slot.startswith('external::') or not self.exact_pair_slot(owner, slot) or
+                self.external_types.get(slot[10:], (None,))[0] != 'class'):
+            return None
+        # A public instance method with exact zero formals wins over any
+        # visible source or CLR extension of the same spelling.
+        return '@' + slot + '[]'
+
     def generic_integer_indexer_reference(self, node, method, owner, raw, codec, aliases):
         """Exact List<T> indexer from a constructed receiver and CLI VAR/int proof."""
         from csharp_scalar_binding import scalar_arguments

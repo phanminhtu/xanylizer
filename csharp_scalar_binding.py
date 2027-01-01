@@ -3354,6 +3354,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return (bindings.static_source_scalar_result(node, method, owner, raw, codec, aliases or {}) or
                     bindings.source_instance_scalar_result(node, method, owner, raw, codec, aliases or {}) or
                     bindings.source_instance_nominal_result(node, method, owner, raw, codec, aliases or {}) or
+                    bindings.closed_list_array_value(node, method, owner, raw, codec, aliases or {}) or
                     scalar_extension_result(node))
         if node.type == 'element_access_expression':
             from csharp_extension_binding import string_indexer_type

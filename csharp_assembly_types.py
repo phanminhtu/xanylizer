@@ -927,6 +927,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
+    def concrete_list_array_signature(at, arity):
+        """Exact public ordinary List<T>.ToArray() result VAR0[]."""
+        if not blobs or arity != 1:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or length != 5:
+            return None
+        return 0 if bytes(data[cursor:end]) == b'\x20\x00\x1d\x13\x00' else None
+
     def concrete_list_action_signature(at, arity):
         """Exact List<T>.ForEach(Action<T>) ordinary instance method signature."""
         if not blobs or arity != 1:
@@ -1931,6 +1944,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
+    list_array_proofs = {}
     parallel_for_proofs = {}
     string_split_vector_proofs = {}
     protected_required_proofs = {}
@@ -1953,6 +1967,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         generic_enumerators = []
         generic_linq_members = []
         list_action_methods = []
+        list_array_methods = []
         parallel_for_methods = []
         encoding_getbytes_methods = []
         image_from_stream_methods = []
@@ -1998,6 +2013,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
                 method_flags = number('H', at + 6)
+                if (name == 'ToArray' and name in member_names and
+                        definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1'):
+                    list_array_methods.append(concrete_list_array_signature(at, arity)
+                                              if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 if ((name == 'ContainsKey' and definitions[i] in
                      ('System.Collections.Generic.Dictionary' + chr(96) + '2',
                       'System.Collections.Generic.IDictionary' + chr(96) + '2')) or
@@ -2556,6 +2575,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 len({proof[0] for proof in string_split_overloads}) == len(string_split_overloads) and
                 'Split' not in non_method_names and 'Split' not in nested_names.get(i, ()) and 'Split' not in events_by_owner.get(i, {})):
             string_split_vector_proofs[definitions[i]] = {'SplitCharVector': True}
+        if (list_array_methods == [0] and 'ToArray' not in non_method_names and
+                'ToArray' not in nested_names.get(i, ()) and 'ToArray' not in events_by_owner.get(i, {})):
+            list_array_proofs[definitions[i]] = {'ToArray': 0}
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
@@ -2752,6 +2774,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 48 - len(padded))
         result[declaring] = padded[:47] + (proof,) + padded[48:]
+    for declaring, proof in list_array_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 50 - len(padded))
+        result[declaring] = padded[:49] + (proof,) + padded[50:]
     return result
 
 

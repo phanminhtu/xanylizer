@@ -8,6 +8,42 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_external_list_array_argument_requires_exact_instance_vector_and_source_access(self):
+        import copy
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/external_list_instance_array_argument.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(fixture), 2)
+        text = fixture.read_text().replace('// call:vector', '// skip')
+        original = json.loads(fixture.with_name('external_list_instance_array_argument.json').read_text())
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('external_list_instance_array_argument.json')
+            candidate.write_text(text)
+            for mode in ('missing_instance', 'bad_slot', 'missing_element', 'base_collision'):
+                values = copy.deepcopy(original)
+                if mode == 'missing_instance':
+                    values[definition] = values[definition][:49]
+                elif mode == 'bad_slot':
+                    values[definition][49]['ToArray'] = True
+                elif mode == 'missing_element':
+                    values.pop('System.IO.Stream')
+                else:
+                    values['System.Object'][2].append('ToArray')
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 2)
+            metadata.write_text(json.dumps(original))
+            candidate.write_text(text.replace('class Target {', 'class Target {\n'
+                '    internal void Set(string where, int[] parameters) {}'))
+            self.assertEqual(run_case(candidate), 2)
+            candidate.write_text(text + '\nclass List<T> { public T[] ToArray() => new T[0]; }')
+            self.assertEqual(run_case(candidate), 2)
+
     def test_overloaded_capture_callback_requires_complete_object_exclusion(self):
         import copy, json, runpy, tempfile
         from pathlib import Path

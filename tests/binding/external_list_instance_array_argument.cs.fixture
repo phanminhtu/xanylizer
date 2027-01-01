@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+using System.IO;
+class Target {
+    internal void Set(string where, Stream[] parameters) {} // target:vector
+}
+class Producer {
+    private readonly List<Stream> parameters = new();
+    string Build() => "where";
+    void Run(Target target) {
+        string where = Build();
+        target.Set(where, // call:vector
+            parameters.ToArray());
+    }
+    void RunLocal(Target target,string where,List<Stream> values) {
+        target.Set(where, // call:vector
+            values.ToArray());
+    }
+}
+static class Extensions {
+    public static int[] ToArray<T>(this IEnumerable<T> values) => new int[0];
+}

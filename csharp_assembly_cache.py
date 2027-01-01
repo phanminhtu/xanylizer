@@ -16,6 +16,7 @@ SCHEMA = (
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,), (dict,),
+    (dict,), (dict,),
 )
 
 
@@ -181,6 +182,9 @@ def _valid_slots(row):
                            for name, rows_ in value.items()):
             return False
         if i == 47 and any(name != 'SplitCharVector' or item is not True for name, item in value.items()):
+            return False
+        if i == 49 and any(name != 'ToArray' or type(item) is not int or item != 0
+                           for name, item in value.items()):
             return False
     return True
 
