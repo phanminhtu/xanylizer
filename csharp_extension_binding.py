@@ -706,6 +706,57 @@ class ExtensionBindings:
                 return None
         return candidates[0][1]
 
+    def typeof_object_zero_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """A resolved typeof operand has exactly the CLI System.Type receiver."""
+        from csharp_assembly_types import valid_extension_namespace
+        if (receiver.type != 'typeof_expression' or node.has_error or not namespaces or
+                '' not in namespaces or self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or
+                not all(valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports)):
+            return None
+        fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        member = fn.child_by_field_name('name') if fn and fn.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(name, ()) if row[0] in namespaces]
+        if len(rows) != 1:
+            return None
+        signature = rows[0][10]
+        if (not signature or signature.generic_arity or signature.params or signature.constraints or
+                any(signature.optional) or any(signature.modes) or list(signature) != ['object']):
+            return None
+        operand = receiver.child_by_field_name('type')
+        if not operand or operand.type not in ('identifier', 'qualified_name', 'predefined_type'):
+            return None
+        reference = bindings.reference(operand, owner, method, raw, codec, aliases or {})
+        if not reference:
+            return None
+        if reference[1].startswith('external::'):
+            target = reference[1][10:]
+            if target in bindings.types or bindings.external_types.get(target, (None,))[0] not in ('class','struct','interface','enum'):
+                return None
+        elif not reference[1].startswith('#') and not bindings.resolve(reference):
+            return None
+        # The runtime expression is a System.Type, not the operand's type.
+        # Walk the full CLI class chain; no source type may replace it.
+        current, visited = 'System.Type', set()
+        while current:
+            info = bindings.external_types.get(current, ())
+            if (current in visited or current in bindings.types or not info or info[0] != 'class' or
+                    bindings.external_invocation_member_blocks(info, name, 0)):
+                return None
+            visited.add(current)
+            if current == 'System.Object':
+                if info[1]:
+                    return None
+                break
+            current = info[1][0] if info[1] else None
+        if 'System.Object' not in visited or not self.cli_extension_absent(name, bindings, namespaces):
+            return None
+        return rows[0][1]
+
     def exact_external_byte_pair_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
         """Two proved external byte vectors and the exact complete source extension group."""
         from csharp_scalar_binding import select_overload

@@ -2652,7 +2652,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     'this', 'base', 'identifier', 'member_access_expression', 'alias_qualified_name',
                     'element_access_expression', 'invocation_expression', 'object_creation_expression',
                     'anonymous_object_creation_expression', 'array_creation_expression', 'implicit_array_creation_expression',
-                    'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
+                    'typeof_expression', 'parenthesized_expression', 'cast_expression', 'string_literal', 'verbatim_string_literal',
                     'raw_string_literal', 'interpolated_string_expression', 'integer_literal', 'real_literal',
                     'boolean_literal', 'character_literal'):
                 continue
@@ -2813,6 +2813,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'],
                                   None, receiver.type, None, argument_count(node)))
                     continue
+            typeof_object = (extensions.typeof_object_zero_call(node, receiver, parent, owner, projected,
+                             codec, bindings, aliases, extension_scope(owner, node))
+                             if receiver and not source_action and arity is None and not field_initializer and receiver.type == 'typeof_expression' else None)
+            if typeof_object:
+                at = source_position(raw, name, codec, file)
+                enclosing = source_position(raw, member, codec, file)
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                calls.append((('verified_selector_extension', typeof_object), '.' + spelling, owner, file,
+                              at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                              receiver.type, None, 0))
+                continue
+            if receiver and receiver.type == 'typeof_expression':
+                continue
             if not source_action and receiver and receiver.type in (
                     'identifier', 'member_access_expression', 'element_access_expression', 'parenthesized_expression',
                     'cast_expression', 'object_creation_expression', 'invocation_expression', 'array_creation_expression',
