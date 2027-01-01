@@ -2677,6 +2677,33 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return chain[1][1:]
         return None
 
+    def declared_parameter_array_length(node):
+        # A direct declared vector parameter and the CLR Array getter
+        # establish Int32 independent of its element type or runtime value.
+        if (not owner or not bindings or contextual_pair or node.type != 'member_access_expression' or
+                method.type not in ('method_declaration', 'constructor_declaration') or node.has_error):
+            return None
+        instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not instance or instance.type != 'identifier' or not member or member.type != 'identifier' or text(
+                member, raw, codec).removeprefix('@') != 'Length':
+            return None
+        spelling = text(instance, raw, codec).removeprefix('@')
+        declarations = [p for p in parameters.named_children if p.type == 'parameter' and
+                        (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == spelling] if parameters else []
+        declared = declarations[0].child_by_field_name('type') if len(declarations) == 1 else None
+        rank = declared.child_by_field_name('rank') if declared and declared.type == 'array_type' else None
+        value = parameter_types.get(spelling)
+        info = bindings.external_types.get('System.Array', ())
+        if (rank and text(rank, raw, codec) == '[]' and value and value.endswith('[]') and
+                '[' not in value[:-2] and not any(c.type == 'modifier' for c in declarations[0].named_children) and
+                identifier_type(spelling, instance) == value and
+                spelling not in switch_names and not any(spelling in bindings.local_declarations(b, raw, codec) for b in blocks) and
+                info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.Array' not in bindings.types and 'Length' in info[2] and len(info) > 4 and
+                isinstance(info[4], dict) and info[4].get('Length') == 'int'):
+            return 'int'
+        return None
+
     def expression(node):
         while node.type == 'parenthesized_expression':
             children = [c for c in node.named_children if c.type != 'comment']
@@ -2834,6 +2861,17 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 if (operation == '+' and left in SCALAR_TYPES | {'object'} and
                         right in SCALAR_TYPES | {'object'} and 'string' in (left, right)):
                     return scalar_string_result(left, right)
+                # An array Length is not a compile-time constant, so
+                # subtraction from a declared Int32 parameter cannot acquire
+                # an integral constant-expression conversion to another slot.
+                lhs, rhs = node.child_by_field_name('left'), node.child_by_field_name('right')
+                if (operation == '-' and left == right == 'int' and lhs and rhs and rhs.type == 'identifier' and
+                        declared_parameter_array_length(lhs) == 'int'):
+                    spelling = text(rhs, raw, codec).removeprefix('@')
+                    if (parameter_types.get(spelling) == 'int' and identifier_type(spelling, rhs) == 'int' and
+                            spelling not in switch_names and not any(
+                                spelling in bindings.local_declarations(b, raw, codec) for b in blocks)):
+                        return 'int'
                 # Exact built-in floating arithmetic has a floating result;
                 # unlike integral constant expressions it cannot silently
                 # select a narrower integral/enum overload. Keep the existing
@@ -2866,6 +2904,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     info[1][:1] == ('System.Object',) and 'System.String' not in bindings.types and
                     spelling in info[2] and expression(receiver) == 'string'):
                 return member_value
+            if invocation.type == 'invocation_expression' and declared_parameter_array_length(node) == 'int':
+                return 'int'
             if invocation.type == 'constructor_initializer' and not contextual_pair:
                 # These CLR members are exact only on their intrinsic type,
                 # not similarly named source fields or collection encodings.

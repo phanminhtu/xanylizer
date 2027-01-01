@@ -8,6 +8,13 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_array_length_requires_metadata_and_nonconstant_intrinsic_receiver(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/declared_array_length_guards.cs.fixture'), 4)
+
     def test_open_pair_slot_requires_exact_getter_and_complete_own_group(self):
         import runpy
         from pathlib import Path
