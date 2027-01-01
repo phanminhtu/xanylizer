@@ -1,0 +1,17 @@
+using System.IO;
+namespace N {
+    class Base {
+        internal void Register(Stream stream, bool first = false) {} // target:register
+    }
+    class Derived : Base {}
+    class Caller {
+        object Form;
+        void Run(FileStream first) {
+            if(Form is Derived formList)
+                formList.Register(first); // call:register
+            MemoryStream container = new MemoryStream();
+            if(Form is Derived other)
+                other.Register(container); // call:register
+        }
+    }
+}

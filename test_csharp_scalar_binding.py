@@ -8,6 +8,66 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_overloaded_capture_callback_requires_complete_object_exclusion(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/extension_array_overloaded_capture_callback.cs.fixture'
+        meta = json.loads(fixture.with_name('extension_array_overloaded_capture_callback.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('extension_array_overloaded_capture_callback.json')
+            path.write_text(fixture.read_text().replace('// call:array', '// skip'))
+            for signature in (['object'], ['object', 'int'], [], ['string']):
+                modified = copy.deepcopy(meta)
+                modified['System.Data.DataRow'][11]['IsNull'][1].append(signature)
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path), 1)
+            modified = copy.deepcopy(meta)
+            modified['System.Data.DataRow'][11].pop('IsNull')
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 1)
+
+    def test_named_tuple_parallel_receiver_requires_exact_result_and_index(self):
+        import copy
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/source_named_tuple_list_parallel.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        text = fixture.read_text()
+        for marker in ('// read:id', '// read:path', '// read:kind', '// write:path'):
+            text = text.replace(marker, '// skip')
+        original = json.loads(fixture.with_name('source_named_tuple_list_parallel.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('source_named_tuple_list_parallel.json')
+            candidate.write_text(text)
+            for mode in ('missing_parallel', 'ambiguous_parallel', 'missing_index', 'missing_count', 'missing_tuple'):
+                values = copy.deepcopy(original)
+                if mode == 'missing_parallel':
+                    values['System.Threading.Tasks.Parallel'] = values['System.Threading.Tasks.Parallel'][:45]
+                elif mode == 'ambiguous_parallel':
+                    group = values['System.Threading.Tasks.Parallel'][45]['For']
+                    group.append(group[0])
+                elif mode == 'missing_index':
+                    values['System.Collections.Generic.List' + chr(96) + '1'][17] = None
+                elif mode == 'missing_count':
+                    values['System.Collections.Generic.List' + chr(96) + '1'][4].pop('Count')
+                else:
+                    values.pop('System.ValueTuple' + chr(96) + '5')
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 4)
+            metadata.write_text(json.dumps(original))
+            candidate.write_text(text.replace('Parallel.For(0,list.Count', 'Parallel.For(0L,list.Count'))
+            self.assertEqual(run_case(candidate), 4)
+            candidate.write_text(text.replace('class Consumer {', 'class Consumer {\n'
+                '    private object Load(int day, string folder, bool optional = false) => null;'))
+            self.assertEqual(run_case(candidate), 4)
+
     def test_dictionary_struct_key_assignment_requires_exact_writable_slot_and_projection(self):
         import runpy, tempfile, json
         from pathlib import Path

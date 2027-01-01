@@ -565,6 +565,8 @@ class ReceiverBindings:
         self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.named_tuple_list_methods = {}
+        self.named_tuple_member_names = set()
         self.own_external_nominal_returns = {}
         self.external_class_result_methods = {}
         self.closed_dictionary_result_methods = {}
@@ -7404,6 +7406,247 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def named_tuple_list_shape(self, kind, method, owner, raw, codec, aliases):
+        """Preserve every explicitly named source/scalar/closed List slot of a CLR List tuple."""
+        from csharp_method_candidates import SCALAR_TYPES
+        generic = kind if kind and kind.type == 'generic_name' else kind.child_by_field_name('name') if kind else None
+        if not generic or generic.type != 'generic_name':
+            return None
+        identifier = next((c for c in generic.named_children if c.type == 'identifier'), None)
+        arguments = next((c for c in generic.named_children if c.type == 'type_argument_list'), None)
+        values = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        prefix = raw[kind.start_byte:identifier.end_byte].decode(codec).removeprefix('@') if identifier else ''
+        if (len(values) != 1 or values[0].type != 'tuple_type' or values[0].has_error or
+                self.scoped_type(prefix, owner, method, 1) or
+                self.scoped_type(prefix, owner, method, 1, external=True) != definition or definition in self.types):
+            return None
+        parts = [p for p in values[0].named_children if p.type != 'comment']
+        tuple_type = 'System.ValueTuple' + chr(96) + str(len(parts))
+        if not 2 <= len(parts) <= 7 or tuple_type in self.types or self.external_types.get(tuple_type, (None,))[0] != 'struct':
+            return None
+        shape = {}
+        for part in parts:
+            name, slot = part.child_by_field_name('name'), part.child_by_field_name('type')
+            if part.type != 'tuple_element' or not name or name.type != 'identifier' or not slot:
+                return None
+            spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+            if spelling in shape or spelling == 'Rest' or re.fullmatch(r'Item[0-9]+', spelling):
+                return None
+            value = self.value_type(slot, raw, codec, owner, method, aliases)
+            if value in SCALAR_TYPES | {'object'}:
+                shape[spelling] = '#' + value
+                continue
+            if value and value.startswith('@global::') and not any(c in value for c in ('<', '!', '~', '?', '+', chr(96))):
+                target = self.resolve((owner, value[1:]))
+                if self.kinds.get(target) == 'class' and not self.type_parameters.get(target):
+                    shape[spelling] = value[1:]
+                    continue
+            nominal = generic_parts(value) if value else None
+            if (nominal and nominal[0] == '@external::' + definition and len(nominal[1]) == 1 and
+                    nominal[1][0].startswith('global::') and not any(c in nominal[1][0] for c in ('<', '!', '~', '?', '+', chr(96))) and self.kinds.get(self.resolve((owner, nominal[1][0]))) == 'class' and
+                    not self.type_parameters.get(self.resolve((owner, nominal[1][0])))):
+                shape[spelling] = value[1:]
+                continue
+            return None
+        return shape
+
+    def named_tuple_lexical_local(self, identifier, method, raw, codec, allow_callback=False):
+        """Find a unique earlier lexical local declaration, never a shadowed or captured guess."""
+        spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        current = identifier.parent
+        callback = None
+        while current and current != method:
+            if current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    statement, declaration, variables, variable = entry
+                    if (statement.end_byte > identifier.start_byte or len(variables) != 1 or
+                            any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                        return None, None
+                    return (declaration, variable), callback
+            elif current.type == 'lambda_expression' and allow_callback and callback is None:
+                parameter = current.child_by_field_name('parameters')
+                if (not parameter or parameter.type != 'implicit_parameter' or
+                        raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@') == spelling):
+                    return None, None
+                callback = current
+            elif current.type in SCOPED_EXPRESSIONS:
+                if (current.type not in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') or
+                        scope_shadows(current, spelling, raw, codec) is not False):
+                    return None, None
+            current = current.parent
+        return None, None
+
+    def named_tuple_list_local_shape(self, identifier, method, owner, raw, codec, aliases):
+        """An exact List tuple local from a private unique source method return or explicit declaration."""
+        from csharp_scalar_binding import scalar_arguments, positional_literal_arguments
+        entry, callback = self.named_tuple_lexical_local(identifier, method, raw, codec, True)
+        if not entry:
+            return None, None
+        declaration, variable = entry
+        kind = declaration.child_by_field_name('type')
+        if not kind:
+            return None, None
+        if kind.type != 'implicit_type':
+            return None, None
+        if self.global_var_alias or 'var' in self.simple_type_names or any('var' in scope for scope in aliases.values()):
+            return None, None
+        initializer = next((c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment'), None)
+        fn = initializer.child_by_field_name('function') if initializer and initializer.type == 'invocation_expression' else None
+        if not fn or fn.type != 'identifier' or initializer.has_error:
+            return None, None
+        name = raw[fn.start_byte:fn.end_byte].decode(codec).removeprefix('@')
+        row = self.named_tuple_list_methods.get((owner, name))
+        names = local_names(method, raw, codec)
+        if (not row or len(self.nominal_result_methods.get((owner, name), ())) != 1 or
+                names is None or name in names or static_scope(method, raw, codec) or
+                owner not in self.classes or (owner, name) in self.members or (owner, name) in self.nested_names or
+                owner in self.incomplete_type_bases):
+            return None, None
+        signature, shape = row
+        args = scalar_arguments(initializer, method, raw, codec, self, owner, aliases)
+        if args is None:
+            def typed(node):
+                if node.type != 'identifier':
+                    return None
+                root = self.receiver(node, method, owner, raw, codec, aliases)
+                ref = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                return ref[1][1:] if ref and ref[1].startswith('#') else None
+            args = positional_literal_arguments(initializer, raw, codec, scoped_value=typed)
+        if (args is None or any(getattr(args, 'names', ())) or any(getattr(args, 'modes', ())) or
+                list(args) != list(signature)):
+            return None, None
+        return shape, callback
+
+    def named_tuple_parallel_index(self, callback, index, collection, method, owner, raw, codec, aliases):
+        """Exact static Parallel.For(int,int,ParallelOptions,Action<int>) callback index."""
+        from collections import Counter
+        if not callback or index.type != 'identifier':
+            return False
+        parameter = callback.child_by_field_name('parameters')
+        if not parameter or parameter.type != 'implicit_parameter' or parameter.text != index.text:
+            return False
+        spelling = raw[index.start_byte:index.end_byte].decode(codec).removeprefix('@')
+        current = index.parent
+        while current and current != callback:
+            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
+                return False
+            if current.type in SCOPED_EXPRESSIONS and (
+                    current.type not in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') or
+                    scope_shadows(current, spelling, raw, codec) is not False):
+                return False
+            current = current.parent
+        if current != callback:
+            return False
+        argument = callback.parent
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        call = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        fn = call.child_by_field_name('function') if call and call.type == 'invocation_expression' else None
+        qualifier, member = (fn.child_by_field_name('expression'), fn.child_by_field_name('name')) if (
+            fn and fn.type == 'member_access_expression') else (None, None)
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or member.text != b'For':
+            return False
+        typename = 'System.Threading.Tasks.Parallel'
+        options = 'System.Threading.Tasks.ParallelOptions'
+        name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        lexical = local_names(method, raw, codec)
+        if (lexical is None or name in lexical or not self.unshadowed_qualifier(owner, name, require_type_name=False) or
+                self.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::' + typename):
+            return False
+        rows = [c for c in arguments.named_children if c.type != 'comment']
+        if len(rows) != 4 or rows[-1] != argument or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return False
+        operands = [[c for c in r.children if c.type != 'comment'] for r in rows]
+        if any(len(o) != 1 for o in operands):
+            return False
+        start, end, opts, _ = [o[0] for o in operands]
+        from csharp_scalar_binding import numeric_literal_type
+        if (start.type != 'integer_literal' or numeric_literal_type(start.type,
+                raw[start.start_byte:start.end_byte].decode(codec)) != 'int' or end.type != 'member_access_expression' or
+                opts.type != 'object_creation_expression'):
+            return False
+        end_root, end_name = end.child_by_field_name('expression'), end.child_by_field_name('name')
+        if (not end_root or end_root.type != 'identifier' or end_root.text != collection.text or
+                not end_name or end_name.text != b'Count' or
+                self.value_type(opts.child_by_field_name('type'), raw, codec, owner, method, aliases) != '@external::' + options):
+            return False
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        info = self.external_types.get(list_type)
+        if (not info or len(info) <= 17 or info[4].get('Count') != 'int' or type(info[17]) is not int or info[17] != 0):
+            return False
+        info = self.external_types.get(typename)
+        if not info or typename in self.types or info[0] != 'class' or 'For' not in info[2] or len(info) <= 45:
+            return False
+        expected = []
+        state, result = 'System.Threading.Tasks.ParallelLoopState', 'System.Threading.Tasks.ParallelLoopResult'
+        for type_name, kind in ((options, 'class'), (state, 'class'), (result, 'struct')):
+            if type_name in self.types or self.external_types.get(type_name, (None,))[0] != kind:
+                return False
+        for arity in (1, 2):
+            definition = 'System.Action' + chr(96) + str(arity)
+            delegate = self.external_types.get(definition)
+            if (not delegate or definition in self.types or delegate[0] != 'class' or
+                    delegate[1][:1] != ('System.MulticastDelegate',)):
+                return False
+        for scalar in ('#int', '#long'):
+            for extra in ((), (options,)):
+                for action in ('System.Action' + chr(96) + '1<' + scalar + '>',
+                               'System.Action' + chr(96) + '2<' + scalar + ',' + state + '>'):
+                    expected.append((0, result, (scalar, scalar, *extra, action)))
+                expected.append((1, result, (scalar, scalar, *extra, 'System.Func' + chr(96) + '1<$0>',
+                    'System.Func' + chr(96) + '4<' + scalar + ',' + state + ',$0,$0>', 'System.Action' + chr(96) + '1<$0>')))
+        observed = info[45].get('For', ())
+        if not all(isinstance(sig, (list, tuple)) and len(sig) == 3 for sig in observed):
+            return False
+        return Counter((a, b, tuple(c)) for a,b,c in observed) == Counter(expected)
+
+    def named_tuple_item_reference(self, node, method, owner, raw, codec, aliases):
+        """Resolve an explicitly named slot of a proved indexed List tuple local."""
+        if not self.named_tuple_member_names or node.type != 'member_access_expression' or node.has_error or method.type != 'method_declaration':
+            return None
+        receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling not in self.named_tuple_member_names:
+            return None
+        entry, _ = self.named_tuple_lexical_local(receiver, method, raw, codec)
+        if not entry:
+            return None
+        declaration, variable = entry
+        kind = declaration.child_by_field_name('type')
+        if (not kind or kind.type != 'implicit_type' or self.global_var_alias or 'var' in self.simple_type_names or
+                any('var' in scope for scope in aliases.values())):
+            return None
+        initializer = next((c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment'), None)
+        if not initializer or initializer.type != 'element_access_expression' or initializer.has_error:
+            return None
+        collection = initializer.child_by_field_name('expression')
+        subscript = initializer.child_by_field_name('subscript')
+        rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if not collection or collection.type != 'identifier' or len(operands) != 1:
+            return None
+        shape, callback = self.named_tuple_list_local_shape(collection, method, owner, raw, codec, aliases)
+        if not shape:
+            return None
+        slot = shape.get(spelling)
+        if not slot or not slot.startswith(('global::', 'external::')):
+            return None
+        if callback:
+            if not self.named_tuple_parallel_index(callback, operands[0], collection, method, owner, raw, codec, aliases):
+                return None
+        else:
+            root = self.receiver(operands[0], method, owner, raw, codec, aliases) if operands[0].type == 'identifier' else None
+            reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not reference or reference[1] != '#int':
+                return None
+        info = self.external_types.get('System.Collections.Generic.List' + chr(96) + '1')
+        if not info or len(info) <= 17 or type(info[17]) is not int or info[17] != 0:
+            return None
+        return owner, slot
+
     def nominal_source_tuple_reference(self, node, method, owner, raw, codec, aliases):
         """Exact explicitly declared unnamed tuple of closed source classes."""
         if node.type != 'tuple_type' or node.has_error:
@@ -7511,6 +7754,9 @@ class ReceiverBindings:
             reference = self.generic_integer_indexer_reference(node, method, owner, raw, codec, aliases)
             return ('type', reference) if reference else None
         if node.type == 'member_access_expression':
+            tuple_slot = self.named_tuple_item_reference(node, method, owner, raw, codec, aliases)
+            if tuple_slot:
+                return 'type', tuple_slot
             current = self.source_enumerator_current_reference(node, method, owner, raw, codec, aliases)
             if current:
                 return 'type', current
@@ -8006,21 +8252,26 @@ class ReceiverBindings:
 
     def source_grouped_count_extensions_absent(self, reference, namespaces):
         """Exclude the exact visible scalar/DataTable Count receivers on IGrouping."""
-        from csharp_assembly_types import valid_extension_namespace
         tick = chr(96)
         grouping = 'System.Linq.IGrouping' + tick + '2'
         expected = 'external::' + grouping + '<#string,external::System.Data.DataRow>'
-        extensions = self.extension_bindings
         if (not reference or reference[1] != expected or
                 not self.framework_receiver_definitions(reference, 'Count') or
-                self.external_types.get(grouping, (None,))[0] != 'interface' or
-                grouping in self.types or not namespaces or not self.source_extension_inventory_complete or
+                self.external_types.get(grouping, (None,))[0] != 'interface' or grouping in self.types):
+            return False
+        return self.source_count_disjoint_scalar_receivers(namespaces)
+
+    def source_count_disjoint_scalar_receivers(self, namespaces):
+        """Known source Count receivers disjoint from a proved array/interface."""
+        from csharp_assembly_types import valid_extension_namespace
+        extensions = self.extension_bindings
+        if (not namespaces or not self.source_extension_inventory_complete or
                 not extensions or not extensions.global_scope_complete or extensions.static_import):
             return False
         rows = extensions.methods.get('Count', ())
         if 'Count' in self.source_extension_names and not rows:
             return False
-        # The receiver is an exact interface. It cannot implicitly
+        # The proved receiver is a disjoint array or interface. It cannot
         # reference/box-convert to String or DataTable, and extension
         # receiver conversions never use user-defined conversions.
         for row in rows:
@@ -8039,8 +8290,20 @@ class ReceiverBindings:
                 return False
         return True
 
+    def framework_benign_nested_static_imports(self, node):
+        """Only exact nested external static imports, already proved extension-free."""
+        from csharp_extension_binding import nested_static_extension_import
+        for scope, target in self.static_imports(node):
+            qualified = target.removeprefix('global::')
+            parent, _, child = qualified.rpartition('.')
+            info = self.external_types.get(parent, ())
+            if (not parent or not child or len(info) <= 15 or child not in info[15] or
+                    not nested_static_extension_import('using static ' + target + ';', scope, self)):
+                return False
+        return True
+
     def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
-                                       grouped_count_reference=None):
+                                       grouped_count_reference=None, string_vector_count=False, allow_nested_static_imports=False, source_dictionary_reference=None):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
@@ -8049,13 +8312,18 @@ class ReceiverBindings:
                 not self.source_extension_inventory_complete):
             return None
         if name in self.source_extension_names and not (
-                name == 'Count' and grouped_count_reference is not None and
-                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces)):
+                name == 'Count' and (grouped_count_reference is not None and
+                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces) or
+                string_vector_count and self.string_vector_sequence_conversion() and
+                self.source_count_disjoint_scalar_receivers(namespaces)) or
+                name == 'ToDictionary' and source_dictionary_reference is not None and
+                self.source_list_dictionary_extensions_absent(source_dictionary_reference,namespaces)):
             return None
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
                 any(imported.split('.')[0] in self.global_aliases for imported in extensions.imports)) or
-                self.static_imports(node)):
+                self.static_imports(node) and not (
+                    allow_nested_static_imports and self.framework_benign_nested_static_imports(node))):
             return None
         inventory = self.external_types.get('System.Object', ())
         if (len(inventory) <= 29 or not isinstance(inventory[22], (tuple, list, set, frozenset)) or
@@ -8126,7 +8394,8 @@ class ReceiverBindings:
             pending.extend(parent[0] for parent in generic)
         return seen
 
-    def framework_data_table_as_enumerable(self, node, method, owner, raw, codec, aliases, namespaces):
+    def framework_data_table_as_enumerable(self, node, method, owner, raw, codec, aliases, namespaces,
+                                           allow_nested_static_imports=False):
         """Exact DataTableExtensions.AsEnumerable(DataTable) -> closed DataRow sequence."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -8155,7 +8424,8 @@ class ReceiverBindings:
             'System.Linq.Enumerable': ((1, enumerable + '<$0>', (enumerable + '<$0>',)),),
             'System.Linq.ParallelEnumerable': ((1, enumerable + '<$0>', (parallel + '<$0>',)),),
         }
-        candidates = self.framework_extension_candidates('AsEnumerable', node, method, namespaces, expected)
+        candidates = self.framework_extension_candidates('AsEnumerable', node, method, namespaces, expected,
+                                                         allow_nested_static_imports=allow_nested_static_imports)
         result = 'external::' + row_collection + '<external::System.Data.DataRow>'
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
@@ -8490,7 +8760,8 @@ class ReceiverBindings:
             return None
         source, (selector,) = call
         shape = self.grouped_linq_lambda(selector)
-        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces)
+        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces,
+                                                              allow_nested_static_imports=True)
         if not shape or not reference:
             return None
         tick = chr(96)
@@ -8521,7 +8792,8 @@ class ReceiverBindings:
                                       sig(queryable, queryable, expr + '<' + fn3 + '>')),
             'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
         }
-        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected,
+                                                         allow_nested_static_imports=True)
         if not candidates or not candidates.intersection(('System.Linq.Enumerable', 'System.Data.EnumerableRowCollectionExtensions')):
             return None
         return owner, 'external::System.Data.DataRow'
@@ -8707,6 +8979,14 @@ class ReceiverBindings:
                 self.external_types.get(queryable, (None,))[0] != 'interface' or queryable in self.types or
                 self.external_types.get(parallel, (None,))[0] != 'class' or parallel in self.types):
             return False
+        candidates = self.framework_count_candidates(node, method, namespaces, grouped_count_reference=reference)
+        return bool(candidates and 'System.Linq.Enumerable' in candidates)
+
+    def framework_count_candidates(self, node, method, namespaces, grouped_count_reference=None, string_vector_count=False):
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
         fn = 'System.Func' + tick + '2<$0,#bool>'
         def signatures(collection, predicate):
             return ((1, '#int', (collection + '<$0>',)), (1, '#int', (collection + '<$0>', predicate)))
@@ -8719,9 +8999,9 @@ class ReceiverBindings:
             'System.MemoryExtensions': tuple((1, '#int', (source, value)) for source in (span, readonly_span)
                                              for value in ('$0', readonly_span)),
         }
-        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected,
-                                                         metadata_slot=34, grouped_count_reference=reference)
-        return bool(candidates and 'System.Linq.Enumerable' in candidates)
+        return self.framework_extension_candidates('Count', node, method, namespaces, expected,
+                                                   metadata_slot=34, grouped_count_reference=grouped_count_reference,
+                                                   string_vector_count=string_vector_count)
 
     def framework_grouped_anonymous_values(self, node, method, owner, raw, codec, aliases, namespaces):
         """Infer only direct Key/Count projections of a fully proven group."""
@@ -10527,6 +10807,283 @@ class ReceiverBindings:
                                                          namespaces, require_enumerable_result=True,
                                                          keyed_base=keyed_base) if namespaces else None
 
+    def captured_source_tolist_any_parameter(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """Exact captured CLR List<T> from an interface ToList and nested Any."""
+        from csharp_method_candidates import SCALAR_TYPES
+        if (method.type not in ('method_declaration','constructor_declaration') or
+                collection.type != 'identifier' or invocation.has_error or
+                not self.linq_framework_import_available(invocation,'Any') or
+                self.global_var_alias or 'var' in self.simple_type_names or
+                any('var' in scope for scope in aliases.values())):
+            return None
+        shape = self.grouped_linq_call(invocation,'Any',1,raw,codec)
+        if not shape or shape[1][0] != expression:
+            return None
+        parameter = expression.child_by_field_name('parameters')
+        body = expression.child_by_field_name('body')
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'invocation_expression' or
+                any(c.type in ('modifier','async') for c in expression.children)):
+            return None
+        def spelling(n):
+            return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+        name = spelling(collection)
+        # The receiver is a dominating var local outside the enclosing
+        # one-parameter lambda. Neither its own nor the nested lambda's
+        # parameter can shadow the local. Opaque scopes remain blockers.
+        current, outer, initializer = collection.parent, None, None
+        while current and current != method:
+            if current.type == 'lambda_expression':
+                if (outer is not None or current.has_error or any(c.type in ('modifier','async') for c in current.children)):
+                    return None
+                names = local_names(current,raw,codec)
+                outer = current.child_by_field_name('parameters')
+                if not outer or outer.type != 'implicit_parameter' or names is None or name in names:
+                    return None
+            elif current.type in SCOPED_EXPRESSIONS:
+                return None
+            if current.type == 'block':
+                entry = self.local_declarations(current,raw,codec).get(name)
+                if entry:
+                    statement,declaration,variables,variable = entry
+                    kind = declaration.child_by_field_name('type')
+                    if (statement.end_byte > collection.start_byte or statement.has_error or
+                            not kind or kind.type != 'implicit_type' or len(variables)!=1 or
+                            any(c.type not in ('variable_declaration',';') for c in statement.children)):
+                        return None
+                    var_name = variable.child_by_field_name('name')
+                    values = [c for c in variable.named_children if c!=var_name and c.type!='comment']
+                    initializer = values[0] if len(values)==1 else None
+                    break
+            current=current.parent
+        if not outer or not initializer or initializer.type!='invocation_expression':
+            return None
+        call = self.grouped_linq_call(initializer,'ToList',0,raw,codec)
+        source = call[0] if call else None
+        if not source or source.type!='identifier':
+            return None
+        tick=chr(96)
+        enumerable='System.Collections.Generic.IEnumerable'+tick+'1'
+        nominal=self.declared_nominal_collection_reference(source,method,owner,raw,codec,aliases,
+                                                            frozenset({enumerable}),allow_nominal=True)
+        element=self.framework_tolist_element_reference(initializer,nominal,method,owner,raw,codec)
+        target=self.resolve(element)
+        if (not element or not element[1].startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner,element[1])):
+            return None
+        # For the bounded nested predicate, the captured outer argument
+        # and direct readable source getter are exact lexical operands.
+        function,args=body.child_by_field_name('function'),body.child_by_field_name('arguments')
+        qualifier,member=(function.child_by_field_name('expression'),function.child_by_field_name('name')) if function and function.type=='member_access_expression' else (None,None)
+        if (not qualifier or qualifier.type!='predefined_type' or spelling(qualifier)!='object' or
+                not member or spelling(member)!='Equals' or not args):
+            return None
+        rows=[c for c in args.named_children if c.type!='comment']
+        operands=[]
+        for row in rows:
+            parts=[c for c in row.children if c.type!='comment'] if row.type=='argument' else []
+            if len(parts)!=1:
+                return None
+            operands.append(parts[0])
+        if (len(operands)!=2 or operands[0].type!='member_access_expression' or
+                operands[1].type!='identifier' or spelling(operands[1])!=spelling(outer) or
+                spelling(outer)==spelling(parameter)):
+            return None
+        instance,member=operands[0].child_by_field_name('expression'),operands[0].child_by_field_name('name')
+        if (not instance or instance.type!='identifier' or spelling(instance)!=spelling(parameter) or
+                not member or member.type!='identifier' or
+                self.scalar_member(target,spelling(member),owner,False,element) not in SCALAR_TYPES | {'object'}):
+            return None
+        # The exact nominal List result fixes Any's receiver. Every visible
+        # framework overload group must match its complete CLI signatures;
+        # alternate receiver classes/structs cannot compete through a
+        # user-defined conversion or an unproved ancestry.
+        list_name='System.Collections.Generic.List'+tick+'1'
+        reference=owner,'external::'+list_name+'<'+element[1]+'>'
+        ancestry=self.framework_receiver_definitions(reference,'Any')
+        parallel='System.Linq.ParallelQuery'+tick+'1'
+        queryable='System.Linq.IQueryable'+tick+'1'
+        immutable='System.Collections.Immutable.ImmutableArray'+tick+'1'
+        if (not ancestry or enumerable not in ancestry or any(n in ancestry for n in (parallel,queryable,immutable))):
+            return None
+        fn='System.Func'+tick+'2<$0,#bool>'
+        expr='System.Linq.Expressions.Expression'+tick+'1<'+fn+'>'
+        def group(receiver,predicate):
+            return ((1,'#bool',(receiver+'<$0>',)),(1,'#bool',(receiver+'<$0>',predicate)))
+        expected={
+            'System.Linq.Enumerable':group(enumerable,fn),
+            'System.Linq.ParallelEnumerable':group(parallel,fn),
+            'System.Linq.Queryable':group(queryable,expr),
+            'System.Linq.ImmutableArrayExtensions':(*group(immutable,fn),(1,'#bool',(immutable+'+Builder<$0>',))),
+        }
+        namespaces=self.grouped_linq_namespaces(invocation,owner,raw,codec)
+        candidates=self.framework_extension_candidates('Any',invocation,method,namespaces,expected)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        def operator_free(names):
+            return all(n not in self.types and (self.external_types[n][0]=='interface' or
+                       self.external_types[n][0] in ('class','struct') and len(self.external_types[n])>14 and
+                       self.external_types[n][14] is False) for n in names)
+        if not operator_free(ancestry):
+            return None
+        for declaring,receiver in (('System.Linq.ParallelEnumerable',parallel),
+                                   ('System.Linq.ImmutableArrayExtensions',immutable)):
+            if declaring not in candidates:
+                continue
+            other=self.grouped_linq_ancestry(receiver)
+            if not other or list_name in other or receiver in ancestry or not operator_free(other):
+                return None
+        if ('System.Linq.Queryable' in candidates and (queryable in self.types or
+                self.external_types.get(queryable,(None,))[0]!='interface')):
+            return None
+        return element
+    def string_split_count_parameter(self, invocation, collection, expression, method, owner, raw, codec, aliases):
+        """Exact one-char CLR String.Split vector and a framework Count predicate."""
+        from csharp_extension_binding import positional_primitive_arguments, primitive_receiver
+
+        call = self.grouped_linq_call(invocation, 'Count', 1, raw, codec)
+        split = self.grouped_linq_call(collection, 'Split', 1, raw, codec)
+        shape = self.grouped_linq_lambda(expression)
+        if not call or call[1] != (expression,) or not split or not shape or not self.string_vector_sequence_conversion():
+            return None
+        info = self.external_types.get('System.String', ())
+        obj = self.external_types.get('System.Object', ())
+        if (len(info) <= 47 or not info[47] or info[47].get('SplitCharVector') is not True or
+                'Split' not in info[2] or not obj or 'Split' in obj[2] or
+                not self.external_extension_safe((owner, 'external::System.Array'), 'Count')):
+            return None
+        def infer(node):
+            return primitive_receiver(node, method, owner, raw, codec, self, aliases)
+        if infer(split[0]) != 'string' or positional_primitive_arguments(collection, infer) != ['char']:
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        candidates = self.framework_count_candidates(invocation, method, namespaces, string_vector_count=True)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        # A string[] only reference-converts to its array interfaces, not
+        # IQueryable/ParallelQuery. The exact span Count competitors take
+        # a string value or another span, not an implicitly typed lambda.
+        # Such a lambda has no natural delegate type without a target.
+        if ('System.Linq.Queryable' in candidates and
+                (self.external_types.get('System.Linq.IQueryable' + chr(96) + '1', (None,))[0] != 'interface' or
+                 'System.Linq.IQueryable' + chr(96) + '1' in self.types)):
+            return None
+        if ('System.Linq.ParallelEnumerable' in candidates and
+                (self.external_types.get('System.Linq.ParallelQuery' + chr(96) + '1', (None,))[0] != 'class' or
+                 'System.Linq.ParallelQuery' + chr(96) + '1' in self.types)):
+            return None
+        if 'System.MemoryExtensions' in candidates and any(
+                self.external_types.get(name, (None,))[0] != 'struct' or name in self.types
+                for name in ('System.Span' + chr(96) + '1', 'System.ReadOnlySpan' + chr(96) + '1')):
+            return None
+        return owner, '#string'
+
+    def source_list_dictionary_extensions_absent(self, reference, namespaces):
+        """Exclude only exact visible unrelated DataTable/DataView receiver groups."""
+        from csharp_assembly_types import valid_extension_namespace
+        list_name='System.Collections.Generic.List'+chr(96)+'1'
+        parts=generic_parts(reference[1]) if reference else None
+        ancestry=self.framework_receiver_definitions(reference,'ToDictionary')
+        extensions=self.extension_bindings
+        if (not parts or parts[0]!='external::'+list_name or len(parts[1])!=1 or
+                self.nominal_sequence_element('@'+reference[1],'ToDictionary')!=parts[1][0] or
+                not ancestry or not self.source_extension_inventory_complete or not namespaces or
+                not extensions or not extensions.global_scope_complete or extensions.static_import):
+            return False
+        rows=extensions.methods.get('ToDictionary',())
+        if 'ToDictionary' in self.source_extension_names and not rows:
+            return False
+        unrelated={'@external::System.Data.DataTable','@external::System.Data.DataView'}
+        for row in rows:
+            if not valid_extension_namespace(row[0]):
+                return False
+            if row[0] not in namespaces:
+                continue
+            receiver=row[7]
+            if (receiver not in unrelated or receiver[11:] in self.types or receiver[11:] in ancestry or
+                    self.external_types.get(receiver[11:],(None,))[0]!='class'):
+                return False
+        return True
+
+    def source_generic_list_one_key_dictionary_parameter(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """One-key ToDictionary after an independently proved source generic List result."""
+        call=self.grouped_linq_call(invocation,'ToDictionary',1,raw,codec)
+        if not call or call[1][0]!=expression or collection.type!='invocation_expression':
+            return None
+        reference=self.generic_source_result_reference(collection,method,owner,raw,codec,aliases)
+        parts=generic_parts(reference[1]) if reference else None
+        tick=chr(96)
+        list_name='System.Collections.Generic.List'+tick+'1'
+        enumerable='System.Collections.Generic.IEnumerable'+tick+'1'
+        if (not parts or parts[0]!='external::'+list_name or len(parts[1])!=1 or
+                self.nominal_sequence_element('@'+reference[1],'ToDictionary')!=parts[1][0]):
+            return None
+        element=owner,parts[1][0]
+        target=self.resolve(element)
+        shape=self.grouped_linq_lambda(expression)
+        if (not element[1].startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner,element[1]) or not shape or
+                not self.grouped_linq_string_member(shape[1],shape[0],element,owner,raw,codec)):
+            return None
+        ancestry=self.framework_receiver_definitions(reference,'ToDictionary')
+        namespaces=self.grouped_linq_namespaces(invocation,owner,raw,codec)
+        parallel='System.Linq.ParallelQuery'+tick+'1'
+        immutable='System.Collections.Immutable.ImmutableArray'+tick+'1'
+        if (not ancestry or enumerable not in ancestry or any(n in ancestry for n in (parallel,immutable)) or
+                not self.source_list_dictionary_extensions_absent(reference,namespaces)):
+            return None
+        def operator_free(names):
+            return all(n not in self.types and (self.external_types[n][0]=='interface' or
+                       self.external_types[n][0] in ('class','struct') and len(self.external_types[n])>14 and
+                       self.external_types[n][14] is False) for n in names)
+        if not operator_free(ancestry):
+            return None
+        dictionary='System.Collections.Generic.Dictionary'+tick+'2'
+        comparer='System.Collections.Generic.IEqualityComparer'+tick+'1'
+        func='System.Func'+tick+'2'
+        def standard(receiver):
+            return (
+                (2,dictionary+'<$1,$0>',(receiver+'<$0>',func+'<$0,$1>')),
+                (2,dictionary+'<$1,$0>',(receiver+'<$0>',func+'<$0,$1>',comparer+'<$1>')),
+                (3,dictionary+'<$1,$2>',(receiver+'<$0>',func+'<$0,$1>',func+'<$0,$2>')),
+                (3,dictionary+'<$1,$2>',(receiver+'<$0>',func+'<$0,$1>',func+'<$0,$2>',comparer+'<$1>')))
+        expected={
+            'System.Linq.Enumerable':standard(enumerable),
+            'System.Linq.ParallelEnumerable':standard(parallel),
+            'System.Linq.ImmutableArrayExtensions':(
+                (2,dictionary+'<$0,$1>',(immutable+'<$1>',func+'<$1,$0>')),
+                (2,dictionary+'<$0,$1>',(immutable+'<$1>',func+'<$1,$0>',comparer+'<$0>')),
+                (3,dictionary+'<$0,$1>',(immutable+'<$2>',func+'<$2,$0>',func+'<$2,$1>')),
+                (3,dictionary+'<$0,$1>',(immutable+'<$2>',func+'<$2,$0>',func+'<$2,$1>',comparer+'<$0>'))),
+        }
+        # Modern Enumerable additionally has exact tuple/KeyValuePair
+        # sequence overloads. A List of a source reference class cannot
+        # implement IEnumerable of either distinct value-type construction.
+        obj=self.external_types.get('System.Object',())
+        inventory=obj[29].get('ToDictionary') if len(obj)>29 and isinstance(obj[29],dict) else None
+        count=inventory.count('System.Linq|System.Linq.Enumerable') if isinstance(inventory,(list,tuple)) else 0
+        if count==8:
+            pair='System.Collections.Generic.KeyValuePair'+tick+'2'
+            tuple_type='System.ValueTuple'+tick+'2'
+            if any(n in self.types or self.external_types.get(n,(None,))[0]!='struct' for n in (pair,tuple_type)):
+                return None
+            for struct in (pair,tuple_type):
+                receiver=enumerable+'<'+struct+'<$0,$1>>'
+                expected['System.Linq.Enumerable']+=(
+                    (2,dictionary+'<$0,$1>',(receiver,)),
+                    (2,dictionary+'<$0,$1>',(receiver,comparer+'<$0>')),)
+        elif count!=4:
+            return None
+        candidates=self.framework_extension_candidates('ToDictionary',invocation,method,namespaces,expected,
+                                                          metadata_slot=32,source_dictionary_reference=reference)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        for declaring,receiver in (('System.Linq.ParallelEnumerable',parallel),('System.Linq.ImmutableArrayExtensions',immutable)):
+            if declaring in candidates:
+                other=self.grouped_linq_ancestry(receiver)
+                if not other or list_name in other or not operator_free(other):
+                    return None
+        return element
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -10540,6 +11097,18 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'Any':
+            captured = self.captured_source_tolist_any_parameter(invocation,expression,collection,method,owner,raw,codec,aliases)
+            if captured:
+                return 'type',captured
+        if operation == 'Count' and collection.type == 'invocation_expression':
+            split_element = self.string_split_count_parameter(invocation, collection, expression, method, owner, raw, codec, aliases)
+            if split_element:
+                return 'type', split_element
+        if operation == 'ToDictionary':
+            direct = self.source_generic_list_one_key_dictionary_parameter(invocation,expression,collection,method,owner,raw,codec,aliases)
+            if direct:
+                return 'type',direct
         if operation == 'ForEach':
             action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
             if action and action[0] == expression:
@@ -10734,6 +11303,9 @@ class ReceiverBindings:
 
     def chain_receiver(self, node, method, owner, raw, codec, aliases, shadows):
         """Resolve a member chain rooted in this, base, a local or an instance member."""
+        tuple_slot = self.named_tuple_item_reference(node, method, owner, raw, codec, aliases)
+        if tuple_slot:
+            return 'type', tuple_slot
         names, current = [], node
         while current and current.type == 'member_access_expression':
             name = current.child_by_field_name('name')

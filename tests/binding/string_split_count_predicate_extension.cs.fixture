@@ -1,0 +1,13 @@
+using System;
+using System.Data;
+using System.Linq;
+namespace Sample {
+ public static class Ext {
+  public static bool NotNull(this object value) => value != null; // target:notNull
+  public static int Count(this string value, string substring) => 0; // target:stringCount
+  public static int Count(this DataTable table) => 0; // target:tableCount
+  public static int Run(string clipboardText) {
+   return clipboardText.Split('\n').Count(s => s.Trim().NotNull()); // call:notNull
+  }
+ }
+}

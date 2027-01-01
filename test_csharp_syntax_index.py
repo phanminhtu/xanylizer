@@ -18,6 +18,32 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_internal_inherited_cli_argument_requires_exact_base_and_single_group(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/internal_inherited_cli_upcast_optional.cs.fixture'
+        source = original.read_text().replace('// call:register', '// skip')
+        metadata = json.loads(original.with_name('internal_inherited_cli_upcast_optional.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('internal void Register', 'private void Register'),
+                    source.replace('internal void Register', 'protected void Register'),
+                    source.replace('bool first = false', 'bool first'),
+                    source.replace('internal void Register(Stream', 'internal void Register<T>(Stream'),
+                    source.replace('class Derived : Base {}', 'class Derived<T> : Base {}').replace('is Derived ', 'is Derived<int> '),
+                    source.replace('internal void Register(Stream stream, bool first = false) {}', 'internal void Register(Stream stream, bool first = false) {}\n        internal void Register(FileStream stream, bool first = false) {}')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            metadata['System.IO.FileStream'][1] = ['System.Object']
+            metadata['System.IO.MemoryStream'][1] = ['System.Object']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_captured_var_factory_requires_unique_static_exact_return_and_scope(self):
         import runpy
         root = Path(__file__).resolve().parent

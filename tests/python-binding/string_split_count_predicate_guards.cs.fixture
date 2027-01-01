@@ -1,0 +1,15 @@
+using System;
+using System.Linq;
+namespace Sample {
+ public class Probe {
+  public object Trim() => null; // target:trim
+ }
+ public static class Ext {
+  public static bool NotNull(this object value) => value != null; // target:objectNotNull
+  public static bool NotNull(this string value) => value != null; // target:stringNotNull
+  public static int Count(this string[] values, Func<Probe,bool> predicate) => 0; // target:customCount
+  public static int Run(string text) {
+   return text.Split('\n').Count(s => s.Trim().NotNull()); // skip
+  }
+ }
+}

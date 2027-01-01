@@ -709,6 +709,25 @@ class AssemblyTypeTests(unittest.TestCase):
             cache.put('hash', names, {definition: info}, set())
             self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
 
+    def test_parallel_for_signature_cache_retains_complete_overloads(self):
+        import json
+        import sqlite3
+        from pathlib import Path
+        from csharp_assembly_cache import AssemblyMetadataCache, _immutable
+        name = 'System.Threading.Tasks.Parallel'
+        raw = json.loads((Path(__file__).parent / 'tests/binding/source_named_tuple_list_parallel.json').read_text())[name]
+        info = tuple(frozenset(value) if i in (2, 12, 15) else _immutable(value)
+                     for i, value in enumerate(raw))
+        self.assertEqual(len(info[45]['For']), 12)
+        self.assertIn((0, 'System.Threading.Tasks.ParallelLoopResult',
+                       ('#int', '#int', 'System.Threading.Tasks.ParallelOptions', 'System.Action' + chr(96) + '1<#int>')),
+                      info[45]['For'])
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            names = {'For'}
+            cache.put('hash', names, {name: info}, set())
+            self.assertEqual(cache.get('hash', names), ({name: info}, set()))
+
     def test_reflection_attribute_signature_cache_preserves_constraint_and_multiplicity(self):
         import json
         import sqlite3
