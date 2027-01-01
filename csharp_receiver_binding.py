@@ -472,6 +472,7 @@ class ReceiverBindings:
         self.static_sequence_returns = {}
         self.source_zero_sequence_returns = {}
         self.grouped_source_returns = {}
+        self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
         self.closed_dictionary_result_methods = {}
@@ -4309,6 +4310,65 @@ class ReceiverBindings:
             if value[11:] in self.external_types or self.external_interface_sequence_element(reference, None):
                 return reference
         return None
+
+    def source_same_owner_list_argument(self, node, method, owner, raw, codec, aliases):
+        """Exact declared List<T>, or same-owner instance List-return result."""
+        from csharp_scalar_binding import scalar_arguments, own_fixed_capture_arguments
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        if node.type == 'identifier':
+            direct = self.declared_nominal_collection_reference(
+                node, method, owner, raw, codec, aliases, frozenset({list_name}), allow_nominal=True)
+            if direct:
+                return direct
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            current, call = node.parent, None
+            while current and current != method:
+                if current.type in SCOPED_EXPRESSIONS:
+                    return None
+                if current.type == 'block':
+                    entry = self.local_declarations(current, raw, codec).get(spelling)
+                    if entry:
+                        statement, declaration, variables, variable = entry
+                        kind = declaration.child_by_field_name('type')
+                        if (not kind or kind.type != 'implicit_type' or statement.end_byte > node.start_byte or
+                                len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values()) or
+                                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                            return None
+                        value_name = variable.child_by_field_name('name')
+                        values = [c for c in variable.named_children if c != value_name and c.type != 'comment']
+                        call = values[0] if len(values) == 1 else None
+                        break
+                current = current.parent
+        else:
+            call = node
+        if (not call or call.type != 'invocation_expression' or call.has_error or
+                owner not in self.classes or self.type_parameters.get(owner) or owner in self.base_types or
+                owner in self.incomplete_type_bases):
+            return None
+        function = call.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        name = function.child_by_field_name('name') if receiver else None
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or self.resolve(reference) != owner:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        rows = self.grouped_source_returns.get(key, ())
+        if (len(rows) != 1 or len(self.nominal_result_methods.get(key, ())) != 1 or
+                key in self.nested_names or key in self.members):
+            return None
+        signature, value = rows[0]
+        values = scalar_arguments(call, method, raw, codec, self, owner, aliases, nominal_context=True)
+        if values is None and key in self.protected_virtual_list_returns:
+            values = own_fixed_capture_arguments(call, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or tuple(values) != tuple(signature)):
+            return None
+        return owner, value[1:]
 
     def grouped_source_collection(self, node, method, owner, raw, codec, aliases):
         """Exact closed List/IEnumerable or a same-owner exact List-return call.

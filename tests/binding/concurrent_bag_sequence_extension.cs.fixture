@@ -1,0 +1,37 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Threading.Tasks;
+using E;
+namespace N {
+    class Item {}
+    class Source {
+        protected virtual List<Item> Read(DateTime from, DateTime to, string key) => new List<Item>(); // target:read
+        Type[] Types => new[] { typeof(Source) };
+        public void Run() {
+            ConcurrentBag<Item> bag = new ConcurrentBag<Item>();
+            DateTime from = DateTime.Now;
+            DateTime to = DateTime.Now;
+            string key = "";
+            Types.Visit(item => bag.AppendAll(((Source)Activator.CreateInstance(item)).Read(from,to,key))); // call:visit,read,sequence
+            Parallel.ForEach(Types, item => {
+                var instance = (Source)Activator.CreateInstance(item);
+                var results = instance.Read(from,to,key); // call:read
+                bag.AppendAll(results); // call:sequence
+            });
+        }
+        public void Direct(ConcurrentBag<Item> bag, List<Item> list) {
+            bag.AppendAll(list); // call:sequence
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:visit
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static void AppendAll<T>(this ConcurrentBag<T> target, IEnumerable<T> items) {} // target:sequence
+        public static void AppendAll<T>(this ConcurrentBag<T> target, T item) {} // target:item
+    }
+}

@@ -1020,6 +1020,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 sequence_row = signature, sequence
                         if sequence_row is not None:
                             bindings.grouped_source_returns.setdefault((owner, spelling), []).append(sequence_row)
+                            if modifiers == {'protected', 'virtual'}:
+                                bindings.protected_virtual_list_returns.add((owner, spelling))
 
                         if (supported and bounds == (0, 0) and returns.type in ('generic_name', 'qualified_name') and
                                 bindings.method_returns.get((owner, spelling))):
@@ -2049,6 +2051,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                   extension_scope(owner, node)) or
                                 extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scope(owner, node)) or
+                                extensions.concurrent_bag_sequence_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                        extension_scope(owner, node)) or
                                 extensions.closed_dictionary_identity_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                            extension_scope(owner, node)) or
                                 extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,

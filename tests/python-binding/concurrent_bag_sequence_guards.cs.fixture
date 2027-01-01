@@ -1,0 +1,27 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Item {}
+    class Converted : IEnumerable<Converted> {
+        public static implicit operator Converted(List<Converted> values) => new Converted();
+        public IEnumerator<Converted> GetEnumerator() => throw new System.NotImplementedException();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+    class Reader {
+        void Run(ConcurrentBag<Item> bag, List<Item> list, ConcurrentBag<Converted> converted, List<Converted> values) {
+            bag.AppendAll(list); // call:sequence
+            converted.AppendAll(values); // skip
+            bag.Choose(list); // skip
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void AppendAll<T>(this ConcurrentBag<T> target, IEnumerable<T> items) {} // target:sequence
+        public static void AppendAll<T>(this ConcurrentBag<T> target, T item) {} // target:item
+        public static void Choose<T>(this ConcurrentBag<T> target, IEnumerable<T> items) {}
+        public static void Choose<T,U>(this ConcurrentBag<T> target, U item) {} // target:unknown
+    }
+}
