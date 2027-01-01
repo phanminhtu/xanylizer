@@ -2523,9 +2523,17 @@ def labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner
                             'local_function_statement', 'query_expression', 'using_statement', 'catch_clause'):
             return None
         if current.type == 'labeled_statement':
-            if not any(c.type == 'block' for c in current.named_children):
+            statements = [c for c in current.named_children if c.type not in ('identifier', 'comment')]
+            if len(statements) != 1:
                 return None
-            label = True
+            if statements[0].type == 'block':
+                label = True
+            elif not (label and loop and statements[0].type == 'for_statement' and statements[0] in scopes):
+                # An outer restart label may directly label the already
+                # examined for loop. The inner labeled block and lexical
+                # local proof are still mandatory; no other labeled
+                # statement or unproved loop can extend the route.
+                return None
         if current.type in ('for_statement', 'foreach_statement'):
             loop = True
             scopes.append(current)

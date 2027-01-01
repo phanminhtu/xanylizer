@@ -40,6 +40,11 @@ class LabelledLoopListTests(unittest.TestCase):
         ):
             self.check(source, self.metadata)
 
+    def test_outer_label_only_after_exact_inner_block_and_for(self):
+        self.check(self.source, self.metadata)
+        guarded = self.source.replace('// call:nested', '// skip')
+        self.check(guarded.replace('for(int i=0;i<total;i++)', 'foreach(int i in new int[0])'), self.metadata)
+
     def test_complete_invariant_overload_group(self):
         guarded = self.source.replace('// call:external', '// skip').replace('// call:nested', '// skip')
         invalid = copy.deepcopy(self.metadata)
