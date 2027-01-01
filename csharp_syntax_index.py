@@ -987,8 +987,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             source = projected.decode(codec)
+            # Query lowering can call Cast/Where without explicit member
+            # spellings. Request their signatures for the bounded typed
+            # query proof, including the static Convert qualifier.
+            if re.search(r'\bfrom\b', source) and re.search(r'\bwhere\b', source) and re.search(r'\bselect\b', source):
+                member_names.update(('Cast', 'Where', 'Select', 'Convert'))
             extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', source))
             member_names.update(re.findall(r'\.\s*([A-Za-z_]\w*)', source))
+            # An inherited Image getter can be the bare receiver of an
+            # extension; no dotted Image member need appear elsewhere.
+            # Select its CLR getter metadata for the exact nominal proof.
+            if re.search(r'(?<![\w.])Image\s*\.', source):
+                member_names.add('Image')
             # Check inherited external value names for simple static qualifiers.
             member_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\.\s*NewGuid\s*\(', source))
             member_names.update(re.findall(r'(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^<>\r\n]+>)?\s*\(', source))
@@ -2774,6 +2784,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       at['line'], at['column'], enclosing['line'], enclosing['column'],
                                       None, receiver.type, None, argument_count(node)))
                         continue
+                inherited_image = (extensions.inherited_image_getter_extension_call(
+                    node, receiver, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
+                    if arity is None and not field_initializer and receiver.type == 'identifier' and
+                    projected[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == 'Image' else None)
+                if inherited_image:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension', inherited_image), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'], None,
+                                  receiver.type, None, argument_count(node)))
+                    continue
                 array_context = (array_lambda_receiver(receiver, parent, owner, projected, codec, bindings, aliases,
                                                       array_lambda_cache, extension_scope(owner, node)) if bindings.contextual_parameters and
                                  arity is None and not field_initializer else None)
@@ -3134,7 +3156,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             for c in ref_args.named_children) and
                         static_ref_type_position_shadow(parent, node, spelling, projected, codec, bindings, owner, aliases,
                                                         bindings.reference(receiver, owner, parent, projected, codec, aliases)))
-                    if (static_ref_position or spelling not in shadows[key] or parent.type != 'local_function_statement' and
+                    setter_reference = (bindings.static_setter_vector_initializer_reference(
+                        node, receiver, parent, owner, projected, codec, aliases)
+                        if spelling in shadows[key] and arity is None and parent.type == 'property_declaration' else None)
+                    if setter_reference:
+                        target_owner = ('static_type', setter_reference)
+                    elif (static_ref_position or spelling not in shadows[key] or parent.type != 'local_function_statement' and
                             not (parent.type in ('property_declaration', 'indexer_declaration') and spelling == 'value') and
                             disjoint_local_shadow(parent, receiver, spelling, projected, codec)):
                         implicit = bindings.implicit_member(receiver, parent, owner, projected, codec, shadows[key])
@@ -3233,6 +3260,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     node, parent, projected, codec, bindings, owner, aliases, target_owner[1])
                 if resource_arguments is not None:
                     nearest_using_arguments[(file, at['line'], at['column'], owner)] = resource_arguments
+                    if getattr(resource_arguments, 'using_resource_getters', False):
+                        ordinary_arguments = resource_arguments
             if (ordinary_arguments is None and arity is None and receiver is None and
                     isinstance(target_owner,tuple) and target_owner[0] == 'lookup' and not node.has_error):
                 # Interpolated strings retain their target-typed provenance.
@@ -3278,11 +3307,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (extension_arguments is None and target_owner[0] == 'type' and
                             receiver.type in ('identifier', 'member_access_expression')):
                         from csharp_extension_binding import (external_class_for_offset_arguments,
-                                                              external_class_datarow_object_arguments)
+                                                              external_class_datarow_object_arguments,
+                                                              external_class_scoped_identity_arguments)
                         extension_arguments = (external_class_for_offset_arguments(
                             node, parent, owner, projected, codec, bindings, aliases,
                             extensions, namespaces, target_owner[1]) or
                             external_class_datarow_object_arguments(
+                                node, parent, owner, projected, codec, bindings, aliases,
+                                extensions, namespaces, target_owner[1]) or
+                            external_class_scoped_identity_arguments(
                                 node, parent, owner, projected, codec, bindings, aliases,
                                 extensions, namespaces, target_owner[1]))
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],

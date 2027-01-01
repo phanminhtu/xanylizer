@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Linq;
+namespace Demo {
+    public class LabelAttribute : Attribute {
+        public string Category {get;set;} // target:category
+        public string Title {get;set;} // target:title
+    }
+    static class Extensions {
+        public static void Visit<T>(this IEnumerable<T> source, Action<T> action) { }
+    }
+    class C {
+        System.ComponentModel.IComponent component;
+        void Run() {
+            var properties = component.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                                      .Where(p => Attribute.IsDefined(p, typeof(LabelAttribute)));
+            properties.Visit(prop => {
+                var attr = prop.GetCustomAttribute<LabelAttribute>();
+                string category = attr.Category; // read:category
+                string title = attr.Title; // read:title
+                _ = prop.Name;
+            });
+        }
+        void Direct(PropertyInfo property) {
+            var attr = property.GetCustomAttribute<LabelAttribute>();
+            _ = attr.Category; // read:category
+        }
+    }
+}

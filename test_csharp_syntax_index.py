@@ -18,6 +18,43 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_using_resource_getter_vector_requires_direct_typed_parameter_and_readable_member(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/using_resource_source_getter_vector.cs.fixture'
+        source = original.read_text().replace('// call:open', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(original.with_name('using_resource_source_getter_vector.json').read_text())
+            for variant in (
+                    source.replace('Room room', 'dynamic room'),
+                    source.replace('public decimal Price', 'private decimal Price'),
+                    source.replace('public decimal Price', 'public dynamic Price'),
+                    source.replace('public decimal Price', 'public static decimal Price'),
+                    source.replace('room.Price', 'room.Unknown'),
+                    source.replace('Dialog f = new Dialog()', 'var f = new Dialog()')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+
+    def test_event_lambda_static_scalar_requires_unshadowed_exact_source_type(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        source = (root / 'tests/binding/source_scalar_event_lambda.cs.fixture').read_text()
+        source = source.replace('// call:update', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    source.replace('void Run()', 'void Run(object Keys)'),
+                    source.replace('(s,e) =>', '(Keys,e) =>'),
+                    source.replace('public const string Refresh = "R";', 'public static dynamic Refresh;'),
+                    source.replace('public const string Refresh', 'private const string Refresh'),
+                    source.replace('Keys.Refresh', 'Keys.Unknown'),
+                    source.replace('(s,e) =>', 'static (s,e) =>')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+
     def test_source_this_external_zero_extension_requires_complete_scope_and_base(self):
         import runpy
         root = Path(__file__).resolve().parent

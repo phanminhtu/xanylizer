@@ -23,7 +23,7 @@ class ExtensionInventory(set):
         self.namespaces = {}
         self.scope_complete = True
         self.exact_shapes = {'ToList': [], 'Cast': [], 'OfType': [], 'AsEnumerable': [], 'Field': [], 'Select': [], 'Where': [], 'GroupBy': [], 'First': [],
-                             'FirstOrDefault': [], 'ToDictionary': [], 'Count': [], 'OrderBy': []}
+                             'FirstOrDefault': [], 'ToDictionary': [], 'Count': [], 'OrderBy': [], 'GetCustomAttribute': []}
 
     def record(self, name, namespace):
         self.add(name)
@@ -225,6 +225,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
     # C# extension lookup, including internal types and duplicate type names.
     # Scan independently from the public type catalog.
     exact_extension_rows = []
+    # The complete TypeDef attribute inventory can disprove the special
+    # interpolation-handler conversion for an exact non-generic struct.
+    # An unresolved CA constructor is a blocker, not evidence of absence.
+    handler_metadata_complete = False
+    handler_blockers = set()
+    non_handler_structs = set()
     if extension_methods is not None:
         legacy_attribute = 'System.Runtime.CompilerServices.ExtensionAttribute'
         block_attribute = 'System.Runtime.CompilerServices.ExtensionMarkerAttribute'
@@ -240,6 +246,20 @@ def assembly_types(data, member_names=(), extension_methods=None):
                               (not rows[6] or method_starts and method_starts[0] == 1) and
                               all(1 <= start <= rows[6] + 1 for start in method_starts) and
                               method_starts == sorted(method_starts))
+        handler_metadata_complete = method_lists_valid and 'op_Implicit' in member_names
+        if handler_metadata_complete:
+            # Generic metadata names normally carry a backtick, but the
+            # actual GenericParam owner rows are the stronger absence proof.
+            owner_width = coded(1, (2, 6))
+            for i in range(rows[42]):
+                at = offsets[42] + i * sizes[42]
+                generic_owner = integer(at + 4, owner_width)
+                row, tag = generic_owner >> 1, generic_owner & 1
+                if not 1 <= row <= rows[6 if tag else 2]:
+                    handler_metadata_complete = False
+                    break
+                if not tag:
+                    handler_blockers.add(row)
         scoped_inventory = isinstance(extension_methods, ExtensionInventory)
         nested_owners, nested_parent, nested_children = set(), {}, {}
         nested_valid = True
@@ -433,6 +453,15 @@ def assembly_types(data, member_names=(), extension_methods=None):
             parent = integer(at, ca_parent_width)
             parent_tag, row = parent & 31, parent >> 5
             constructor = None
+            if handler_metadata_complete:
+                if parent_tag >= len(ca_parents) or not 1 <= row <= rows[ca_parents[parent_tag]]:
+                    handler_metadata_complete = False
+                elif parent_tag == 3 and type_name(details[row][1]) == 'System.ValueType':
+                    encoded = integer(at + ca_parent_width, ca_type_width)
+                    constructor = attribute_constructor(encoded)
+                    if (not constructor or constructor[1] != '.ctor' or constructor[0] ==
+                            'System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute'):
+                        handler_blockers.add(row)
             if check_local_marker:
                 if parent_tag >= len(ca_parents) or not 1 <= row <= rows[ca_parents[parent_tag]]:
                     extension_methods.add(None)
@@ -681,7 +710,23 @@ def assembly_types(data, member_names=(), extension_methods=None):
             flags[sequence] = number('H', entry)
         return owner if 1 in flags and not flags[1] & (1 | 2 | 0x10) else None
 
+    def attribute_method_constraint(row):
+        """Exact method slot zero constrained only to System.Attribute."""
+        width = coded(1, (2, 6))
+        slots = [i + 1 for i in range(rows[42])
+                 if integer(offsets[42] + i * sizes[42] + 4, width) == ((row << 1) | 1)]
+        if len(slots) != 1:
+            return False
+        slot = slots[0]
+        at = offsets[42] + (slot - 1) * sizes[42]
+        if number('H', at) != 0 or number('H', at + 2) != 0:
+            return False
+        constraints = [type_name(integer(offsets[44] + i * sizes[44] + index(42), type_size))
+                       for i in range(rows[44]) if integer(offsets[44] + i * sizes[44], index(42)) == slot]
+        return constraints == ['System.Attribute']
+
     datarow_signatures, grouped_signatures, anonymous_pipeline_signatures = {}, {}, {}
+    attribute_extension_signatures = {}
     for name, owner_index, row in exact_extension_rows:
         if name in ('AsEnumerable', 'Field', 'Select', 'Where'):
             shape = None
@@ -722,6 +767,21 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         proof = framework_static_signature(method, row, require_unconstrained=(
                             declaring != 'System.MemoryExtensions' and declaring != 'System.Data.TypedTableBaseExtensions'))
                         anonymous_pipeline_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
+        elif name == 'GetCustomAttribute':
+            shape = None
+            if owner_index:
+                at = offsets[2] + (owner_index - 1) * sizes[2]
+                namespace = string(integer(at + 4 + string_size, string_size))
+                declaring = definitions[owner_index]
+                if valid_extension_namespace(namespace) and '|' not in declaring:
+                    shape = namespace + '|' + declaring
+                    if name in member_names:
+                        method = offsets[6] + (row - 1) * sizes[6]
+                        proof = framework_static_signature(method, row, require_unconstrained=False)
+                        if proof and proof[0]:
+                            proof = ((proof[0], '$0:Attribute', proof[2]) if proof[:2] == (1, '$0') and
+                                     attribute_method_constraint(row) else None)
+                        attribute_extension_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
         elif name == 'ToList':
             shape = None
             if owner_index:
@@ -1790,7 +1850,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
-    list_action_proofs, encoding_vector_proofs = {}, {}
+    list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1812,6 +1872,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         generic_linq_members = []
         list_action_methods = []
         encoding_getbytes_methods = []
+        image_from_stream_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -1864,6 +1925,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                                if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 if name == 'GetBytes' and definitions[i] == 'System.Text.Encoding' and name in member_names:
                     encoding_getbytes_methods.append(encoding_getbytes_form(at, row))
+                if name == 'FromStream' and definitions[i] == 'System.Drawing.Image' and name in member_names:
+                    signature = method_signature(at, static=True) if (
+                        method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800) else None
+                    image_from_stream_methods.append(signature if signature and
+                        required_instance_formals(row, static=True) == len(signature[1]) else None)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
                         name in ('op_Implicit', 'op_CheckedImplicit')):
@@ -1908,6 +1974,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if ((name == 'GetValue' and definitions[i] == 'System.Reflection.PropertyInfo') or (name == 'UrlEncode' and definitions[i] == 'System.Web.HttpUtility')) and name in member_names and method_flags & 7 == 6:
                     static_predicate_methods.append(framework_static_signature(at, row, instance=name=='GetValue'))
                 if name == 'IsDefined' and definitions[i] == 'System.Attribute' and name in member_names and method_flags & 7 == 6:
+                    static_predicate_methods.append(framework_static_signature(at, row))
+                if name == 'ToInt32' and definitions[i] == 'System.Convert' and name in member_names and method_flags & 7 == 6:
                     static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
@@ -2213,6 +2281,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
+        if (kind == 'struct' and handler_metadata_complete and i not in handler_blockers and
+                not arity and chr(96) not in definitions[i] and type_name(details[i][1]) == 'System.ValueType' and
+                not implicit_operator):
+            # The special handler marker and conversion operators were
+            # scanned independently of requested method names.
+            non_handler_structs.add(definitions[i])
         if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64', 'System.Byte', 'System.StringComparison',
                 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1') and
                 'op_Implicit' in member_names):
@@ -2371,6 +2445,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 proof['CreateInstanceOtherFormals'] = competing
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (proof,)
         predicate_group = {'System.Attribute': ('IsDefined','System.Object'),
+                           'System.Convert': ('ToInt32','System.Object'),
                            'System.Reflection.PropertyInfo': ('GetValue','System.Reflection.MemberInfo'),
                            'System.Web.HttpUtility': ('UrlEncode','System.Object')}.get(definitions[i])
         if (predicate_group and static_predicate_methods and all(static_predicate_methods) and
@@ -2394,6 +2469,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 'GetBytes' not in non_method_names and 'GetBytes' not in nested_names.get(i, ()) and
                 'GetBytes' not in events_by_owner.get(i, {})):
             encoding_vector_proofs[definitions[i]] = {'GetBytes': 'string_vector'}
+        if (len(image_from_stream_methods) == 3 and None not in image_from_stream_methods and
+                set(image_from_stream_methods) == {
+                    ('@external::System.Drawing.Image', ('@external::System.IO.Stream',) + ('bool',) * count)
+                    for count in range(3)} and 'FromStream' not in non_method_names and
+                'FromStream' not in nested_names.get(i, ()) and 'FromStream' not in events_by_owner.get(i, {})):
+            image_stream_proofs[definitions[i]] = {'FromStream': 'stream_image'}
         # A protected required-argument overload cannot satisfy a zero-call.
         # Keep this separate from the legacy public-only zero metadata:
         # on an exact derived CLR class it may precede a public inherited
@@ -2528,6 +2609,38 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 42 - len(padded))
         result[declaring] = padded[:41] + (proof,) + padded[42:]
+    for declaring, proof in attribute_extension_signatures.items():
+        if declaring not in result:
+            continue
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 43 - len(padded))
+        result[declaring] = padded[:42] + ({name: tuple(shapes) for name, shapes in proof.items()},) + padded[43:]
+    # Slot 42 is reserved for the independent reflection proof.
+    for declaring, proof in image_stream_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 44 - len(padded))
+        result[declaring] = padded[:43] + (proof,) + padded[44:]
+    # Slot 44 is independent of all existing signature proofs. Do not
+    # replace earlier metadata slots, including separately reserved 40–43.
+    if handler_metadata_complete:
+        for declaring in non_handler_structs:
+            entry = result.get(declaring)
+            if not entry or entry[0] != 'struct':
+                continue
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                        {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            padded = entry + defaults[len(entry) - 4:]
+            padded += ({},) * max(0,44-len(padded))
+            result[declaring] = padded[:44] + ({'NonHandlerStruct': True},) + padded[45:]
     return result
 
 

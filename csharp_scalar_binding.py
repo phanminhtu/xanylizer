@@ -497,10 +497,10 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
 
 
 def scoped_using_object_arguments(invocation, method, raw, codec, bindings, owner, aliases, receiver_reference):
-    """Prove only plain object method parameters on an exact using-resource receiver.
+    """Prove object parameters or exact direct source parameter getters on a using-resource receiver.
 
-    This vector is reserved for the deferred nearest typed source-group
-    proof; it is not a general scalar fallback for loops or using bodies.
+    Object vectors retain the deferred nearest typed source-group proof.
+    Getter vectors retain exact positional argument types for overload selection.
     """
     if method.type != 'method_declaration' or method.has_error or invocation.has_error:
         return None
@@ -542,31 +542,66 @@ def scoped_using_object_arguments(invocation, method, raw, codec, bindings, owne
             '<' in receiver_reference[1]):
         return None
     parameters = method.child_by_field_name('parameters')
+    explicit_parameters = {}
     object_parameters = set()
     for parameter in parameters.named_children if parameters else ():
         if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.named_children):
             continue
         pname, pkind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
-        if pname and pkind and pkind.type == 'predefined_type' and text(pkind, raw, codec) == 'object':
-            object_parameters.add(text(pname, raw, codec).removeprefix('@'))
+        if pname and pkind:
+            spelling = text(pname, raw, codec).removeprefix('@')
+            if spelling in explicit_parameters:
+                return None
+            explicit_parameters[spelling] = bindings.reference(pkind, owner, method, raw, codec, aliases or {})
+            if pkind.type == 'predefined_type' and text(pkind, raw, codec) == 'object':
+                object_parameters.add(spelling)
     args = invocation.child_by_field_name('arguments')
     rows = [c for c in args.named_children if c.type != 'comment'] if args else []
-    if not 1 <= len(rows) <= 2 or any(row.type != 'argument' for row in rows):
+    if not rows or any(row.type != 'argument' for row in rows):
         return None
+    operands = []
     for row in rows:
         named = row.child_by_field_name('name')
-        operands = [c for c in row.children if c != named and c.type not in ('comment', ':')]
-        if (len(operands) != 1 or operands[0].type != 'identifier' or
-                text(operands[0], raw, codec).removeprefix('@') not in object_parameters):
+        parts = [c for c in row.children if c != named and c.type not in ('comment', ':')]
+        if len(parts) != 1:
             return None
+        operands.append(parts[0])
+    object_vector = len(rows) <= 2 and all(operand.type == 'identifier' for operand in operands)
+    getter_vector = all(operand.type == 'member_access_expression' and not row.child_by_field_name('name')
+                        for row, operand in zip(rows, operands))
+    if not object_vector and not getter_vector:
+        return None
 
     def operand_value(node):
-        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        root_node = node if object_vector else node.child_by_field_name('expression')
+        if not root_node or root_node.type != 'identifier':
+            return None
+        spelling = text(root_node, raw, codec).removeprefix('@')
+        declared = explicit_parameters.get(spelling)
+        root = bindings.receiver(root_node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
-        return 'object' if reference and reference[1] == '#object' else None
+        if not declared or not reference:
+            return None
+        if object_vector:
+            return 'object' if spelling in object_parameters and declared[1] == reference[1] == '#object' else None
+        target = bindings.resolve(declared)
+        member = node.child_by_field_name('name')
+        if (not member or member.type != 'identifier' or target not in bindings.classes or
+                bindings.type_parameters.get(target) or bindings.resolve(reference) != target or
+                any(c in declared[1] + reference[1] for c in '<!~?[')):
+            return None
+        member_name = text(member, raw, codec).removeprefix('@')
+        value = bindings.scalar_member(target, member_name, owner, False, reference)
+        return value if type(value) is str and value in SCALAR_TYPES else None
 
     values = positional_literal_arguments(invocation, raw, codec, scoped_value=operand_value, allow_named=True)
-    return values if values and all(value == 'object' for value in values) else None
+    if values is None or not all(value in SCALAR_TYPES | {'object'} for value in values):
+        return None
+    if getter_vector:
+        result = ScalarArguments(values, [None] * len(values))
+        result.using_resource_getters = True
+        return result
+    return values
 
 
 def typed_nearest_object_arguments_match(signature, arguments):
@@ -2252,6 +2287,66 @@ def using_body_byte_parameter_argument(invocation, method, raw, codec, bindings,
     return ScalarArguments(['byte[]'], [None])
 
 
+def using_image_resource_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """A string parameter and exact Image.FromStream var resource in its using body."""
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if invocation.type != 'invocation_expression' or method.type != 'method_declaration' or not function or function.type != 'identifier' or not args:
+        return None
+    rows = [row for row in args.named_children if row.type != 'comment']
+    if len(rows) != 2:
+        return None
+    values = []
+    for row in rows:
+        children = [child for child in row.children if child.type != 'comment']
+        if (row.type != 'argument' or row.child_by_field_name('name') or len(children) != 1 or
+                children[0].type != 'identifier'):
+            return None
+        values.append(children[0])
+    first, second = values
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and
+               (name := p.child_by_field_name('name')) and text(name, raw, codec) == text(first, raw, codec)] if parameters else []
+    if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
+            value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'string'):
+        return None
+    first_root = bindings.receiver(first, method, owner, raw, codec, aliases or {})
+    first_reference = bindings.receiver_reference(first_root, owner) if first_root and first_root[0] == 'type' else None
+    if not first_reference or first_reference[1] != '#string':
+        return None
+    # Receiver inference is authoritative, but only admit this fallback for
+    # an actual var resource declaration, not an unrelated nominal local.
+    root = bindings.receiver(second, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference or reference[1] != 'external::System.Drawing.Image':
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'for_statement', 'foreach_statement', 'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'using_statement':
+            body = current.child_by_field_name('body')
+            declarations = [child for child in current.named_children if child.type == 'variable_declaration']
+            if not body or not body.start_byte <= invocation.start_byte < body.end_byte or len(declarations) != 1:
+                return None
+            declaration = declarations[0]
+            variables = [child for child in declaration.named_children if child.type == 'variable_declarator']
+            matched = [v for v in variables if (name := v.child_by_field_name('name')) and
+                       text(name, raw, codec) == text(second, raw, codec)]
+            if matched:
+                kind = declaration.child_by_field_name('type')
+                if len(variables) != 1 or not kind or kind.type != 'implicit_type':
+                    return None
+                variable = matched[0]
+                initializer = next((child for child in variable.named_children
+                                    if child != variable.child_by_field_name('name') and child.type != 'comment'), None)
+                if bindings.static_external_image_from_stream_result(initializer, method, owner, raw, codec, aliases or {}) == reference:
+                    return ScalarArguments(['string', '@' + reference[1]], [None, None])
+                return None
+        current = current.parent
+    return None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         byte_argument = exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases)
@@ -2260,6 +2355,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         vector_parameter = using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases)
         if vector_parameter is not None:
             return vector_parameter
+        image_resource = using_image_resource_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if image_resource is not None:
+            return image_resource
         foreach_vector = foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if foreach_vector is not None:
             return foreach_vector
@@ -2340,6 +2438,37 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+        if (current and current.type == 'lambda_expression' and bindings and owner and
+                not contextual_pair and inferred_out is None and extension_context is None):
+            # A source static scalar member is independent of callback
+            # parameter inference. The declaration and every lexical shadow
+            # are checked before using its exact compile-time type.
+            function = invocation.child_by_field_name('function')
+            args = invocation.child_by_field_name('arguments')
+            rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            from csharp_receiver_binding import anonymous_shadows
+            scope, valid_scope = current, True
+            while scope and scope != method:
+                if (scope.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression') or
+                        scope.type == 'lambda_expression' and (scope != current or any(
+                            c.type == 'modifier' and text(c, raw, codec) == 'static' for c in scope.named_children))):
+                    valid_scope = False
+                    break
+                scope = scope.parent
+            if (valid_scope and scope == method and function and function.type == 'identifier' and rows and
+                    not invocation.has_error and not method.has_error and
+                    anonymous_shadows(function, method, raw, codec) is not None):
+                values = []
+                for row in rows:
+                    parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+                    if len(parts) != 1 or parts[0].type != 'member_access_expression':
+                        break
+                    value = bindings.static_source_member_value(parts[0], method, owner, raw, codec, aliases or {})
+                    if type(value) is not str or value not in SCALAR_TYPES:
+                        break
+                    values.append(value)
+                else:
+                    return ScalarArguments(values, [None] * len(values))
         if current and current.type == 'lambda_expression' and bindings and owner and not contextual_pair:
             # Explicitly created source receiver and named bool literals
             # carry no captured argument types. Preserve the names for

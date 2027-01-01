@@ -275,6 +275,7 @@ class ExtensionBindings:
         self.extension_generic_arities = {}
         self.implicit_zero_inapplicable = set()
         self.return_only_generic = set()
+        self.anonymous_generic_zero_shapes = set()
         self.explicit_nominal_zero_shapes = {}
         self.constrained_sequence_enum_shapes = {}
         self.open_sequence_scalar_shapes = {}
@@ -435,6 +436,16 @@ class ExtensionBindings:
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
             if full_signature and receiver != 'generic':
                 full_signature[0] = receiver
+        if (receiver == 'generic' and base_simple and full_signature and list(full_signature) == ['~0'] and
+                full_signature.generic_arity == 1 and not full_signature.constraints and not full_signature.params and
+                not any(full_signature.modes) and not any(full_signature.optional) and not method.has_error and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            # The only method slot is inferred directly from the receiver.
+            # An anonymous type has an exact compile-time reference identity
+            # even when some property value types are not indexed.
+            self.anonymous_generic_zero_shapes.add(location)
         # Keep closed Dictionary identity separate from legacy scalar/boxed
         # resolution: the latter loses the CLR generic receiver slots.
         if (bindings and receiver_type and receiver_type.startswith('@external::') and
@@ -491,7 +502,7 @@ class ExtensionBindings:
                 elif list(constrained) == ['~0', '~0']:
                     self.enum_receiver_signatures[location] = constrained
         if (bindings and nominal and generic and len(rows) == 1 and not params and not by_reference and
-                bindings.external_types[nominal[11:]][0] == 'class' and 'static' in modifiers and
+                (bindings.external_types[nominal[11:]][0] == 'class' or nominal == '@external::System.Collections.IEnumerable') and 'static' in modifiers and
                 modifiers & {'public', 'internal'} and '+' not in owner and chr(96) not in owner):
             from csharp_scalar_binding import scalar_signature
             exact = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
@@ -820,6 +831,39 @@ class ExtensionBindings:
         if self.scalar_returns.get(target) != 'bool':
             return None
         return [(invocation, name, target)]
+
+    def inherited_image_getter_extension_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact inherited Image property despite its same-name CLR type qualifier."""
+        from csharp_scalar_binding import scalar_arguments
+        if (not receiver or receiver.type != 'identifier' or node.has_error or
+                not namespaces or self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+        if spelling != 'Image':
+            return None
+        function = node.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier':
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if name not in self.methods or not self.cli_extension_absent(name, bindings, namespaces):
+            return None
+        actual = 'System.Drawing.Image'
+        reference = bindings.inherited_external_getter_reference(receiver, method, owner, raw, codec)
+        declared = bindings.reference(receiver, owner, method, raw, codec, aliases)
+        if (reference != (owner, 'external::' + actual) or not declared or
+                declared[1] not in ('external::' + actual, 'global::' + actual) or
+                not bindings.source_class_external_nominal_getter_exists(owner, spelling) or
+                actual in bindings.types or bindings.external_types.get(actual, (None,))[0] != 'class'):
+            return None
+        values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+        if values is None:
+            values = contextual_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or list(values) not in ([], ['int'])):
+            return None
+        return self.resolve_external_class(name, '@external::' + actual, len(values), namespaces, values, bindings)
 
     def contextual_byte_vector_call(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
         """A byte[] source extension on a captured CLI getter, with a proved callback member argument."""
@@ -1264,13 +1308,17 @@ class ExtensionBindings:
             candidates = exact
         if len(candidates) != 1 or len(possible_namespaces) != 1:
             return None
-        if slot.startswith('global::'):
+        if slot.startswith('global::') or slot == 'external::System.Reflection.PropertyInfo':
             arguments = invocation.child_by_field_name('arguments')
             argument = next(c for c in arguments.named_children if c.type == 'argument')
             expression = next(c for c in argument.named_children if c.type == 'lambda_expression')
             parameter = expression.child_by_field_name('parameters')
             parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-            bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
+            proved = (parameter_name, (owner, slot))
+            if slot.startswith('global::'):
+                bindings.contextual_parameters[expression.id] = proved
+            else:
+                bindings.attribute_action_parameters[expression.id] = proved
         return [(invocation, name, candidates[0][1])]
 
     def concurrent_bag_sequence_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
@@ -1642,12 +1690,24 @@ class ExtensionBindings:
                 any(c.type != 'comment' for c in arguments.named_children)):
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-        if not any(row[0] in namespaces and row[2] == 'object' for row in self.methods.get(spelling, ())):
+        visible = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        generic = [row for row in visible if row[1] in self.anonymous_generic_zero_shapes]
+        if not generic and not any(row[2] == 'object' for row in visible):
             return None
         initializer = anonymous_local_initializer(receiver, method, raw, codec, bindings, aliases)
         entries = anonymous_properties_syntax(initializer, raw, codec)
         if entries is None or any(property[0] == spelling for property in entries):
             return None
+        # A sole visible unconstrained this T method infers the anonymous
+        # type by identity. No other overload, instance member, alias or
+        # assembly extension may compete for this new proof.
+        if (len(generic) == len(visible) == 1 and self.global_scope_complete and
+                bindings.source_extension_inventory_complete and
+                self.cli_extension_absent(spelling, bindings, namespaces) and
+                bindings.external_extension_safe((owner, 'external::System.Object'), spelling)):
+            if receiver.type != 'identifier' or (not bindings.positive_pattern_kind(receiver, method, raw, codec) and
+                    not bindings.visible_out_declaration(receiver, method, raw, codec)):
+                return [(invocation,name,generic[0][1])]
         # Anonymous types are sealed reference types with Object ancestry.
         # Their exact property types are irrelevant to zero-argument object
         # extension applicability. Unknown/generic overloads still block it.
@@ -2709,10 +2769,22 @@ class ExtensionBindings:
                     if (not bindings.static_imports(invocation) and self.explicit_datatable_list_scope_safe(
                             trial, spelling, namespaces, bindings)):
                         reference = trial
+        query_receiver = False
+        if (not reference and receiver.type == 'identifier' and len(slots) == 1 and not open_class and
+                any(row[0] in namespaces and row[1] in self.explicit_nominal_zero_shapes and
+                    list(self.explicit_nominal_zero_shapes[row[1]]) == ['@external::System.Collections.IEnumerable']
+                    for row in self.methods.get(spelling, ()))):
+            sequence = bindings.typed_datarow_query_reference(receiver, method, owner, raw, codec, aliases, namespaces)
+            ancestry = bindings.framework_receiver_definitions(sequence, spelling) if sequence else None
+            if (ancestry and not bindings.static_imports(invocation) and
+                    cli_extension_absent(spelling, bindings, namespaces) and
+                    'System.Collections.IEnumerable' in ancestry):
+                reference = owner,'external::System.Collections.IEnumerable'
+                query_receiver = True
         if not reference or not reference[1].startswith('external::') or not bindings.external_extension_safe(reference, spelling):
             return None
         actual = '@' + reference[1]
-        if bindings.external_types.get(actual[11:], (None,))[0] != 'class' or actual[11:] in bindings.types:
+        if ((bindings.external_types.get(actual[11:], (None,))[0] != 'class' and not query_receiver) or actual[11:] in bindings.types):
             return None
         candidates = []
         for row in self.methods.get(spelling, ()):
@@ -4969,6 +5041,77 @@ def exact_external_class_extension_argument(invocation, raw, codec, bindings, ex
     return any(row[0] in namespaces and row[7] == actual and row[10] and
                list(row[10]) == [actual, formal] and not row[10].generic_arity and
                not row[10].params and not any(row[10].modes) for row in extensions.methods.get(name, ()))
+
+
+def external_class_scoped_identity_arguments(invocation, method, owner, raw, codec, bindings, aliases,
+                                             extensions, namespaces, reference):
+    """Exact ordinary string and nominal class arguments in a foreach body."""
+    if (not reference or not reference[1].startswith('external::') or reference[1][10:] in bindings.types or
+            bindings.external_types.get(reference[1][10:], (None,))[0] != 'class' or invocation.has_error):
+        return None
+    scope, scoped = invocation.parent, False
+    while scope and scope != method:
+        if scope.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                          'query_expression', 'catch_clause', 'using_statement'):
+            return None
+        if scope.type == 'foreach_statement':
+            body = scope.child_by_field_name('body')
+            scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        scope = scope.parent
+    if scope != method or not scoped:
+        return None
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    if not member or member.type != 'identifier':
+        return None
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    actual = '@' + reference[1]
+    # Only a complete, visible, exact nominal source extension group can
+    # request this extra lexical argument proof.
+    candidates = [row[10] for row in extensions.methods.get(spelling, ()) if row[0] in namespaces and
+                  row[7] == actual and row[10] and not row[10].params and not any(row[10].modes) and
+                  not row[10].generic_arity and all(formal == 'string' or
+                    formal.startswith('@external::') and formal[11:] not in bindings.types and
+                    bindings.external_types.get(formal[11:], (None,))[0] == 'class'
+                    for formal in row[10][1:])]
+    if not candidates:
+        return None
+
+    def value(node):
+        if node.has_error:
+            return None
+        if node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            return value(children[0]) if len(children) == 1 else None
+        if node.type == 'binary_expression':
+            operator = node.child_by_field_name('operator')
+            left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+            return 'string' if operator and operator.type == '+' and left and right and value(left) == value(right) == 'string' else None
+        if node.type == 'invocation_expression':
+            fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+            obj = fn.child_by_field_name('expression') if fn and fn.type == 'member_access_expression' else None
+            name = fn.child_by_field_name('name') if obj else None
+            if (not obj or obj.type != 'element_access_expression' or not name or name.type != 'identifier' or
+                    raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'ToString' or not args or
+                    any(c.type != 'comment' for c in args.named_children)):
+                return None
+            # Existing exact indexer and primitive zero-arg ToString proof,
+            # not a guessed method name or generic value result.
+            return 'string' if primitive_receiver(node, method, owner, raw, codec, bindings, aliases) == 'string' else None
+        if node.type in ('identifier', 'member_access_expression'):
+            if primitive_receiver(node, method, owner, raw, codec, bindings, aliases) == 'string':
+                return 'string'
+            nominal = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+            if (nominal and nominal[1].startswith('external::') and nominal[1][10:] not in bindings.types and
+                    bindings.external_types.get(nominal[1][10:], (None,))[0] == 'class'):
+                return '@' + nominal[1]
+            return None
+        if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+            return 'string' if not raw[node.start_byte:node.end_byte].decode(codec).lower().endswith('u8') else None
+        return None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values and any(list(sig) == [actual, *values] for sig in candidates) else None
 
 
 def external_class_for_offset_arguments(invocation, method, owner, raw, codec, bindings, aliases,

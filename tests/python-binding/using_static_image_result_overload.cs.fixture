@@ -1,0 +1,14 @@
+using System.Drawing;
+using System.IO;
+namespace N {
+    static class Store {
+        static void Add(string key, Image image) {} // target:image
+        static void Add(string key, byte[] data) {} // target:bytes
+        public static void Run(string key, byte[] data) {
+            using (var stream = new MemoryStream(data))
+            using (var image = Image.FromStream(stream)) {
+                Add(key, image); // call:image
+            }
+        }
+    }
+}

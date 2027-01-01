@@ -1,0 +1,16 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+namespace Sample {
+ public static class Ext {
+  public static void Tag(this EventArgs e, string key) {} // target:tagText
+  public static void Tag(this EventArgs e, int key) {} // target:tagInt
+ }
+ public class Store {
+  Dictionary<string, Dictionary<string, string>> Layouts { get; } = new();
+  public void Run(EventArgs e, Dictionary<int, Dictionary<string,string>> Layouts) {
+   foreach (var group in Layouts)
+    e.Tag(group.Key); // call:tagInt
+  }
+ }
+}

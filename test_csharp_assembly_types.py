@@ -709,6 +709,30 @@ class AssemblyTypeTests(unittest.TestCase):
             cache.put('hash', names, {definition: info}, set())
             self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
 
+    def test_reflection_attribute_signature_cache_preserves_constraint_and_multiplicity(self):
+        import json
+        import sqlite3
+        from pathlib import Path
+        from csharp_assembly_cache import AssemblyMetadataCache
+        from csharp_assembly_types import ExtensionInventory
+        name = 'System.Reflection.CustomAttributeExtensions'
+        raw = json.loads((Path(__file__).parent / 'tests/binding/reflection_attribute_callback_result.json').read_text())[name]
+        info = tuple(frozenset(value) if i in (2, 12, 15) else
+                     __import__('csharp_assembly_cache')._immutable(value) for i, value in enumerate(raw))
+        signatures = info[42]['GetCustomAttribute']
+        self.assertEqual(len(signatures), 12)
+        self.assertIn((1, '$0:Attribute', ('System.Reflection.MemberInfo',)), signatures)
+        inventory = ExtensionInventory()
+        inventory.record('GetCustomAttribute', 'System.Reflection')
+        inventory.exact_shapes['GetCustomAttribute'] = ['System.Reflection|' + name] * len(signatures)
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            names = {'GetCustomAttribute'}
+            cache.put('hash', names, {name: info}, inventory)
+            types, recovered = cache.get('hash', names)
+            self.assertEqual(types, {name: info})
+            self.assertEqual(recovered.exact_shapes, inventory.exact_shapes)
+
     def test_inherited_protected_required_overload_zero_receiver(self):
         import sqlite3
         from csharp_assembly_cache import AssemblyMetadataCache

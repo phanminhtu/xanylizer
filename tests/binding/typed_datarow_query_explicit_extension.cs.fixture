@@ -1,0 +1,21 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using System.Linq;
+namespace Demo {
+    static class Extensions {
+        public static List<T> RowsToList<T>(this IEnumerable sequence) where T:class => new List<T>(); // target:list
+    }
+    class GridLike {
+        public DataTable Table {get;} = new DataTable();
+    }
+    class Entry {}
+    class FormLike {
+        public GridLike Grid {get;} = new GridLike();
+        List<Entry> Load() {
+            var selected = from DataRow row in Grid.Table.Rows where Convert.ToInt32(row["Qty"]) > 0 select row;
+            return selected.RowsToList<Entry>(); // call:list
+        }
+    }
+}
