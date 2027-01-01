@@ -469,6 +469,41 @@ Keep this derived cache local and trusted, like the existing syntax-model
 database. Its payload digest detects accidental corruption, not adversarial
 forgery of a valid payload; do not reuse someone else's cache database.
 
+The optional whole-project verifier can use the same model cache across
+repeated checks of the same local checkout:
+
+```sh
+python tools/verify-csharp-project.py --dll bin/Release/net9.0/Xanylizer.dll --project MyProject.csproj --model-cache ../my-project-models.sqlite
+```
+
+Use a cache file outside the target project checkout, since the verifier still
+requires a clean checkout and a new `analysis-out` directory. Each verification
+still rebuilds the Python semantic references. With only the model cache, Roslyn runs independently.
+The summary reports Python syntax/assembly cache counters and Python build time
+when this option is used.
+
+For repeated comparisons at the same exact source commit and absolute compiler
+paths, opt in to a trusted immutable Roslyn oracle as well:
+
+```sh
+python tools/verify-csharp-project.py --dll bin/Release/net9.0/Xanylizer.dll --project MyProject.csproj --oracle-cache ../my-project-oracles --model-cache ../my-project-models.sqlite
+```
+
+Use a dedicated oracle directory outside the target checkout and its parents,
+separate from the SQLite model cache. MSBuild still evaluates/builds inputs,
+source/reference/analyzer files are hashed, and C# independently verifies
+compilation identity, manifest and shards. Changed or corrupt oracle evidence
+falls back to a full Roslyn index. The summary reports `roslyn_oracle_cache`
+as `full` or `reused`; `roslyn_cli_seconds` includes compiler identity
+verification. Both options are opt-in; omit both for the original verifier.
+
+Keep the project, SDK/configuration, analyzer DLL and absolute cache paths fixed
+for a controlled comparison. Move each generated `analysis-out` outside the
+checkout before the next run. Compare baseline, cold-cache and warm-cache
+semantic manifests/shards and compiler input/reference comparison reports
+before interpreting timings. The optional `test_verifier_combined_cache.py`
+exercises this procedure using `XANYLIZER_TEST_DLL`.
+
 
 ### Python-only structural candidate database (no Roslyn query/build)
 
