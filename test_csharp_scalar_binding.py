@@ -8,6 +8,22 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_keyed_property_selector_rejects_hidden_instance_method_and_unknown_cli_candidates(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/keyed_collection_property_selector_guards.cs.fixture'),1)
+        positive = root / 'tests/binding/keyed_collection_property_selector.cs.fixture'
+        metadata = json.loads(positive.with_name('keyed_collection_property_selector.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / positive.name
+            path.write_text(positive.read_text().replace('// read:descriptor','// skip'))
+            obj = metadata['System.Object']
+            obj[29]['Select'].append(None)
+            path.with_name('keyed_collection_property_selector.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(path),1)
+
     def test_foreach_source_string_vector_requires_exact_same_element_getters(self):
         import json
         import runpy

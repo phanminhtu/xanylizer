@@ -7883,7 +7883,7 @@ class ReceiverBindings:
         return owner, 'external::System.Data.DataRow'
 
     def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces,
-                                             allow_exact_list=False, require_enumerable_result=False):
+                                             allow_exact_list=False, require_enumerable_result=False, keyed_base=None):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -7946,7 +7946,7 @@ class ReceiverBindings:
                 not (parts[0] == 'external::' + row_collection and
                      'System.Data.EnumerableRowCollectionExtensions' in candidates)):
             return None
-        if exact_list:
+        if exact_list or keyed_base:
             # A class receiver could admit user-defined conversions to an
             # unrelated class/struct. The interface-only proof above never
             # needs this extra exclusion. Check all visible nominal rivals.
@@ -7961,13 +7961,16 @@ class ReceiverBindings:
                            self.external_types[n][0] in ('class', 'struct') and
                            len(self.external_types[n]) > 14 and self.external_types[n][14] is False
                            for n in names)
-            if not operator_free(ancestry):
+            concrete_ancestry = self.framework_receiver_definitions(keyed_base, 'Select') if keyed_base else ancestry
+            concrete = generic_parts(keyed_base[1])[0][10:] if keyed_base else list_name
+            if (not concrete_ancestry or enumerable not in concrete_ancestry or
+                    queryable in concrete_ancestry or not operator_free(concrete_ancestry)):
                 return None
             for candidate, receiver in competing.items():
                 if candidate not in candidates:
                     continue
                 other = self.grouped_linq_ancestry(receiver)
-                if not other or receiver in ancestry or list_name in other or not operator_free(other):
+                if not other or receiver in concrete_ancestry or concrete in other or not operator_free(other):
                     return None
         if require_enumerable_result:
             # The grouped projection needs the Enumerable.Select result,
@@ -9699,6 +9702,45 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
                                                          namespaces, allow_exact_list=True) if namespaces else None
 
+    def keyed_property_select_parameter_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """Contextual direct getter selector on a proved source KeyedCollection property."""
+        if (method.type not in ('property_declaration', 'method_declaration', 'constructor_declaration') or
+                collection.type != 'identifier' or not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        root, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        if not value or not value.startswith('@global::') or not self.conversion_safe([value]):
+            return None
+        reference = owner, value[1:]
+        element = self.keyed_collection_element(reference, 'Select')
+        target = self.resolve((owner, element)) if element else None
+        if (not element or not element.startswith('global::') or target not in self.classes or
+                self.type_parameters.get(target) or not self.exact_pair_slot(owner, element)):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        selected = self.scalar_member(target, spelling, owner, False, (owner, element))
+        if (not selected or not selected.startswith('@external::') or
+                not self.exact_closed_nominal_slot(owner, selected[1:])):
+            return None
+        # The exact keyed base is already proved; retain it instead of
+        # discarding the concrete receiver's competing-conversion evidence.
+        keyed_base = self.substitute(reference, self.bases.get(self.resolve(reference)))
+        parts = generic_parts(keyed_base[1]) if keyed_base else None
+        if (not parts or parts[0] != 'external::System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2' or
+                len(parts[1]) != 2 or parts[1][1] != element):
+            return None
+        enumerable = 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + element + '>'
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, enumerable), method, owner, raw, codec,
+                                                         namespaces, require_enumerable_result=True,
+                                                         keyed_base=keyed_base) if namespaces else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9724,6 +9766,9 @@ class ReceiverBindings:
         if grouped:
             return 'type', grouped
         if operation == 'Select':
+            keyed = self.keyed_property_select_parameter_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if keyed:
+                return 'type', keyed
             scalar = self.scalar_source_list_select_parameter_reference(invocation, collection, method, owner, raw, codec, aliases)
             if scalar:
                 return 'type', scalar
