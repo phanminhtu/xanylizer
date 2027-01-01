@@ -534,6 +534,23 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
 
+    def test_same_name_enum_property_attribute_requires_exact_type_and_direct_argument(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/same_name_enum_property_attribute.cs.fixture'
+        source = fixture.read_text(encoding='utf-8')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            skipped = source.replace('// read:wide', '// skip').replace('// read:warm', '// skip')
+            for bad in (skipped.replace('public Format Format', 'public string Format').replace('public Tone Tone', 'public string Tone'),
+                        skipped.replace('Format.Wide', 'Format.Missing').replace('Tone.Warm', 'Tone.Missing'),
+                        skipped.replace('DefaultValue(Format.Wide)', 'DefaultValue((Format.Wide))').replace('Flag(Tone.Warm)', 'Flag((Tone.Warm))'),
+                        skipped.replace('using External;', 'using External; using Other;') +
+                        '\nnamespace Other { enum Format { Wide } enum Tone { Warm } }'):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 2)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access

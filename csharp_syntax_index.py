@@ -1796,6 +1796,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 if enum_candidate else None)
                         nested_enum = ((bindings.nested_source_enum_constant(node, parent, owner, projected, codec, aliases) or
                                         bindings.qualified_source_enum_constant(node, parent, owner, projected, codec, aliases) or
+                                        (bindings.own_property_enum_attribute_constant(node, parent, owner, projected, codec, aliases)
+                                         if attribute else None) or
                                         bindings.inherited_same_name_enum_constant(node, parent, owner, projected, codec, aliases) or
                                         bindings.same_name_enum_parameter_constant(node, parent, owner, projected, codec, aliases) or
                                         bindings.same_name_set_only_enum_constant(node, parent, owner, projected, codec, aliases) or

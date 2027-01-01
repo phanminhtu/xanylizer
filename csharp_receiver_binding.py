@@ -2064,6 +2064,50 @@ class ReceiverBindings:
         key = target, name
         return (target, spelling) if key in self.scalar_members and key not in self.nested_names else None
 
+    def own_property_enum_attribute_constant(self, node, method, owner, raw, codec, aliases):
+        """A direct enum constant in its same-name property's attribute argument."""
+        if (node.type != 'member_access_expression' or node.has_error or
+                method.type != 'property_declaration' or method.has_error):
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        declared_name, declared_type = method.child_by_field_name('name'), method.child_by_field_name('type')
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                not declared_name or declared_name.type != 'identifier' or not declared_type or
+                declared_type.type != 'identifier' or
+                any(c.type == 'explicit_interface_specifier' for c in method.named_children)):
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        if any(raw[c.start_byte:c.end_byte].decode(codec).removeprefix('@') != spelling
+               for c in (declared_name, declared_type)):
+            return None
+        argument = node.parent
+        if (not argument or argument.type != 'attribute_argument' or
+                [c for c in argument.children if c.type != 'comment'] != [node]):
+            return None
+        current = argument
+        for kind in ('attribute_argument_list', 'attribute', 'attribute_list'):
+            current = current.parent
+            if not current or current.type != kind:
+                return None
+        if (current.parent != method or any(c.type == 'attribute_target_specifier' for c in current.named_children) or
+                self.static_imports(method)):
+            return None
+        reference = self.reference(qualifier, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if (target not in self.enum_members or name not in self.enum_members[target] or target in self.external_types or
+                self.resolve(self.reference(declared_type, owner, method, raw, codec, aliases)) != target):
+            return None
+        direct = self.resolve((owner, spelling))
+        if (direct and direct != target or direct != target and
+                (self.scoped_type(spelling, owner, method) != target or
+                 self.has_visible_external_type_name(spelling, owner, method))):
+            return None
+        # The attribute is outside the accessor body and the receiver has
+        # the exact same source enum as its property declaration. The enum
+        # constant is on the type, not a read of the instance property.
+        return target
+
     def inherited_same_name_enum_constant(self, node, method, owner, raw, codec, aliases):
         """Prove a static enum member when an inherited value has the exact same type."""
         if (node.type != 'member_access_expression' or node.has_error or '+' in owner or
