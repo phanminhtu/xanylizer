@@ -605,6 +605,25 @@ def concrete_dictionary_fixture(variant='exact'):
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_list_array_result_cache_requires_exact_var_slot(self):
+        import json
+        import sqlite3
+        from pathlib import Path
+        from csharp_assembly_cache import AssemblyMetadataCache, _immutable
+        name = 'System.Collections.Generic.List' + chr(96) + '1'
+        raw = json.loads((Path(__file__).parent / 'tests/binding/external_list_instance_array_argument.json').read_text())[name]
+        info = tuple(frozenset(value) if i in (2, 12, 15) else _immutable(value)
+                     for i, value in enumerate(raw))
+        self.assertEqual(info[49], {'ToArray': 0})
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            names = {'ToArray'}
+            cache.put('hash', names, {name: info}, set())
+            self.assertEqual(cache.get('hash', names), ({name: info}, set()))
+            invalid = info[:49] + ({'ToArray': True},)
+            cache.put('bad', names, {name: invalid}, set())
+            self.assertIsNone(cache.get('bad', names))
+
     def test_inherited_same_name_point_to_client_requires_exact_nominal_call(self):
         import json
         import runpy

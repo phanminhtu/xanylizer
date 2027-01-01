@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace N {
+    class Column {}
+    class Collection<T> : KeyedCollection<long,T> where T:class { protected override long GetKeyForItem(T value) => 0; public T this[string key] => default; }
+    class Table { public Collection<Column> Cols { get; } = new Collection<Column>(); }
+    class Record { public Table Table { get; } = new Table(); }
+    interface IBinding {
+        void Bind(Record record, Column column); // target:bind
+    }
+    class Base : Exception { public virtual Record DDE { get; set; } }
+    class Master : Base {
+        List<KeyValuePair<string,object>> entries = new List<KeyValuePair<string,object>>();
+        public void BindRecord(Record record) {
+            DDE = record;
+            entries.ForEach(entry => {
+                string columnName = entry.Key;
+                object control = entry.Value;
+                if(control is IBinding binding)
+                    binding.Bind( // call:bind
+                        record,DDE.Table.Cols[columnName]);
+            });
+        }
+    }
+}

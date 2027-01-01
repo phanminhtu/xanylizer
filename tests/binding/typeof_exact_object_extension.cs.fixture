@@ -1,0 +1,14 @@
+using System;
+using E;
+namespace N {
+    enum Alignment { Top, Bottom }
+    class Caller {
+        public string Run() => typeof(Alignment).AsText(); // call:object
+        public string Other() => typeof(DayOfWeek).AsText(); // call:object
+    }
+}
+namespace E {
+    static class Ext {
+        public static string AsText(this object value) => ""; // target:object
+    }
+}

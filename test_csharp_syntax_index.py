@@ -18,6 +18,53 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_implicit_interface_callback_requires_exact_source_parameter_indexer_and_key(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/implicit_interface_callback_indexer.cs.fixture'
+        source = original.read_text().replace('// call:bind', '// skip')
+        metadata = json.loads(original.with_name('implicit_interface_callback_indexer.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('void Bind(Record record, Column column);', 'private void Bind(Record record, Column column) {}'),
+                    source.replace('void Bind(Record record, Column column);', 'void Bind(Record record, object column);'),
+                    source.replace('string columnName =', 'var columnName ='),
+                    source.replace('string columnName =', 'dynamic columnName ='),
+                    source.replace('entries.ForEach(entry =>', 'entries.ForEach(static entry =>'),
+                    source.replace('Record record)', 'object record)'),
+                    source.replace('public T this[string key]', 'public object this[string key]')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata.pop('System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
+    def test_negative_pattern_assignment_receiver_requires_exact_initialization_and_argument(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/negative_pattern_assignment_receiver.cs.fixture'
+        source = original.read_text().replace('// call:bind', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(original.with_name('negative_pattern_assignment_receiver.json').read_text())
+            for variant in (
+                    source.replace('hotel = new Combo();', 'hotel = null;'),
+                    source.replace('hotel = new Combo();', 'hotel = new Other();'),
+                    source.replace('hotel = new Combo();', 'master.ReplaceEditor("ID",null); hotel = new Combo();'),
+                    source.replace('if (!(master.GetEditor("ID") is Combo hotel))', 'if (!(master.GetEditor("ID") is Combo hotel) && true)'),
+                    source.replace('            hotel.Bind', '            Label: hotel.Bind'),
+                    source.replace('Catalog.Tables["hotel"]', 'unknown'),
+                    source.replace('public void Bind(Table table)', 'public void Bind(object table)'),
+                    source.replace('public Table this[string key]', 'public object this[string key]')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -368,6 +415,32 @@ class SyntaxIndexTests(unittest.TestCase):
                     source.replace('string result = "";','string result = ""; break; case "Other":'),
                     source.replace('ref string result,','out string result,'),
                     source.replace('foreach (DataRow row in tb.Rows)', 'foreach (DataRow result in tb.Rows)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
+    def test_private_nested_own_nominal_return_requires_lexical_base_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        fixture = root / 'tests/binding/nested_own_stream_result_argument.cs.fixture'
+        self.assertEqual(run_case(fixture), 2)
+        source = fixture.read_text().replace('// call:stream', '// skip').replace('// call:wrap', '')
+        original = json.loads(fixture.with_name('nested_own_stream_result_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            companion = case.with_name('nested_own_stream_result_argument.json')
+            values = dict(original)
+            values.pop('System.IO.MemoryStream')
+            companion.write_text(json.dumps(values))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 1)
+            companion.write_text(json.dumps(original))
+            for variant in (
+                    source.replace('Wrapper : MemoryStream', 'Wrapper : System.Exception'),
+                    source.replace('private Stream Wrap(Stream value) => value;',
+                                   'private Stream Wrap(Stream value) => value; private object Wrap(Wrapper value) => value;'),
+                    source.replace('private sealed class Wrapper : MemoryStream { }',
+                                   'private sealed class Wrapper : MemoryStream { public static implicit operator int(Wrapper value) => 0; }')):
                 case.write_text(variant)
                 self.assertEqual(run_case(case), 1)
 

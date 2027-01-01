@@ -1,0 +1,29 @@
+using System;
+namespace N {
+    class Table {}
+    class Model {}
+    class Catalog {
+        public static Catalog Tables { get; } = new Catalog();
+        public Table this[string key] => null;
+        public Table this[long key] => null;
+        public Table this[Type key] => null;
+        public Table this[Model key] => null;
+    }
+    class Combo : Exception {
+        public void Bind(Table table) {} // target:bind
+    }
+    class Master {
+        public object GetEditor(string name) => null;
+        public void ReplaceEditor(string name, object value) {}
+    }
+    class Dialog {
+        void Run(Master master) {
+            if (!(master.GetEditor("ID") is Combo hotel)) {
+                hotel = new Combo();
+                master.ReplaceEditor("ID",hotel);
+            }
+            hotel.Bind( // call:bind
+                Catalog.Tables["hotel"]);
+        }
+    }
+}

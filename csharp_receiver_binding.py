@@ -527,6 +527,7 @@ class ReceiverBindings:
         self.external_types = external_types or {}
         self.block_locals = {}
         self.block_pattern_guards = {}
+        self.assigned_pattern_receivers = set()
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -739,6 +740,7 @@ class ReceiverBindings:
             self.file_type_references.clear()
         self.block_locals = {}
         self.block_pattern_guards = {}
+        self.assigned_pattern_receivers.clear()
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -2674,11 +2676,12 @@ class ReceiverBindings:
                 return None
         return target
 
-    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False):
+    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False, allow_loop_index=False):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                                 DICTIONARY_INDEXER_TYPES,
-                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation)
+                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation,
+                                                                allow_loop_index=allow_loop_index)
         if reference:
             return reference
         # A source field/property may preserve its closed external Dictionary
@@ -2937,6 +2940,41 @@ class ReceiverBindings:
         else:
             exact = primitive_receiver(index, method, owner, raw, codec, self, aliases) == 'int'
         return reference if exact else None
+
+    def closed_list_array_value(self, node, method, owner, raw, codec, aliases):
+        """Exact instance List<T>.ToArray() CLR class vector result in argument position."""
+        function = node.child_by_field_name('function') if node and node.type == 'invocation_expression' else None
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if (
+            function and function.type == 'member_access_expression') else (None, None)
+        args = node.child_by_field_name('arguments') if function else None
+        if (not receiver or receiver.type not in ('identifier','member_access_expression') or
+                not name or name.type != 'identifier' or node.has_error or
+                raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'ToArray' or
+                not args or any(c.type != 'comment' for c in args.named_children)):
+            return None
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        info, obj = self.external_types.get(definition), self.external_types.get('System.Object')
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or definition in self.types or
+                len(info) <= 49 or type(info[49].get('ToArray')) is not int or info[49]['ToArray'] != 0 or
+                'ToArray' not in info[2] or len(info) <= 15 or 'ToArray' in info[15] or
+                not obj or obj[0] != 'class' or obj[1] or 'System.Object' in self.types or
+                'ToArray' in obj[2] or len(obj) <= 15 or 'ToArray' in obj[15]):
+            return None
+        reference = self.declared_nominal_collection_reference(receiver, method, owner, raw, codec, aliases,
+                                                               {definition}, allow_nominal=True)
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1:
+            return None
+        slot = parts[1][0]
+        if (not slot.startswith('external::') or not self.exact_pair_slot(owner, slot) or
+                self.external_types.get(slot[10:], (None,))[0] != 'class'):
+            return None
+        # A public instance method with exact zero formals wins over any
+        # visible source or CLR extension of the same spelling.
+        return '@' + slot + '[]'
 
     def generic_integer_indexer_reference(self, node, method, owner, raw, codec, aliases):
         """Exact List<T> indexer from a constructed receiver and CLI VAR/int proof."""
@@ -3396,7 +3434,7 @@ class ReceiverBindings:
         value = '@' + reference[1] if reference else None
         return value if self.string_collection_enumerable(value) else None
 
-    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False):
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False, allow_loop_index=False):
         """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
@@ -3429,6 +3467,16 @@ class ReceiverBindings:
                     # The collection is evaluated before declaring the
                     # foreach element. This does not permit captures from
                     # the foreach body or arbitrary outer scoped expressions.
+                    current = current.parent
+                    continue
+                if (allow_loop_index and definitions == DICTIONARY_INDEXER_TYPES and
+                        current.type in ('for_statement', 'foreach_statement') and
+                        scope_shadows(current, spelling, raw, codec) is False):
+                    if current.type == 'foreach_statement':
+                        variable = current.child_by_field_name('left')
+                        if (not variable or variable.type != 'identifier' or
+                                raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling):
+                            return None
                     current = current.parent
                     continue
                 if (not allow_for_index or current.type != 'for_statement' or
@@ -4756,6 +4804,74 @@ class ReceiverBindings:
             return None
         return point
 
+    def source_resource_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact using-var CLR class result from a sole named-argument source group."""
+        from csharp_scalar_binding import scalar_arguments
+        if node.type != 'identifier':
+            return None
+        called = self.local_bound_call_initializer(node, method, raw, codec, aliases)
+        if not called or called.parent.type != 'member_access_expression':
+            return None
+        function = called.parent
+        call = function.parent
+        variable = call.parent if call and call.type == 'invocation_expression' else None
+        declaration = variable.parent if variable and variable.type == 'variable_declarator' else None
+        statement = declaration.parent if declaration and declaration.type == 'variable_declaration' else None
+        if (not statement or statement.type != 'local_declaration_statement' or
+                not any(c.type == 'using' for c in statement.children) or statement.has_error):
+            return None
+        # A resource declaration fixes the static type throughout its scope;
+        # exclude captures, ambiguous/opaque declarations and aliases.
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        scopes = local_scope_ranges(method, raw, codec)
+        shadow = anonymous_shadows(node, method, raw, codec)
+        block = statement.parent
+        if (not block or block.type != 'block' or scopes is None or shadow is None or spelling in shadow or
+                [r for r in scopes.get(spelling, ()) if r[0] <= node.start_byte < r[1]] !=
+                [(block.start_byte, block.end_byte)]):
+            return None
+        receiver = function.child_by_field_name('expression')
+        if not receiver or receiver.type not in ('identifier','member_access_expression'):
+            return None
+        route = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(route, owner) if route and route[0] == 'type' else None
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        name = raw[called.start_byte:called.end_byte].decode(codec).removeprefix('@')
+        if (target not in self.classes or target in self.base_types or target in self.incomplete_type_bases or
+                self.type_parameters.get(target) or target.startswith('file:') or '+' in target or
+                (target,name) in self.members or (target,name) in self.nested_names):
+            return None
+        key = target,name
+        rows = self.external_class_result_methods.get(key,())
+        if len(rows) != 1 or len(self.nominal_result_methods.get(key,())) != 1:
+            return None
+        signature, value, accessible = rows[0]
+        if (not accessible and target != owner or signature.generic_arity or signature.params or
+                signature.constraints or any(signature.modes) or not value.startswith('@external::')):
+            return None
+        # A single named identity argument, all omitted parameters truly
+        # optional; no dynamic, conversion, overload or extension speculation.
+        values = scalar_arguments(call, method, raw, codec, self, owner, aliases)
+        if (values is None or len(values) != 1 or len(values.names) != 1 or not values.names[0] or
+                any(values.modes) or values.type_arguments or signature.names.count(values.names[0]) != 1):
+            return None
+        index = signature.names.index(values.names[0])
+        if (signature[index] != values[0] or not values[0].startswith('@') or
+                not self.exact_closed_nominal_slot(owner, values[0][1:]) or not all(optional for i,optional in enumerate(signature.optional) if i != index)):
+            return None
+        typename = value[11:]
+        if typename in self.types or self.external_types.get(typename,(None,))[0] != 'class':
+            return None
+        # Prove the actual CLR resource contract, not merely the use of
+        # using syntax. Complete metadata includes its implemented interfaces.
+        ancestry = self.grouped_linq_ancestry(typename)
+        if not ancestry or 'System.IDisposable' not in ancestry:
+            return None
+        return owner,value[1:]
+
     def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
         """Infer a known external value, optionally rooted in a contextual parameter."""
         from csharp_extension_binding import PRIMITIVES, captured_index_type
@@ -4853,6 +4969,11 @@ class ReceiverBindings:
             if root:
                 return root[1] if raw[node.start_byte:node.end_byte].decode(codec) == root[0] else None
             receiver = self.receiver(node, method, owner, raw, codec, aliases)
+            if (not receiver and node.parent and node.parent.type == 'member_access_expression' and
+                    node.parent.child_by_field_name('expression') == node):
+                resource = self.source_resource_reference(node, method, owner, raw, codec, aliases)
+                if resource:
+                    return resource
             if receiver and receiver[0] == 'iteration':
                 # A proved nominal DataRow vector supplies the row type in
                 # ordinary foreach scope. This retains [] provenance instead
@@ -7507,6 +7628,53 @@ class ReceiverBindings:
             kind = positive(condition, False)
             return kind if kind and kind.type != 'implicit_type' else None
 
+        def first_branch_assignment(guard):
+            # Only a direct simple assignment in the first statement of a
+            # straight-line true branch. Its following statements can
+            # execute or throw, but cannot bypass the initialization.
+            if guard.has_error or guard.child_by_field_name('alternative'):
+                return None
+            branch = guard.child_by_field_name('consequence')
+            items = [c for c in branch.named_children if c.type != 'comment'] if branch and branch.type == 'block' else [branch]
+            if not items or any(not c or c.type != 'expression_statement' for c in items):
+                return None
+            expressions = [c for c in items[0].named_children if c.type != 'comment']
+            if len(expressions) != 1 or expressions[0].type != 'assignment_expression':
+                return None
+            expression = expressions[0]
+            left, operator, right = (expression.child_by_field_name(k) for k in ('left','operator','right'))
+            if (not left or left.type != 'identifier' or not operator or operator.type != '=' or
+                    not right or right.type != 'object_creation_expression' or right.has_error):
+                return None
+            return left, right.child_by_field_name('type')
+
+        def assigned_negative_guard(guard):
+            assignment = first_branch_assignment(guard)
+            if not assignment:
+                return None
+            left, created = assignment
+            if not created or raw[left.start_byte:left.end_byte].decode(codec).removeprefix('@') != spelling:
+                return None
+            condition = guard.child_by_field_name('condition')
+            if (not condition or condition.type != 'prefix_unary_expression' or
+                    not any(c.type == '!' for c in condition.children)):
+                return None
+            parts = [c for c in condition.named_children if c.type != 'comment']
+            part = parts[0] if len(parts) == 1 else None
+            while part and part.type == 'parenthesized_expression':
+                parts = [c for c in part.named_children if c.type != 'comment']
+                part = parts[0] if len(parts) == 1 else None
+            if not part or part.type != 'is_pattern_expression':
+                return None
+            pattern = part.child_by_field_name('pattern')
+            if not pattern or pattern.type != 'declaration_pattern':
+                return None
+            kind = positive(condition, False)
+            if (not kind or kind.type not in ('identifier','qualified_name','alias_qualified_name') or
+                    raw[kind.start_byte:kind.end_byte].decode(codec) != raw[created.start_byte:created.end_byte].decode(codec)):
+                return None
+            return kind
+
         current, captured = node.parent, False
         while current and current != method:
             if current.type == 'lambda_expression':
@@ -7539,15 +7707,19 @@ class ReceiverBindings:
                     self.block_pattern_guards[current] = tuple(
                         previous for previous in reversed(current.named_children)
                         if previous.type == 'labeled_statement' or
-                        previous.type == 'if_statement' and direct_exit(previous.child_by_field_name('consequence')))
+                        previous.type == 'if_statement' and (direct_exit(previous.child_by_field_name('consequence')) or
+                                                             first_branch_assignment(previous)))
                 for previous in self.block_pattern_guards[current]:
                     if previous.end_byte > node.start_byte:
                         continue
                     if previous.type == 'labeled_statement':
                         break
                     kind = (captured_negative_guard(previous) if captured else
-                            positive(previous.child_by_field_name('condition'), False))
+                            positive(previous.child_by_field_name('condition'), False)
+                            if direct_exit(previous.child_by_field_name('consequence')) else assigned_negative_guard(previous))
                     if kind:
+                        if not captured and not direct_exit(previous.child_by_field_name('consequence')):
+                            self.assigned_pattern_receivers.add((node.id, method.id))
                         return kind
             if current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
@@ -11672,6 +11844,88 @@ class ReceiverBindings:
                 return found[0] if len(found) == 1 else None
             pending = next_level
         return None
+
+    def same_name_foreach_static_string_reference(self, invocation, receiver, method, owner, raw, codec, aliases):
+        """Exact same-name local/type qualifier and two proved string operands."""
+        if (receiver.type != 'identifier' or method.type != 'method_declaration' or
+                invocation.has_error or method.has_error or self.static_imports(method)):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec)
+        if not re.fullmatch(r'[A-Za-z_]\w*', spelling) or spelling not in self.simple_type_names:
+            return None
+        reference = self.reference(receiver, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        if (target not in self.classes or self.type_parameters.get(target) or target in self.base_types or
+                target in self.incomplete_type_bases or target in self.external_types or
+                not self.unshadowed_qualifier(owner, spelling, require_type_name=False)):
+            return None
+        function = invocation.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier':
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        # Do not intercept an existing instance or competing method group.
+        if self.callback_parameter_groups.get((target, name)) != [((1, 1), (('string',), True))]:
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        if not root or root[0] != 'type' or self.resolve(root[1]) != target:
+            return None
+        current, loop, declaration = invocation.parent, None, None
+        ranges = local_scope_ranges(method, raw, codec)
+        if ranges is None:
+            return None
+        while current and current != method:
+            if current.type in (SCOPED_EXPRESSIONS - {'foreach_statement'}) | {'switch_section', 'labeled_statement'}:
+                return None
+            if current.type == 'foreach_statement':
+                if loop is not None:
+                    return None
+                loop = current
+                item = loop.child_by_field_name('left')
+                if not item or item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) == spelling:
+                    return None
+            elif current.type == 'for_statement':
+                return None
+            elif current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    if declaration is not None or loop is not None or ranges.get(spelling) != ((current.start_byte, current.end_byte),):
+                        return None
+                    declaration = entry
+            current = current.parent
+        if current != method or not loop or not declaration:
+            return None
+        statement, declared, variables, variable = declaration
+        kind = declared.child_by_field_name('type')
+        initializers = [c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment']
+        if (statement.end_byte > invocation.start_byte or len(variables) != 1 or
+                any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                not kind or kind.type != 'identifier' or raw[kind.start_byte:kind.end_byte].decode(codec) != spelling or
+                self.resolve(self.reference(kind, owner, method, raw, codec, aliases)) != target or
+                len(initializers) != 1 or initializers[0].type != 'object_creation_expression' or
+                self.resolve(self.reference(initializers[0].child_by_field_name('type'), owner, method, raw, codec, aliases)) != target):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if len(values) != 1 or rows[0].child_by_field_name('name') or values[0].type != 'binary_expression':
+            return None
+        binary = values[0]
+        operator, left, right = (binary.child_by_field_name(name) for name in ('operator', 'left', 'right'))
+        if (not operator or operator.type != '+' or not left or left.type != 'member_access_expression' or
+                not right or right.type != 'member_access_expression' or
+                self.static_source_member_value(left, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        element, member = right.child_by_field_name('expression'), right.child_by_field_name('name')
+        if (not element or element.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[element.start_byte:element.end_byte] != raw[item.start_byte:item.end_byte]):
+            return None
+        element_root = self.receiver(element, method, owner, raw, codec, aliases)
+        element_ref = self.receiver_reference(element_root, owner) if element_root and element_root[0] == 'type' else None
+        if (not element_ref or self.resolve(element_ref) not in self.classes or
+                self.linq_source_member_value(right, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        return reference
 
     def static_setter_vector_initializer_reference(self, invocation, receiver, method, owner, raw, codec, aliases):
         """Exact static source call in a same-type local initialized from byte[] setter value."""

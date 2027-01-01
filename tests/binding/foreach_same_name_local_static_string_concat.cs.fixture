@@ -1,0 +1,23 @@
+using System.Collections.Generic;
+namespace N {
+ public class Record {
+   public List<T> Read<T>(object key,string column,bool flag=false) where T:class => new List<T>(); // target:read
+ }
+ public class Item : Record { public string FileName { get; set; } } // target:filename
+ public static class Settings {
+   public static class Path { public static string Attachment = ""; } // target:attachment
+ }
+ public class Loader {
+   public static List<string> ReadPaths(string path) => new List<string>(); // target:path
+ }
+ public class Screen {
+    public void Process(object id) {
+       var attachments = new Item().Read<Item>(id,"id"); // call:read
+       foreach(var item in attachments) {
+          Loader Loader = new Loader();
+          var names = Loader.ReadPaths(Settings.Path.Attachment + item.FileName); // call:path
+          foreach(string name in names) {}
+       }
+    }
+ }
+}

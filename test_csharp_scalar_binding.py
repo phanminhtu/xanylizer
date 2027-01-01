@@ -8,6 +8,42 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_external_list_array_argument_requires_exact_instance_vector_and_source_access(self):
+        import copy
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/external_list_instance_array_argument.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(fixture), 2)
+        text = fixture.read_text().replace('// call:vector', '// skip')
+        original = json.loads(fixture.with_name('external_list_instance_array_argument.json').read_text())
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('external_list_instance_array_argument.json')
+            candidate.write_text(text)
+            for mode in ('missing_instance', 'bad_slot', 'missing_element', 'base_collision'):
+                values = copy.deepcopy(original)
+                if mode == 'missing_instance':
+                    values[definition] = values[definition][:49]
+                elif mode == 'bad_slot':
+                    values[definition][49]['ToArray'] = True
+                elif mode == 'missing_element':
+                    values.pop('System.IO.Stream')
+                else:
+                    values['System.Object'][2].append('ToArray')
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 2)
+            metadata.write_text(json.dumps(original))
+            candidate.write_text(text.replace('class Target {', 'class Target {\n'
+                '    internal void Set(string where, int[] parameters) {}'))
+            self.assertEqual(run_case(candidate), 2)
+            candidate.write_text(text + '\nclass List<T> { public T[] ToArray() => new T[0]; }')
+            self.assertEqual(run_case(candidate), 2)
+
     def test_rectangle_show_receiver_requires_complete_vector_and_getter_proofs(self):
         import copy
         import json
@@ -3722,6 +3758,28 @@ class ScalarBindingTests(unittest.TestCase):
         bindings.namespaces.remove(owner)
         self.assertFalse(nested_static_extension_import('using static Library.Helper;', 'N', bindings))
         self.assertTrue(nested_static_extension_import('using static global::Library.Helper;', 'N', bindings))
+
+    def test_static_source_import_requires_complete_source_class_ancestry(self):
+        from csharp_extension_binding import ExtensionBindings, nested_static_extension_import
+        derived, middle, root = 'Library.Derived', 'Library.Middle', 'Library.Root'
+        bindings = ReceiverBindings([derived, middle, root])
+        bindings.classes.update((derived, middle, root))
+        bindings.extension_bindings = ExtensionBindings()
+        bindings.base_types.update((derived, middle))
+        bindings.bases.update({derived: (derived, 'global::' + middle),
+                               middle: (middle, 'global::' + root)})
+        call = lambda: nested_static_extension_import('using static Library.Derived;', '', bindings)
+        self.assertTrue(call())
+        bindings.extension_bindings.extension_declaring_types.add(root)
+        self.assertFalse(call())
+        bindings.extension_bindings.extension_declaring_types.clear()
+        bindings.incomplete_type_bases.add(middle)
+        self.assertFalse(call())
+        bindings.incomplete_type_bases.clear()
+        bindings.bases[middle] = (middle, 'external::Library.Unknown')
+        self.assertFalse(call())
+        bindings.bases[middle] = (middle, 'global::' + derived)
+        self.assertFalse(call())
 
     def test_extension_import_scope_is_lexical_and_nested_static_type_is_safe(self):
         from csharp_extension_binding import visible_namespaces
