@@ -43,6 +43,9 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
         return None
     receiver_identity = None
     reference = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases) if receiver.type == 'identifier' else None
+    if not reference and receiver.type == 'element_access_expression':
+        from csharp_external_array_receiver import declared_external_array_element_receiver
+        reference = declared_external_array_element_receiver(receiver, method, owner, raw, codec, bindings, aliases)
     if not reference:
         receiver_identity = selected_external_receiver(receiver, method, owner, raw, codec,
                                                        bindings, aliases, catalog, _depth+1)

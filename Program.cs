@@ -207,18 +207,41 @@ static async Task<int> Run(string[] args)
     var compilation = (await project.GetCompilationAsync())!;
     double compilationSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
-    // The verification sidecar is not part of the normal index cache.
-    // An explicit oracle request must analyze the actual compilation.
-    bool cacheEnabled = command == "index" && !externalOracle && Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") == null &&
-        (Environment.GetEnvironmentVariable("XANYLIZER_CSHARP_CACHE") is null or "1");
+    // External oracle reuse is a distinct, explicitly requested trusted
+    // bundle. Normal cache and normal external-oracle behavior are unchanged.
+    bool externalCache = externalOracle && Environment.GetEnvironmentVariable("XANYLIZER_EXTERNAL_ORACLE_CACHE") == "1";
+    bool externalProbe = Environment.GetEnvironmentVariable("XANYLIZER_EXTERNAL_ORACLE_PROBE_ONLY") == "1";
+    if (externalProbe && !externalCache)
+    {
+        Console.Error.WriteLine("External oracle probe requires explicit external cache mode.");
+        return 1;
+    }
+    bool cacheEnabled = command == "index" && Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") == null &&
+        (externalCache || !externalOracle && (Environment.GetEnvironmentVariable("XANYLIZER_CSHARP_CACHE") is null or "1"));
     string? cacheKey = cacheEnabled && !stateSource!.IsDirty && diagnosticsWorkspace.IsEmpty
         ? IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments) : null;
-    if (cacheKey != null && IndexV2.TryReuseCSharp(root, cacheKey, stateSource!))
+    if (cacheKey != null && (!externalCache || ExternalMemberOracle.CanReuse(root, cacheKey, stateSource!,
+            Environment.GetEnvironmentVariable("XANYLIZER_EXTERNAL_ORACLE_EXPECTED_SHA256"))) &&
+            IndexV2.TryReuseCSharp(root, cacheKey, stateSource!, externalCache) &&
+            (!externalCache || cacheKey == IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments) &&
+                ExternalMemberOracle.CanReuse(root, cacheKey, stateSource!,
+                    Environment.GetEnvironmentVariable("XANYLIZER_EXTERNAL_ORACLE_EXPECTED_SHA256"))))
     {
+        if (externalCache) Console.Error.WriteLine("C#: external oracle cache hit; exact sidecar verified");
+        if (externalProbe)
+        {
+            Console.Error.WriteLine("C#: external oracle probe only; no output publication");
+            return 0;
+        }
         BuildLookup(root);
         UpdateAgents(root, "C#", path);
         Console.Error.WriteLine(FormattableString.Invariant($"C# total seconds: {totalTimer.Elapsed.TotalSeconds:F3}"));
         return 0;
+    }
+    if (externalProbe)
+    {
+        Console.Error.WriteLine("External oracle probe cache miss; no semantic export or output publication.");
+        return 1;
     }
     if (cacheEnabled) Console.Error.WriteLine("C#: whole index cache miss; full analysis");
     var diagnosticsCompiler = compilation.GetDiagnostics()
@@ -258,7 +281,7 @@ static async Task<int> Run(string[] args)
         {
             if (cacheKey != null && diagnosticsCompiler.Length == 0 && diagnosticsWorkspace.IsEmpty &&
                 cacheKey == IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments))
-                IndexV2.SaveCSharpCache(root, cacheKey, stateSource!);
+                IndexV2.SaveCSharpCache(root, cacheKey, stateSource!, externalCache);
             if (Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1")
                 return DesignerMining.Write(compilation, root, Path.GetFileName(path), diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!);
             BuildLookup(root);

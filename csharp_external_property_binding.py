@@ -52,6 +52,12 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     current, blocks = node.parent, []
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
+            if current.type=='foreach_statement' and node.type=='identifier':
+                from csharp_external_foreach_receiver import exact_explicit_foreach_value, exact_foreach_value
+                element=exact_explicit_foreach_value(node,method,owner,raw,codec,bindings,aliases)
+                if not element and allow_inferred:
+                    element=exact_foreach_value(node,method,owner,raw,codec,bindings,aliases)
+                return external_owner(element,bindings)
             return None
         if current.type == 'block':
             blocks.append(current)

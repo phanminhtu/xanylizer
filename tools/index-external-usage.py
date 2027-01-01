@@ -24,8 +24,14 @@ def main():
     parser.add_argument('--qualifier-ancestry',action='store_true',help='Opt in to exact ancestor absence for simple static qualifiers')
     parser.add_argument('--generic-properties',action='store_true',help='Opt in to exact closed generic Count/Capacity property definitions')
     parser.add_argument('--generic-methods',action='store_true',help='Opt in to exact closed generic Add/Remove/Contains method definitions')
-    parser.add_argument('--linq-extensions',action='store_true',help='Opt in to exact Enumerable.Where overloads')
+    parser.add_argument('--nested-methods',action='store_true',help='Opt in to one exact nested instance method with nominal class formal')
+    parser.add_argument('--linq-extensions',action='store_true',help='Opt in to exact Enumerable.Where and Select overloads')
+    parser.add_argument('--generic-indexers',action='store_true',help='Opt in to exact closed generic Item indexer definitions and scalar keys')
+    parser.add_argument('--trace-positions',type=Path,help='Optional input JSON list of exact File/Line/Column property anchors (max 16)')
+    parser.add_argument('--trace-output',type=Path,help='New bounded property proof trace JSON; no source text')
     args=parser.parse_args()
+    if bool(args.trace_positions)!=bool(args.trace_output):
+        parser.error('--trace-positions and --trace-output must be supplied together')
     requests={}
     for item in args.member:
         owner,separator,name=item.partition('::')
@@ -35,11 +41,19 @@ def main():
     try:
         if args.output.exists() or args.output.is_symlink() or args.output.parent.is_symlink():
             raise ValueError('Output must be a new ordinary file.')
+        if args.trace_output is not None and (args.trace_output.exists() or args.trace_output.is_symlink() or
+                args.trace_output.parent.is_symlink() or args.trace_output.resolve()==args.output.resolve()):
+            raise ValueError('Trace output must be a distinct new ordinary file.')
         project=args.project.resolve()
         collector=collector_from_evidence(project,args.msbuild_json.resolve(),requests,
                                           inheritance_names=args.inherit_property+args.inherit_method,nominal_properties=args.nominal_properties,
-                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions)
+                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers)
+        if args.trace_positions is not None:
+            from csharp_external_property_trace import PropertyTrace
+            collector.property_trace=PropertyTrace.from_path(args.trace_positions)
         value=build_index(project,args.msbuild_json.resolve(),external_usage=collector)
+        if args.trace_output is not None:
+            collector.property_trace.write(args.trace_output,value)
         raw=(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\n').encode('utf8')
         with args.output.open('xb') as stream:
             stream.write(raw)

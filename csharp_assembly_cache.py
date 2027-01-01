@@ -195,9 +195,12 @@ def _valid_slots(row):
             return False
         if i == 52 and any(name != 'ForEach' or item is not True for name, item in value.items()):
             return False
-        if i == 51 and any(name != 'ForeachCurrent' or not isinstance(item, str) or
-                           not item.startswith('@external::') or not item[11:] or
-                           any(c in item for c in ('<', '[', chr(96), '+')) for name, item in value.items()):
+        if i == 51 and any(not (
+                name == 'ListForeachCurrent' and type(item) is int and item == 0 or
+                name == 'IteratorMoveNext' and item is True or
+                name == 'ForeachCurrent' and isinstance(item, str) and
+                item.startswith('@external::') and item[11:] and
+                not any(c in item for c in ('<', '[', chr(96), '+'))) for name, item in value.items()):
             return False
     return True
 
@@ -248,6 +251,11 @@ def _decode(payload, inventory_enabled):
                 len(row) > 44 and row[44] and (row[0] != 'struct' or
                     row[44] != {'NonHandlerStruct': True} or type(row[44].get('NonHandlerStruct')) is not bool or
                     row[1][:1] != ['System.ValueType'] or chr(96) in name or row[14] is True) or
+                len(row) > 51 and 'ListForeachCurrent' in row[51] and (
+                    name != 'System.Collections.Generic.List' + chr(96) + '1' or row[0] != 'class' or
+                    row[1][:1] != ['System.Object'] or 'GetEnumerator' not in row[2]) or
+                len(row) > 51 and 'IteratorMoveNext' in row[51] and (
+                    name != 'System.Collections.IEnumerator' or row[0] != 'interface' or 'MoveNext' not in row[2]) or
                 len(row) > 52 and row[52] and (name != 'System.Array' or row[0] != 'class' or
                     row[1][:1] != ['System.Object'] or 'ForEach' not in row[2] or 'ForEach' in row[15]) or
                 len(row) > 43 and row[43] and (name != 'System.Drawing.Image' or row[0] != 'class' or

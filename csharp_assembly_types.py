@@ -65,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -268,7 +268,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                      13: 'System.Double', 14: 'System.String', 24: 'System.IntPtr', 25: 'System.UIntPtr',
                      28: 'System.Object'}
 
-        def signature(blob_index, conventions, allow_nominal=False, self_owner_row=None):
+        def signature(blob_index, conventions, allow_nominal=False, self_owner_row=None, owner_slot_arity=None):
             if not blobs or not 0 < blob_index < blobs_size:
                 return None
             length, start = compressed(blobs + blob_index, blobs + blobs_size)
@@ -287,6 +287,11 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 start += 1
                 if tag in primitive:
                     values.append(primitive[tag])
+                elif owner_slot_arity is not None and tag == 0x13:
+                    slot, start = compressed(start, end)
+                    if not 0 <= slot < owner_slot_arity:
+                        return None
+                    values.append('!' + str(slot))
                 elif allow_nominal and tag in (0x11, 0x12):
                     encoded, start = compressed(start, end)
                     nominal = exact_nominal_signature_type(encoded)
@@ -326,10 +331,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             if not 1 <= row <= rows[6 if tag else 2]:
                 raise ValueError('Invalid generic owner.')
             (generic_methods if tag else generic_types).add(row)
-            if (identity_generic_properties or identity_generic_methods) and not tag:
+            if (identity_generic_properties or identity_generic_methods or identity_generic_indexers) and not tag:
                 generic_type_slots.setdefault(row, []).append((number('H', at), number('H', at + 2), j + 1))
         constrained_generic_parameters = set()
-        if identity_generic_properties or identity_generic_methods:
+        if identity_generic_properties or identity_generic_methods or identity_generic_indexers:
             for j in range(rows[44]):
                 at = offsets[44] + j * sizes[44]
                 parameter = integer(at, index(42))
@@ -590,10 +595,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 parts.append(name)
                 row = scope_row
             return None
-        def exact_where_group(o, method_rows, all_named_methods):
+        def exact_linq_group(o, method_rows, all_named_methods, operation):
             # Bounded standard framework declaration family. Decode raw
             # MethodDef MVARs, closed constructed signature and exact legacy
             # ExtensionAttribute; no generic signature guessed from names.
+            if operation not in ('Where','Select'):
+                return None
+            arity = 1 if operation=='Where' else 2
             framework = {('mscorlib','b77a5c561934e089'), ('System.Core','b77a5c561934e089'),
                          ('System.Runtime','b03f5f7f11d50a3a'), ('System.Linq','b03f5f7f11d50a3a'),
                          ('netstandard','cc7b13ffcd2ddd51')}
@@ -675,14 +683,15 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     a=offsets[42]+i*sizes[42]
                     if integer(a+4,coded(1,(2,6)))==(row<<1|1):
                         slots.append((number('H',a),number('H',a+2),i+1))
-                if len(slots)!=1 or slots[0][:2]!=(0,0) or any(
-                        integer(offsets[44]+i*sizes[44],index(42))==slots[0][2] for i in range(rows[44])):
+                if (len(slots)!=arity or sorted(slot[:2] for slot in slots)!=[(i,0) for i in range(arity)] or any(
+                        integer(offsets[44]+i*sizes[44],index(42)) in {slot[2] for slot in slots}
+                        for i in range(rows[44]))):
                     return None
                 bounds=blob_bytes(integer(at+8+string_size,blob_size))
                 if not bounds:
                     return None
                 cursor,end=bounds
-                if cursor+3>end or bytes(data[cursor:cursor+3])!=b'\x10\x01\x02':
+                if cursor+3>end or bytes(data[cursor:cursor+3])!=bytes((0x10,arity,2)):
                     return None
                 cursor+=3
                 def read_type(depth=0):
@@ -694,7 +703,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         return 'System.Boolean' if tag==2 else 'System.Int32'
                     if tag==0x1e:
                         slot,cursor=compressed(cursor,end)
-                        return chr(96)*2+'0' if slot==0 else None
+                        return chr(96)*2+str(slot) if 0<=slot<arity else None
                     if tag!=0x15 or cursor>=end or number('B',cursor)!=0x12:
                         return None
                     encoded,cursor=compressed(cursor+1,end)
@@ -706,20 +715,24 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         return None
                     args=[read_type(depth+1) for _ in range(n)]
                     return owner.rsplit(chr(96),1)[0]+'{'+','.join(args)+'}' if all(args) else None
-                result,source,predicate=(read_type() for _ in range(3))
+                result,source,selector=(read_type() for _ in range(3))
                 slot=chr(96)*2+'0'
                 sequence='System.Collections.Generic.IEnumerable{'+slot+'}'
-                predicates={'System.Func{'+slot+',System.Boolean}':1,
-                            'System.Func{'+slot+',System.Int32,System.Boolean}':2}
-                if cursor!=end or result!=sequence or source!=sequence or predicate not in predicates:
+                projected='System.Boolean' if operation=='Where' else chr(96)*2+'1'
+                result_sequence=sequence if operation=='Where' else 'System.Collections.Generic.IEnumerable{'+projected+'}'
+                selectors={'System.Func{'+slot+','+projected+'}':1,
+                           'System.Func{'+slot+',System.Int32,'+projected+'}':2}
+                if cursor!=end or result!=result_sequence or source!=sequence or selector not in selectors:
                     return None
-                return {'kind':'method','name':'Where','static':True,'return_type':result,
-                        'parameter_types':[source,predicate],'required_parameters':True,
-                        'metadata_token':0x06000000|row,'linq_extension':True,'generic_arity':1,
-                        'predicate_arity':predicates[predicate]}
+                marker='predicate_arity' if operation=='Where' else 'projection_arity'
+                return {'kind':'method','name':operation,'static':True,'return_type':result,
+                        'parameter_types':[source,selector],'required_parameters':True,
+                        'metadata_token':0x06000000|row,'linq_extension':True,'generic_arity':arity,
+                        marker:selectors[selector]}
 
             members=[decode(row) for row in method_rows]
-            return members if all(members) and {m['predicate_arity'] for m in members}=={1,2} else None
+            marker='predicate_arity' if operation=='Where' else 'projection_arity'
+            return members if all(members) and {m[marker] for m in members}=={1,2} else None
 
         def exact_default_member(o, name):
             # C# element access is a default-member lookup, not an arbitrary
@@ -785,7 +798,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 found += 1
             return found == 1
 
-        def exact_indexer_group(o, owner, name, props, method_start, end_methods, accessor_names):
+        def exact_indexer_group(o, owner, name, props, method_start, end_methods, accessor_names, generic_arity=None):
             if not props or not exact_default_member(o, name):
                 return None
             members, signatures, claimed = [], set(), set()
@@ -793,7 +806,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 at = offsets[23] + (prop - 1) * sizes[23]
                 if number('H', at) != 0:
                     return None
-                sig = signature(integer(at + 2 + string_size, blob_size), {0x28}, allow_nominal=True)
+                sig = signature(integer(at + 2 + string_size, blob_size), {0x28}, allow_nominal=generic_arity is None, owner_slot_arity=generic_arity)
                 accessors = semantics.get(prop, {})
                 if (not sig or sig[1] == 'System.Void' or not sig[2] or
                         set(accessors) not in ({2}, {1, 2}) or any(len(v) != 1 for v in accessors.values()) or
@@ -817,7 +830,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     if (row in generic_methods or flags & 0x10 or not flags & 0x800 or
                             associated_methods.get(row, 0) != 1 or row in claimed or
                             string(integer(at + 8, string_size)) != prefix + name or
-                            signature(integer(at + 8 + string_size, blob_size), {0x20}, allow_nominal=True)
+                            signature(integer(at + 8 + string_size, blob_size), {0x20}, allow_nominal=generic_arity is None, owner_slot_arity=generic_arity)
                             != (0x20, expected_result, expected_args) or
                             not required_parameters(row, len(expected_args))):
                         return None
@@ -839,6 +852,14 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                           'metadata_token':0x17000000 | prop,'getter_token':0x06000000 | getter,
                           'setter_token':(0x06000000 | setter) if setter is not None else None,
                           'setter_public':setter_public}
+                if generic_arity is not None:
+                    # Exact indexed property identity on the owner TypeDef;
+                    # original VAR parameter/return slots are preserved.
+                    # No nominal/open/generic method substitutions here.
+                    member.update(generic_indexer=True,generic_owner_arity=generic_arity,
+                                  declaring_type_token=0x02000000 | o,
+                                  owner_parameter_slots=[int(v[1:]) if v.startswith('!') else None for v in names],
+                                  owner_return_slot=int(result[1:]) if result.startswith('!') else None)
                 if isinstance(result,dict):
                     member['nominal_return'] = result
                 members.append(member)
@@ -948,7 +969,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             # Scope: ordinary public top-level closed generic definition
             # with complete invariant, unconstrained formal slots. No
             # method/return VAR substitution or generic inheritance proof.
-            if not (identity_generic_properties or identity_generic_methods) or o in nested_children:
+            if not (identity_generic_properties or identity_generic_methods or identity_generic_indexers) or o in nested_children:
                 return None
             match = re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*' + chr(96) + r'([1-9][0-9]*)', owner, re.ASCII)
             if not match or details[o][0] & 7 != 1:
@@ -1052,9 +1073,33 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         accessor_names.append(row)
                 props = [r for r in range(*maps[23].get(o, (0, 0)))
                          if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
-                if identity_linq_extensions and owner=='System.Linq.Enumerable' and name=='Where':
+                if identity_linq_extensions and owner=='System.Linq.Enumerable' and name in ('Where','Select'):
                     if complete_group and not props:
-                        groups[name]=exact_where_group(o,method_rows,all_named_methods)
+                        groups[name]=exact_linq_group(o,method_rows,all_named_methods,name)
+                    continue
+                if nested_owner and identity_nested_methods and method_rows and not props:
+                    # Single complete ordinary instance MethodDef, void
+                    # return and one exact top-level nominal class formal.
+                    # Never select from an overload/unknown/private group.
+                    if (not complete_group or len(method_rows) != 1 or len(all_named_methods) != 1 or
+                            accessor_names or name.startswith('.')):
+                        continue
+                    row = method_rows[0]
+                    at = offsets[6] + (row - 1) * sizes[6]
+                    flags = number('H', at + 6)
+                    if (flags & (0x10 | 0x800 | 0x1000) or row in generic_methods or associated_methods.get(row,0) or
+                            not required_parameters(row,1)):
+                        continue
+                    sig = signature(integer(at + 8 + string_size, blob_size), {0x20}, allow_nominal=True)
+                    if (not sig or sig[1] != 'System.Void' or len(sig[2]) != 1 or
+                            not isinstance(sig[2][0],dict) or sig[2][0].get('value_type') is not False or
+                            '+' in sig[2][0]['owner']):
+                        continue
+                    formal = sig[2][0]
+                    groups[name] = [{'kind':'method','name':name,'static':False,'return_type':'System.Void',
+                                     'parameter_types':[formal['owner']],'required_parameters':True,
+                                     'metadata_token':0x06000000 | row,'nested_method':True,
+                                     'nominal_parameter':formal}]
                     continue
                 if nested_owner and (not props or all_named_methods):
                     continue
@@ -1077,6 +1122,11 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                                         'metadata_token':0x06000000 | row})
                     if len(members) == len(method_rows):
                         groups[name] = members
+                    continue
+                if arity and identity_generic_indexers and identity_indexers and name == 'Item':
+                    if props and not all_named_methods:
+                        groups[name] = exact_indexer_group(o, owner, name, props, method_start, end_methods,
+                                                           accessor_names, generic_arity=arity)
                     continue
                 if arity and (not identity_generic_properties or name not in ('Count', 'Capacity') or len(props) != 1 or all_named_methods):
                     continue
@@ -2743,12 +2793,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     if association & 1 and prop in property_rows:
                         property_accessors.setdefault(prop, {}).setdefault(flags, []).append(method_row)
 
-    def concrete_dictionary_projections(outer, nominal=False):
+    def concrete_dictionary_projections(outer, nominal=False, list_single=False):
         """Prove exact nested Dictionary<K,V> or nominal class foreach patterns."""
         dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
         pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
         if (details[outer][0] & 0x27 != 1 or
-                (not nominal and (definitions[outer] != dictionary or
+                (not nominal and (definitions[outer] != (list_type if list_single else dictionary) or
                                   type_name(details[outer][1]) != 'System.Object')) or
                 not blobs or any(rows[index_] for index_ in (3, 5, 7, 19, 22))):
             return None
@@ -2770,7 +2821,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             return sorted(number('H', offsets[42] + j * sizes[42]) for j in range(rows[42])
                           if integer(offsets[42] + j * sizes[42] + 4, owner_width) == owner << 1)
 
-        if type_slots(outer) != ([] if nominal else [0, 1]):
+        if type_slots(outer) != ([] if nominal else [0] if list_single else [0, 1]):
             return None
 
         def nested_type(name, base):
@@ -2780,7 +2831,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 return None
             child = found[0]
             if (definitions[child] != name or details[child][0] & 0x27 != 2 or
-                    type_name(details[child][1]) != base or type_slots(child) != [0, 1]):
+                    type_name(details[child][1]) != base or type_slots(child) != ([0] if list_single else [0, 1])):
                 return None
             return child
 
@@ -2867,6 +2918,37 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 return False
             count, cursor = compressed(cursor, end)
             return count == 2 and end - cursor == 4 and data[cursor:end] == b'\x13\x00\x13\x01'
+
+        if list_single:
+            enumerator = nested_type('Enumerator', 'System.ValueType')
+            direct = find_method(outer, 'GetEnumerator') if enumerator else None
+            move = find_method(enumerator, 'MoveNext') if enumerator else None
+            current = find_method(enumerator, 'Current', getter=True) if enumerator else None
+            if direct is None or move is None or current is None or method_signature(move, zero_only=True) != ('bool', ()):
+                return None
+            def signature_blob(at, offset):
+                value = integer(at + offset, blob_size)
+                if not 0 < value < blobs_size:
+                    return None
+                length, cursor = compressed(blobs + value, blobs + blobs_size)
+                return bytes(data[cursor:cursor+length]) if cursor+length <= blobs+blobs_size else None
+            # List<T>.GetEnumerator() returns exactly its own nested struct
+            # Enumerator<T>; Current's MethodSemantics-associated getter and
+            # property both use the same VAR0, not an interface approximation.
+            value = integer(direct + 8 + string_size, blob_size)
+            if not 0 < value < blobs_size:
+                return None
+            length, cursor = compressed(blobs + value, blobs + blobs_size)
+            end = cursor + length
+            if end > blobs+blobs_size or bytes(data[cursor:cursor+4]) != b'\x20\x00\x15\x11':
+                return None
+            encoded, cursor = compressed(cursor+4,end)
+            count,cursor=compressed(cursor,end)
+            if (encoded != enumerator << 2 or count != 1 or bytes(data[cursor:end]) != b'\x13\x00' or
+                    signature_blob(current[0],8+string_size) != b'\x20\x00\x13\x00' or
+                    signature_blob(current[1],2+string_size) != b'\x28\x00\x13\x00'):
+                return None
+            return {'ListForeachCurrent': 0}
 
         if nominal:
             # A complete direct public pattern beats interface and base
@@ -3667,6 +3749,18 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     for count in range(3)} and 'FromStream' not in non_method_names and
                 'FromStream' not in nested_names.get(i, ()) and 'FromStream' not in events_by_owner.get(i, {})):
             image_stream_proofs[definitions[i]] = {'FromStream': 'stream_image'}
+        if (definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1' and
+                kind == 'class' and arity == 1 and {'GetEnumerator','Current','MoveNext'} <= set(member_names)):
+            proof = concrete_dictionary_projections(i, list_single=True)
+            if proof:
+                nominal_foreach_proofs[definitions[i]] = proof
+        if definitions[i] == 'System.Collections.IEnumerator' and kind == 'interface' and 'MoveNext' in member_names:
+            group = overload_rows.get('MoveNext', ())
+            if (len(group) == 1 and 'MoveNext' not in non_method_names and
+                    'MoveNext' not in nested_names.get(i, ()) and 'MoveNext' not in events_by_owner.get(i, {})):
+                at = offsets[6] + (group[0] - 1) * sizes[6]
+                if number('H',at+6) & 7 == 6 and not number('H',at+6) & (0x10|0x800) and method_signature(at,zero_only=True)==('bool',()):
+                    nominal_foreach_proofs[definitions[i]] = {'IteratorMoveNext': True}
         if (kind == 'class' and not arity and len(overload_rows.get('GetEnumerator', ())) == 1 and
                 'Current' in member_names and rows[41]):
             # Only a direct TypeDef returning a nested class can qualify.

@@ -112,25 +112,51 @@ INDEXER_SCALAR_PROOF = INDEXER_INTRINSICS - {"System.IntPtr", "System.UIntPtr"}
 def validate_indexer(row, catalog):
     """Do not reinterpret an arbitrary parameterized property as an indexer."""
     marked = row.get("Indexer") is True
+    generic = row.get("GenericIndexer") is True
     if row.get("Kind") != "Property":
-        require(not marked, "Indexer flag on non-property target")
+        require(not marked and not generic, "Indexer flag on non-property target")
         return
     parameters = row.get("ParameterTypes")
     # Older ordinary property rows may omit ParameterTypes in validation
     # fixtures; only parameterized PropertyDef targets use this proof.
     if not marked and parameters in (None, []):
+        require(not generic and "OwnerReturnSlot" not in row, "Unexpected generic indexer proof")
         return
     require(marked and catalog.get("Indexers") is True and
             row.get("RequiredParameters") is True and row.get("IsStatic") is False and
             isinstance(parameters, list) and bool(parameters) and
             all(isinstance(value, str) and value for value in parameters), "Invalid exact indexer proof")
     nominal = row.get("NominalParameters")
-    require(isinstance(nominal, list) and all(type(i) is int and 0 <= i < len(parameters) for i in nominal)
-            and nominal == sorted(set(nominal)) and nominal == [i for i,value in enumerate(parameters)
-                                                              if value not in INDEXER_INTRINSICS],
-            "Invalid nominal indexer parameter evidence")
-    require(all(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", parameters[i], re.ASCII) and
-                parameters[i] != "System.Void" for i in nominal), "Unsupported nominal indexer key")
+    displayed = list(parameters)
+    if generic:
+        arity=row.get("GenericOwnerArity")
+        slots=row.get("OwnerParameterSlots")
+        result=row.get("ReturnType")
+        result_slot=row.get("OwnerReturnSlot")
+        require(catalog.get("GenericIndexers") is True and row.get("MetadataName")=="Item" and
+                type(arity) is int and 1<=arity<=8 and isinstance(slots,list) and len(slots)==len(parameters) and
+                nominal==[] and "OwnerReturnSlot" in row and "ReturnTypeIdentity" not in row,
+                "Invalid exact generic indexer owner-slot proof")
+        displayed=[]
+        for parameter,slot in zip(parameters,slots):
+            if slot is None:
+                require(parameter in INDEXER_INTRINSICS,"Unsupported ordinary generic indexer key")
+                displayed.append(parameter)
+            else:
+                require(type(slot) is int and 0<=slot<arity and parameter=="!"+str(slot),"Invalid generic indexer owner VAR key")
+                displayed.append(chr(96)+str(slot))
+        require(result_slot is None and result in INDEXER_INTRINSICS or
+                type(result_slot) is int and 0<=result_slot<arity and result=="!"+str(result_slot),
+                "Invalid generic indexer owner VAR result")
+    else:
+        require("GenericIndexer" not in row and "OwnerParameterSlots" not in row and "OwnerReturnSlot" not in row,
+                "Unexpected owner VAR proof on ordinary indexer")
+        require(isinstance(nominal, list) and all(type(i) is int and 0 <= i < len(parameters) for i in nominal)
+                and nominal == sorted(set(nominal)) and nominal == [i for i,value in enumerate(parameters)
+                                                                  if value not in INDEXER_INTRINSICS],
+                "Invalid nominal indexer parameter evidence")
+        require(all(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", parameters[i], re.ASCII) and
+                    parameters[i] != "System.Void" for i in nominal), "Unsupported nominal indexer key")
     owner = string(row, "MetadataOwner")
     if "+" in owner:
         # MetadataOwner uses CLR nested names while Roslyn documentation
@@ -145,13 +171,41 @@ def validate_indexer(row, catalog):
                 all(type_token(p) for p in parents) and len(set(parents + [token])) == len(parents) + 1,
                 "Invalid exact nested indexer declaring identity")
     require(row.get("DocumentationId") == "P:" + owner.replace("+", ".") + "." +
-            string(row, "MetadataName") + "(" + ",".join(parameters) + ")", "Indexer documentation identity mismatch")
+            string(row, "MetadataName") + "(" + ",".join(displayed) + ")", "Indexer documentation identity mismatch")
     getter, setter = row.get("GetterMetadataToken"), row.get("SetterMetadataToken")
     def accessor_token(value):
         return type(value) is int and value >> 24 == 6 and bool(value & 0xffffff)
     require(accessor_token(getter) and (setter is None or accessor_token(setter) and setter != getter)
             and (row.get("SetterIsPublic") is None if setter is None else type(row.get("SetterIsPublic")) is bool),
             "Invalid exact indexer accessor tokens")
+
+
+def validate_nested_method(row, catalog, catalog_refs):
+    if row.get("Kind")!="Method" or "+" not in string(row,"MetadataOwner"):
+        require("NestedMethod" not in row and "NominalParameterIdentity" not in row,
+                "Nested method proof on unsupported declaration")
+        return
+    owner=string(row,"MetadataOwner")
+    token,parents=row.get("DeclaringNestedTypeToken"),row.get("EnclosingTypeTokens")
+    formal=row.get("NominalParameterIdentity")
+    def type_token(value):
+        return type(value) is int and value >> 24 == 2 and bool(value & 0xffffff)
+    require(catalog.get("NestedMethods") is True and catalog.get("NominalProperties") is True and
+            row.get("NestedMethod") is True and row.get("IsStatic") is False and row.get("RequiredParameters") is True and
+            row.get("ReturnType")=="System.Void" and
+            re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\+[A-Za-z_]\w*)+",owner,re.ASCII) and
+            type_token(token) and isinstance(parents,list) and len(parents)==owner.count("+") and
+            all(type_token(p) for p in parents) and len(set(parents+[token]))==len(parents)+1 and
+            isinstance(formal,dict) and formal.get("Attribution")=="exact" and formal.get("TypeKind")=="class" and
+            type_token(formal.get("MetadataToken")) and
+            re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*",string(formal,"MetadataOwner"),re.ASCII) and
+            row.get("ParameterTypes")==[formal["MetadataOwner"]],
+            "Invalid exact nested nominal method evidence")
+    ref=reference_key(formal,formal.get("DefiningReference"))
+    require(ref in catalog_refs and not ref[-1] and "global" in ref[-2],
+            "Nested method formal does not match exact reference")
+    require(row.get("DocumentationId")=="M:"+owner.replace("+",".")+"."+string(row,"MetadataName")+
+            "("+formal["MetadataOwner"]+")","Nested method documentation identity mismatch")
 
 
 GENERIC_PROPERTY_OWNER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*" + chr(96) + r"([1-8])\Z", re.ASCII)
@@ -163,7 +217,7 @@ def validate_generic_property(row, catalog):
     arity = GENERIC_PROPERTY_OWNER.fullmatch(owner)
     marked = "GenericOwnerArity" in row or "DeclaringTypeToken" in row
     if not arity and not marked and chr(96) not in owner:
-        require("OwnerParameterSlots" not in row, "Owner VAR proof on non-generic target")
+        require(not any(k in row for k in ("OwnerParameterSlots","OwnerReturnSlot","GenericIndexer")), "Owner VAR proof on non-generic target")
         return
     require(arity is not None and marked and type(row.get("GenericOwnerArity")) is int and
             row["GenericOwnerArity"] == int(arity[1]) and row.get("IsStatic") is False,
@@ -171,6 +225,14 @@ def validate_generic_property(row, catalog):
     token = row.get("DeclaringTypeToken")
     require(type(token) is int and token >> 24 == 2 and bool(token & 0xffffff),
             "Invalid generic declaring TypeDef token")
+    if row.get("GenericIndexer") is True:
+        require(catalog.get("GenericIndexers") is True and catalog.get("Indexers") is True and
+                row.get("Kind")=="Property" and row.get("Indexer") is True and row.get("RequiredParameters") is True and
+                row.get("MetadataName")=="Item" and row.get("Constructor") is not True,
+                "Invalid generic indexer declaring TypeDef proof")
+        # Exact slot alignment, original doc ID and accessor tokens were
+        # independently validated by validate_indexer above.
+        return
     if row.get("Kind") == "Method":
         require(catalog.get("GenericMethods") is True and row.get("MetadataName") in ("Add","Remove","Contains") and
                 row.get("RequiredParameters") is True and row.get("Constructor") is not True and
@@ -210,25 +272,33 @@ def validate_generic_property(row, catalog):
 
 
 def validate_linq_extension(row, catalog):
-    """First exact generic method extension family: Enumerable.Where only."""
-    marked=any(field in row for field in ("LinqExtension","PredicateArity","GenericArity","IsExtension"))
+    """Independently verify exact Enumerable.Where and Select generic signatures."""
+    marked=any(field in row for field in ("LinqExtension","PredicateArity","ProjectionArity","GenericArity","IsExtension"))
     if not marked:
         return None
+    operation=row.get("MetadataName")
+    require(operation in ("Where","Select"),"Unsupported exact LINQ extension group")
+    generic_arity=1 if operation=="Where" else 2
+    arity_field="PredicateArity" if operation=="Where" else "ProjectionArity"
+    other_field="ProjectionArity" if operation=="Where" else "PredicateArity"
     require(catalog.get("LinqExtensions") is True and row.get("LinqExtension") is True and
-            row.get("MetadataOwner")=="System.Linq.Enumerable" and row.get("MetadataName")=="Where" and
+            row.get("MetadataOwner")=="System.Linq.Enumerable" and
             row.get("Kind")=="Method" and row.get("IsStatic") is True and row.get("IsExtension") is True and
-            row.get("RequiredParameters") is True and type(row.get("GenericArity")) is int and row["GenericArity"]==1 and
-            type(row.get("PredicateArity")) is int and row["PredicateArity"] in (1,2) and
+            row.get("RequiredParameters") is True and type(row.get("GenericArity")) is int and row["GenericArity"]==generic_arity and
+            type(row.get(arity_field)) is int and row[arity_field] in (1,2) and other_field not in row and
             not any(field in row for field in ("GenericOwnerArity","DeclaringTypeToken","OwnerParameterSlots",
-                                               "Constructor","Indexer","NominalParameters","ReturnTypeIdentity")),
-            "Invalid exact LINQ Where extension proof")
+                                               "Constructor","Indexer","NominalParameters","ReturnTypeIdentity",
+                                               "SelfTypeToken","SelfTypeKind","GenericIndexer","OwnerReturnSlot")),
+            "Invalid exact LINQ extension proof")
     tick=chr(96)*2
     enumerable="System.Collections.Generic.IEnumerable{"+tick+"0}"
-    predicate="System.Func{"+tick+"0,"+("System.Int32," if row["PredicateArity"]==2 else "")+"System.Boolean}"
-    require(row.get("ReturnType")==enumerable and row.get("ParameterTypes")==[enumerable,predicate] and
-            row.get("DocumentationId")=="M:System.Linq.Enumerable.Where"+tick+"1("+enumerable+","+predicate+")",
-            "Invalid exact LINQ Where signature/documentation identity")
-    return row["PredicateArity"]
+    projected="System.Boolean" if operation=="Where" else tick+"1"
+    result=enumerable if operation=="Where" else "System.Collections.Generic.IEnumerable{"+projected+"}"
+    selector="System.Func{"+tick+"0,"+("System.Int32," if row[arity_field]==2 else "")+projected+"}"
+    require(row.get("ReturnType")==result and row.get("ParameterTypes")==[enumerable,selector] and
+            row.get("DocumentationId")=="M:System.Linq.Enumerable."+operation+tick+str(generic_arity)+"("+enumerable+","+selector+")",
+            "Invalid exact LINQ signature/documentation identity")
+    return operation,row[arity_field]
 
 
 def validate_coanchor_proof(usage, targets):
@@ -364,18 +434,24 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
     catalog_ids, target_ids, seen_tokens = {}, [], set()
     generic_owner_tokens = {}
     generic_token_owners = {}
-    linq_arities = set()
+    linq_arities = {}
+    linq_references = {}
     catalog_names = set()
     for row in members:
         require(row.get("Attribution") == "exact", "Catalog target is not exact")
         validate_constructor(row)
         validate_indexer(row, catalog)
+        validate_nested_method(row,catalog,catalog_refs)
         validate_generic_property(row, catalog)
-        predicate_arity=validate_linq_extension(row,catalog)
-        if predicate_arity is not None:
-            require(predicate_arity not in linq_arities,"Duplicate LINQ predicate arity")
-            linq_arities.add(predicate_arity)
+        linq=validate_linq_extension(row,catalog)
+        if linq is not None:
+            operation,arity=linq
+            arities=linq_arities.setdefault(operation,set())
+            require(arity not in arities,"Duplicate LINQ selector arity")
+            arities.add(arity)
         key, ref = identity(row)
+        if linq is not None:
+            require(linq_references.setdefault(operation,ref)==ref,"LINQ group defining references differ")
         require(ref in catalog_refs and not ref[-1] and "global" in ref[-2], "Catalog target lacks eligible reference evidence")
         require(key not in catalog_ids and key[:4] not in seen_tokens, "Duplicate or ambiguous catalog identity")
         seen_tokens.add(key[:4])
@@ -389,7 +465,10 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         catalog_ids[key] = row
         catalog_names.add((string(row, "MetadataOwner"), string(row, "MetadataName")))
         target_ids.append(key)
-    require(not linq_arities or linq_arities=={1,2},"Incomplete exact LINQ Where overload group")
+    nested_groups={(r["MetadataOwner"],r["MetadataName"]) for r in members if r.get("NestedMethod") is True}
+    require(all(sum((r["MetadataOwner"],r["MetadataName"])==group for r in members)==1 for group in nested_groups),
+            "Incomplete or conflicting exact nested method group")
+    require(all(arities=={1,2} for arities in linq_arities.values()),"Incomplete exact LINQ extension overload group")
     unresolved_names = {}
     for row in rows(catalog, "Unresolved"):
         name = (string(row, "MetadataOwner"), string(row, "MetadataName"))
@@ -417,7 +496,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
             require(member["MetadataName"] == name[1] and member.get("DocumentationId") == row.get("DocumentationId")
                     and member.get("IsStatic") == row.get("IsStatic"), "Exact identity has conflicting metadata evidence")
             if member.get("LinqExtension") is True:
-                require(type(row.get("GenericArity")) is int and row["GenericArity"]==1 and row.get("IsExtension") is True,
+                require(type(row.get("GenericArity")) is int and row["GenericArity"]==member["GenericArity"] and row.get("IsExtension") is True,
                         "Exact LINQ oracle generic/extension identity mismatch")
             oracle_ids.append((key, "supported_exact_target", row))
         elif name in catalog_names:
@@ -470,10 +549,18 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         require(not constructor_row(catalog_ids[key]) or not catalog_ids[key]["NominalParameters"],
                 "Python constructor emission uses unsupported nominal parameter")
         if catalog_ids[key].get("Indexer") is True:
-            require(catalog_ids[key]["MetadataName"] == "Item" and
-                    not catalog_ids[key]["NominalParameters"] and
-                    all(value in INDEXER_SCALAR_PROOF for value in catalog_ids[key]["ParameterTypes"]),
-                    "Python indexer emission uses unsupported nominal or non-proof key")
+            indexed=catalog_ids[key]
+            if indexed.get("GenericIndexer") is True:
+                # A VAR formal may be a scalar only after closed receiver
+                # substitution, proven by the bounded producer; retain the
+                # original definition identity and compare exact emitted edge.
+                require(all(slot is not None or value in INDEXER_SCALAR_PROOF
+                            for value,slot in zip(indexed["ParameterTypes"],indexed["OwnerParameterSlots"])),
+                        "Python generic indexer emission uses unsupported fixed key")
+            else:
+                require(indexed["MetadataName"] == "Item" and not indexed["NominalParameters"] and
+                        all(value in INDEXER_SCALAR_PROOF for value in indexed["ParameterTypes"]),
+                        "Python indexer emission uses unsupported nominal or non-proof key")
         require(pos[3] not in ("Write","ReadWrite") or catalog_ids[key].get("SetterIsPublic") is True,
                 "Python property write lacks public setter proof")
         edge = (pos, key)

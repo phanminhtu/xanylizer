@@ -1108,6 +1108,7 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
     member_names = set(extension_names)
     if external_usage is not None:
         member_names.update(row['MetadataName'] for row in external_usage.catalog['Members'])
+        member_names.add('MoveNext')  # exact opt-in foreach pattern metadata
     if evidence['items'].get('ReferencePath'):
         # Foreach binds GetEnumerator/Current without explicit calls in source.
         member_names.update(('GetEnumerator', 'Current', 'op_Implicit', 'op_Subtraction', 'StringComparer'))
@@ -1232,6 +1233,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
     # Collect source type and scalar member declarations before binding any calls.
     # Compile item order must not change the result.
     extension_declarations = []
+    if external_usage is not None and external_usage.catalog.get('QualifierHierarchy') is not None:
+        bindings.external_qualifier_namespaces = set()
     type_nodes = ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration')
     containers = ('compilation_unit', 'namespace_declaration', 'file_scoped_namespace_declaration', 'declaration_list')
     for entry in catalog['files']:
@@ -1244,6 +1247,10 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
         while pending:
             node, owner = pending.pop()
             if node.type in containers:
+                if (external_usage is not None and external_usage.catalog.get('QualifierHierarchy') is not None and
+                        node.type in ('namespace_declaration','file_scoped_namespace_declaration')):
+                    from csharp_external_method_binding import record_qualifier_namespaces
+                    record_qualifier_namespaces(bindings,node,projected,codec)
                 pending.extend((child, owner) for child in node.named_children)
                 continue
             if node.type == 'extension_declaration':

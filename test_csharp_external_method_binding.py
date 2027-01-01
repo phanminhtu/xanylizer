@@ -186,6 +186,74 @@ class ExternalMethodBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_catalog(invalid)
 
+    def test_exact_integral_literal_cast_chain(self):
+        from csharp_external_method_binding import explicit_integral_cast_literal
+        def prove(expression):
+            raw=('class C { void F(){ Call('+expression+'); } }').encode()
+            codec,tree=parse_source(raw)
+            pending=[tree.root_node]
+            while pending:
+                node=pending.pop()
+                if node.type=='argument':
+                    n=node.named_children[0]
+                    while n.type=='parenthesized_expression':
+                        n=n.named_children[0]
+                    return explicit_integral_cast_literal(n,raw,codec)
+                pending.extend(node.named_children)
+        for value,kind in (('((int)(((byte)(139))))','int'),('(long)(ushort)65535','long'),
+                           ('(int)(byte)0xFF','int'),('(uint)2147483647L','uint')):
+            with self.subTest(value=value):
+                self.assertEqual(prove(value),kind)
+        for value in ('(int)(byte)256','(int)(sbyte)128','(int)variable','(int)(Other)2','(int)Call()',
+                      'unchecked((byte)300)','(int)3.5','(int)(byte)-1'):
+            with self.subTest(value=value):
+                self.assertIsNone(prove(value))
+
+    def test_real_qualified_designer_shape_when_supplied(self):
+        drawing=os.environ.get('XANY_CATALOG_NET48_DRAWING')
+        if not drawing:
+            self.skipTest('Requires actual .NET Framework references')
+        import json,subprocess
+        from csharp_external_usage import collector_from_evidence
+        from csharp_syntax_index import build_index
+        drawing=Path(drawing).resolve()
+        refs=[drawing,drawing.parent/'mscorlib.dll',drawing.parent/'System.dll',
+              drawing.parent/'System.Windows.Forms.dll',drawing.parent/'Facades/netstandard.dll']
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve()
+            project=root/'Fixture.csproj'; project.write_text('<Project/>')
+            source='''using System.Windows.Forms;
+namespace Sample {
+public class Parent : Form {}
+public class C : Parent {
+ public void Init(){this.BackColor=System.Drawing.Color.FromArgb(((int)(((byte)(139)))),(int)(byte)220,(int)(byte)92);}
+ public int Shadow(LocalSystem System)=>System.Drawing.Color.FromArgb((int)(byte)1,2,3);
+}
+public class LocalSystem { public LocalDrawing Drawing=new LocalDrawing(); }
+public class LocalDrawing { public LocalColor Color=new LocalColor(); }
+public class LocalColor { public int FromArgb(int a,int b,int c)=>0; }
+}
+namespace Shadow.System.Drawing { public static class Color { public static int FromArgb(int a,int b,int c)=>0; } }
+namespace Shadow { public class C { public int Run()=>System.Drawing.Color.FromArgb((int)(byte)1,2,3); } }
+'''
+            (root/'Case.cs').write_text(source)
+            (root/'.gitignore').write_text('analysis-out/\n')
+            for args in (['init','-q'],['add','.'],['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture']):
+                subprocess.run(['git','-C',str(root),*args],check=True,capture_output=True)
+            out=root/'analysis-out'; out.mkdir()
+            evidence=out/'msbuild.json'
+            evidence.write_text(json.dumps({'Properties':{'MSBuildProjectFullPath':str(project),'DefineConstants':''},
+                'Items':{'Compile':[{'Identity':'Case.cs'}],'ReferencePath':[{'Identity':str(ref)} for ref in refs]}}))
+            for mode in (False,True):
+                collector=collector_from_evidence(project,evidence,{'System.Drawing.Color':['FromArgb']},
+                                                   resolve_forwarders=True,qualifier_ancestry=mode)
+                sidecar=build_index(project,evidence,external_usage=collector)
+                self.assertEqual(len(sidecar['Positions']),1 if mode else 0)
+                if mode:
+                    row=sidecar['Positions'][0]
+                    self.assertEqual(row['Line'],5)
+                    self.assertEqual(sidecar['Targets'][row['TargetId']]['ParameterTypes'],['System.Int32']*3)
+
     def test_real_color_when_supplied(self):
         drawing = os.environ.get('XANY_CATALOG_NET48_DRAWING')
         if not drawing:

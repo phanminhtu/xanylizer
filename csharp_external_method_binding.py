@@ -88,6 +88,125 @@ def complete_static_qualifier_ancestry(bindings, owner, name, catalog):
     return False
 
 
+def record_qualifier_namespaces(bindings, node, raw, codec):
+    """Record even empty source namespace declarations for exact root lookup."""
+    names=getattr(bindings,'external_qualifier_namespaces',None)
+    if names is None:
+        bindings.external_qualifier_namespaces=names=set()
+    if getattr(bindings,'external_qualifier_namespaces_invalid',False):
+        return
+    parts=[]; current=node
+    while current:
+        if current.type in ('namespace_declaration','file_scoped_namespace_declaration'):
+            name=current.child_by_field_name('name')
+            value=raw[name.start_byte:name.end_byte].decode(codec) if name else ''
+            if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*',value,flags=re.ASCII):
+                bindings.external_qualifier_namespaces_invalid=True
+                return
+            parts.append(value)
+        current=current.parent
+    value='.'.join(reversed(parts))
+    while value:
+        names.add(value)
+        value=value.rpartition('.')[0]
+
+
+def qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog):
+    """An ordinary all-namespace CLR qualifier with complete root absence."""
+    text=raw[node.start_byte:node.end_byte].decode(codec)
+    if (not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+',text,flags=re.ASCII) or
+            not catalog or not getattr(catalog,'catalog',{}).get('QualifierHierarchy') or
+            method.type not in ('method_declaration','constructor_declaration') or
+            owner not in bindings.classes or '+' in owner or '`' in owner or
+            bindings.static_imports(method) or bindings.global_static_import or
+            getattr(bindings,'external_qualifier_namespaces_invalid',False) or
+            not hasattr(bindings,'external_qualifier_namespaces')):
+        return None
+    # Every proper segment must be a namespace, not a nested/opaque type.
+    segments=text.split('.')
+    root_name=segments[0]
+    namespaces=bindings.namespaces|bindings.external_qualifier_namespaces
+    if root_name in bindings.simple_type_names or root_name in bindings.global_aliases:
+        return None
+    for i in range(1,len(segments)):
+        prefix='.'.join(segments[:i])
+        if prefix not in namespaces or prefix in bindings.types or prefix in bindings.external_types:
+            return None
+    if text not in bindings.external_types or text in bindings.types or text in namespaces:
+        return None
+    # A nearer namespace or imported type may capture the first segment.
+    lexical=owner.rpartition('.')[0]
+    while lexical:
+        prefix=lexical+'.'+root_name
+        if prefix in namespaces or prefix in bindings.types or prefix in bindings.external_types:
+            return None
+        lexical=lexical.rpartition('.')[0]
+    current=node.parent
+    imports=set(bindings.global_namespaces)
+    while current:
+        if root_name in aliases.get(current.id,{}):
+            return None
+        for namespace,imported in bindings.namespace_imports.get(current.id,()):
+            scopes=[imported]
+            while namespace:
+                scopes.append(namespace+'.'+imported)
+                namespace=namespace.rpartition('.')[0]
+            imports.update(scopes)
+        current=current.parent
+    if any(imported+'.'+root_name in namespaces or imported+'.'+root_name in bindings.types or
+           imported+'.'+root_name in bindings.external_types for imported in imports):
+        return None
+    root=node
+    while root.type=='member_access_expression':
+        root=root.child_by_field_name('expression')
+        if not root:
+            return None
+    if root.type!='identifier' or raw[root.start_byte:root.end_byte].decode(codec)!=root_name:
+        return None
+    local,anonymous=local_names(method,raw,codec),anonymous_shadows(root,method,raw,codec)
+    if (local is None or anonymous is None or root_name in local or root_name in anonymous or
+            bindings.receiver(root,method,owner,raw,codec,aliases) or
+            not complete_static_qualifier_ancestry(bindings,owner,root_name,catalog)):
+        return None
+    found=bindings.reference(node,owner,method,raw,codec,aliases)
+    return text if found and found[1]=='external::'+text else None
+
+
+def explicit_integral_cast_literal(node, raw, codec):
+    """Exact chain of intrinsic constant casts with no overflow at any step."""
+    ranges={'byte':(0,255),'sbyte':(-128,127),'short':(-32768,32767),'ushort':(0,65535),
+            'int':(-2147483648,2147483647),'uint':(0,4294967295),
+            'long':(-9223372036854775808,9223372036854775807),'ulong':(0,18446744073709551615)}
+    def infer(n,depth=0):
+        if not n or n.has_error or depth>24:
+            return None
+        if n.type=='parenthesized_expression':
+            children=[c for c in n.named_children if c.type!='comment']
+            return infer(children[0],depth+1) if len(children)==1 else None
+        if n.type=='integer_literal':
+            from csharp_scalar_binding import numeric_literal_type
+            text=raw[n.start_byte:n.end_byte].decode(codec)
+            kind=numeric_literal_type(n.type,text)
+            if kind not in ('int','long'):
+                return None
+            digits=text.replace('_','').rstrip('lL')
+            radix=16 if digits.lower().startswith('0x') else 2 if digits.lower().startswith('0b') else 10
+            return kind,int(digits,radix)
+        if n.type!='cast_expression':
+            return None
+        kind=n.child_by_field_name('type')
+        value=n.child_by_field_name('value')
+        spelling=raw[kind.start_byte:kind.end_byte].decode(codec) if kind and kind.type=='predefined_type' else ''
+        if spelling not in ranges:
+            return None
+        actual=infer(value,depth+1)
+        if not actual or not ranges[spelling][0]<=actual[1]<=ranges[spelling][1]:
+            return None
+        return spelling,actual[1]
+    result=infer(node)
+    return result[0] if result and node.type=='cast_expression' else None
+
+
 def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases, catalog=None):
     """Exact keyword/global:: qualifier, or an unshadowed simple CLI type."""
     if not node or node.has_error or not method or method.has_error:
@@ -98,6 +217,8 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
     elif node.type in ('member_access_expression', 'alias_qualified_name') and re.fullmatch(
             r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', text, flags=re.ASCII):
         reference = text[8:]
+    elif node.type == 'member_access_expression':
+        reference = qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog)
     elif node.type == 'identifier':
         # Only ordinary top-level source classes, no partial/unknown external
         # base search or nested source type lookup. The declaration prepass
@@ -153,6 +274,11 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if not receiver or not name or name.type != 'identifier':
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if not implicit_this and getattr(catalog,'catalog',{}).get('NestedMethods') is True:
+        from csharp_external_nested_method import bind_external_nested_invocation
+        nested=bind_external_nested_invocation(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
+        if nested:
+            return nested
     hierarchy = getattr(catalog, 'catalog', {}).get('Hierarchy') or {}
     inherited_enabled = spelling in hierarchy.get('Names', ())
     if implicit_this and not inherited_enabled:
@@ -187,7 +313,8 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases)
         return CLR_TO_SCALAR.get(exact)
 
-    arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped_value)
+    arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped_value,
+                                            typed_value=lambda value: explicit_integral_cast_literal(value,raw,codec))
     if arguments is None or any(value not in SCALARS for value in arguments):
         return None
     return bind_external_scalar_method(catalog, reference, spelling,

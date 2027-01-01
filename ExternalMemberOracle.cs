@@ -56,6 +56,30 @@ internal static class ExternalMemberOracle
             reference.Properties.EmbedInteropTypes, reference.Properties.Kind.ToString());
     }
 
+    public static bool CanReuse(string root, string key, IndexSourceState state, string? expectedSha)
+    {
+        // This path is only used with the explicit trusted cache option.
+        // The Python restore seal supplies the expected byte digest; the
+        // actual Roslyn compiler key is independently recomputed.
+        if (state.IsDirty || expectedSha == null || expectedSha.Length != 64) return false;
+        try
+        {
+            string folder = Path.Combine(root, "analysis-out");
+            string sidecar = Path.Combine(folder, "external-member-oracle.json");
+            byte[] bytes = File.ReadAllBytes(sidecar);
+            if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != expectedSha) return false;
+            using var report = JsonDocument.Parse(bytes);
+            var value = report.RootElement;
+            return value.GetProperty("Schema").GetInt32() == 1 &&
+                value.GetProperty("CompilerInputKey").GetString() == key &&
+                value.GetProperty("SourceCommit").GetString() == state.Commit &&
+                value.GetProperty("SourceFingerprint").GetString() == state.Fingerprint &&
+                value.GetProperty("RoslynManifestSha256").GetString() == Digest(Path.Combine(folder, "index.json"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or KeyNotFoundException or ArgumentException) { return false; }
+    }
+
     public static void Write(Compilation compilation, string root, string projectPath, IndexSourceState source,
         string fingerprint, List<ISymbol> symbols, List<string> files, List<string> kinds, List<int[]> references,
         string preInputs, string[] compilerArguments)

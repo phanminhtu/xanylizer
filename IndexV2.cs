@@ -293,16 +293,16 @@ internal static class IndexV2
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static string CSharpCachePath(string root) => Git(root, "rev-parse --path-format=absolute --git-path xanylizer-cache/csharp/manifest.json");
+    private static string CSharpCachePath(string root, bool external = false) => Git(root, "rev-parse --path-format=absolute --git-path xanylizer-cache/csharp/" + (external ? "external-manifest.json" : "manifest.json"));
 
-    public static bool TryReuseCSharp(string root, string key, IndexSourceState state)
+    public static bool TryReuseCSharp(string root, string key, IndexSourceState state, bool external = false)
     {
         if (state.IsDirty) return false;
         try
         {
             string folder = Path.Combine(root, "analysis-out");
             string path = Path.Combine(folder, "index.json");
-            using var cache = JsonDocument.Parse(File.ReadAllBytes(CSharpCachePath(root)));
+            using var cache = JsonDocument.Parse(File.ReadAllBytes(CSharpCachePath(root, external)));
             var entry = cache.RootElement;
             if (entry.GetProperty("Key").GetString() != key ||
                 entry.GetProperty("SourceFingerprint").GetString() != state.Fingerprint) return false;
@@ -337,14 +337,14 @@ internal static class IndexV2
             InvalidOperationException or KeyNotFoundException or ArgumentException) { return false; }
     }
 
-    public static void SaveCSharpCache(string root, string key, IndexSourceState state)
+    public static void SaveCSharpCache(string root, string key, IndexSourceState state, bool external = false)
     {
         try
         {
             var current = GetStateSource(root);
             if (current.IsDirty || current.Fingerprint != state.Fingerprint) return;
             string path = Path.Combine(root, "analysis-out", "index.json");
-            string cachePath = CSharpCachePath(root);
+            string cachePath = CSharpCachePath(root, external);
             Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
             WriteChanged(cachePath, JsonSerializer.SerializeToUtf8Bytes(new
             {

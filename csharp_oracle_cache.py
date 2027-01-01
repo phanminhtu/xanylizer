@@ -1,4 +1,5 @@
 """Opt-in, local oracle export. The C# whole-index cache is the final authority."""
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -19,7 +20,7 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 
-def evidence(project, dll, evaluated):
+def evidence(project, dll, evaluated, *, external=False):
     """Pin exactly the evaluated Python inputs as well as the C# cache identity."""
     root = project.parent
     def git(*args):
@@ -43,9 +44,12 @@ def evidence(project, dll, evaluated):
                 raise ValueError('Conflicting evaluated compiler path.')
             entries.append([str(path), digest(path), row.get('Aliases', ''), row.get('EmbedInteropTypes', '')])
         items[field] = entries
-    git_cache = Path(git('rev-parse', '--path-format=absolute', '--git-path', 'xanylizer-cache/csharp/manifest.json'))
+    git_cache = Path(git('rev-parse', '--path-format=absolute', '--git-path',
+                         'xanylizer-cache/csharp/' + ('external-manifest.json' if external else 'manifest.json')))
     proof = {'schema': 1, 'project': str(project), 'commit': commit, 'dll': digest(dll),
              'properties': data['Properties'], 'items': items}
+    if external:
+        proof['external_oracle']=True
     return hashlib.sha256(canonical(proof)).hexdigest(), proof, git_cache
 
 
@@ -97,6 +101,38 @@ def verified_manifest(folder, project, proof):
     return data, digest(manifest)
 
 
+def verified_external(folder, project, proof, data, metadata, manifest_hash):
+    """Exact external sidecar, manifest, compiler key and physical reference inventory."""
+    from csharp_external_oracle_evidence import verify_external_member_oracle
+    path=folder/'external-member-oracle.json'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('External oracle sidecar missing or linked.')
+    report,value=verify_external_member_oracle(folder,include_data=True)
+    if (report['roslyn_manifest_sha256']!=manifest_hash or
+            value['CompilerInputKey']!=metadata.get('Key') or
+            value['SourceCommit']!=proof['commit'] or
+            value['SourceFingerprint']!=data['SourceFingerprint']):
+        raise ValueError('External oracle/compiler cache identity differs.')
+    expected=Counter()
+    for filename,sha,aliases,embed in proof['items']['ReferencePath']:
+        if not isinstance(aliases,str) or str(embed).lower() not in ('','true','false'):
+            raise ValueError('Unsupported evaluated reference metadata.')
+        alias_tuple=tuple(sorted({a.strip() for a in aliases.split(',') if a.strip()} or {'global'}))
+        expected[(Path(filename).name,sha,alias_tuple,str(embed).lower()=='true')]+=1
+    observed=Counter()
+    for row in value['ReferenceInputs']:
+        ref=row.get('File')
+        if (row.get('Status')!='observed_reference_file' or not isinstance(ref,dict) or
+                ref.get('Kind')!='Assembly' or not isinstance(ref.get('Aliases'),list) or
+                not ref['Aliases'] or any(not isinstance(a,str) or not a for a in ref['Aliases']) or
+                ref['Aliases']!=sorted(set(ref['Aliases'])) or type(ref.get('EmbedInteropTypes')) is not bool):
+            raise ValueError('Incomplete external oracle physical reference inventory.')
+        observed[(ref.get('FileName'),ref.get('Sha256'),tuple(ref['Aliases']),ref['EmbedInteropTypes'])]+=1
+    if expected!=observed:
+        raise ValueError('External oracle/evaluated reference inventory differs.')
+    return report['sha256']
+
+
 def restore(cache, key, proof, project, output, git_cache):
     """Restore only sealed exporter-owned files. C# independently verifies
     actual compilation identity and rebuilds on any cache-key mismatch."""
@@ -111,10 +147,15 @@ def restore(cache, key, proof, project, output, git_cache):
             return False
         seal = json.loads(seal_path.read_text(encoding='utf-8'))
         data, manifest_hash = verified_manifest(entry, project, proof)
-        if seal != {'schema': 1, 'key': key, 'manifest': manifest_hash, 'cache': digest(cache_path)}:
-            return False
+        expected_seal={'schema': 1, 'key': key, 'manifest': manifest_hash, 'cache': digest(cache_path)}
         metadata = json.loads(cache_path.read_text(encoding='utf-8'))
         if metadata['ManifestHash'] != manifest_hash or metadata['SourceFingerprint'] != data['SourceFingerprint']:
+            return False
+        if proof.get('external_oracle') is True:
+            expected_seal['external_oracle']=verified_external(entry,project,proof,data,metadata,manifest_hash)
+            if {p.name for p in entry.iterdir()}!={'index.json','types','csharp-cache.json','external-member-oracle.json','seal.json'}:
+                return False
+        if seal != expected_seal:
             return False
         if git_cache.is_symlink() or output.exists() or output.is_symlink():
             return False
@@ -122,13 +163,19 @@ def restore(cache, key, proof, project, output, git_cache):
         created = True
         shutil.copy2(entry / 'index.json', output / 'index.json')
         shutil.copytree(entry / 'types', output / 'types')
+        if proof.get('external_oracle') is True:
+            shutil.copy2(entry/'external-member-oracle.json',output/'external-member-oracle.json')
+            if digest(output/'external-member-oracle.json')!=expected_seal['external_oracle']:
+                raise ValueError('External oracle bytes changed during restoration.')
         git_cache.parent.mkdir(parents=True, exist_ok=True)
         # Atomically publish only the dedicated C# cache metadata file.
         with tempfile.NamedTemporaryFile(dir=git_cache.parent, delete=False) as tmp:
             temp = Path(tmp.name)
             tmp.write(cache_path.read_bytes())
         temp.replace(git_cache)
-        return True
+        # External mode returns the exact already verified seal digest.
+        # Normal cache callers retain the existing boolean result.
+        return expected_seal.get('external_oracle',True)
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         # Only remove the output we just created; preexisting output is
         # not admitted by the verification entry point.
@@ -146,6 +193,7 @@ def publish(cache, key, proof, project, output, git_cache):
     metadata = json.loads(git_cache.read_text(encoding='utf-8'))
     if metadata['ManifestHash'] != manifest_hash or metadata['SourceFingerprint'] != data['SourceFingerprint']:
         return False
+    external_hash=verified_external(output,project,proof,data,metadata,manifest_hash) if proof.get('external_oracle') is True else None
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix='.oracle-') as temp:
         staged = Path(temp) / 'entry'
@@ -153,8 +201,15 @@ def publish(cache, key, proof, project, output, git_cache):
         shutil.copy2(output / 'index.json', staged / 'index.json')
         shutil.copytree(output / 'types', staged / 'types')
         shutil.copy2(git_cache, staged / 'csharp-cache.json')
-        (staged / 'seal.json').write_bytes(canonical({'schema': 1, 'key': key, 'manifest': manifest_hash,
-                                      'cache': digest(staged / 'csharp-cache.json')}))
+        seal={'schema': 1, 'key': key, 'manifest': manifest_hash,'cache': digest(staged / 'csharp-cache.json')}
+        if external_hash is not None:
+            if json.loads((staged/'csharp-cache.json').read_bytes())!=metadata:
+                raise ValueError('Compiler cache identity changed during publication.')
+            shutil.copy2(output/'external-member-oracle.json',staged/'external-member-oracle.json')
+            if digest(staged/'external-member-oracle.json')!=external_hash:
+                raise ValueError('External oracle bytes changed during cache publication.')
+            seal['external_oracle']=external_hash
+        (staged / 'seal.json').write_bytes(canonical(seal))
         verified_manifest(staged, project, proof)
         if entry.exists() or entry.is_symlink():
             return False

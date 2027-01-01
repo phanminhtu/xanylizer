@@ -1586,3 +1586,5 @@ Read-only designer scan now distinguishes harmless region directives, including 
 New opt-in `designer-scan --python-ancestry` uses independently evaluated Compile/ReferencePath input with exact source/CLR class ancestry to inventory explicit new control creations, without reading or publishing a Roslyn index. It is read-only, bounded to explicit verified types and complete ancestry; do not equate it with designer apply/move validation. The caller supplies the evaluated compiler inputs; actual source/reference hashes are rechecked.
 
 Designer ancestry includes all evaluated metadata bytes; embedded interop identities are blockers, never accepted as a Control ancestor. `safe-cast-preview --external-usage ... --sidecar-sha256 ...` may prove a bounded direct reference cast after exact RuntimeHelpers.GetObjectValue(object) invocation and lexical object argument evidence. Preview-only; existing Roslyn application validation remains mandatory.
+
+Read-only named preview may now prove a local, a source string getter, or a string concatenation using exact lexical declaration and source member identities; changes remain subject to compilation and Roslyn validation.

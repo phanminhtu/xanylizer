@@ -105,3 +105,36 @@ B45 expands exact inherited method lookup (`--inherit-method NAME`), conservativ
 B46 opt-ins: `--qualifier-ancestry` proves absence of same-spelled inherited members/nested types along an exact source/CLR class chain before accepting simple static qualifiers; incomplete or unresolved facade chains abstain. `--generic-properties` supports exact closed ordinary generic receiver definitions for scalar `Count`/`Capacity`, preserving original TypeDef arity and PropertyDef token. Property/indexer chains use independently attributed nominal return identities. When nested indexers use one Roslyn source anchor, only independently proved AST containment permits multiple exact target IDs, recorded with `IndexerCoanchors`; unrelated conflicts still fail.
 
 B47 additionally proves bounded exact source-method return receivers, verified nested nominal properties/collection receiver identities, and opt-in `--generic-methods` for closed generic ordinary Add/Remove/Contains with exact owner slot identity. `--linq-extensions` admits only the complete verified framework Enumerable.Where overload family and bounded exact Boolean predicate shapes after source-extension shadow checks. Unknown conversions, generic slots, and opaque predicates remain unbound.
+
+### Reusing a trusted local Roslyn verification oracle
+
+To repeat verification of the **same** clean source snapshot without repeating
+the external semantic export, use the explicit bundle option:
+
+```console
+python tools/verify-csharp-project.py --project Example.csproj --dll path/to/Xanylizer.dll \
+  --external-oracle-cache /dedicated/local/cache --require-complete
+```
+
+This replaces the plain `--external-oracle` option for that run; the ordinary
+source index cache mode remains separate. Each immutable entry pins the project
+commit, evaluated source/reference bytes and reference aliases/interop flags,
+evaluated properties and analyzer DLL SHA-256. It seals the Roslyn manifest,
+all manifest-listed type shards, compiler cache metadata and external sidecar.
+The actual Roslyn compiler input key (including actual arguments and runtime)
+is recomputed by the C# verifier before reuse. Mismatches or corrupt entries
+fall back to full analysis. Python semantic indexing and independent comparison
+still execute; reuse is **not** an assertion of Python parity.
+
+Use a dedicated trusted local cache, not an untrusted downloaded bundle. Keep
+it outside the checkout, and start verification without a preexisting
+`analysis-out`. The summary records `roslyn_oracle_cache: reused` or `full`.
+Default verification remains uncached.
+
+B48 adds exact closed generic foreach element receivers, bounded nested ordinary methods with exact nominal class formal and proved reference-subclass conversions, `--generic-indexers` for closed List/Dictionary Item scalar-key owner-slot proof, and Select alongside Where via `--linq-extensions`. Generic slots/open or uncertain receiver identity and overload conversions remain unsupported.
+
+Exact explicit typed foreach receivers, rank-one typed array element receivers, and fully-qualified Designer static qualifiers with representable integral constant cast chains extend bounded external usage proof. No uncertain inferred array, collection, conversion, or namespace/value shadow is admitted.
+
+For exact controlled warm timing after a cold verified external oracle cache run, use `python tools/probe-external-oracle-cache.py --project PROJECT --dll DLL --expected-sidecar-sha256 SHA`. It compares the previously verified cold Roslyn CLI time against one strict cache-hit compiler invocation, validates all immutable artifacts and current compiler inputs, and does not rebuild or modify the Python index. A miss fails closed. Cross-run reuse is only for trusted immutable bundles and identical evaluated physical paths and analyzer/compiler-input identities.
+
+Optional `--trace-positions` (max 16 exact file/line/column anchors) and `--trace-output` emit bounded structural gate diagnostics during the same collector pass, without source text or changing sidecar bytes.

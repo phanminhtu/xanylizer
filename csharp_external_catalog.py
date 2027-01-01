@@ -125,12 +125,16 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
     A forwarded or multiply defined owner is not attributed to any assembly.
     """
+    if type(nested_methods) is not bool or nested_methods and not nominal_properties:
+        raise ValueError("Nested methods require explicit nominal property and nested method modes.")
+    if type(generic_indexers) is not bool:
+        raise ValueError("Generic indexer mode must be explicit.")
     if type(generic_methods) is not bool:
         raise ValueError("Generic method mode must be explicit.")
     if type(linq_extensions) is not bool:
@@ -139,6 +143,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         raise ValueError("Generic property mode must be explicit.")
     if type(indexers) is not bool:
         raise ValueError("Indexer mode must be explicit.")
+    indexers = indexers or generic_indexers
     if type(nominal_properties) is not bool:
         raise ValueError('Nominal property mode must be explicit.')
     if type(resolve_forwarders) is not bool:
@@ -147,11 +152,11 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         raise ValueError('Explicit owner/member requests are required.')
     requested = {}
     for owner, members in requests.items():
-        if not isinstance(owner, str) or not (OWNER.fullmatch(owner) or nominal_properties and NESTED_OWNER.fullmatch(owner) or (generic_properties or generic_methods) and GENERIC_OWNER.fullmatch(owner)) or not isinstance(members, (list, tuple, set, frozenset)):
+        if not isinstance(owner, str) or not (OWNER.fullmatch(owner) or nominal_properties and NESTED_OWNER.fullmatch(owner) or (generic_properties or generic_methods or generic_indexers) and GENERIC_OWNER.fullmatch(owner)) or not isinstance(members, (list, tuple, set, frozenset)):
             raise ValueError('Unsupported owner/member request.')
         if not members or any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in members):
             raise ValueError('Unsupported owner/member request.')
-        allowed_generic = ({'Count', 'Capacity'} if generic_properties else set()) | ({'Add','Remove','Contains'} if generic_methods else set())
+        allowed_generic = ({'Count', 'Capacity'} if generic_properties else set()) | ({'Add','Remove','Contains'} if generic_methods else set()) | ({'Item'} if generic_indexers else set())
         if GENERIC_OWNER.fullmatch(owner) and not set(members) <= allowed_generic:
             raise ValueError('Only opted-in bounded generic member groups are supported.')
         requested[owner] = set(members)
@@ -161,8 +166,11 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         raise ValueError('Inherited name proofs require explicit requested names.')
     if type(qualifier_ancestry) is not bool:
         raise ValueError('Static qualifier ancestry mode must be explicit.')
-    hierarchy_names = frozenset(inheritance_names)
-    qualifier_names = frozenset(owner.rsplit('.',1)[-1] for owner in requested if OWNER.fullmatch(owner)) if qualifier_ancestry else frozenset()
+    hierarchy_names = frozenset(inheritance_names) | (frozenset(
+        name for owner,names in requested.items() if NESTED_OWNER.fullmatch(owner) for name in names
+        if name != ".ctor") if nested_methods else frozenset())
+    qualifier_names = frozenset(name for owner in requested if OWNER.fullmatch(owner)
+                                for name in (owner.rsplit('.',1)[-1],owner.split('.',1)[0])) if qualifier_ancestry else frozenset()
     inventory_names = hierarchy_names | qualifier_names
     parsed, references, seen = [], [], {}
     alias_only = False
@@ -191,7 +199,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 raise ValueError('Expected managed CLI reference.')
             payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=inventory_names,
                                      identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers,
-                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions)
+                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions, identity_nested_methods=nested_methods, identity_generic_indexers=generic_indexers)
         except (OSError, UnicodeError, struct.error, OverflowError, ValueError) as error:
             raise ValueError(f'Cannot decode reference {path.name}: {error}') from error
         identity = payload['assembly']
@@ -249,13 +257,26 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                        'MetadataToken': member['metadata_token'], 'DocumentationId': doc,
                        'ReturnType': member['return_type'], 'ParameterTypes': member['parameter_types'],
                        'IsStatic': member['static'], 'Attribution': 'exact'}
+                if kind == 'Method' and member.get('nested_method'):
+                    formal = _resolve_nominal_type(member['nominal_parameter'], reference, parsed,
+                                                  resolve_forwarders=resolve_forwarders, alias_only=alias_only)
+                    if (not nested_declaration or not formal or formal['TypeKind'] != 'class' or
+                            formal['MetadataOwner'] != member['parameter_types'][0]):
+                        result['Unresolved'].append({'MetadataOwner': owner,'MetadataName': name,
+                                                     'Reason':'unproved_nested_method_formal'})
+                        group_failed = True
+                        break
+                    row.update(nested_declaration, NestedMethod=True, NominalParameterIdentity=formal)
                 if kind == 'Method':
                     row['RequiredParameters'] = member['required_parameters']
                     if 'owner_parameter_slots' in member:
                         row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'], OwnerParameterSlots=member['owner_parameter_slots'])
                     if member.get('linq_extension'):
-                        row.update(LinqExtension=True,GenericArity=member['generic_arity'],IsExtension=True,
-                                   PredicateArity=member['predicate_arity'])
+                        row.update(LinqExtension=True,GenericArity=member['generic_arity'],IsExtension=True)
+                        if 'predicate_arity' in member:
+                            row['PredicateArity']=member['predicate_arity']
+                        else:
+                            row['ProjectionArity']=member['projection_arity']
                     if 'self_type_token' in member:
                         row.update(SelfTypeToken=member['self_type_token'], SelfTypeKind=member['self_type_kind'])
                     if member.get('constructor'):
@@ -271,6 +292,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                         row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'])
                     if member.get('indexer'):
                         row.update(Indexer=True, RequiredParameters=True, NominalParameters=member['nominal_parameters'])
+                        if member.get('generic_indexer'):
+                            row.update(GenericIndexer=True, OwnerParameterSlots=member['owner_parameter_slots'], OwnerReturnSlot=member['owner_return_slot'])
                     if 'nominal_return' in member:
                         return_identity = _resolve_nominal_type(member['nominal_return'], reference, parsed,
                                                                 resolve_forwarders=resolve_forwarders, alias_only=alias_only)
@@ -287,12 +310,16 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         result['LinqExtensions'] = True
     if nominal_properties:
         result['NominalProperties'] = True
+    if nested_methods:
+        result['NestedMethods'] = True
     if indexers:
         result['Indexers'] = True
     if generic_properties:
         result['GenericProperties'] = True
     if generic_methods:
         result['GenericMethods'] = True
+    if generic_indexers:
+        result['GenericIndexers'] = True
     if hierarchy_names:
         from csharp_external_inherited import make_hierarchy
         result['Hierarchy'] = make_hierarchy(parsed, hierarchy_names, allow_nested=nominal_properties, alias_only=alias_only)

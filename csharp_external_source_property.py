@@ -71,15 +71,24 @@ def record_source_class_inventory(bindings, owner, node, raw, codec):
     inventory[owner] = frozenset(names)
 
 
-def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True):
+def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False):
     inventory = getattr(bindings, 'external_source_class_names', None)
     if (not inventory or not receiver or receiver.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS or not isinstance(name, str) or not name):
         return None
+    element=None
     current, blocks = receiver.parent, []
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
-            return None
+            if current.type=='foreach_statement' and not implicit_this and receiver.type=='identifier':
+                from csharp_external_foreach_receiver import exact_explicit_foreach_value, exact_foreach_value
+                element=exact_explicit_foreach_value(receiver,method,owner,raw,codec,bindings,aliases)
+                if not element and allow_inferred:
+                    element=exact_foreach_value(receiver,method,owner,raw,codec,bindings,aliases)
+                if not element:
+                    return None
+            else:
+                return None
         if current.type == 'block':
             blocks.append(current)
         current = current.parent
@@ -158,7 +167,11 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
         return target if safe_source_class(target) else None
 
     skip_own = receiver.type == 'base'
-    if implicit_this:
+    if element:
+        current=bindings.resolve((owner,element[1:])) if element.startswith('@global::') else None
+        if not safe_source_class(current):
+            return None
+    elif implicit_this:
         # An ordinary unqualified call starts at this class only when a
         # local/parameter/local-function/anonymous scope cannot bind it.
         # The caller supplies the invocation's identifier, not a value
@@ -241,7 +254,7 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
         seen.add(current)
         # base.Name intentionally starts at the immediate base, even
         # when the calling source class overrides/hides Name.
-        if not skip_own and (name in inventory[current] or (current,name) in bindings.nested_names or
+        if not type_only and not skip_own and (name in inventory[current] or (current,name) in bindings.nested_names or
                 (current,name) in bindings.scalar_members or (current,name) in bindings.method_returns or
                 (current,name) in bindings.members):
             return None

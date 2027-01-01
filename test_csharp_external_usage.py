@@ -240,6 +240,37 @@ class ExternalUsageTests(unittest.TestCase):
         changed['Members'].append(other)
         with self.assertRaises(ValueError): ExternalUsageCollector(changed)
 
+    def test_generic_indexer_exact_owner_key_result_slots_and_query_mode(self):
+        from csharp_external_query import ExternalUsageSession
+        catalog=copy.deepcopy(self.collector.catalog)
+        owner='Example.Map'+chr(96)+'2'
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        row.update(MetadataOwner=owner,MetadataName='Item',MetadataToken=0x1700ab01,
+                   DocumentationId='P:'+owner+'.Item('+chr(96)+'0)',ReturnType='!1',ParameterTypes=['!0'],
+                   GenericOwnerArity=2,DeclaringTypeToken=0x0200abc5,OwnerParameterSlots=[0],OwnerReturnSlot=1,
+                   Indexer=True,GenericIndexer=True,RequiredParameters=True,NominalParameters=[],
+                   GetterMetadataToken=0x0600ab01,SetterMetadataToken=0x0600ab02,SetterIsPublic=True)
+        catalog['Members'].append(row)
+        catalog['Indexers']=True
+        with self.assertRaises(ValueError):ExternalUsageCollector(catalog)
+        catalog['GenericIndexers']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(row,'Case.cs',1,1,'Read')
+        collector.add(row,'Case.cs',1,2,'Write')
+        report=self.finish(collector);session=ExternalUsageSession(json.dumps(report).encode())
+        args=(row['DefiningReference']['Sha256'],row['ModuleMvid'],row['MetadataToken'],row['Kind'],owner)
+        self.assertEqual(session.usage(*args),query_usage(report,*args))
+        self.assertEqual(session.usage(*args)['Status'],'observed_matches')
+        self.assertEqual(len(session.usage(*args)['Positions']),2)
+        self.assertEqual(session.group(owner,'Item')['Status'],'cataloged')
+        for field,value in (('GenericIndexer',False),('OwnerReturnSlot',0),('OwnerParameterSlots',[1]),('ReturnType','!!1'),
+                            ('GenericOwnerArity',1),('DeclaringTypeToken',0x06000001),('NominalParameters',[0]),
+                            ('RequiredParameters',False),('DocumentationId','P:'+owner+'.Item(!0)')):
+            changed=copy.deepcopy(catalog);changed['Members'][-1][field]=value
+            with self.subTest(field=field,value=value),self.assertRaises(ValueError):ExternalUsageCollector(changed)
+        changed=copy.deepcopy(catalog);changed['GenericIndexers']=False
+        with self.assertRaises(ValueError):ExternalUsageCollector(changed)
+
     def test_generic_method_exact_owner_slots_and_query_mode(self):
         from csharp_external_query import ExternalUsageSession
         catalog=copy.deepcopy(self.collector.catalog)

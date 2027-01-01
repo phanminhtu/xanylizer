@@ -6,6 +6,8 @@ identity signature before proposing edit bytes. It never authorizes apply.
 """
 import difflib
 import hashlib
+import re
+import struct
 from pathlib import Path
 
 from csharp_method_candidates import SCALAR_TYPES
@@ -226,10 +228,173 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             return 'string' if not text(node).lower().endswith('u8') else None
         return {'boolean_literal':'bool','character_literal':'char'}.get(node.type)
 
-    def references(owner,node):
+    def references(owner,node,kind='SyntaxInvocation'):
         line,column = position(node,raw,codec,relative)
         return [item for item in index.at(owner,relative,line,column,limit=0)['items']
-                if item.get('relation') == 'reference' and item.get('kind') == 'SyntaxInvocation']
+                if item.get('relation') == 'reference' and item.get('kind') == kind]
+
+    local_cache = {}
+    def explicit_local(name, at, method):
+        # A single explicitly typed local, declared in an enclosing block
+        # or the same switch section before the use. No var, ref, using,
+        # deconstruction, multiple declarations or sibling-section guess.
+        key = method.id,name
+        if key not in local_cache:
+            matches = [n for n in nodes(method) if n.type=='variable_declarator' and
+                       text(n.child_by_field_name('name')).removeprefix('@')==name]
+            local_cache[key] = matches[0] if len(matches)==1 else None
+        variable = local_cache[key]
+        if variable is None or not variable.parent or not variable.parent.parent:
+            return None
+        declaration,statement = variable.parent,variable.parent.parent
+        scope = statement.parent
+        kind = declaration.child_by_field_name('type')
+        if (declaration.type!='variable_declaration' or statement.type!='local_declaration_statement' or
+                not scope or scope.type not in ('block','switch_section') or statement.end_byte>at.start_byte or
+                not kind or kind.type not in ('predefined_type','identifier','qualified_name','alias_qualified_name') or
+                any(c.type not in ('variable_declaration',';','comment') for c in statement.children) or
+                len([n for n in declaration.named_children if n.type=='variable_declarator'])!=1):
+            return None
+        current = at.parent
+        while current and current != scope:
+            if current.type in ('lambda_expression','anonymous_method_expression','local_function_statement','query_expression'):
+                return None
+            current=current.parent
+        if current!=scope:
+            return None
+        return text(kind),kind,variable
+
+    external_names = None
+    external_names_loaded = False
+    def external_simple_names():
+        # Imported nominal declarations require an independent collision
+        # guard. Use only the evaluated, indexed, hash-verified reference
+        # set, never scan other project source to infer an import.
+        nonlocal external_names,external_names_loaded
+        if external_names_loaded:
+            return external_names
+        external_names_loaded = True
+        from csharp_assembly_types import assembly_types
+        names,seen = set(),{}
+        expected = data.get('ReferenceAssemblies')
+        if not isinstance(expected,dict):
+            return None
+        try:
+            for row in evidence['items'].get('ReferencePath',()):
+                aliases=row.get('Aliases','')
+                if aliases and 'global' not in {a.strip() for a in aliases.split(',')}:
+                    continue
+                path = (root / (row.get('FullPath') or row['Identity'])).resolve()
+                key=str(path)
+                if key in seen:
+                    continue
+                contents=path.read_bytes()
+                digest=hashlib.sha256(contents).hexdigest()
+                if digest!=expected.get(key):
+                    return None
+                seen[key]=digest
+                names.update(n.rsplit('.',1)[-1].rsplit('+',1)[-1].split(chr(96),1)[0]
+                             for n in assembly_types(contents))
+        except (OSError,ValueError,UnicodeError,struct.error,OverflowError):
+            return None
+        if seen!=expected:
+            return None
+        external_names=names
+        return names
+
+    def nominal_type_matches(kind,target,caller,caller_owner):
+        spelling=text(kind).removeprefix('@')
+        if spelling=='global::'+target:
+            return True
+        if (spelling!=target.rpartition('.')[2] or kind.type!='identifier' or
+                any(c.type=='base_list' or c.type=='modifier' and text(c)=='partial'
+                    for c in caller.named_children) or
+                any(n.type=='using_directive' and '=' in text(n) for n in nodes(tree.root_node)) or
+                any(n.type in TYPE_DECLARATIONS and n!=caller and
+                    text(n.child_by_field_name('name')).removeprefix('@')==spelling for n in nodes(caller))):
+            return False
+        # Same-namespace declarations retain the existing exact-source
+        # receiver rule. Imported names additionally must be unique across
+        # all indexed source and globally visible CLI type names.
+        if target.rpartition('.')[0]==caller_owner.rpartition('.')[0]:
+            return True
+        candidates = [n for n in type_entries if n.rsplit('.',1)[-1].rsplit('+',1)[-1].split(chr(96),1)[0]==spelling]
+        externals=external_simple_names()
+        if candidates!=[target] or externals is None or spelling in externals:
+            return False
+        target_ns=target.rpartition('.')[0]
+        current=caller.parent
+        scopes={tree.root_node.id}
+        while current:
+            if current.type=='declaration_list' and current.parent and current.parent.type in ('namespace_declaration','file_scoped_namespace_declaration'):
+                scopes.add(current.id)
+            if current.type=='file_scoped_namespace_declaration':
+                scopes.add(current.id)
+            current=current.parent
+        return any(n.type=='using_directive' and n.parent and n.parent.id in scopes and
+                   re.fullmatch(r'(?:global\s+)?using\s+(?:global::)?'+re.escape(target_ns)+r'\s*;',text(n))
+                   for n in nodes(tree.root_node))
+
+    property_cache,property_anchors={},{}
+    def exact_source_property(member, owner, caller, declared_kind):
+        # Require the already-selected exact read on both index shards,
+        # then prove the declared public, nonstatic string getter at the
+        # exact source anchor. The indexed candidate alone is insufficient.
+        refs=references(owner,member,'SyntaxRead')
+        if len(refs)!=1:
+            return None
+        symbol=refs[0].get('symbol') or {}
+        target=symbol.get('type')
+        if (symbol.get('kind')!='Property' or target not in type_entries or
+                any(c in target for c in ('+',chr(96),'<')) or target.startswith('file:') or
+                not nominal_type_matches(declared_kind,target,caller,owner)):
+            return None
+        reverse=references(target,member,'SyntaxRead')
+        if (len(reverse)!=1 or (reverse[0].get('symbol') or {}).get('name')!=symbol.get('name') or
+                (reverse[0].get('owner') or {}).get('type')!=owner):
+            return None
+        target_id=reverse[0]['symbol'].get('id')
+        if not target_id:
+            return None
+        if target_id in property_cache:
+            return property_cache[target_id]
+        if target not in group_cache:
+            group_cache[target]=index.query('members',target,limit=0,detail=True)
+        groups=group_cache[target]
+        candidates=[r for r in groups[0]['items'] if r['name']==text(member).removeprefix('@')] if len(groups)==1 else []
+        if len(candidates)!=1 or candidates[0]['id']!=target_id or candidates[0].get('kind')!='Property':
+            property_cache[target_id]=None
+            return None
+        result=None
+        details=index.query('symbol',target_id,detail=True,limit=0)
+        if len(details)==1 and len(details[0].get('declarations',[]))==1:
+            target_file,line,col=details[0]['declarations'][0]
+            source,encoding,target_tree=read(target_file)
+            if target_tree is not None:
+                if target_file not in property_anchors:
+                    anchors={}
+                    for n in nodes(target_tree.root_node):
+                        if n.type=='property_declaration' and n.child_by_field_name('name'):
+                            at=position(n.child_by_field_name('name'),source,encoding,target_file)
+                            anchors.setdefault(at,[]).append(n)
+                    property_anchors[target_file]=anchors
+                matches=property_anchors[target_file].get((line,col),[])
+                if len(matches)==1:
+                    prop=matches[0]
+                    cls=prop.parent.parent if prop.parent else None
+                    anchor=type_anchor(cls,source,encoding,target_file,[target]) if cls and cls.type=='class_declaration' else None
+                    kind=prop.child_by_field_name('type')
+                    accessors=prop.child_by_field_name('accessors')
+                    getters=[n for n in accessors.named_children if n.type=='accessor_declaration' and
+                             text(n.child_by_field_name('name'),source,encoding)=='get'] if accessors else []
+                    modifiers={text(c,source,encoding) for c in prop.named_children if c.type=='modifier'}
+                    if (anchor and kind and kind.type=='predefined_type' and text(kind,source,encoding)=='string' and
+                            'public' in modifiers and not modifiers&{'static','override','abstract','extern'} and
+                            len(getters)==1 and not any(c.type=='modifier' for c in getters[0].named_children) and
+                            not any(c.type=='explicit_interface_specifier' for c in prop.named_children)):
+                        result='string'
+        property_cache[target_id]=result
+        return result
 
     skipped, edits = {}, []
     def skip(reason):
@@ -243,8 +408,10 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 continue
             function = call.child_by_field_name('function')
             receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
-            own_unqualified = bool(function and function.type == 'identifier')
-            member = function if own_unqualified else function.child_by_field_name('name') if receiver else None
+            unqualified = bool(function and function.type == 'identifier')
+            own_this = bool(receiver and receiver.type=='this')
+            own_unqualified = unqualified or own_this
+            member = function if unqualified else function.child_by_field_name('name') if receiver else None
             args = call.child_by_field_name('arguments')
             rows = [c for c in args.named_children if c.type != 'comment'] if args else []
             if not rows:
@@ -278,7 +445,8 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 continue
             parameters = {n.removeprefix('@'):(t,k) for t,n,k in formal}
             receiver_name = text(member if own_unqualified else receiver).removeprefix('@')
-            static_qualifier = not own_unqualified and receiver_name not in parameters
+            receiver_local = explicit_local(receiver_name,call,method) if not own_unqualified and receiver_name not in parameters else None
+            static_qualifier = not own_unqualified and receiver_name not in parameters and receiver_local is None
             if not own_unqualified and not static_qualifier and (not block or block.type != 'block' or method.child_by_field_name('body') != block):
                 skip('unsupported_scope')
                 continue
@@ -289,7 +457,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 # own identity prefix signature it wins ordinary lookup. Reject
                 # all local/delegate/opaque lexical blockers first.
                 names = local_names(method,raw,codec)
-                if names is None or receiver_name in names:
+                if names is None or (not own_this and receiver_name in names) or own_this and static_caller:
                     skip('own_method_lexical_shadow_or_static_context')
                     continue
             if static_qualifier:
@@ -314,16 +482,43 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 skip('unsupported_argument_shape')
                 continue
             operands = [next(c for c in r.children if c.type != 'comment') for r in values]
-            kinds = [literal_kind(n) if n.type != 'identifier' else
-                     parameters.get(text(n).removeprefix('@'),(None,None))[0] for n in operands]
+            caller_owner=caller_anchor[0]
+            protected={receiver_name}
+            permitted_locals={receiver_local[2].id} if receiver_local else set()
+            def lexical_kind(node):
+                name=text(node).removeprefix('@')
+                protected.add(name)
+                if name in parameters:
+                    return parameters[name][0],parameters[name][1]
+                local=explicit_local(name,node,method)
+                if not local:
+                    return None,None
+                permitted_locals.add(local[2].id)
+                return local[:2]
+            def argument_kind(node):
+                if node.type=='identifier':
+                    value,kind=lexical_kind(node)
+                    return value if kind and kind.type=='predefined_type' else None
+                if node.type=='binary_expression' and text(node.child_by_field_name('operator'))=='+':
+                    left,right=node.child_by_field_name('left'),node.child_by_field_name('right')
+                    # Only two independently proved strings: no object,
+                    # dynamic, user-defined operator or conversion guess.
+                    return 'string' if left and right and argument_kind(left)==argument_kind(right)=='string' else None
+                if node.type=='member_access_expression':
+                    root_node,member_node=node.child_by_field_name('expression'),node.child_by_field_name('name')
+                    if not root_node or root_node.type!='identifier' or not member_node or member_node.type!='identifier':
+                        return None
+                    value,kind=lexical_kind(root_node)
+                    return exact_source_property(member_node,caller_owner,caller,kind) if kind else None
+                return literal_kind(node)
+            kinds=[argument_kind(n) for n in operands]
             if any(k not in SCALAR_TYPES for k in kinds):
                 skip('unsupported_argument_type')
                 continue
             # Reject any other lexical declaration of the receiver or an
             # argument parameter, even in unsupported scopes.
-            protected = {receiver_name} | {text(n).removeprefix('@') for n in operands if n.type == 'identifier'}
             parameter_nodes = {n.id for n in method.child_by_field_name('parameters').named_children}
-            shadow = any(n.id not in parameter_nodes and n.type in (
+            shadow = any(n.id not in parameter_nodes and n.id not in permitted_locals and n.type in (
                 'parameter','variable_declarator','declaration_expression','declaration_pattern','type_parameter',
                 'catch_declaration','local_function_statement','foreach_statement','implicit_parameter') and
                 text(n if n.type == 'implicit_parameter' else n.child_by_field_name('left' if n.type == 'foreach_statement' else 'name')).removeprefix('@') in protected
@@ -343,7 +538,8 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     target_type.startswith('file:')):
                 skip('unsupported_target')
                 continue
-            receiver_type = receiver_name if static_qualifier or own_unqualified else parameters[receiver_name][0]
+            receiver_type = (receiver_name if static_qualifier or own_unqualified else
+                             receiver_local[0] if receiver_local else parameters[receiver_name][0])
             # Exact global qualification or a simple source type in the
             # caller's own namespace. The latter excludes inherited/nested
             # type lookup and aliases in this file.
@@ -406,7 +602,8 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             group_methods = [n for n in target_class.child_by_field_name('body').named_children
                              if n.type == 'method_declaration' and text(n.child_by_field_name('name'),target_raw,target_codec).removeprefix('@') == name]
             if not static_qualifier:
-                if (own_unqualified and (target_class_anchor != caller_anchor or static_caller and 'static' not in modifiers) or
+                if (own_unqualified and (target_class_anchor != caller_anchor or static_caller and 'static' not in modifiers or
+                                         own_this and 'static' in modifiers) or
                         not own_unqualified and 'static' in modifiers or
                         len(group) != 1 or group[0]['id'] != target_id or len(group_methods) != 1):
                     skip('incomplete_or_competing_source_group')

@@ -313,6 +313,63 @@ class ExternalComparisonTest(unittest.TestCase):
         bad_oracle=copy.deepcopy(oracle);bad_oracle["Targets"][-2]["IsExtension"]=False
         with self.assertRaises(ValueError):compare(bad_oracle,usage)
 
+    def test_exact_select_and_where_groups_are_distinct(self):
+        oracle,usage,pos=fixture()
+        tick=chr(96)*2
+        seq="System.Collections.Generic.IEnumerable{"+tick+"0}"
+        result="System.Collections.Generic.IEnumerable{"+tick+"1}"
+        base=usage["Catalog"]["Members"][0]
+        rows=[]
+        for operation,arity,projected,marker in (("Where",1,"System.Boolean","PredicateArity"),
+                                                ("Select",2,tick+"1","ProjectionArity")):
+            for selector_arity in (1,2):
+                selector="System.Func{"+tick+"0,"+("System.Int32," if selector_arity==2 else "")+projected+"}"
+                row=dict(base,MetadataOwner="System.Linq.Enumerable",MetadataName=operation,
+                    MetadataToken=0x06000009+len(rows),DocumentationId="M:System.Linq.Enumerable."+operation+tick+str(arity)+"("+seq+","+selector+")",
+                    ParameterTypes=[seq,selector],ReturnType=seq if operation=="Where" else result,LinqExtension=True,
+                    GenericArity=arity,IsExtension=True,IsStatic=True,RequiredParameters=True)
+                row[marker]=selector_arity
+                rows.append(row)
+        ref=oracle["Targets"][0]["DefiningReference"]
+        first_oracle=len(oracle["Targets"]);first_usage=len(usage["Catalog"]["Members"])
+        oracle["Targets"] += [dict(row,DefiningReference=ref,Attribution="exact_definition_reference") for row in rows]
+        oracle["Positions"] += [pos(9+i,first_oracle+i,"Invocation") for i in range(4)]
+        usage["Catalog"]["LinqExtensions"]=True
+        usage["Catalog"]["Members"] += rows
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"] += [pos(9+i,first_usage+i,"Invocation") for i in range(4)]
+        self.assertEqual(compare(oracle,usage)["wrong"],0)
+        for field,value in (("GenericArity",1),("ReturnType",seq),("ProjectionArity",3),("PredicateArity",1)):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-2][field]=value;bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad_oracle=copy.deepcopy(oracle);bad_oracle["Targets"][-2]["GenericArity"]=1
+        with self.assertRaises(ValueError):compare(bad_oracle,usage)
+
+    def test_generic_indexer_preserves_original_key_result_slots_and_accessor_identity(self):
+        oracle,usage,pos=fixture()
+        owner="System.Collections.Generic.Dictionary"+chr(96)+"2"
+        base=usage["Catalog"]["Members"][2]
+        row=dict(base,MetadataOwner=owner,MetadataName="Item",MetadataToken=0x17000009,
+                 DocumentationId="P:"+owner+".Item("+chr(96)+"0)",ParameterTypes=["!0"],ReturnType="!1",
+                 Indexer=True,GenericIndexer=True,RequiredParameters=True,NominalParameters=[],
+                 GenericOwnerArity=2,DeclaringTypeToken=0x02000001,OwnerParameterSlots=[0],OwnerReturnSlot=1,
+                 GetterMetadataToken=0x06000010,SetterMetadataToken=0x06000011)
+        oracle["Targets"].append(dict(row,DefiningReference=oracle["Targets"][0]["DefiningReference"],
+                                      Attribution="exact_definition_reference"))
+        oracle["Positions"] += [pos(9,len(oracle["Targets"])-1,"Read"),pos(10,len(oracle["Targets"])-1,"Write")]
+        usage["Catalog"]["Indexers"]=True;usage["Catalog"]["GenericIndexers"]=True
+        usage["Catalog"]["Members"].append(row);usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"] += [pos(9,len(usage["Targets"])-1,"Read"),pos(10,len(usage["Targets"])-1,"Write")]
+        self.assertEqual(compare(oracle,usage)["matched"],4)
+        for field,value in (("OwnerParameterSlots",[1]),("OwnerReturnSlot",0),("ReturnType","!!1"),
+                             ("GenericIndexer",False),("GenericOwnerArity",1),("NominalParameters",[0]),
+                             ("DeclaringTypeToken",0x0600001),("DocumentationId","P:"+owner+".Item(!0)")):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-1][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.subTest(field=field,value=value),self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["GenericIndexers"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
     def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
         oracle,usage,_=fixture()
         usage["Positions"]=[]
