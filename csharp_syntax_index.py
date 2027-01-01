@@ -1993,6 +1993,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     delegate_invocations.append((delegate, owner, file, at['line'], at['column'],
                                                                  enclosing['line'], enclosing['column']))
                                     continue
+                        if (call and call.child_by_field_name('function') == node and call.parent and
+                                call.parent.type == 'conditional_access_expression' and
+                                call.parent.child_by_field_name('condition') == condition and
+                                argument_count(call) == 0 and not call.has_error and
+                                condition.type in ('identifier', 'member_access_expression', 'element_access_expression')):
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            if spelling in extensions.methods:
+                                namespaces = extension_scope(owner, call)
+                                exact = bindings.external_expression_reference(condition, parent, owner, projected, codec, aliases)
+                                primitive = (exact[1][1:] if exact and exact[1] in ('#object', '#string') else
+                                             primitive_receiver(condition, parent, owner, projected, codec, bindings, aliases))
+                                if primitive in ('object', 'string') and namespaces and extensions.cli_extension_absent(
+                                        spelling, bindings, namespaces):
+                                    location = extensions.resolve(spelling, primitive, 0, namespaces, [],
+                                                                  bindings=bindings, require_applicable=True)
+                                    if location:
+                                        at = source_position(raw, name, codec, file)
+                                        enclosing = source_position(raw, member, codec, file)
+                                        calls.append((('verified_selector_extension', location), '.' + spelling, owner, file,
+                                                      at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                                      None, 'conditional', None, 0))
+                                        continue
                         target = conditional_source_receiver(condition, parent, owner, projected, codec, bindings, aliases)
                         if target:
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
