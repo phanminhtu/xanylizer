@@ -8,6 +8,13 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_local_function_static_getter_abstains_on_captured_or_shadowed_receiver(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/local_function_static_getter_guards.cs.fixture'), 3)
+
     def test_open_pair_slot_requires_exact_getter_and_complete_own_group(self):
         import runpy
         from pathlib import Path

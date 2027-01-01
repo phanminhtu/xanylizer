@@ -2518,7 +2518,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     continue
             elif parent.type == 'local_function_statement' and receiver.type not in (
                     'this', 'base', 'identifier', 'alias_qualified_name'):
-                continue
+                # A local function may call an instance through an exact
+                # public static source getter, independent of captured
+                # instance state. Keep arbitrary captured chains excluded.
+                qualifier = receiver.child_by_field_name('expression') if receiver.type == 'member_access_expression' else None
+                member_name = receiver.child_by_field_name('name') if qualifier else None
+                if (arity is not None or not qualifier or qualifier.type != 'identifier' or
+                        not member_name or member_name.type != 'identifier' or node.has_error):
+                    continue
+                root_name = projected[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+                getter = projected[member_name.start_byte:member_name.end_byte].decode(codec).removeprefix('@')
+                locals_ = local_names(parent, projected, codec)
+                scoped = anonymous_shadows(qualifier, parent, projected, codec)
+                outer = enclosing_shadows(parent, projected, codec)
+                if (locals_ is None or scoped is None or outer is None or
+                        root_name in locals_ or root_name in scoped or root_name in outer):
+                    continue
+                qualifier_ref = bindings.reference(qualifier, owner, parent, projected, codec, aliases)
+                if not qualifier_ref:
+                    continue
+                # Source member inventory is populated during collection;
+                # resolve this route only after the complete inventory.
+                generic_receiver = ('local_static_getter', (owner, root_name, qualifier_ref, getter))
             if parent.type == 'global_statement':
                 if receiver is None and not found_local:
                     continue
@@ -3483,6 +3504,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             if own and (single_by_arity or select_overload(arguments, own, own_signatures,
                                                                           require_scalar=True, bindings=bindings) is not None):
                                 target_owner = owner_key
+                elif target_owner[0] == 'local_static_getter':
+                    owner_key, spelling, qualifier_ref, getter = target_owner[1]
+                    getter_owner = bindings.resolve(qualifier_ref)
+                    reference = None
+                    if (arguments is not None and getter_owner in bindings.classes and
+                            not bindings.type_parameters.get(getter_owner) and
+                            bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
+                            (getter_owner, getter) in bindings.assembly_static_readable):
+                        reference = bindings.static_chain_reference(qualifier_ref, (getter,), owner_key)
+                    value_owner = bindings.resolve(reference)
+                    if (not reference or value_owner not in bindings.classes or
+                            bindings.type_parameters.get(value_owner) or any(c in reference[1] for c in '<!~?[')):
+                        continue
+                    lookup_mode = 'typed'
+                    receiver_reference = reference
+                    target_owner = bindings.method_owner(value_owner, target, lookup_methods, lookup_nonmethods, lookup_mode)
                 elif target_owner[0] == 'qualified_receiver':
                     owner_key, spelling, names, reference, root_reference, instance = target_owner[1]
                     if bindings.member_owner(owner_key, '.' + spelling, methods, nonmethods):
