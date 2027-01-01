@@ -5240,6 +5240,26 @@ def scoped_external_indexed_object_arguments(invocation, method, owner, raw, cod
     return values if values == ['object'] else None
 
 
+def scoped_datetime_extension_argument(invocation, method, owner, raw, codec, bindings, aliases):
+    """Exact ordinary DateTime result argument, preserving its nominal identity."""
+    if invocation.has_error:
+        return None
+    def value(node):
+        if node.type not in ('identifier', 'member_access_expression', 'invocation_expression'):
+            return None
+        reference = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+        if not reference or reference[1] != 'external::System.DateTime':
+            return None
+        info = bindings.external_types.get('System.DateTime', ())
+        base = bindings.external_types.get('System.ValueType', ())
+        if (not info or info[0] != 'struct' or info[1][:1] != ('System.ValueType',) or
+                not base or base[0] != 'class' or base[1][:1] != ('System.Object',) or
+                any(name in bindings.types for name in ('System.DateTime', 'System.ValueType', 'System.Object'))):
+            return None
+        return '@' + reference[1]
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['@external::System.DateTime'] else None
+
 def scoped_string_vector_arguments(invocation, method, owner, raw, codec, bindings, aliases):
     """One exact string vector argument in a lexical scope, without interface erasure."""
     if invocation.has_error or not bindings.string_vector_sequence_conversion():

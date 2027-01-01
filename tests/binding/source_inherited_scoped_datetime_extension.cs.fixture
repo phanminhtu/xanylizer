@@ -1,0 +1,27 @@
+using System;
+namespace Sample {
+ public class Query {}
+ public class Base : IDisposable {
+   public void Dispose() {}
+   public object Largest(string column=null, object whereColumn=null,object whereValue=null,Query query=null) => null; // target:largest
+ }
+ public class Middle<T> : Base where T:class {}
+ public class Record : Middle<Record> {}
+ public static class Ext {
+   public static DateTime ConvertValue(this object value, object fallback=null) => DateTime.Now; // target:object
+   public static DateTime ConvertValue(this string value, string pattern) => DateTime.Now;
+ }
+ public class Reader {
+   void Run(string[] accounts) {
+     var record = new Record();
+     for(int i=0;i<accounts.Length;i++) {
+       try {
+         string account = accounts[i];
+         DateTime date = record.Largest("Date","Account",account) // call:largest
+             .ConvertValue(DateTime.Now.AddYears(-20)); // call:object
+       }
+       finally {}
+     }
+   }
+ }
+}
