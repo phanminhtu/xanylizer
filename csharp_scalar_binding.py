@@ -3496,6 +3496,20 @@ def exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, b
         return None
     signature = candidates[0][10]
     result = extensions.scalar_returns.get(location)
+    if result is None:
+        # A declared CLR intrinsic return alias such as Int64 is the same
+        # static type as the keyword long. Retain this only for an exact
+        # selected extension whose nominal return and intrinsic value-type
+        # identity are independently present in the complete CLR catalog.
+        declared = extensions.nominal_returns.get(location)
+        primitive = EXTERNAL_PRIMITIVES.get(declared)
+        if primitive in SCALAR_TYPES - {'string'} and declared.startswith('@external::'):
+            nominal, base = declared[11:], bindings.external_types.get('System.ValueType')
+            info = bindings.external_types.get(nominal)
+            if (nominal not in bindings.types and 'System.ValueType' not in bindings.types and
+                    info and info[0] == 'struct' and info[1][:1] == ('System.ValueType',) and
+                    base and base[0] == 'class' and base[1][:1] == ('System.Object',)):
+                result = primitive
     if (signature is None or signature.generic_arity or signature.params or signature.constraints or
             any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
         return None
