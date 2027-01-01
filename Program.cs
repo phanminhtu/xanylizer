@@ -157,6 +157,12 @@ static async Task<int> Run(string[] args)
     }
 
     string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[0]));
+    if (args.Contains("--external-oracle", StringComparer.Ordinal) &&
+        (args[1] != "index" || !path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)))
+    {
+        Console.Error.WriteLine("--external-oracle requires Roslyn C# index.");
+        return 2;
+    }
     if (IsCppProject(path))
     {
         if (args[1] != "index")
@@ -178,6 +184,12 @@ static async Task<int> Run(string[] args)
     string root = Path.GetDirectoryName(path)!;
     string command = args[1];
     string[] targets = args.Skip(2).ToArray();
+    bool externalOracle = command == "index" && targets.Contains("--external-oracle", StringComparer.Ordinal);
+    if (externalOracle && (targets.Length != 1 || Environment.GetEnvironmentVariable("XANYLIZER_DEEPFULL") == "1"))
+    {
+        Console.Error.WriteLine("Use index PROJECT.csproj --external-oracle by itself for the verification sidecar.");
+        return 2;
+    }
     if (command is not ("diagnostics" or "index" or "designer") && targets.Length == 0) return 2;
 
     var totalTimer = Stopwatch.StartNew();
@@ -195,7 +207,9 @@ static async Task<int> Run(string[] args)
     var compilation = (await project.GetCompilationAsync())!;
     double compilationSeconds = phaseTimer.Elapsed.TotalSeconds;
     phaseTimer.Restart();
-    bool cacheEnabled = command == "index" && Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") == null &&
+    // The verification sidecar is not part of the normal index cache.
+    // An explicit oracle request must analyze the actual compilation.
+    bool cacheEnabled = command == "index" && !externalOracle && Environment.GetEnvironmentVariable("XANYLIZER_INDEX_PROJECT") == null &&
         (Environment.GetEnvironmentVariable("XANYLIZER_CSHARP_CACHE") is null or "1");
     string? cacheKey = cacheEnabled && !stateSource!.IsDirty && diagnosticsWorkspace.IsEmpty
         ? IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments) : null;
@@ -227,7 +241,19 @@ static async Task<int> Run(string[] args)
     if (command == "index")
     {
         Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: source_state={stateSeconds:F3}, load={loadSeconds:F3}, compilation={compilationSeconds:F3}, diagnostics={diagnosticsSeconds:F3}"));
-        int result = ExportIndex(compilation, root, path, diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!);
+        if (externalOracle && (stateSource!.IsDirty || diagnosticsCompiler.Length != 0 || !diagnosticsWorkspace.IsEmpty))
+        {
+            Console.Error.WriteLine("External member oracle requires a clean source tree and clean compilation.");
+            return 1;
+        }
+        string? oracleInputs = externalOracle ? IndexV2.CSharpCacheKey(path, compilation, loaded.Arguments) : null;
+        if (externalOracle && oracleInputs == null)
+        {
+            Console.Error.WriteLine("External member oracle requires verifiable compiler inputs.");
+            return 1;
+        }
+        int result = ExportIndex(compilation, root, path, diagnosticsWorkspace.ToArray(), diagnosticsCompiler, stateSource!,
+            externalOracle ? oracleInputs : null, loaded.Arguments);
         if (result == 0)
         {
             if (cacheKey != null && diagnosticsCompiler.Length == 0 && diagnosticsWorkspace.IsEmpty &&
@@ -610,7 +636,8 @@ static string GetKind(IOperation? operation)
 }
 
 static int ExportIndex(Compilation compilation, string root, string projectPath,
-    string[] workspaceDiagnostics, Array compilerErrors, IndexSourceState stateSource)
+    string[] workspaceDiagnostics, Array compilerErrors, IndexSourceState stateSource,
+    string? externalOracleInputs = null, string[]? compilerArguments = null)
 {
     var phaseTimer = Stopwatch.StartNew();
     var dicSymbols = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
@@ -831,6 +858,11 @@ static int ExportIndex(Compilation compilation, string root, string projectPath,
     IndexCSharpOptions? csharpOptions = IndexV2.GetCSharpOptions(root, compilation);
     int exportResult = IndexV2.Write(root, Path.GetFileName(projectPath), fingerprint, symbols, files, kinds, references,
         workspaceDiagnostics, compilerErrors, unresolved, stateSource, typeBases: typeBases, csharpOptions: csharpOptions);
+    if (exportResult == 0 && externalOracleInputs != null)
+    {
+        ExternalMemberOracle.Write(compilation, root, projectPath, stateSource, fingerprint, symbolsRaw, files, kinds,
+            references, externalOracleInputs, compilerArguments!);
+    }
     double exportSeconds = phaseTimer.Elapsed.TotalSeconds;
     Console.Error.WriteLine(FormattableString.Invariant($"C# profile seconds: declarations={declarationsSeconds:F3}, analysis={analysisSeconds:F3}, merge={mergeSeconds:F3}, metadata={metadataSeconds:F3}, fingerprint={fingerprintSeconds:F3}, export={exportSeconds:F3}"));
     return exportResult;
