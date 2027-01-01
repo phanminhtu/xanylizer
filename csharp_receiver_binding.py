@@ -6941,8 +6941,16 @@ class ReceiverBindings:
         body = statement.child_by_field_name('consequence')
         condition = statement.child_by_field_name('condition')
         if (not loop or loop.type != 'foreach_statement' or loop.child_by_field_name('body') != statement or
-                not body or not body.start_byte <= node.start_byte < body.end_byte or
-                not condition or condition.type != 'invocation_expression' or condition.has_error):
+                not body or not condition or condition.has_error):
+            return None
+        in_true_branch = body.start_byte <= node.start_byte < body.end_byte
+        if condition.type == 'binary_expression':
+            op, left, right = (condition.child_by_field_name(k) for k in ('operator','left','right'))
+            if (not op or op.type != '&&' or not left or left.type != 'invocation_expression' or not right or
+                    not (in_true_branch or right.start_byte <= node.start_byte < right.end_byte)):
+                return None
+            condition = left
+        elif condition.type != 'invocation_expression' or not in_true_branch:
             return None
         variable = loop.child_by_field_name('left')
         if (not variable or variable.type != 'identifier' or
@@ -8091,10 +8099,112 @@ class ReceiverBindings:
                     for other in owners if other != 'System.Reflection.MemberInfo') and
                 self.external_types.get('System.Type', (None,))[0] == 'class' and 'System.Type' not in self.types)
 
-    def framework_external_array_where_reference(self, node, method, owner, raw, codec, aliases, namespaces):
+    def exact_reflection_attribute_absence_predicate(self, body, parameter, element, method, owner, raw, codec, aliases, namespaces):
+        """Exact !MemberInfo.GetCustomAttributes(Type,bool).Any() on PropertyInfo."""
+        if (not body or body.type != 'prefix_unary_expression' or body.has_error or
+                element != '@external::System.Reflection.PropertyInfo' or
+                [c.type for c in body.children if not c.is_named] != ['!']):
+            return False
+        values = [c for c in body.named_children if c.type != 'comment']
+        any_call = values[0] if len(values) == 1 else None
+        any_shape = self.grouped_linq_call(any_call, 'Any', 0, raw, codec)
+        if not any_shape:
+            return False
+        attributes = any_shape[0]
+        shape = self.grouped_linq_call(attributes, 'GetCustomAttributes', 2, raw, codec)
+        if not shape:
+            return False
+        receiver, (attribute_type, inherit) = shape
+        if (receiver.type != 'identifier' or raw[receiver.start_byte:receiver.end_byte] != raw[parameter.start_byte:parameter.end_byte] or
+                attribute_type.type != 'typeof_expression' or not attribute_type.child_by_field_name('type') or
+                inherit.type != 'boolean_literal' or self.external_types.get('System.Type', (None,))[0] != 'class' or
+                'System.Type' in self.types):
+            return False
+        # typeof has the intrinsic Type identity; require a resolved
+        # ordinary source or external attribute class, not opaque syntax.
+        kind = self.value_type(attribute_type.child_by_field_name('type'), raw, codec, owner, method, aliases)
+        source = self.resolve((owner, kind[1:])) if kind and kind.startswith('@global::') else None
+        if (not (kind and kind.startswith('@external::') and self.external_types.get(kind[11:], (None,))[0] == 'class') and
+                source not in self.classes):
+            return False
+        reference = owner, element[1:]
+        info = self.external_types.get('System.Reflection.PropertyInfo', ())
+        member = self.external_types.get('System.Reflection.MemberInfo', ())
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Reflection.MemberInfo',) or
+                not member or member[0] != 'class' or member[1][:1] != ('System.Object',) or
+                any(n in self.types for n in ('System.Reflection.PropertyInfo','System.Reflection.MemberInfo')) or
+                'GetCustomAttributes' in info[2]):
+            return False
+        proof = self.external_array_overloads(reference, 'GetCustomAttributes')
+        if (not proof or proof[0] != 'object' or len(proof[1]) != 2 or
+                {tuple(row) for row in proof[1]} != {('bool',), ('@external::System.Type','bool')}):
+            return False
+        if not self.external_extension_safe((owner, 'external::System.Array'), 'Any'):
+            return False
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+        fn = 'System.Func' + tick + '2<$0,#bool>'
+        expr = 'System.Linq.Expressions.Expression' + tick + '1<' + fn + '>'
+        def group(receiver, predicate):
+            return ((1, '#bool', (receiver+'<$0>',)), (1, '#bool', (receiver+'<$0>', predicate)))
+        expected = {
+            'System.Linq.Enumerable': group(enumerable, fn),
+            'System.Linq.ParallelEnumerable': group(parallel, fn),
+            'System.Linq.Queryable': group(queryable, expr),
+            'System.Linq.ImmutableArrayExtensions': (*group(immutable, fn),
+                (1, '#bool', (immutable+'+Builder<$0>',))),
+        }
+        candidates = self.framework_extension_candidates('Any', any_call, method, namespaces, expected)
+        alternatives = {'System.Linq.ParallelEnumerable': (parallel,'class'),
+                        'System.Linq.Queryable': (queryable,'interface'),
+                        'System.Linq.ImmutableArrayExtensions': (immutable,'struct')}
+        return bool(candidates and 'System.Linq.Enumerable' in candidates and
+                    all(definition not in self.types and self.external_types.get(definition, (None,))[0] == kind
+                        for declaring, (definition, kind) in alternatives.items() if declaring in candidates))
+
+    def materialized_reflection_property_array(self, node, method, owner, raw, codec, aliases):
+        """The exact accessor reflection filter and framework ToArray result."""
+        if method.type != 'property_declaration':
+            return None
+        call = self.grouped_linq_call(node, 'ToArray', 0, raw, codec)
+        if not call:
+            return None
+        namespaces = self.grouped_linq_namespaces(node, owner, raw, codec)
+        reference = self.framework_external_array_where_reference(call[0], method, owner, raw, codec, aliases, namespaces,
+                                                                  reflection_accessor=True)
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+        item = 'external::System.Reflection.PropertyInfo'
+        if reference != (owner, 'external::'+enumerable+'<'+item+'>'):
+            return None
+        ancestry = self.framework_receiver_definitions(reference, 'ToArray')
+        if not ancestry:
+            return None
+        def group(receiver):
+            return ((1, '$0[]', (receiver+'<$0>',)),)
+        expected = {'System.Linq.Enumerable': group(enumerable),
+                    'System.Linq.ParallelEnumerable': group(parallel),
+                    'System.Linq.ImmutableArrayExtensions': group(immutable)}
+        candidates = self.framework_extension_candidates('ToArray', node, method, namespaces, expected)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        if any(definition in ancestry or definition in self.types or self.external_types.get(definition, (None,))[0] != kind
+               for declaring, definition, kind in (
+                    ('System.Linq.ParallelEnumerable', parallel, 'class'),
+                    ('System.Linq.ImmutableArrayExtensions', immutable, 'struct')) if declaring in candidates):
+            return None
+        return owner, item+'[]'
+
+    def framework_external_array_where_reference(self, node, method, owner, raw, codec, aliases, namespaces, reflection_accessor=False):
         """Exact array -> ordinary framework Where -> closed IEnumerable element."""
         from csharp_extension_binding import declared_array_element, array_lambda_member
-        if not node or node.has_error or method.type not in ('method_declaration', 'constructor_declaration'):
+        if (not node or node.has_error or method.type not in ('method_declaration', 'constructor_declaration') and
+                not (reflection_accessor and method.type == 'property_declaration')):
             return None
         if node.type == 'identifier':
             spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
@@ -8127,16 +8237,19 @@ class ReceiverBindings:
             return None
         source, (selector,) = call
         shape = self.grouped_linq_lambda(selector)
-        element = declared_array_element(source, method, owner, raw, codec, self, aliases)
+        element = declared_array_element(source, method, owner, raw, codec, self, aliases, allow_property=reflection_accessor)
         if (not shape or not element or not element.startswith('@external::') or
                 not self.exact_pair_slot(owner, element[1:]) or
                 self.external_types.get(element[11:], (None,))[0] != 'class'):
             return None
         parameter, body = shape
         label = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-        if not (body.type == 'boolean_literal' or
-                array_lambda_member(body, label, element, owner, raw, codec, self) == 'bool' or
-                self.exact_attribute_predicate(body, parameter, element, method, owner, raw, codec, aliases)):
+        if reflection_accessor:
+            if not self.exact_reflection_attribute_absence_predicate(body, parameter, element, method, owner, raw, codec, aliases, namespaces):
+                return None
+        elif not (body.type == 'boolean_literal' or
+                  array_lambda_member(body, label, element, owner, raw, codec, self) == 'bool' or
+                  self.exact_attribute_predicate(body, parameter, element, method, owner, raw, codec, aliases)):
             return None
         if ('System.Array' in self.types or not self.external_extension_safe((owner, 'external::System.Array'), 'Where')):
             return None
@@ -9434,6 +9547,9 @@ class ReceiverBindings:
         """Prove the element type of framework Where(predicate).ToArray()."""
         if depth > 12 or node.type != 'invocation_expression':
             return None
+        reflection = self.materialized_reflection_property_array(node, method, owner, raw, codec, aliases)
+        if reflection:
+            return reflection
         function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
         if not function or function.type != 'member_access_expression' or not args:
             return None
