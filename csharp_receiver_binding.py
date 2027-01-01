@@ -4897,7 +4897,36 @@ class ReceiverBindings:
                 return False
         return True
 
-    def grouped_linq_signature_proof(self, node, reference, operation, expected, owner, raw, codec, data_row=False, string_group_comparer=False):
+    def external_cast_predicate_element(self, reference):
+        """An exact nondelegate external class slot in a framework Enumerable sequence."""
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        parts = generic_parts(reference[1]) if reference else None
+        if (not parts or parts[0] != 'external::' + enumerable or len(parts[1]) != 1 or
+                not parts[1][0].startswith('external::') or not self.exact_pair_slot(reference[0], parts[1][0])):
+            return None
+        original, seen = parts[1][0][10:], set()
+        current = original
+        # A lambda may have a natural delegate reference conversion to
+        # Object/Delegate, or be converted to an expression tree. Exclude
+        # these and unknown/custom-conversion classes before ruling out the
+        # FirstOrDefault(defaultValue) competitor.
+        forbidden = {'System.Object', 'System.Delegate', 'System.MulticastDelegate',
+                     'System.Linq.Expressions.Expression', 'System.Linq.Expressions.LambdaExpression'}
+        if original in forbidden:
+            return None
+        while current and current not in seen:
+            info = self.external_types.get(current, ())
+            if (not info or info[0] != 'class' or current in self.types or len(info) <= 14 or info[14] is not False):
+                return None
+            if current == 'System.Object':
+                return reference[0], parts[1][0]
+            if current in forbidden or not info[1] or not info[1][0]:
+                return None
+            seen.add(current)
+            current = info[1][0]
+        return None
+
+    def grouped_linq_signature_proof(self, node, reference, operation, expected, owner, raw, codec, data_row=False, string_group_comparer=False, external_cast=False):
         """Select a single exact standard LINQ signature after all visible CLI collisions."""
         from collections import Counter
         if operation == 'ToDictionary':
@@ -4936,6 +4965,8 @@ class ReceiverBindings:
                     self.external_types.get(row[10:], (None,))[0] != 'class' or row[10:] in self.types):
                 return False
             element = owner, row
+        elif external_cast:
+            element = self.external_cast_predicate_element(reference) if operation in ('First', 'FirstOrDefault') else None
         else:
             element = self.grouped_linq_element(reference, operation)
         if not ancestry or not element:
@@ -4947,7 +4978,7 @@ class ReceiverBindings:
         immutable = 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1'
         comparer = 'System.Collections.Generic.IEqualityComparer' + chr(96) + '1'
         source_type = self.resolve(element)
-        if not data_row and (not source_type or self.kinds.get(source_type) not in ('class', 'record')):
+        if not data_row and not external_cast and (not source_type or self.kinds.get(source_type) not in ('class', 'record')):
             return False
 
         def no_implicit_operator(names):
@@ -10301,6 +10332,17 @@ class ReceiverBindings:
         if operation in LINQ_PREDICATES | LINQ_ORDERING:
             if not self.linq_operation_available(expression, operation) or argument.child_by_field_name('name'):
                 return None
+            if operation in ('First', 'FirstOrDefault') and collection.type == 'invocation_expression':
+                namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+                sequence = self.linq_cast_sequence_reference(collection, method, owner, raw, codec, aliases, namespaces)
+                element = self.external_cast_predicate_element(sequence)
+                if element:
+                    tick = chr(96)
+                    expected = 1, '$0', ('System.Collections.Generic.IEnumerable' + tick + '1<$0>',
+                                         'System.Func' + tick + '2<$0,#bool>')
+                    if self.grouped_linq_signature_proof(invocation, sequence, operation, expected, owner, raw, codec,
+                                                         external_cast=True):
+                        return 'type', element
             root = None
             if collection.type == 'invocation_expression':
                 function = collection.child_by_field_name('function')

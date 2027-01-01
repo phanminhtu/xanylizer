@@ -1,0 +1,16 @@
+using System.Data;
+using System.Linq;
+namespace Sample {
+ public static class Ext {
+  public static bool Match(this string value, string name) => value==name; // target:text
+  public static bool Match(this object value, object name) => false; // target:obj
+ }
+ public static class Names {
+  public const string Title = "Title"; // target:title
+ }
+ public class Store {
+  public DataColumn Find(DataColumnCollection columns) {
+   return columns.Cast<DataColumn>().FirstOrDefault(column => column.ColumnName.Match(Names.Title)); // call:text
+  }
+ }
+}

@@ -1,0 +1,16 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+ public static class Ext {
+  public static bool Match(this string text, string name) => true; // target:text
+  public static bool Match(this object text, object name) => false; // target:obj
+  public static DataColumn FirstOrDefault(this IEnumerable<DataColumn> values, Func<object,bool> pred) => null; // target:custom
+ }
+ public class Store {
+  public DataColumn Find(DataColumnCollection columns) {
+   return columns.Cast<DataColumn>().FirstOrDefault(column => column.Match("x")); // skip
+  }
+ }
+}
