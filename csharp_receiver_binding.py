@@ -8464,10 +8464,22 @@ class ReceiverBindings:
                 return None
             generic_base, generic_interfaces = info[7] if len(info) >= 8 else (None, ())
             generic = ([generic_base] if generic_base else []) + list(generic_interfaces)
-            if sum(base is None for base in info[1]) != len(generic):
+            closed = info[38].get('ConcreteInterfaces', ()) if len(info) > 38 and isinstance(info[38], dict) else ()
+            if (not isinstance(closed, (tuple,list)) or
+                    sum(base is None for base in info[1]) != len(generic) + len(closed)):
                 return None
+            closed_definitions = []
+            for signature in closed:
+                if (not isinstance(signature,str) or not signature.startswith('external::') or
+                        not self.exact_closed_nominal_slot(owner, signature)):
+                    return None
+                parts = generic_parts(signature)
+                if (not parts or self.external_types.get(parts[0][10:], (None,))[0] != 'interface'):
+                    return None
+                closed_definitions.append(parts[0][10:])
             pending.extend(base for base in info[1] if base is not None)
             pending.extend(parent[0] for parent in generic)
+            pending.extend(closed_definitions)
         if 'System.Collections.IEnumerable' not in seen or not self.external_extension_safe(
                 (owner, 'external::' + enumerable), 'Cast'):
             return None

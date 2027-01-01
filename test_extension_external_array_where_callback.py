@@ -113,5 +113,41 @@ class AnonymousReflectionPipelineTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 2)
 
+class ClosedCliCollectionCastTests(unittest.TestCase):
+    def test_closed_generic_ancestry_must_be_complete_and_nonquery(self):
+        fixture = ROOT / 'tests/binding/extension_closed_cli_collection_cast_action.cs.fixture'
+        source = fixture.read_text().replace('// call:each','// skip')
+        metadata = json.loads(fixture.with_name('extension_closed_cli_collection_cast_action.json').read_text())
+        for problem in ('missing', 'count', 'unknown_slot', 'queryable', 'source_cast'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                collection = data['System.Text.RegularExpressions.MatchCollection']
+                if problem == 'missing':
+                    collection[:] = collection[:38]
+                elif problem == 'count':
+                    collection[38]['ConcreteInterfaces'].pop()
+                elif problem == 'unknown_slot':
+                    collection[38]['ConcreteInterfaces'][0] = (
+                        'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<external::Missing>')
+                elif problem == 'queryable':
+                    collection[38]['ConcreteInterfaces'][0] = (
+                        'external::System.Linq.IQueryable' + chr(96) +
+                        '1<external::System.Text.RegularExpressions.Match>')
+                else:
+                    text = text.replace('static class Walkers {', '''
+    class AlternateSequence {
+        public void Each(Action<Match> action) {}
+    }
+    static class Alternative {
+        public static AlternateSequence Cast<T>(this MatchCollection source) => new AlternateSequence(); // target:cast
+    }
+    static class Walkers {''')
+                    text = text.replace('// skip', '// call:cast')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 1)
+
 if __name__ == '__main__':
     unittest.main()
