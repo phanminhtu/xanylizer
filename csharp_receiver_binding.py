@@ -9197,6 +9197,36 @@ class ReceiverBindings:
                 return 'type', (owner, element + '[]')
         return None
 
+    def direct_list_property_select_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """A direct scalar selector on an exact CLR List<T> source member chain."""
+        from csharp_method_candidates import SCALAR_TYPES
+        if (not invocation or invocation.has_error or method.type not in ('method_declaration', 'constructor_declaration') or
+                collection.type != 'member_access_expression' or expression.has_error or
+                not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        root, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
+            return None
+        element = parts[1][0]
+        target = self.resolve((owner, element))
+        if not element.startswith('global::') or target not in self.classes or not self.exact_closed_nominal_slot(owner, element):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if self.scalar_member(target, spelling, owner, False, (owner, element)) not in SCALAR_TYPES:
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
+                                                         namespaces, allow_exact_list=True) if namespaces else None
+
     def nested_list_select_member_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
         """Prove a direct nested-class List selector used to return an enumerator."""
         if (not invocation or invocation.has_error or method.type != 'method_declaration' or
@@ -9437,6 +9467,9 @@ class ReceiverBindings:
             nested = self.nested_list_select_member_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
             if nested:
                 return 'type', nested
+            direct = self.direct_list_property_select_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if direct:
+                return 'type', direct
             scoped = self.scoped_select_after_source_pipeline(invocation, expression, collection, method, owner, raw, codec, aliases)
             if scoped:
                 return 'type', scoped
