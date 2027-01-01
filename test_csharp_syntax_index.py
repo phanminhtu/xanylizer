@@ -18,6 +18,12 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_lexical_pattern_and_return_out_guards_abstain_on_unproved_paths(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/lexical_pattern_and_return_out_guards.cs.fixture'), 9)
+
     def test_ordered_group_foreach_requires_exact_comparer_overload_and_slots(self):
         import runpy
         root = Path(__file__).resolve().parent

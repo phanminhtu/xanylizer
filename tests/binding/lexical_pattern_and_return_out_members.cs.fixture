@@ -1,0 +1,54 @@
+using System;
+using System.Collections.Generic;
+namespace Demo {
+    public class Table {
+        public string Name { get; set; } // target:name
+    }
+    public class Detail {
+        public Table Table {get;} = new(); // target:table
+    }
+    public class Drop {
+        public Detail Data {get;set;} // target:data
+        public string Value {get;set;} // target:value
+    }
+    public class Tag {
+        public int Min {get;set;} // target:min
+        public int Max {get;set;} // target:max
+    }
+    public class Entry {
+        public bool IsTable {get;set;} // target:is_table
+        public int Kind {get;set;} // target:kind
+    }
+    public class Caller {
+        public void Read(List<object> values) {
+            values.ForEach(value => {
+                if (value is Drop drop) {
+                    _ = drop.Data?.Table.Name; // read:data,table,name
+                    _ = drop.Value; // read:value
+                }
+                if (value is Tag tag) {
+                    _ = tag.Min; // read:min
+                    _ = tag.Max; // read:max
+                }
+            });
+        }
+        public string Choose(object descriptor, bool valid) =>
+            valid && descriptor is Detail child
+                ? child.Table.Name : ""; // read:table,name
+        public string ChooseFalse(object descriptor) =>
+            descriptor is not Detail child ? "" :
+                child.Table.Name; // read:table,name
+        public void ReadFalse(List<object> values) {
+            values.ForEach(value => {
+                if (value is not Tag tag) return;
+                else _ = tag.Min; // read:min
+            });
+        }
+        public bool Check(Dictionary<string, Entry> entries, string key) {
+            return entries != null &&
+                entries.TryGetValue(key, out Entry metadata) &&
+                metadata.IsTable && // read:is_table
+                metadata.Kind == 1; // read:kind
+        }
+    }
+}

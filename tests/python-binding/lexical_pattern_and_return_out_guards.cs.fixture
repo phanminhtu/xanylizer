@@ -1,0 +1,49 @@
+using System;
+using System.Collections.Generic;
+namespace Demo {
+    public class Item {
+        public int Number { get; set; } // target:number
+        public bool Active { get; set; } // target:active
+    }
+    public class Caller {
+        public void FalseBranch(List<object> items) {
+            items.ForEach(value => {
+                if (value is Item item) {}
+                else _ = item.Number; // skip
+            });
+        }
+        public void SeparateScope(List<object> items) {
+            items.ForEach(value => {
+                if (value is Item item) {}
+            });
+            items.ForEach(value => {
+                _ = item.Number; // skip
+            });
+        }
+        public void NestedCapture(List<object> items) {
+            items.ForEach(value => {
+                if (value is Item item) {
+                    Func<int> capture = () => item.Number; // skip
+                }
+            });
+        }
+        public void ShadowedParameter(List<object> items) {
+            items.ForEach(item => {
+                if (item is Item item) _ = item.Number; // skip
+            });
+        }
+        public int FalseConditional(object value) =>
+            value is Item item ? 0 : item.Number; // skip
+        public int TrueConditionalNegated(object value) =>
+            value is not Item item ? item.Number : 0; // skip
+        public bool Disjunction(Dictionary<string,Item> map, string key, bool option) {
+            return (option || map.TryGetValue(key, out Item item)) && item.Active; // skip
+        }
+        public bool ImplicitOut(Dictionary<string,Item> map, string key) {
+            return map.TryGetValue(key, out var item) && item.Active; // skip
+        }
+        public bool Later(Dictionary<string,Item> map, string key) {
+            return item.Active && map.TryGetValue(key, out Item item); // skip
+        }
+    }
+}
