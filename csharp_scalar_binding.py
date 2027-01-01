@@ -827,6 +827,87 @@ def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owne
     return result
 
 
+def class_slot_explicit_instance_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Forward a proved class-constrained class slot to a created source receiver."""
+    from csharp_receiver_binding import static_scope
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type != 'member_access_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or owner not in bindings.classes or '+' in owner or
+            any(c.type == 'type_parameter_list' for c in method.named_children) or static_scope(method, raw, codec)):
+        return None
+    receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not receiver or receiver.type != 'object_creation_expression' or receiver.has_error or not name or name.type != 'generic_name':
+        return None
+    slots = bindings.type_parameters.get(owner, ())
+    actuals = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (len(slots) != 1 or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', slots[0]) or text(actual[0], raw, codec) != slots[0]):
+        return None
+    declaration = method.parent.parent
+    if not declaration or declaration.type != 'class_declaration':
+        return None
+    clauses = [c for c in declaration.named_children if c.type == 'type_parameter_constraints_clause']
+    parts = [c for c in clauses[0].named_children if c.type != 'comment'] if len(clauses) == 1 else []
+    if (len(parts) != 2 or parts[0].type != 'identifier' or text(parts[0], raw, codec) != slots[0] or
+            parts[1].type != 'type_parameter_constraint' or
+            [c.type for c in parts[1].children if c.type != 'comment'] != ['class']):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    reference = bindings.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases or {})
+    target = bindings.resolve(reference)
+    identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+    if (not identifier or target not in bindings.classes or bindings.type_parameters.get(target) or
+            not reference or any(c in reference[1] for c in ('!', '~', '?', '<', '[', chr(96)))):
+        return None
+    spelling = text(identifier, raw, codec).removeprefix('@')
+    group = bindings.generic_source_methods.get((target, spelling), ())
+    if len(group) != 1 or (target, spelling) in bindings.members or (target, spelling) in bindings.nested_names:
+        return None
+    arity, _, signature, _, public, static = group[0]
+    if (arity != 1 or not signature or not public or static or signature.params or any(signature.modes) or
+            any(c != (0, 'class', False) for c in signature.constraints)):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) != len(signature) or len(rows) != 2:
+        return None
+    values = []
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+        if len(operands) != 1:
+            return None
+        operand = operands[0]
+        if operand.type == 'member_access_expression':
+            value = bindings.linq_source_member_value(operand, method, owner, raw, codec, aliases or {})
+            if value not in SCALAR_TYPES | {'object'}:
+                return None
+        elif operand.type == 'identifier':
+            root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+            ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            nominal = bindings.resolve(ref)
+            if (nominal not in bindings.classes or bindings.type_parameters.get(nominal) or
+                    not ref or any(c in ref[1] for c in ('!', '~', '?', '<', '[', chr(96)))):
+                return None
+            value = '@global::' + nominal.replace('+', '.')
+        else:
+            return None
+        values.append(value)
+    if list(signature) != values:
+        return None
+    result = ScalarArguments(values, [None] * len(values), ('!caller',))
+    result.caller_generic_constraint = (0, 'class', False)
+    result.caller_generic_forwarding = target
+    return result
+
+
 def explicit_open_caller_forwarding(invocation, method, raw, codec, bindings, owner, aliases):
     """Forward a complete declared parameter vector to a proved source receiver."""
     f = invocation.child_by_field_name('function')
@@ -1913,6 +1994,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 invocation, method, raw, codec, bindings, owner, aliases) or unconstrained_explicit_lexical_slot_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or declared_params_forwarding_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases) or open_constructor_caller_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or class_slot_explicit_instance_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(

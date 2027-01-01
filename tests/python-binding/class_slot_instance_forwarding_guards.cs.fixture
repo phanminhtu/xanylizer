@@ -1,0 +1,25 @@
+using System.Collections.Generic;
+namespace N {
+public class Filter {}
+public class Table { public string ViewName {get;set;} }
+public class Base { public Table Table {get;} = new Table(); }
+public class Service {
+    public List<T> Read<T>(string name,Filter filter) where T:class => null; // target:read
+    public List<T> Other<T>(string name,Filter filter) where T:class => null; // target:other
+    public List<T> Other<T>(object name,Filter filter) where T:class => null;
+}
+public class Unconstrained<T> : Base {
+    public List<T> Load(Filter filter) => new Service().Read<T>( // skip
+        Table.ViewName,filter);
+}
+public class Wrong<T> : Base where T:struct {
+    public List<T> Load(Filter filter) => new Service().Read<T>( // skip
+        Table.ViewName,filter);
+}
+public class Known<T> : Base where T:class {
+    public List<T> Ambiguous(Filter filter) => new Service().Other<T>( // skip
+        Table.ViewName,filter);
+    public List<T> Unknown(Filter filter) => new Service().Read<T>( // skip
+        Unknown.ViewName,filter);
+}
+}

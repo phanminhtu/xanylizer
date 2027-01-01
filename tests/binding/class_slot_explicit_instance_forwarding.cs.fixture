@@ -1,0 +1,17 @@
+using System.Collections.Generic;
+namespace N {
+public class Filter { public string Name {get;set;} }
+public class Table { public string ViewName {get;set;} }
+public class Base { public Table Table {get;} = new Table(); }
+public class Service {
+    public List<T> Read<T>(string name, Filter filter) where T:class => null; // target:read
+}
+public class Reader<T> : Base where T:class {
+    public List<T> Items;
+    public void Load(string name) {
+        var filter = new Filter();
+        if(name!=null) filter.Name=name;
+        Items = new Service().Read<T>(Table.ViewName,filter); // call:read
+    }
+}
+}

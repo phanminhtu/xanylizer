@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_class_slot_forwarding_requires_exact_class_constraint_and_group(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/class_slot_instance_forwarding_guards.cs.fixture'), 4)
+
+
     def test_using_resource_parameter_vector_rejects_body_unknown_and_local(self):
         import runpy
         from pathlib import Path
