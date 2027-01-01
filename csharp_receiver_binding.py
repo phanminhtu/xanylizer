@@ -257,7 +257,7 @@ def static_type_position_only_shadow(method, node, spelling, raw, codec, binding
 
 
 @lru_cache(maxsize=4096)
-def local_scope_ranges(method, raw, codec):
+def local_scope_ranges(method, raw, codec, excluded_query=None):
     """Index possible local shadows once; simple block declarations have ranges.
 
     A None value denotes an opaque/whole-body blocker. It deliberately keeps
@@ -277,6 +277,8 @@ def local_scope_ranges(method, raw, codec):
 
     while pending:
         node = pending.pop()
+        if node == excluded_query:
+            continue  # Only used for the initial, pre-range-variable from source.
         if node != method and node.type in ('lambda_expression', 'anonymous_method_expression'):
             continue
         if node.type == 'implicit_parameter':
@@ -8914,6 +8916,36 @@ class ReceiverBindings:
             return None
         return ('linq_iteration', (root, owner, operation)) if reference and reference[1].endswith('[]') else None
 
+    def initial_query_source_implicit_member(self, node, method, owner, raw, codec):
+        """First from collection evaluates before the query introduces a range variable."""
+        if node.type != 'identifier' or method.type != 'method_declaration' or method.has_error or static_scope(method, raw, codec):
+            return None
+        chain = node
+        while chain.parent and chain.parent.type == 'member_access_expression' and chain.parent.child_by_field_name('expression') == chain:
+            chain = chain.parent
+        clause = chain.parent
+        if chain == node or not clause or clause.type != 'from_clause':
+            return None
+        query = clause.parent
+        if not query or query.type != 'query_expression' or query.has_error:
+            return None
+        clauses = [c for c in query.named_children if c.type != 'comment']
+        parts = [c for c in clause.named_children if c.type != 'comment']
+        variable = clause.child_by_field_name('name')
+        if (not clauses or clauses[0] != clause or not variable or not parts or parts[-1] != chain):
+            return None
+        current = query.parent
+        while current != method:
+            if not current or current.type in SCOPED_EXPRESSIONS:
+                return None
+            current = current.parent
+        name = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        scopes = local_scope_ranges(method, raw, codec, excluded_query=query)
+        if (scopes is None or name in scopes or self.static_imports(method) or
+                not self.declared_value_member(owner, name)):
+            return None
+        return 'member', (owner, name)
+
     def implicit_member(self, node, method, owner, raw, codec, shadows):
         if node.type != 'identifier':
             return None
@@ -8938,7 +8970,8 @@ class ReceiverBindings:
                 if names is None or name in names:
                     return None
             elif current.type in SCOPED_EXPRESSIONS - {'lambda_expression', 'anonymous_method_expression'}:
-                return None
+                return (self.initial_query_source_implicit_member(node, method, owner, raw, codec)
+                        if current.type == 'query_expression' else None)
             current = current.parent
         scoped = anonymous_shadows(node, method, raw, codec)
         outer = enclosing_shadows(method, raw, codec) if method.type == 'local_function_statement' else set()

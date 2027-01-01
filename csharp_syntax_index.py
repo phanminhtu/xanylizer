@@ -1877,7 +1877,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if (names is not None and scoped is not None and spelling not in scoped and
                                 (spelling not in names or parent.type != 'local_function_statement' and
                                  not (parent.type in ('property_declaration', 'indexer_declaration', 'event_declaration') and spelling == 'value') and
-                                 disjoint_local_shadow(parent, node, spelling, projected, codec)) and
+                                 disjoint_local_shadow(parent, node, spelling, projected, codec) or
+                                 access == 1 and bindings.initial_query_source_implicit_member(node, parent, owner, projected, codec)) and
                                 owner in bindings.kinds):
                             at = source_position(raw, node, codec, file)
                             enclosing = source_position(raw, member, codec, file)

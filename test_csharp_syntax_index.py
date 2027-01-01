@@ -146,6 +146,20 @@ class SyntaxIndexTests(unittest.TestCase):
             info.write_text(json.dumps(metadata), encoding='utf-8')
             self.assertEqual(run_case(case), 3)
 
+    def test_initial_query_source_member_excludes_later_and_nested_scopes(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/initial_query_source_members.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace('// read:grid,data,rows', '// skip')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            for bad in (source.replace('from int row in Grid.Data.Rows // skip', 'from int x in new[] { 1 } from int row in Grid.Data.Rows // skip'),
+                        source.replace('from int row in Grid.Data.Rows // skip', 'from int row in new[] { 1 } where Grid.Data.Rows.Length > 0 // skip'),
+                        source.replace('public int Run() {', 'public int Run(Container Grid) {')):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 2)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
