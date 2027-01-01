@@ -2283,11 +2283,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if field_initializer:
                 if receiver is None and arity is None:
                     values = bindings.field_static_out_arguments(node, parent, owner, projected, codec, aliases)
+                    route = 'verified_field_static_out'
+                    if values is None:
+                        values = bindings.field_static_positional_arguments(node, parent, owner, projected, codec, aliases)
+                        route = 'verified_field_static_positional'
                     if values is not None:
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-                        calls.append((('verified_field_static_out', owner), target, owner, file, at['line'], at['column'],
+                        calls.append(((route, owner), target, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], values, 'unqualified', None, len(values)))
                 continue
             if receiver and receiver.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal',
@@ -2983,7 +2987,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((declaring, candidates[0], owner, enclosing, file, line, column, 0))
                 continue
             # Keep the shared declaration-signature index intact for later deferred calls.
-            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_static_out':
+            if isinstance(target_owner, tuple) and target_owner[0] in ('verified_field_static_out', 'verified_field_static_positional'):
                 declaring = target_owner[1]
                 if (declaring, target) in nonmethods:
                     continue
@@ -3001,7 +3005,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     selected = select_overload(arguments, list(candidate_group_signatures), candidate_group_signatures,
                                                require_scalar=True, bindings=bindings)
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-                    if selected is not None and enclosing is not None:
+                    if (selected is not None and enclosing is not None and
+                            (target_owner[0] == 'verified_field_static_out' or
+                             list(candidate_group_signatures[selected]) == arguments and
+                             not any(candidate_group_signatures[selected].modes))):
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_type_shadow_array':

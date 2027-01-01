@@ -5978,6 +5978,64 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def field_static_positional_arguments(self, invocation, field, owner, raw, codec, aliases):
+        """Exact fixed positional arguments from a proven static field delegate body."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        function = invocation.child_by_field_name('function')
+        args = invocation.child_by_field_name('arguments')
+        if not function or function.type != 'identifier' or not args or invocation.has_error:
+            return None
+        spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        if ((owner, spelling) not in self.method_returns or (owner, spelling) in self.members or
+                (owner, spelling) in self.nested_names or self.static_imports(field)):
+            return None
+        parameters = self.field_lambda_context(invocation, field, owner, raw, codec, aliases)
+        shadows = anonymous_shadows(invocation, field, raw, codec)
+        if not parameters or shadows is None or spelling in shadows:
+            return None
+        expression = invocation.parent
+        while expression and expression != field and expression.type != 'lambda_expression':
+            expression = expression.parent
+        if not expression or expression.type != 'lambda_expression' or not any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                for c in expression.named_children):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if not rows or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return None
+        values = []
+        for row in rows:
+            operands = [c for c in row.children if c.type != 'comment']
+            if len(operands) != 1 or operands[0].type not in ('identifier', 'member_access_expression'):
+                return None
+            operand = root = operands[0]
+            while root.type == 'member_access_expression':
+                root = root.child_by_field_name('expression')
+                if not root:
+                    return None
+            name = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
+            reference = parameters.get(name) if root.type == 'identifier' else None
+            if not reference:
+                return None
+            if operand != root:
+                if not reference[1].startswith('external::'):
+                    return None
+                reference = self.external_expression_reference(operand, field, owner, raw, codec, aliases,
+                                                               root=(name, reference))
+            if not reference:
+                return None
+            value = reference[1]
+            if (value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}):
+                values.append(value[1:])
+            elif value.startswith('external::') and value[10:] not in self.types and self.external_types.get(value[10:], (None,))[0] in ('class', 'struct', 'interface'):
+                values.append('@' + value)
+            elif value.startswith('global::') and self.resolve(reference) in self.classes and not any(c in value for c in ('<', '!', '~')):
+                values.append('@' + value)
+            else:
+                return None
+        return values
+
     def field_static_out_arguments(self, invocation, field, owner, raw, codec, aliases):
         """Exact object getter + typed out int in a proved static field lambda."""
         from csharp_scalar_binding import ScalarArguments

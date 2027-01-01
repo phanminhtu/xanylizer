@@ -18,6 +18,27 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_static_field_positional_requires_exact_delegate_and_no_unknown_arguments(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_field_lambda_positional.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('static_field_lambda_positional.json').read_text())
+        skipped = source.replace('// call:apply', '// skip').replace('// call:other', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(skipped.replace('static (form, band, name, e)', '(form, band, name, e)'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped.replace('Apply(form, name, e.TypedValue.Value)', 'Apply(form, name, Unknown(e))').replace('Apply(form, name, e)', 'Apply(form, name, Unknown(e))'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped)
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][10] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_source_enum_dictionary_scalar_operand_requires_exact_key_and_cli_slot(self):
         import runpy
         root = Path(__file__).resolve().parent
