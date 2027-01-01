@@ -557,6 +557,7 @@ class ReceiverBindings:
         self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.own_external_nominal_returns = {}
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}

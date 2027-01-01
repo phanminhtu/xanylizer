@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (single_nominal_source_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -1034,6 +1034,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        # An exact ordinary own method may return a CLR
+                        # class. Keep every competing source declaration as
+                        # a row, including unsupported/unknown signatures.
+                        external_row = None
+                        if (supported and not node.has_error and 'static' not in modifiers and
+                                reference and reference[1].startswith('external::') and
+                                reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class'):
+                            sig = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
+                            if (sig is not None and not sig.generic_arity and not sig.params and not sig.constraints and
+                                    not any(sig.optional) and not any(sig.modes)):
+                                external_row = sig, '@' + reference[1]
+                        if external_row is not None:
+                            bindings.own_external_nominal_returns.setdefault((owner, spelling), []).append(external_row)
+
                         if (supported and not node.has_error and 'static' not in modifiers and
                                 returns.type in ('generic_name', 'qualified_name')):
                             value = bindings.value_type(returns, projected, codec, owner, node, aliases)
@@ -2713,6 +2728,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 ordinary_arguments = (own_params_capture_argument(
                     node, parent, projected, codec, bindings, owner, aliases) or
                     own_fixed_capture_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if ordinary_arguments is None and arity is None:
+                ordinary_arguments = single_nominal_source_arguments(node, parent, projected, codec, bindings,
+                                                                      owner, aliases)
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] == 'type'):
                 ordinary_arguments = switch_ref_field_arguments(node, parent, projected, codec,

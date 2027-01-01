@@ -143,6 +143,35 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_nominal_source_argument_fallback_requires_exact_complete_return_and_capture(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/exact_nominal_argument_source_result.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('exact_nominal_argument_source_result.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            getter_skip = source.replace(': Receive( // call:stream', ': Receive( // skip')
+            wrap_skip = source.replace('return Receive( // call:stream', 'return Receive( // skip')
+            capture_skip = source.replace('// call:row', '// skip')
+            uri_skip = source.replace('// call:uri', '// skip')
+            for variant in (
+                    getter_skip.replace('internal Stream ClientStream', 'private Stream ClientStream'),
+                    wrap_skip.replace('private Stream Wrap(Stream item)', 'private object Wrap(Stream item)'),
+                    wrap_skip.replace('private Stream Wrap(Stream item) => item;', 'private Stream Wrap(Stream item) => item; private Stream Wrap<T>(T item) => null;').replace('// call:wrap',''),
+                    capture_skip.replace('DataRow sale =', 'var sale ='),
+                    capture_skip.replace('rows.Visit(element =>', 'rows.Visit(static element =>'),
+                    source.replace('// call:uri', '// call:obj').replace('class DerivedClient : HttpClient {}', 'class DerivedClient : HttpClient { public new object BaseAddress {get;} }')):
+                case.write_text(variant)
+                self.assertGreaterEqual(run_case(case), 5)
+            metadata['System.Net.Http.HttpClient'][4] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(uri_skip)
+            self.assertGreaterEqual(run_case(case), 5)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent
