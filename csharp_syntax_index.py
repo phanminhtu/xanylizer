@@ -3862,6 +3862,64 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     return declaring
             return None
 
+        def noninvocable_integer_property_destination(receiver, receiver_reference, name, arguments, count):
+            """Explicit new-instance call through an exact non-invocable source property."""
+            from csharp_receiver_binding import generic_parts
+            if (count != 2 or arguments is None or list(arguments) != ['object', 'object'] or
+                    any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                    getattr(arguments, 'type_arguments', ()) or receiver not in bindings.classes or
+                    bindings.type_parameters.get(receiver) or '<' in receiver_reference[1] or
+                    name.removeprefix('.') in {'Equals', 'GetHashCode', 'GetType', 'ToString'}):
+                return None
+            current, reference, visited, crossed = receiver, receiver_reference, set(), False
+            while current:
+                if (current in visited or current not in bindings.classes or current in bindings.incomplete_type_bases or
+                        (current, name.removeprefix('.')) in bindings.nested_names):
+                    return None
+                visited.add(current)
+                slots = bindings.type_parameters.get(current, ())
+                parts = generic_parts(reference[1])
+                if slots:
+                    if (not parts or len(parts[1]) != len(slots) or
+                            not all(slot.startswith('global::') and not any(c in slot for c in '!~?<>[]') and
+                                    bindings.exact_pair_slot(receiver, slot) for slot in parts[1])):
+                        return None
+                elif parts:
+                    return None
+                group = methods.get((current, name), ())
+                if (current, name) in nonmethods:
+                    # In method-invocation lookup a simple Int32 property
+                    # is not invocable. Do not skip a delegate, dynamic,
+                    # field, event, nested type or unknown property.
+                    declarations = [(n, kind) for n, kind, *_ in rows_by_owner.get(current, ()) if n == name]
+                    prop = bindings.scalar_members.get((current, name.removeprefix('.')))
+                    if (crossed or not slots or group or declarations != [(name, 'Property')] or
+                            not prop or prop[:4] != ('int', False, True, True)):
+                        return None
+                    crossed = True
+                elif group:
+                    if not crossed or slots or len(group) != 1:
+                        return None
+                    symbol = group[0]
+                    row = rows_by_owner[current][symbol]
+                    key = current, *row[2:5]
+                    info, sig = method_info.get(key, {}), all_signatures.get(key)
+                    if (not info.get('public') or not info.get('inherited') or info.get('static') or
+                            not info.get('supported') or info.get('arity') or info.get('override') or
+                            not sig or sig.generic_arity or sig.params or sig.constraints or any(sig.modes) or
+                            len(sig) != 3 or list(sig[:2]) != list(arguments) or not sig.optional[2] or
+                            not sig[2].startswith('@global::') or any(c in sig[2] for c in '!~?<>[]') or
+                            bindings.resolve((current, sig[2][1:])) not in bindings.classes):
+                        return None
+                    return current if select_overload(arguments, [symbol], {symbol: sig},
+                                                       require_scalar=True, bindings=bindings) == symbol else None
+                base = bindings.bases.get(current)
+                reference = bindings.substitute(reference, base)
+                if not reference:
+                    return None
+                current = bindings.resolve(reference, base=True)
+            return None
+
         def exact_base_override_destination(caller, name, arguments, count):
             # A base-qualified call bypasses the caller's own override. A
             # complete source chain of exact override signatures denotes the
@@ -4438,6 +4496,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                  nearest_using_arguments.get((file, line, column, owner)))
                             target_owner = nearest_exact_inherited_destination(
                                 receiver_owner, target, nearest_arguments, count, False, typed=True)
+                            if (not target_owner and receiver_kind == 'object_creation_expression' and
+                                    arguments is not None):
+                                target_owner = noninvocable_integer_property_destination(
+                                    receiver_owner, receiver_reference, target, arguments, count)
                             typed_nearest_exact = bool(target_owner)
                             if typed_nearest_exact:
                                 arguments = nearest_arguments

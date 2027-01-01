@@ -1,0 +1,18 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+ public class Filter {}
+ public class Root : IDisposable {
+    public void Dispose() {}
+    public int Count(object column=null, object value=null, Filter options=null) => 1; // target:count
+ }
+ public class Series<T> : Root where T:class {
+    public List<T> Items = new List<T>(); // target:items
+    public new int Count => Items.Count; // read:items
+ }
+ public class Entry : Series<Entry> {}
+ public static class Screen {
+    public static bool A(object key=null, object value=null) { return new Entry().Count(key,value)>1; } // call:count
+    public static bool B(object key=null, object value=null) { if(new Entry().Count(key,value)>1) return true; return false; } // call:count
+ }
+}
