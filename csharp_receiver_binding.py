@@ -4679,6 +4679,12 @@ class ReceiverBindings:
         if node.type not in ('member_access_expression', 'element_access_expression'):
             return None
         if root is None and node.type == 'element_access_expression':
+            # A selected source indexer retains its declared CLR result type.
+            # This is not an external indexer inferred from its key spelling.
+            selected = self.source_indexer_result_reference(node, method, owner, raw, codec, aliases)
+            if (selected and selected[1].startswith('external::') and
+                    selected[1][10:] in self.external_types and selected[1][10:] not in self.types):
+                return selected
             from csharp_extension_binding import dictionary_element_reference
             nominal = dictionary_element_reference(node, method, owner, raw, codec, self, aliases)
             if nominal and nominal[1].startswith(('external::', '#')):
