@@ -1,0 +1,32 @@
+using System;
+using System.IO;
+using System.Data;
+using E;
+namespace N {
+    static class Store {
+        public static void Put(string key, byte[] data = null) {} // target:vector
+        public static void Put(string key, Stream stream) {}
+        public static void Put(string key, (int width, int height) size, byte[] data = null) {}
+        public static void Put(string key, int width, int height, byte[] data = null) {}
+    }
+    class Layout { public string Key { get; set; } }
+    class Reader {
+        public string ValueKey { get; set; }
+        void Rows(DataRow[] rows) {
+            foreach (DataRow row in rows) {
+                Layout layout = new Layout();
+                Store.Put(layout.Key, row["Image"].Vector()); // call:vector,vectorproducer
+            }
+        }
+        void Run(Exception e) {
+            Store.Put(e.Text(ValueKey), e.Bytes("Image")); // call:vector,text,bytes
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string Text(this Exception value, string column) => ""; // target:text
+        public static byte[] Bytes(this Exception value, string column) => new byte[0]; // target:bytes
+        public static byte[] Vector(this object value) => new byte[0]; // target:vectorproducer
+    }
+}

@@ -2703,6 +2703,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('verified_array_callback', owner)
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if (ordinary_arguments is None and arity is None and receiver is not None and
+                    isinstance(target_owner, tuple) and target_owner[0] in ('name', 'static_type')):
+                type_reference = target_owner[1][2] if target_owner[0] == 'name' else target_owner[1]
+                if bindings.resolve(type_reference) in bindings.classes:
+                    ordinary_arguments = extensions.source_string_byte_vector_arguments(
+                        node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
             if static_ref_position:
                 if ordinary_arguments is None or not any(getattr(ordinary_arguments, 'modes', ())):
                     continue

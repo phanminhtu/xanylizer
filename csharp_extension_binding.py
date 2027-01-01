@@ -831,6 +831,58 @@ class ExtensionBindings:
                                 return True
         return declared_array_element(node, method, owner, raw, codec, bindings, aliases, allow_using=True) == 'byte'
 
+    def source_string_byte_vector_arguments(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact two positional arguments, with a scoped source extension vector result."""
+        from csharp_scalar_binding import ScalarArguments, scalar_arguments
+
+        if (not namespaces or self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or node.has_error):
+            return None
+        args = node.child_by_field_name('arguments')
+        rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+        if len(rows) != 2:
+            return None
+        operands = []
+        for row in rows:
+            children = [child for child in row.children if child.type != 'comment']
+            if row.type != 'argument' or row.child_by_field_name('name') or len(children) != 1:
+                return None
+            operands.append(children[0])
+        first, second = operands
+        if second.type != 'invocation_expression':
+            return None
+        function = second.child_by_field_name('function')
+        name = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if (not any(row[0] in namespaces and (row[1] in self.byte_vector_returns or
+                    row[1] in self.object_byte_vector_returns) for row in self.methods.get(spelling, ())) or
+                not self.cli_extension_absent(spelling, bindings, namespaces) or
+                not self.exact_byte_vector(second, method, owner, raw, codec, bindings, aliases, namespaces)):
+            return None
+        if first.type == 'member_access_expression':
+            string_value = bindings.linq_source_member_value(first, method, owner, raw, codec, aliases)
+        elif first.type == 'invocation_expression':
+            inner = first.child_by_field_name('function')
+            receiver = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
+            member = inner.child_by_field_name('name') if receiver else None
+            if not member or member.type != 'identifier':
+                return None
+            name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+            if (not any(row[0] in namespaces and self.scalar_returns.get(row[1]) == 'string'
+                        for row in self.methods.get(name, ())) or not self.cli_extension_absent(name, bindings, namespaces)):
+                return None
+            reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
+            values = scalar_arguments(first, method, raw, codec, bindings, owner, aliases)
+            if not reference or not reference[1].startswith('external::') or values is None:
+                return None
+            location = self.resolve_external_nominal(name, '@' + reference[1], len(values), namespaces, values, bindings)
+            string_value = self.scalar_returns.get(location)
+        else:
+            return None
+        return ScalarArguments(['string', 'byte[]'], [None, None]) if string_value == 'string' else None
+
     def exact_byte_vector_zero_call(self, invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
         """Select an exact byte[] extension or a proved sole object fallback."""
         if self.static_import or not namespaces or invocation.has_error:
