@@ -11865,7 +11865,9 @@ class ReceiverBindings:
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         # Do not intercept an existing instance or competing method group.
-        if self.callback_parameter_groups.get((target, name)) != [((1, 1), (('string',), True))]:
+        group = self.callback_parameter_groups.get((target, name), ())
+        if (len(group) != 1 or group[0][0] not in ((0, 1), (1, 1)) or
+                group[0][1] != (('string',), True)):
             return None
         root = self.receiver(receiver, method, owner, raw, codec, aliases)
         if not root or root[0] != 'type' or self.resolve(root[1]) != target:

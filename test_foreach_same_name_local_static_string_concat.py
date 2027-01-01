@@ -23,6 +23,7 @@ class ForeachSameNameLocalStaticConcatTests(unittest.TestCase):
 
     def test_exact_local_type_and_two_string_operands(self):
         self.check(self.source)
+        self.check(self.source.replace("ReadPaths(string path = null)", "ReadPaths(string path)"))
         # The route must not intercept an otherwise valid instance call.
         self.check(self.source.replace('public static List<string> ReadPaths', 'public List<string> ReadPaths'))
         guarded = self.source.replace('// call:path', '// read:attachment,filename')
@@ -33,7 +34,7 @@ class ForeachSameNameLocalStaticConcatTests(unittest.TestCase):
             guarded.replace('public string FileName', 'public object FileName'),
             guarded.replace('public static string Attachment', 'public static object Attachment'),
             guarded.replace('Loader.ReadPaths(Settings', 'Loader.ReadPaths(path: Settings'),
-            guarded.replace('public static List<string> ReadPaths(string path)', 'public static List<string> ReadPaths(object path)'),
+            guarded.replace('public static List<string> ReadPaths(string path = null)', 'public static List<string> ReadPaths(object path = null)'),
             guarded.replace('public class Loader {', 'public class Loader { public static List<string> ReadPaths(int value) => null;'),
         ):
             self.check(source)

@@ -4197,7 +4197,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (info.get('public') and info.get('static') and info.get('supported') and
                             signature and list(signature) == ['string'] and not signature.generic_arity and
                             not signature.params and not signature.constraints and not any(signature.modes) and
-                            not any(signature.optional)):
+                            count == 1 and list(arguments or ()) == ['string']):
+                        # The entire ordinary signature is supplied. A
+                        # default on this one string formal is unused.
                         edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_instance_positional':

@@ -8,7 +8,7 @@ namespace N {
    public static class Path { public static string Attachment = ""; } // target:attachment
  }
  public class Loader {
-   public static List<string> ReadPaths(string path) => new List<string>(); // target:path
+   public static List<string> ReadPaths(string path = null) => new List<string>(); // target:path
  }
  public class Screen {
     public void Process(object id) {
