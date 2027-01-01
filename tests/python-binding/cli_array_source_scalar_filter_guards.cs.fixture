@@ -1,6 +1,6 @@
 using System.Data;
 namespace Sample {
- public class Result { public bool HasAnything() => true; }
+ public class Result { public bool HasAnything() => true; } // target:actual
  public class LocalTable {
   public Result Select(string value) => new Result(); // target:localSelect
  }
@@ -8,7 +8,7 @@ namespace Sample {
   public DataTable Table { get; set; }
   public bool Run() {
    var Table = new LocalTable();
-   return Table.Select("").HasAnything(); // call:localSelect
+   return Table.Select("").HasAnything(); // call:localSelect,actual
   }
  }
  public static class Extensions {

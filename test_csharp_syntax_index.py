@@ -143,6 +143,30 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_operator_parameter_calls_require_exact_receiver_slots_and_complete_group(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/operator_parameter_instance_calls.cs.fixture'
+        source = original.read_text()
+        print_skip = source.replace('// call:print', '// skip')
+        bag_skip = source.replace('// call:bag', '// skip')
+        stringify_skip = source.replace('// call:stringify', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    print_skip.replace('Builder.Print(s);', 'Builder.Print("literal");'),
+                    print_skip.replace('public void Print(string', 'private void Print(string'),
+                    print_skip.replace('public void Print(string value = "") {}',
+                                       'public void Print(string value = "") {} public void Print(object value) {}'),
+                    print_skip.replace('public void Print(string', 'public void Print(object'),
+                    stringify_skip.replace('public new string ToString()', 'public override string ToString()'),
+                    bag_skip.replace('public void Add(T child) {} // target:bag', 'public void Add(object child) {} // target:bag'),
+                    bag_skip.replace('operator +(Bag<T> t, T child)', 'operator +(Bag<int> t, T child)'),
+                    bag_skip.replace('t.Add(child); // skip', 'System.Action action = () => t.Add(child); // skip', 1)):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 5)
+
     def test_switch_section_ref_scalar_local_requires_same_case_mutability_and_exact_mode(self):
         import runpy
         root = Path(__file__).resolve().parent

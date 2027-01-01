@@ -558,6 +558,7 @@ class ReceiverBindings:
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
         self.own_external_nominal_returns = {}
+        self.external_class_result_methods = {}
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
@@ -2610,6 +2611,14 @@ class ReceiverBindings:
             operand = ((owner, '#object') if actual and actual[1] == 'external::System.Type' and
                        static_callback_requires_element(value, parameter, '@external::System.Type', method,
                                                         owner, raw, codec, self, aliases) else None)
+            if operand is None:
+                # A complete source method group may prove a declared CLR
+                # reference return. Validate the downcast below against the
+                # exact target source class's known base chain.
+                result = self._source_instance_result(value, method, owner, raw, codec, aliases,
+                                                      nominal=True, external_class=True)
+                if result:
+                    operand = owner, result[1:]
         else:
             # A direct static source getter/field can supply the cast's
             # nominal reference operand. Its qualifier and visibility have
@@ -2641,6 +2650,14 @@ class ReceiverBindings:
         target = self.resolve(reference)
         if not target or self.kinds.get(target) not in ('class', 'interface', 'record', 'struct'):
             return None
+        if value.type == 'invocation_expression' and operand[1] != '#object':
+            # Only an exact non-generic source class subclass of the
+            # returned CLR class is admitted. The cast itself does not
+            # prove that an arbitrary source class is related.
+            if (target not in self.classes or self.type_parameters.get(target) or
+                    target in self.incomplete_type_bases or not operand[1].startswith('external::') or
+                    not self.implicit_conversion('@global::' + target.replace('+', '.'), '@' + operand[1])):
+                return None
         if value.type == 'member_access_expression' and operand[1] != '#object':
             if any(marker in operand[1] or marker in reference[1] for marker in ('<', '!')):
                 return None
@@ -2981,7 +2998,7 @@ class ReceiverBindings:
         """Prove an exact closed Dictionary instance result with identity arguments."""
         return self._source_instance_result(node, method, owner, raw, codec, aliases, nominal=True, dictionary=True)
 
-    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False):
+    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False, external_class=False):
         from csharp_scalar_binding import scalar_arguments, select_overload, known_enum
         from csharp_method_candidates import SCALAR_TYPES
 
@@ -2994,7 +3011,7 @@ class ReceiverBindings:
         if not receiver or not member or member.type != 'identifier':
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-        if nominal and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
+        if nominal and not external_class and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
             return None
         reference = None
         constructed = not nominal and receiver.type == 'object_creation_expression'
@@ -3064,11 +3081,12 @@ class ReceiverBindings:
                 current = parent
         key = declaring, name
         rows = (self.closed_dictionary_result_methods if dictionary else
+                self.external_class_result_methods if external_class else
                 self.nominal_result_methods if nominal else self.scalar_result_methods).get(key)
         # Every overload must be represented by an exact closed-result
         # signature. Unknown, generic, params and non-dictionary results
         # remain blockers, even if another overload is easy to identify.
-        if dictionary and len(rows or ()) != len(self.nominal_result_methods.get(key, ())):
+        if (dictionary or external_class) and len(rows or ()) != len(self.nominal_result_methods.get(key, ())):
             return None
         if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
             return None
@@ -3123,6 +3141,10 @@ class ReceiverBindings:
                 self.proven_nominal_arguments[node.id] = tuple(values)
                 return value
             return None
+        if external_class:
+            return value if (value and value.startswith('@external::') and
+                             value[11:] not in self.types and
+                             self.external_types.get(value[11:], (None,))[0] == 'class') else None
         if nominal:
             if value and self.resolve(('', value[1:])) in self.classes:
                 # Reuse the exact positional argument types only after the
@@ -6226,6 +6248,82 @@ class ReceiverBindings:
             return None
         return body, (target,inner,signature,bound,action_name)
 
+    def own_multiargument_action_parameter(self, expression, method, owner, raw, codec, aliases):
+        """Exact unqualified own call with supplied scalar/vector slots and Action<T>."""
+        from csharp_extension_binding import declared_array_element
+        from csharp_method_candidates import SCALAR_TYPES
+        from csharp_scalar_binding import value_type
+
+        if (not expression or expression.type != 'lambda_expression' or expression.has_error or
+                method.type != 'method_declaration' or method.has_error or owner not in self.classes or
+                self.type_parameters.get(owner) or owner in self.base_types or owner in self.incomplete_type_bases):
+            return None
+        parameter = expression.child_by_field_name('parameters')
+        body = expression.child_by_field_name('body')
+        argument = expression.parent
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        invocation = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        function = invocation.child_by_field_name('function') if invocation and invocation.type == 'invocation_expression' else None
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'block' or
+                not function or function.type != 'identifier' or invocation.has_error or
+                any(c.type == 'async' for c in expression.children)):
+            return None
+        scope = invocation.parent
+        while scope and scope != method:
+            if scope.type in SCOPED_EXPRESSIONS:
+                return None
+            scope = scope.parent
+        name = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        local = local_names(method, raw, codec)
+        key = owner, name
+        group = self.callback_parameter_groups.get(key)
+        if (scope != method or local is None or name in local or key in self.members or key in self.nested_names or
+                not group or len(group) != 1 or not group[0][1] or not self.callback_group_safe(owner, name, method)):
+            return None
+        formals, static = group[0][1]
+        rows = [c for c in arguments.named_children if c.type != 'comment']
+        if len(rows) != len(formals) or len(rows) < 2 or rows[-1] != argument or static_scope(method, raw, codec) and not static:
+            return None
+        operands = []
+        for row in rows:
+            parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+            if len(parts) != 1 or not parts[0].is_named:
+                return None
+            operands.append(parts[0])
+        if operands[-1] != expression or not formals[-1].startswith('@external::System.Action' + chr(96) + '1<'):
+            return None
+        slots = self.delegate_parameter_types(formals[-1], owner)
+        if (not slots or len(slots) != 1 or not slots[0].startswith('external::') or
+                not self.exact_pair_slot(owner, slots[0]) or self.external_types.get(slots[0][10:], (None,))[0] != 'class'):
+            return None
+        vector = False
+        for operand, formal in zip(operands[:-1], formals[:-1]):
+            if operand.type != 'identifier':
+                return None
+            if formal in SCALAR_TYPES | {'object'}:
+                root = self.receiver(operand, method, owner, raw, codec, aliases)
+                ref = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                if not ref or ref[1] != '#' + formal:
+                    return None
+            elif formal.startswith('@external::') and formal.endswith('[]') and not formal[:-2].endswith('[]'):
+                # A lossy collection reference cannot prove a CLR vector.
+                # Preserve exact parameter/local vectors and a dominating
+                # explicitly typed declaration in an earlier out argument.
+                if declared_array_element(operand, method, owner, raw, codec, self, aliases) != formal[:-2]:
+                    kind = self.explicit_out_kind(operand, method, raw, codec)
+                    if not kind or value_type(kind, raw, codec, self, owner, method, aliases) != formal:
+                        return None
+                if not self.exact_pair_slot(owner, formal[1:-2]):
+                    return None
+                vector = True
+            else:
+                return None
+        if not vector:
+            return None
+        # No inferred type arguments, omitted optional formals or overload
+        # ranking. The exact source group and delegate supply the slot.
+        return owner, slots[0]
+
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
         from csharp_extension_binding import lambda_action_shape
@@ -7166,6 +7264,10 @@ class ReceiverBindings:
                     event = self.contextual_event_parameters.get(current.id, {}).get(name)
                     if event:
                         return 'type', event
+                    action = self.own_multiargument_action_parameter(current, method, owner, raw, codec, aliases)
+                    if action:
+                        self.contextual_parameters[current.id] = name, action
+                        return 'type', action
                     return self.linq_parameter(current, method, owner, raw, codec, aliases)
                 for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
@@ -7883,7 +7985,7 @@ class ReceiverBindings:
         return owner, 'external::System.Data.DataRow'
 
     def framework_select_parameter_reference(self, node, reference, method, owner, raw, codec, namespaces,
-                                             allow_exact_list=False, require_enumerable_result=False):
+                                             allow_exact_list=False, require_enumerable_result=False, keyed_base=None):
         """Infer a single implicit selector parameter on exact row/Enumerable sequences."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -7946,7 +8048,7 @@ class ReceiverBindings:
                 not (parts[0] == 'external::' + row_collection and
                      'System.Data.EnumerableRowCollectionExtensions' in candidates)):
             return None
-        if exact_list:
+        if exact_list or keyed_base:
             # A class receiver could admit user-defined conversions to an
             # unrelated class/struct. The interface-only proof above never
             # needs this extra exclusion. Check all visible nominal rivals.
@@ -7961,13 +8063,16 @@ class ReceiverBindings:
                            self.external_types[n][0] in ('class', 'struct') and
                            len(self.external_types[n]) > 14 and self.external_types[n][14] is False
                            for n in names)
-            if not operator_free(ancestry):
+            concrete_ancestry = self.framework_receiver_definitions(keyed_base, 'Select') if keyed_base else ancestry
+            concrete = generic_parts(keyed_base[1])[0][10:] if keyed_base else list_name
+            if (not concrete_ancestry or enumerable not in concrete_ancestry or
+                    queryable in concrete_ancestry or not operator_free(concrete_ancestry)):
                 return None
             for candidate, receiver in competing.items():
                 if candidate not in candidates:
                     continue
                 other = self.grouped_linq_ancestry(receiver)
-                if not other or receiver in ancestry or list_name in other or not operator_free(other):
+                if not other or receiver in concrete_ancestry or concrete in other or not operator_free(other):
                     return None
         if require_enumerable_result:
             # The grouped projection needs the Enumerable.Select result,
@@ -9699,6 +9804,45 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
                                                          namespaces, allow_exact_list=True) if namespaces else None
 
+    def keyed_property_select_parameter_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """Contextual direct getter selector on a proved source KeyedCollection property."""
+        if (method.type not in ('property_declaration', 'method_declaration', 'constructor_declaration') or
+                collection.type != 'identifier' or not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        root, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        if not value or not value.startswith('@global::') or not self.conversion_safe([value]):
+            return None
+        reference = owner, value[1:]
+        element = self.keyed_collection_element(reference, 'Select')
+        target = self.resolve((owner, element)) if element else None
+        if (not element or not element.startswith('global::') or target not in self.classes or
+                self.type_parameters.get(target) or not self.exact_pair_slot(owner, element)):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        selected = self.scalar_member(target, spelling, owner, False, (owner, element))
+        if (not selected or not selected.startswith('@external::') or
+                not self.exact_closed_nominal_slot(owner, selected[1:])):
+            return None
+        # The exact keyed base is already proved; retain it instead of
+        # discarding the concrete receiver's competing-conversion evidence.
+        keyed_base = self.substitute(reference, self.bases.get(self.resolve(reference)))
+        parts = generic_parts(keyed_base[1]) if keyed_base else None
+        if (not parts or parts[0] != 'external::System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2' or
+                len(parts[1]) != 2 or parts[1][1] != element):
+            return None
+        enumerable = 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + element + '>'
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, enumerable), method, owner, raw, codec,
+                                                         namespaces, require_enumerable_result=True,
+                                                         keyed_base=keyed_base) if namespaces else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9724,6 +9868,9 @@ class ReceiverBindings:
         if grouped:
             return 'type', grouped
         if operation == 'Select':
+            keyed = self.keyed_property_select_parameter_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if keyed:
+                return 'type', keyed
             scalar = self.scalar_source_list_select_parameter_reference(invocation, collection, method, owner, raw, codec, aliases)
             if scalar:
                 return 'type', scalar

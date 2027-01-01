@@ -1,11 +1,11 @@
 using System;
 namespace Sample {
- public class Custom { public long ToInt64() => 1; }
+ public class Custom { public long ToInt64() => 1; } // target:actual
  public static class Math {
   public static Custom Abs(decimal x) => new Custom(); // target:custom
  }
  public static class Extensions {
   public static long ToInt64(this object value) => 0; // target:convert
-  public static long Run(decimal amount) => Math.Abs(amount).ToInt64(); // call:custom
+  public static long Run(decimal amount) => Math.Abs(amount).ToInt64(); // call:custom,actual
  }
 }

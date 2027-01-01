@@ -1,0 +1,84 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Null"
+    ],
+    "",
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    null,
+    null,
+    {},
+    [],
+    null,
+    null,
+    [],
+    null,
+    null,
+    {},
+    null,
+    {},
+    {
+      "Null": "@external::System.IO.Stream"
+    }
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    ""
+  ],
+  "System.DateTime": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}

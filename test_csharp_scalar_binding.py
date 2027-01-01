@@ -8,6 +8,22 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_keyed_property_selector_rejects_hidden_instance_method_and_unknown_cli_candidates(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/keyed_collection_property_selector_guards.cs.fixture'),1)
+        positive = root / 'tests/binding/keyed_collection_property_selector.cs.fixture'
+        metadata = json.loads(positive.with_name('keyed_collection_property_selector.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / positive.name
+            path.write_text(positive.read_text().replace('// read:descriptor','// skip'))
+            obj = metadata['System.Object']
+            obj[29]['Select'].append(None)
+            path.with_name('keyed_collection_property_selector.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(path),1)
+
     def test_foreach_source_string_vector_requires_exact_same_element_getters(self):
         import json
         import runpy
@@ -4277,6 +4293,52 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertEqual(actual(method), [reference, None, None, None])
         bindings.incomplete_type_bases.add('Catalog')
         self.assertEqual(actual(method), [None] * 4)
+
+    def test_source_invocation_cast_requires_closed_clr_class_result_and_subclass(self):
+        raw = b"""class Lookup { } class Fault { } class Unrelated { } class C {
+            void Run(Lookup lookup) {
+                _ = (Fault)lookup.Find("key");
+                _ = (Unrelated)lookup.Find("key");
+                _ = (Fault)lookup.Find(1);
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        method = tree.root_node.named_children[-1].child_by_field_name('body').named_children[0]
+        bindings = ReceiverBindings(['Lookup', 'Fault', 'Unrelated', 'C'])
+        bindings.classes.update({'Lookup', 'Fault', 'Unrelated', 'C'})
+        bindings.kinds.update({name: 'class' for name in bindings.classes})
+        bindings.external_types.update({'System.Exception': ('class', ('System.Object',), frozenset(), ''),
+                                        'System.Object': ('class', (), frozenset(), '')})
+        bindings.base_types.add('Fault')
+        bindings.bases['Fault'] = ('Fault', 'external::System.Exception')
+        bindings.type_bases['Fault'] = [bindings.bases['Fault']]
+        aliases = bindings.aliases(tree, raw, codec)
+        casts, pending = [], [method]
+        while pending:
+            node = pending.pop()
+            if node.type == 'cast_expression':
+                casts.append(node)
+            pending.extend(reversed(node.named_children))
+        key = 'Lookup', 'Find'
+        signature = ScalarSignature(['string'], ['key'], [False])
+        row = signature, '@external::System.Exception', True
+        bindings.nominal_result_methods[key] = [None]
+        bindings.external_class_result_methods[key] = [row]
+
+        def actual():
+            return [bindings.explicit_source_cast_reference(cast, method, 'C', raw, codec, aliases) for cast in casts]
+
+        result = actual()
+        self.assertEqual(bindings.resolve(result[0]), 'Fault')
+        self.assertEqual(result[1:], [None, None])
+        bindings.nominal_result_methods[key].append(None)
+        self.assertEqual(actual(), [None] * 3)
+        bindings.nominal_result_methods[key].pop()
+        bindings.external_class_result_methods[key] = [(signature, row[1], False)]
+        self.assertEqual(actual(), [None] * 3)
+        bindings.external_class_result_methods[key] = [row]
+        bindings.type_bases.clear()
+        self.assertEqual(actual(), [None] * 3)
 
     def test_source_instance_scalar_result_requires_complete_applicable_overload_set(self):
         raw = b"""class T { } class C {

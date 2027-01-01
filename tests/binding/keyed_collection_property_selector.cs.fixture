@@ -1,0 +1,26 @@
+using System;
+using System.ComponentModel;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading;
+namespace Demo {
+    interface IItem { long ID {get;} }
+    class Entry:IItem {
+        public long ID {get;set;}
+        public PropertyDescriptor Descriptor {get;set;} // target:descriptor
+    }
+    class Store<T>:KeyedCollection<long,T> where T:IItem {
+        protected override long GetKeyForItem(T item) => item.ID;
+    }
+    class Table {
+        public Store<Entry> Entries {get;} = new Store<Entry>();
+        private PropertyDescriptorCollection cached;
+        private bool initialized;
+        private object gate;
+        internal PropertyDescriptorCollection Descriptors =>
+            LazyInitializer.EnsureInitialized(ref cached, ref initialized, ref gate,
+                () => new PropertyDescriptorCollection(
+                    Entries
+                        .Select(entry => entry.Descriptor).ToArray(), true)); // read:descriptor
+    }
+}

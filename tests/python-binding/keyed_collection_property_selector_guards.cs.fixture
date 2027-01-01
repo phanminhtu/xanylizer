@@ -1,0 +1,26 @@
+using System;
+using System.ComponentModel;
+using System.Collections.ObjectModel;
+using System.Collections.Generic;
+using System.Linq;
+namespace Demo {
+    interface IItem { long ID {get;} }
+    class Entry:IItem {
+        public long ID {get;set;}
+        public PropertyDescriptor Descriptor {get;set;} // target:descriptor
+    }
+    class Other {
+        public PropertyDescriptor Descriptor {get;set;}
+    }
+    class Store<T>:KeyedCollection<long,T> where T:IItem {
+        protected override long GetKeyForItem(T item) => item.ID;
+        public IEnumerable<PropertyDescriptor> Select(Func<Other,PropertyDescriptor> select) => new PropertyDescriptor[0];
+    }
+    class Table {
+        public Store<Entry> Entries {get;} = new Store<Entry>();
+        public PropertyDescriptor[] Descriptors =>
+            Entries
+                .Select(entry =>
+                    entry.Descriptor).ToArray(); // skip
+    }
+}

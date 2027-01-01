@@ -1,0 +1,22 @@
+using System;
+class Lookup {
+    public Exception Find(string key) => new Fault();
+}
+class Fault : Exception {
+    public bool Flag {get;set;} // target:flag
+    public int Number {get;set;} // target:number
+}
+class OtherFault : Exception {
+    public bool Flag {get;set;}
+}
+class Consumer {
+    private Lookup lookup = new Lookup();
+    void Run() {
+        ((Fault)lookup.Find("x"))
+            .Flag = true; // write:flag
+        ((Fault)lookup.Find("y"))
+            .Number = 7; // write:number
+        _ = ((Fault)lookup.Find("z")).Number;
+        ((OtherFault)lookup.Find("q")).Flag = false;
+    }
+}

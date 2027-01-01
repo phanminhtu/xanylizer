@@ -1,0 +1,25 @@
+using System;
+using System.Data;
+using System.Data.Common;
+namespace N {
+    public class Mapper {
+        public void Apply(IDataRecord reader, object model) {} // target:apply
+    }
+    public class Producer {
+        public Mapper Build(IDataRecord reader) => new Mapper(); // target:build
+    }
+    public class Store {
+        public DataTable Run(string command, DbParameter[] parameters = null, Action<DbDataReader> process = null) => null; // target:run
+        public void Query<T>(Producer table, string str, DbParameter[] args, T model) where T : class {
+            T result = model;
+            Run(str, args, reader => { // call:run
+                table.Build(reader).Apply(reader, result); // call:build,apply
+                var mapper = table.Build(reader); // call:build
+                while (reader.Read()) {
+                    T obj = model;
+                    mapper.Apply(reader, obj); // call:apply
+                }
+            });
+        }
+    }
+}
