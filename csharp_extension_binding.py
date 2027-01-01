@@ -491,7 +491,7 @@ class ExtensionBindings:
                 elif list(constrained) == ['~0', '~0']:
                     self.enum_receiver_signatures[location] = constrained
         if (bindings and nominal and generic and len(rows) == 1 and not params and not by_reference and
-                bindings.external_types[nominal[11:]][0] == 'class' and 'static' in modifiers and
+                (bindings.external_types[nominal[11:]][0] == 'class' or nominal == '@external::System.Collections.IEnumerable') and 'static' in modifiers and
                 modifiers & {'public', 'internal'} and '+' not in owner and chr(96) not in owner):
             from csharp_scalar_binding import scalar_signature
             exact = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
@@ -2709,10 +2709,22 @@ class ExtensionBindings:
                     if (not bindings.static_imports(invocation) and self.explicit_datatable_list_scope_safe(
                             trial, spelling, namespaces, bindings)):
                         reference = trial
+        query_receiver = False
+        if (not reference and receiver.type == 'identifier' and len(slots) == 1 and not open_class and
+                any(row[0] in namespaces and row[1] in self.explicit_nominal_zero_shapes and
+                    list(self.explicit_nominal_zero_shapes[row[1]]) == ['@external::System.Collections.IEnumerable']
+                    for row in self.methods.get(spelling, ()))):
+            sequence = bindings.typed_datarow_query_reference(receiver, method, owner, raw, codec, aliases, namespaces)
+            ancestry = bindings.framework_receiver_definitions(sequence, spelling) if sequence else None
+            if (ancestry and not bindings.static_imports(invocation) and
+                    cli_extension_absent(spelling, bindings, namespaces) and
+                    'System.Collections.IEnumerable' in ancestry):
+                reference = owner,'external::System.Collections.IEnumerable'
+                query_receiver = True
         if not reference or not reference[1].startswith('external::') or not bindings.external_extension_safe(reference, spelling):
             return None
         actual = '@' + reference[1]
-        if bindings.external_types.get(actual[11:], (None,))[0] != 'class' or actual[11:] in bindings.types:
+        if ((bindings.external_types.get(actual[11:], (None,))[0] != 'class' and not query_receiver) or actual[11:] in bindings.types):
             return None
         candidates = []
         for row in self.methods.get(spelling, ()):

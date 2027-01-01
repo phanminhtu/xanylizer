@@ -8,6 +8,29 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_explicit_typed_query_requires_identity_projection_and_complete_metadata(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        positive = root / 'tests/binding/typed_datarow_query_explicit_extension.cs.fixture'
+        meta = json.loads(positive.with_name('typed_datarow_query_explicit_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / positive.name
+            data = path.with_name('typed_datarow_query_explicit_extension.json')
+            source = positive.read_text().replace('// call:list', '// skip')
+            path.write_text(source.replace('select row;', 'select row["Qty"];'))
+            data.write_text(json.dumps(meta))
+            self.assertEqual(run_case(path), 1)
+            path.write_text(source)
+            for key, slot, method in (('System.Convert',37,'ToInt32'),
+                                      ('System.Linq.Enumerable',30,'Cast'),
+                                      ('System.Linq.Enumerable',31,'Where')):
+                modified = json.loads(json.dumps(meta))
+                modified[key][slot].pop(method)
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path), 1)
+
     def test_source_list_enum_selector_requires_unique_shape_and_cli_inventory(self):
         import json
         import runpy

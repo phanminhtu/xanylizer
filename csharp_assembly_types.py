@@ -1909,6 +1909,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     static_predicate_methods.append(framework_static_signature(at, row, instance=name=='GetValue'))
                 if name == 'IsDefined' and definitions[i] == 'System.Attribute' and name in member_names and method_flags & 7 == 6:
                     static_predicate_methods.append(framework_static_signature(at, row))
+                if name == 'ToInt32' and definitions[i] == 'System.Convert' and name in member_names and method_flags & 7 == 6:
+                    static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
@@ -2371,6 +2373,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 proof['CreateInstanceOtherFormals'] = competing
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (proof,)
         predicate_group = {'System.Attribute': ('IsDefined','System.Object'),
+                           'System.Convert': ('ToInt32','System.Object'),
                            'System.Reflection.PropertyInfo': ('GetValue','System.Reflection.MemberInfo'),
                            'System.Web.HttpUtility': ('UrlEncode','System.Object')}.get(definitions[i])
         if (predicate_group and static_predicate_methods and all(static_predicate_methods) and

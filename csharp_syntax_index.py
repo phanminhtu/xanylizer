@@ -987,6 +987,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         for projected in projections.values():
             codec = 'utf-16' if projected.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             source = projected.decode(codec)
+            # Query lowering can call Cast/Where without explicit member
+            # spellings. Request their signatures for the bounded typed
+            # query proof, including the static Convert qualifier.
+            if re.search(r'\bfrom\b', source) and re.search(r'\bwhere\b', source) and re.search(r'\bselect\b', source):
+                member_names.update(('Cast', 'Where', 'Select', 'Convert'))
             extension_names.update(re.findall(r'\b([A-Za-z_]\w*)\s*\(\s*this\s+', source))
             member_names.update(re.findall(r'\.\s*([A-Za-z_]\w*)', source))
             # Check inherited external value names for simple static qualifiers.
