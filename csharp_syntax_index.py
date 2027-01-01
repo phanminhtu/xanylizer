@@ -41,6 +41,52 @@ def assembly_accessible(modifiers):
     return bool(modifiers & {'public', 'internal'}) and 'private' not in modifiers
 
 
+def exact_internal_cli_class_argument(arguments, signature, receiver, declaring, info, bindings):
+    """One positional CLI class operand and a complete internal source group."""
+    if (not arguments or len(arguments) != 1 or not signature or not receiver or
+            declaring not in bindings.classes or declaring in bindings.incomplete_type_bases or
+            bindings.type_parameters.get(declaring) or declaring.startswith('file:') or
+            any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
+            not info.get('assembly_accessible') or info.get('static') or info.get('override') or
+            not info.get('supported') or signature.generic_arity or signature.params or signature.constraints or
+            any(signature.modes) or not all(signature.optional[1:]) or
+            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+            getattr(arguments, 'type_arguments', ()) or getattr(arguments, 'exact_nominal_fallback', False)):
+        return False
+    actual, formal = arguments[0], signature[0]
+    def exact_class(value):
+        return (type(value) is str and value.startswith('@external::') and
+                not any(c in value for c in ('<', '!', '~', '?', '[', chr(96))) and
+                value[11:] not in bindings.types and
+                bindings.external_types.get(value[11:], (None,))[0] == 'class')
+    if not exact_class(actual) or not exact_class(formal):
+        return False
+    # A direct nominal class-base path proves the predefined reference
+    # conversion; an unrelated type or interface/unknown generic link does
+    # not. No implicit conversion operator or runtime type is inferred.
+    current, target, seen = actual[11:], formal[11:], set()
+    while current != target:
+        if current in seen or not exact_class('@external::' + current):
+            return False
+        seen.add(current)
+        info_row = bindings.external_types[current]
+        if not info_row[1] or not info_row[1][0]:
+            return False
+        current = info_row[1][0]
+    # The caller and declaring class are in the evaluated compilation.
+    # Verify the receiver's exact source ancestry independently of the
+    # argument conversion and the supplied/omitted parameter count.
+    current, seen = bindings.resolve(receiver), set()
+    while current != declaring:
+        if (current not in bindings.classes or current in seen or
+                current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                current.startswith('file:')):
+            return False
+        seen.add(current)
+        current = bindings.resolve(bindings.bases.get(current), base=True)
+    return True
+
+
 def exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller, declaring, info, bindings):
     """An exact source signature permits ordinary C# lexical/assembly access."""
     if (arguments is None or signature is None or not receiver or
@@ -4510,6 +4556,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             owner, target_owner, infos[0], bindings)
                         typed_internal_exact |= accessibility == 'assembly'
                         typed_private_exact |= accessibility in ('private', 'protected')
+                        if not typed_internal_exact:
+                            typed_internal_exact = exact_internal_cli_class_argument(
+                                arguments, all_signatures.get(info_key(targets[0])), receiver_reference,
+                                target_owner, infos[0], bindings)
                 if getattr(arguments, 'own_fixed_capture', False) and accessibility != 'protected':
                     arguments = None
                     typed_internal_exact = typed_private_exact = False
