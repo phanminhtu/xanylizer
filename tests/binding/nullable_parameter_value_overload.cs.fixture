@@ -1,0 +1,15 @@
+using System;
+namespace N {
+    class Engine {
+        public int GetTable(DateTime from, DateTime to, object a = null, object b = null, string c = "") => 1; // target:date
+        public int GetTable(object from = null, object to = null) => 2; // target:other
+    }
+    class Caller {
+        // Engine parameter declared below
+        public int Load(Engine DDE, DateTime? from = null, DateTime? to = null) {
+            return from.HasValue && to.HasValue
+                ? DDE.GetTable(from.Value, to.Value) // call:date
+                : DDE.GetTable(); // call:other
+        }
+    }
+}

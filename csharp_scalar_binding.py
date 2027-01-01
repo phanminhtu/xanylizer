@@ -2496,7 +2496,78 @@ def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindin
     return result
 
 
+def nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Direct exact CLR Nullable<T>.Value arguments from ordinary parameters."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+    if (method.type != 'method_declaration' or invocation.has_error or
+            method.has_error or invocation.type != 'invocation_expression'):
+        return None
+    arguments = invocation.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    parameters = method.child_by_field_name('parameters')
+    if len(rows) != 2 or not parameters:
+        return None
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(operands) != 1 or operands[0].type != 'member_access_expression':
+            return None
+        leaf = operands[0].child_by_field_name('name')
+        if not leaf or leaf.type != 'identifier' or text(leaf, raw, codec) != 'Value':
+            return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    declared = {}
+    for parameter in parameters.named_children:
+        name, kind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
+        if (parameter.type == 'parameter' and name and kind and kind.type == 'nullable_type' and
+                not any(c.type == 'modifier' for c in parameter.named_children)):
+            declared[text(name, raw, codec).removeprefix('@')] = kind
+    shadow, scoped = local_names(method.child_by_field_name('body'), raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if shadow is None or scoped is None:
+        return None
+    nullable = 'System.Nullable' + chr(96) + '1'
+    info = bindings.external_types.get(nullable, ())
+    if len(info) <= 8 or 'Value' not in info[2] or info[8].get('Value') != 0:
+        return None
+    values, names = [], set()
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(operands) != 1:
+            return None
+        node = operands[0]
+        if node.type != 'member_access_expression':
+            return None
+        instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if (not instance or instance.type != 'identifier' or not member or member.type != 'identifier' or
+                text(member, raw, codec) != 'Value'):
+            return None
+        spelling = text(instance, raw, codec).removeprefix('@')
+        if spelling not in declared or spelling in names or spelling in shadow | scoped:
+            return None
+        reference = bindings.reference(declared[spelling], owner, method, raw, codec, aliases or {})
+        root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+        actual = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or actual != reference:
+            return None
+        value = bindings.external_nullable_underlying('@' + reference[1])
+        if not value:
+            return None
+        names.add(spelling)
+        values.append(value)
+    result = ScalarArguments(values, [None]*2)
+    result.nullable_parameter_vector = True
+    return result
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        nullable = nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if nullable is not None:
+            return nullable
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         captured = nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if captured is not None:
@@ -4503,6 +4574,10 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'nullable_parameter_vector', False):
+        if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values() for t in sig or ())]):
+            return None
+        return exact_external_identity_winner(arguments, targets, signatures, bindings)
     if getattr(arguments, 'exact_nominal_fallback', False):
         if len(arguments) != 1 or not targets:
             return None
