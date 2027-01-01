@@ -1,0 +1,33 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+using System.IO;
+using E;
+namespace N {
+    public class Reader : PictureBox {
+        public byte[] Value { get; set; }
+        void Resize(int i) {
+            if (Image == null) return;
+            Value = Image.ResizeBytes(i); // call:resize
+        }
+        public byte[] Data {
+            get {
+                if (Image != null) {
+                    using (MemoryStream ms = new MemoryStream())
+                    using (Bitmap bmp = new Bitmap(Image)) {
+                        bmp.Save(ms, Image.GetFormat()); // call:format
+                        return ms.ToArray();
+                    }
+                }
+                return null;
+            }
+        }
+    }
+}
+namespace E {
+    public static class Extensions {
+        public static byte[] ResizeBytes(this Image image, int width, int height = 0) => null; // target:resize
+        public static ImageFormat GetFormat(this Image image) => null; // target:format
+        private static ImageFormat GetFormat(byte[] bytes) => null;
+    }
+}

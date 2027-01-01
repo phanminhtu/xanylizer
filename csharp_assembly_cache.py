@@ -13,7 +13,7 @@ SCHEMA = (
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -159,6 +159,8 @@ def _valid_slots(row):
             return False
         if i == 40 and any(name != 'GetBytes' or item != 'string_vector' for name, item in value.items()):
             return False
+        if i == 43 and any(name != 'FromStream' or item != 'stream_image' for name, item in value.items()):
+            return False
         if i == 41 and any(not isinstance(name, str) or not name or
                            not _array(counts, lambda count: type(count) is int and 0 <= count <= 32) or
                            not counts or counts.count(0) > 1 or not any(count > 0 for count in counts) or
@@ -207,7 +209,9 @@ def _decode(payload, inventory_enabled):
                 row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
                 any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row) or
                 len(row) > 40 and row[40] and (name != 'System.Text.Encoding' or row[0] != 'class' or
-                                               'GetBytes' not in row[2])):
+                                               'GetBytes' not in row[2]) or
+                len(row) > 43 and row[43] and (name != 'System.Drawing.Image' or row[0] != 'class' or
+                                               'FromStream' not in row[2])):
             raise ValueError('Invalid metadata type row')
         values = []
         for i, value in enumerate(row):

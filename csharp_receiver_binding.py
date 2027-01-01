@@ -7591,6 +7591,10 @@ class ReceiverBindings:
                                 variable_name = variable.child_by_field_name('name')
                                 initializer = next((c for c in variable.named_children
                                                     if c != variable_name and c.type != 'comment'), None)
+                                if initializer and initializer.type == 'invocation_expression':
+                                    reference = self.static_external_image_from_stream_result(
+                                        initializer, method, owner, raw, codec, aliases)
+                                    return ('type', reference) if reference else None
                                 if not initializer or initializer.type not in ('object_creation_expression', 'cast_expression'):
                                     return None
                                 kind = initializer.child_by_field_name('type')
@@ -10226,6 +10230,107 @@ class ReceiverBindings:
                 return found[0] if len(found) == 1 else None
             pending = next_level
         return None
+
+    def static_setter_vector_initializer_reference(self, invocation, receiver, method, owner, raw, codec, aliases):
+        """Exact static source call in a same-type local initialized from byte[] setter value."""
+        if (method.type != 'property_declaration' or invocation.has_error or method.has_error or
+                receiver.type != 'identifier' or self.static_imports(method) or
+                self.value_type(method.child_by_field_name('type'), raw, codec, owner, method, aliases) != 'byte[]'):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+        values = [child for child in rows[0].children if child.type != 'comment'] if len(rows) == 1 else []
+        if (len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name') or
+                len(values) != 1 or values[0].type != 'identifier' or raw[values[0].start_byte:values[0].end_byte].decode(codec) != 'value'):
+            return None
+        variable = invocation.parent
+        declaration = variable.parent if variable and variable.type == 'variable_declarator' else None
+        if (not declaration or declaration.type != 'variable_declaration' or
+                len([child for child in declaration.named_children if child.type == 'variable_declarator']) != 1 or
+                declaration.parent.type != 'local_declaration_statement'):
+            return None
+        kind = declaration.child_by_field_name('type')
+        reference = self.reference(receiver, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        if (not kind or kind.type != 'identifier' or not target or target not in self.classes or
+                self.type_parameters.get(target) or target in self.external_types or
+                self.resolve(self.reference(kind, owner, method, raw, codec, aliases)) != target):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec)
+        if (not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', spelling) or
+                raw[kind.start_byte:kind.end_byte].decode(codec) != spelling or
+                not self.unshadowed_qualifier(owner, spelling, require_type_name=False)):
+            return None
+        locals_, scoped = local_names(method, raw, codec), anonymous_shadows(receiver, method, raw, codec)
+        if locals_ is None or scoped is None or spelling in locals_ | scoped or 'value' in locals_ | scoped:
+            return None
+        current, setter = invocation.parent, False
+        while current and current != method:
+            if current.type in SCOPED_EXPRESSIONS | {'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'switch_section'}:
+                return None
+            if current.type == 'accessor_declaration':
+                setter = any(child.type in ('set', 'init') for child in current.children)
+            current = current.parent
+        if current != method or not setter:
+            return None
+        pending = [method]
+        while pending:
+            item = pending.pop()
+            pending.extend(item.named_children)
+            if item.type not in ('identifier', 'implicit_parameter') or raw[item.start_byte:item.end_byte].decode(codec).removeprefix('@') != spelling:
+                continue
+            parent = item.parent
+            if item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) != spelling:
+                return None
+            if parent.type == 'member_access_expression' and item in (
+                    parent.child_by_field_name('name'), parent.child_by_field_name('expression')):
+                continue
+            if (parent.type not in ('variable_declaration', 'object_creation_expression', 'parameter') or
+                    parent.child_by_field_name('type') != item or
+                    self.resolve(self.reference(item, owner, method, raw, codec, aliases)) != target):
+                return None
+        return reference
+
+    def static_external_image_from_stream_result(self, node, method, owner, raw, codec, aliases):
+        """Exact Image.FromStream(Stream) on a statically proved CLR stream."""
+        if not node or node.type != 'invocation_expression' or node.has_error:
+            return None
+        function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        qualifier = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if qualifier else None
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'FromStream' or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration')):
+            return None
+        rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+        operands = [child for child in rows[0].children if child.type != 'comment'] if len(rows) == 1 else []
+        if (len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name') or
+                len(operands) != 1 or operands[0].type != 'identifier'):
+            return None
+        name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+        if (locals_ is None or scoped is None or name in locals_ or name in scoped or
+                method.type == 'property_declaration' and name == 'value' or
+                self.receiver(qualifier, method, owner, raw, codec, aliases) or
+                not self.unshadowed_qualifier(owner, name, require_type_name=False)):
+            return None
+        image, stream, memory = 'System.Drawing.Image', 'System.IO.Stream', 'System.IO.MemoryStream'
+        info = self.external_types.get(image)
+        if (self.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::' + image or
+                image in self.types or not info or info[0] != 'class' or 'FromStream' not in info[2] or
+                len(info) <= 43 or info[43].get('FromStream') != 'stream_image'):
+            return None
+        root = self.receiver(operands[0], method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or reference[1] not in ('external::' + stream, 'external::' + memory):
+            return None
+        if stream in self.types or self.external_types.get(stream, (None,))[0] != 'class':
+            return None
+        if reference[1] == 'external::' + memory:
+            actual = self.external_types.get(memory)
+            if memory in self.types or not actual or actual[0] != 'class' or actual[1][:1] != (stream,):
+                return None
+        return owner, 'external::' + image
 
     def static_external_nominal_method_result(self, node, method, owner, raw, codec, aliases):
         """A public zero-argument Guid.NewGuid call with a proved type qualifier."""

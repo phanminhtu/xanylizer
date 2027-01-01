@@ -1790,7 +1790,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
-    list_action_proofs, encoding_vector_proofs = {}, {}
+    list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1812,6 +1812,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         generic_linq_members = []
         list_action_methods = []
         encoding_getbytes_methods = []
+        image_from_stream_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -1864,6 +1865,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                                if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 if name == 'GetBytes' and definitions[i] == 'System.Text.Encoding' and name in member_names:
                     encoding_getbytes_methods.append(encoding_getbytes_form(at, row))
+                if name == 'FromStream' and definitions[i] == 'System.Drawing.Image' and name in member_names:
+                    signature = method_signature(at, static=True) if (
+                        method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800) else None
+                    image_from_stream_methods.append(signature if signature and
+                        required_instance_formals(row, static=True) == len(signature[1]) else None)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
                         name in ('op_Implicit', 'op_CheckedImplicit')):
@@ -2394,6 +2400,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 'GetBytes' not in non_method_names and 'GetBytes' not in nested_names.get(i, ()) and
                 'GetBytes' not in events_by_owner.get(i, {})):
             encoding_vector_proofs[definitions[i]] = {'GetBytes': 'string_vector'}
+        if (len(image_from_stream_methods) == 3 and None not in image_from_stream_methods and
+                set(image_from_stream_methods) == {
+                    ('@external::System.Drawing.Image', ('@external::System.IO.Stream',) + ('bool',) * count)
+                    for count in range(3)} and 'FromStream' not in non_method_names and
+                'FromStream' not in nested_names.get(i, ()) and 'FromStream' not in events_by_owner.get(i, {})):
+            image_stream_proofs[definitions[i]] = {'FromStream': 'stream_image'}
         # A protected required-argument overload cannot satisfy a zero-call.
         # Keep this separate from the legacy public-only zero metadata:
         # on an exact derived CLR class it may precede a public inherited
@@ -2528,6 +2540,15 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 42 - len(padded))
         result[declaring] = padded[:41] + (proof,) + padded[42:]
+    # Slot 42 is reserved for the independent reflection proof.
+    for declaring, proof in image_stream_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 44 - len(padded))
+        result[declaring] = padded[:43] + (proof,) + padded[44:]
     return result
 
 

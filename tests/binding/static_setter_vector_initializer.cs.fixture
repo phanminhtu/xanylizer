@@ -1,0 +1,13 @@
+namespace N {
+    class Collection {
+        public static Collection Deserialize(byte[] data) => null; // target:deserialize
+    }
+    class Reader {
+        public byte[] Data {
+            get => null;
+            set {
+                Collection replacement = Collection.Deserialize(value); // call:deserialize
+            }
+        }
+    }
+}

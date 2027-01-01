@@ -2252,6 +2252,66 @@ def using_body_byte_parameter_argument(invocation, method, raw, codec, bindings,
     return ScalarArguments(['byte[]'], [None])
 
 
+def using_image_resource_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """A string parameter and exact Image.FromStream var resource in its using body."""
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if invocation.type != 'invocation_expression' or method.type != 'method_declaration' or not function or function.type != 'identifier' or not args:
+        return None
+    rows = [row for row in args.named_children if row.type != 'comment']
+    if len(rows) != 2:
+        return None
+    values = []
+    for row in rows:
+        children = [child for child in row.children if child.type != 'comment']
+        if (row.type != 'argument' or row.child_by_field_name('name') or len(children) != 1 or
+                children[0].type != 'identifier'):
+            return None
+        values.append(children[0])
+    first, second = values
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and
+               (name := p.child_by_field_name('name')) and text(name, raw, codec) == text(first, raw, codec)] if parameters else []
+    if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
+            value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'string'):
+        return None
+    first_root = bindings.receiver(first, method, owner, raw, codec, aliases or {})
+    first_reference = bindings.receiver_reference(first_root, owner) if first_root and first_root[0] == 'type' else None
+    if not first_reference or first_reference[1] != '#string':
+        return None
+    # Receiver inference is authoritative, but only admit this fallback for
+    # an actual var resource declaration, not an unrelated nominal local.
+    root = bindings.receiver(second, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference or reference[1] != 'external::System.Drawing.Image':
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'for_statement', 'foreach_statement', 'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'using_statement':
+            body = current.child_by_field_name('body')
+            declarations = [child for child in current.named_children if child.type == 'variable_declaration']
+            if not body or not body.start_byte <= invocation.start_byte < body.end_byte or len(declarations) != 1:
+                return None
+            declaration = declarations[0]
+            variables = [child for child in declaration.named_children if child.type == 'variable_declarator']
+            matched = [v for v in variables if (name := v.child_by_field_name('name')) and
+                       text(name, raw, codec) == text(second, raw, codec)]
+            if matched:
+                kind = declaration.child_by_field_name('type')
+                if len(variables) != 1 or not kind or kind.type != 'implicit_type':
+                    return None
+                variable = matched[0]
+                initializer = next((child for child in variable.named_children
+                                    if child != variable.child_by_field_name('name') and child.type != 'comment'), None)
+                if bindings.static_external_image_from_stream_result(initializer, method, owner, raw, codec, aliases or {}) == reference:
+                    return ScalarArguments(['string', '@' + reference[1]], [None, None])
+                return None
+        current = current.parent
+    return None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         byte_argument = exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases)
@@ -2260,6 +2320,9 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         vector_parameter = using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases)
         if vector_parameter is not None:
             return vector_parameter
+        image_resource = using_image_resource_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if image_resource is not None:
+            return image_resource
         foreach_vector = foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if foreach_vector is not None:
             return foreach_vector

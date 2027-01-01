@@ -821,6 +821,39 @@ class ExtensionBindings:
             return None
         return [(invocation, name, target)]
 
+    def inherited_image_getter_extension_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact inherited Image property despite its same-name CLR type qualifier."""
+        from csharp_scalar_binding import scalar_arguments
+        if (not receiver or receiver.type != 'identifier' or node.has_error or
+                not namespaces or self.static_import or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+        if spelling != 'Image':
+            return None
+        function = node.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier':
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if name not in self.methods or not self.cli_extension_absent(name, bindings, namespaces):
+            return None
+        actual = 'System.Drawing.Image'
+        reference = bindings.inherited_external_getter_reference(receiver, method, owner, raw, codec)
+        declared = bindings.reference(receiver, owner, method, raw, codec, aliases)
+        if (reference != (owner, 'external::' + actual) or not declared or
+                declared[1] not in ('external::' + actual, 'global::' + actual) or
+                not bindings.source_class_external_nominal_getter_exists(owner, spelling) or
+                actual in bindings.types or bindings.external_types.get(actual, (None,))[0] != 'class'):
+            return None
+        values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
+        if values is None:
+            values = contextual_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or list(values) not in ([], ['int'])):
+            return None
+        return self.resolve_external_class(name, '@external::' + actual, len(values), namespaces, values, bindings)
+
     def contextual_byte_vector_call(self, node, method, owner, raw, codec, bindings, aliases, namespaces):
         """A byte[] source extension on a captured CLI getter, with a proved callback member argument."""
         if (not self.byte_vector_returns or not namespaces or self.static_import or not self.global_scope_complete or
