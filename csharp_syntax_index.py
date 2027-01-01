@@ -2074,6 +2074,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                   extension_scope(owner, node)) or
                                 extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scope(owner, node)) or
+                                extensions.open_nested_list_action_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                        extension_scope(owner, node)) or
                                 extensions.concurrent_bag_sequence_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                         extension_scope(owner, node)) or
                                 extensions.closed_dictionary_identity_call(node, parent, owner, projected, codec, bindings, aliases,

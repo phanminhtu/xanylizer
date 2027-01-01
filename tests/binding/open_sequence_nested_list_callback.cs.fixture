@@ -1,0 +1,29 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using E;
+namespace N {
+    public class Base {}
+    public enum Mode { One, Two }
+    public static class Pipeline {
+        public static string Run<T>(this IEnumerable<T> items, Mode Mode) where T : Base {
+            const int size = 100;
+            string result = "";
+            items.Batch(size).Visit(batch => { // call:batch,visit
+                var text = batch.ToText(Mode); // call:text
+                result += text;
+            });
+            return result;
+        }
+        public static string ToText<T>(this IEnumerable<T> items, Mode mode) where T : Base => ""; // target:text
+        public static IEnumerable<List<T>> Batch<T>(this IEnumerable<T> items, int size) => new List<List<T>>(); // target:batch
+    }
+}
+namespace E {
+    public static class Ext {
+        public static void Visit<T>(this IEnumerable<T> items, Action<T> action) {} // target:visit
+        public static void Visit<T>(this T[] items, Action<T> action) {}
+        public static void Visit<T>(this List<T> items, Action<T> action) {}
+        public static void Visit(this IEnumerable items, Action<object> action) {}
+    }
+}
