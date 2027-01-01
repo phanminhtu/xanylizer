@@ -4672,6 +4672,47 @@ def path_root_result(node, method, owner, raw, codec, bindings, aliases, infer):
     return 'string' if positional_primitive_arguments(node, infer) == ['string'] else None
 
 
+def captured_for_index_tostring(node, method, owner, raw, codec, bindings, aliases):
+    """CLR ToString() on an exact captured int for-loop variable."""
+    if node.type != 'invocation_expression' or node.has_error:
+        return None
+    function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[member.start_byte:member.end_byte].decode(codec) != 'ToString' or
+            not args or any(c.type != 'comment' for c in args.named_children)):
+        return None
+    name = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+    current, callback = node.parent, None
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            return None
+        if current.type == 'lambda_expression':
+            if callback is not None or any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                                           for c in current.named_children):
+                return None
+            callback = current
+        if current.type == 'for_statement':
+            initializer = current.child_by_field_name('initializer')
+            body = current.child_by_field_name('body')
+            if not callback or not body or not body.start_byte <= callback.start_byte < body.end_byte:
+                return None
+            if not initializer or initializer.type != 'variable_declaration':
+                return None
+            kind = initializer.child_by_field_name('type')
+            variables = [c for c in initializer.named_children if c.type == 'variable_declarator']
+            variable = variables[0].child_by_field_name('name') if len(variables) == 1 else None
+            if (not kind or primitive_type(kind, raw, codec) != 'int' or not variable or
+                    raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') != name):
+                return None
+            if captured_index_type(receiver, method, owner, raw, codec, bindings, aliases) != 'int':
+                return None
+            return ('string' if bindings.external_scalar_method_result(
+                        (owner, 'external::System.Int32'), 'ToString', []) == 'string' else None)
+        current = current.parent
+    return None
+
+
 def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases, extension_context):
     """Prove scalar or nominal source enum key identity."""
     while node.type == 'parenthesized_expression':
@@ -4682,7 +4723,21 @@ def dictionary_key_reference(node, method, owner, raw, codec, bindings, aliases,
     if node.type == 'tuple_expression':
         from csharp_receiver_binding import scalar_tuple_reference
         def expression_type(part):
-            return primitive_receiver(part, method, owner, raw, codec, bindings, aliases, extension_context)
+            value = primitive_receiver(part, method, owner, raw, codec, bindings, aliases, extension_context)
+            if value is not None or part.type != 'binary_expression':
+                return value
+            operator = part.child_by_field_name('operator')
+            left, right = part.child_by_field_name('left'), part.child_by_field_name('right')
+            if not operator or operator.type != '+' or not left or not right:
+                return None
+            # Retain the exact scalar/boxing conversion to the intrinsic
+            # string concatenation operator, including a captured loop key.
+            for scalar, invocation in ((left, right), (right, left)):
+                if (primitive_receiver(scalar, method, owner, raw, codec, bindings, aliases, extension_context)
+                        in PRIMITIVES and captured_for_index_tostring(
+                            invocation, method, owner, raw, codec, bindings, aliases) == 'string'):
+                    return 'string'
+            return None
         ref = scalar_tuple_reference(node, owner, raw, codec, expression_type)
         return ref[1] if ref else None
     key = primitive_receiver(node, method, owner, raw, codec, bindings, aliases, extension_context)

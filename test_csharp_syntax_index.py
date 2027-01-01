@@ -143,6 +143,32 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_captured_for_tuple_key_requires_lexical_int_and_native_string_result(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/captured_loop_tuple_indexer_write.cs.fixture'
+        source = original.read_text().replace(
+            'locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value)); // write:writekey',
+            'locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value)); // skip')
+        metadata = json.loads(original.with_name('captured_loop_tuple_indexer_write.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('for (int i =', 'for (var i ='),
+                    source.replace('for (int i =', 'for (long i ='),
+                    source.replace('i.ToString()', 'i.ToString("X")'),
+                    source.replace('Columns.Visit(column => // call:visit\n                        locations',
+                                   'Columns.Visit(static column => // call:visit\n                        locations')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 4)
+            metadata['System.Int32'][11] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 4)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent
