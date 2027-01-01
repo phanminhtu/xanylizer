@@ -1,0 +1,14 @@
+using System.IO;
+using System.Collections.Generic;
+class Response {
+    private sealed class Wrapper : MemoryStream { }
+    private sealed class Item { }
+    private IEnumerable<Item> Receive(Stream stream) => new List<Item>(); // target:stream
+    private IEnumerable<Item> Receive(int len) => new List<Item>(); // target:int
+    private Stream Wrap(Stream value) => value; // target:wrap
+    private IEnumerable<Item> Run() {
+        Wrapper item = new Wrapper();
+        return Receive( // call:stream
+            Wrap(item)); // call:wrap
+    }
+}

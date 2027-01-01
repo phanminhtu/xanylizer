@@ -1822,7 +1822,23 @@ def single_nominal_source_arguments(invocation, method, raw, codec, bindings, ow
             # Only a normal source-class upcast to a known CLI class;
             # no user-defined or target-typed conversions can select it.
             if (not actual.startswith('@global::') or not exact_class(formal) or
-                    not bindings.conversion_safe([actual,formal]) or not bindings.implicit_conversion(actual,formal)):
+                    not bindings.conversion_safe([actual,formal])):
+                return None
+            if bindings.implicit_conversion(actual,formal):
+                continue
+            # A private nested source class is visible to its declaring
+            # caller, not an arbitrary project-global lookup. Preserve the
+            # exact lexical declaration already supplied by scalar_arguments
+            # and require its direct, non-generic CLR class base. Do not
+            # broaden general conversion visibility or admit unrelated types.
+            target = bindings.resolve((owner, actual[1:]))
+            if (not target or target.rpartition('+')[0] != owner or target not in bindings.classes or
+                    target in bindings.incomplete_type_bases or target in bindings.user_conversions or
+                    bindings.type_parameters.get(target) or any(c in actual for c in ('<', '!', '~', '?', '['))):
+                return None
+            base = bindings.bases.get(target)
+            if (not base or not exact_class('@' + base[1]) or
+                    not bindings.implicit_conversion('@' + base[1], formal)):
                 return None
     elif callback and operand.type == 'identifier':
         # A captured var with an exact own static parameterless source

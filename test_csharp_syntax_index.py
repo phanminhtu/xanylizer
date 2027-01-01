@@ -323,6 +323,32 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(variant)
                 self.assertEqual(run_case(case), 1)
 
+    def test_private_nested_own_nominal_return_requires_lexical_base_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        fixture = root / 'tests/binding/nested_own_stream_result_argument.cs.fixture'
+        self.assertEqual(run_case(fixture), 2)
+        source = fixture.read_text().replace('// call:stream', '// skip').replace('// call:wrap', '')
+        original = json.loads(fixture.with_name('nested_own_stream_result_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            companion = case.with_name('nested_own_stream_result_argument.json')
+            values = dict(original)
+            values.pop('System.IO.MemoryStream')
+            companion.write_text(json.dumps(values))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 1)
+            companion.write_text(json.dumps(original))
+            for variant in (
+                    source.replace('Wrapper : MemoryStream', 'Wrapper : System.Exception'),
+                    source.replace('private Stream Wrap(Stream value) => value;',
+                                   'private Stream Wrap(Stream value) => value; private object Wrap(Wrapper value) => value;'),
+                    source.replace('private sealed class Wrapper : MemoryStream { }',
+                                   'private sealed class Wrapper : MemoryStream { public static implicit operator int(Wrapper value) => 0; }')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_nominal_source_argument_fallback_requires_exact_complete_return_and_capture(self):
         import runpy
         root = Path(__file__).resolve().parent
