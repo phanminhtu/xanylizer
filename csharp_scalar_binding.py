@@ -2951,6 +2951,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                             if (len(signatures) == len(set(signatures)) and set(signatures) in (
                                     {(), ('char[]',)}, {(), ('char',), ('char[]',)})):
                                 return 'string'
+            if (not contextual_pair and member and member.type == 'identifier' and
+                    text(member, raw, codec).removeprefix('@') == 'ToString' and not node.has_error):
+                instance = function.child_by_field_name('expression')
+                arguments = node.child_by_field_name('arguments')
+                if instance and arguments and not any(c.type != 'comment' for c in arguments.named_children):
+                    # Preserve the exact Object/String instance overload in
+                    # argument position as well as extension-receiver position.
+                    # A source type's similarly named method is not evidence.
+                    value = expression(instance)
+                    nominal = {'object': 'System.Object', 'string': 'System.String'}.get(value)
+                    if nominal and bindings.external_scalar_method_result(
+                            (owner, 'external::' + nominal), 'ToString', []) == 'string':
+                        return 'string'
             if bindings.simple_nameof_operand(node, method, owner, raw, codec) is not None:
                 return 'string'
             receiver = bindings.receiver(node, method, owner, raw, codec, aliases or {})

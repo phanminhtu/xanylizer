@@ -1,0 +1,14 @@
+using System;
+using System.Collections.Generic;
+namespace Sample {
+ public static class Ext {
+  public static bool Match(this string value, string other, StringComparison comparison = StringComparison.OrdinalIgnoreCase) => true; // target:text
+  public static bool Match(this string value, IEnumerable<string> other, StringComparison comparison = StringComparison.OrdinalIgnoreCase) => false; // target:sequence
+  public static bool Match(this IEnumerable<string> value, string other, StringComparison comparison = StringComparison.OrdinalIgnoreCase) => false; // target:seqText
+  public static bool Match(this IEnumerable<string> value, IEnumerable<string> other, StringComparison comparison = StringComparison.OrdinalIgnoreCase) => false; // target:seq
+  public static bool Match(this object value, object other, StringComparison comparison = StringComparison.OrdinalIgnoreCase) { // target:obj
+   if (value == null || other == null) return false;
+   return value.ToString().Match(other.ToString(), comparison); // call:text
+  }
+ }
+}
