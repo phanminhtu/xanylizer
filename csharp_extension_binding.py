@@ -4986,6 +4986,42 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                         not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()) and
                         tuple(values) in shapes):
                     return 'string'
+                # Integral arithmetic is not generally sufficient to select
+                # arbitrary overloads (constant-expression narrowing). The
+                # complete CLR String.Substring group accepts only Int32,
+                # so exact built-in arithmetic can prove its return here.
+                if values is None and name(function.child_by_field_name('name')) == 'Substring':
+                    from csharp_scalar_binding import numeric_expression_type
+                    info = bindings.external_types.get('System.String', ())
+                    obj = bindings.external_types.get('System.Object', ())
+                    signatures = info[11].get('Substring') if len(info) > 11 else None
+                    if (not node.has_error and function.child_by_field_name('name').type == 'identifier' and
+                            info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                            'System.String' not in bindings.types and 'System.Object' not in bindings.types and
+                            obj and obj[0] == 'class' and 'Substring' not in obj[2] and
+                            signatures and signatures[0] == 'string' and
+                            sorted(tuple(row) for row in signatures[1]) == [('int',), ('int', 'int')]):
+                        def exact_operand(operand):
+                            if operand.has_error:
+                                return None
+                            if operand.type == 'parenthesized_expression':
+                                children = [c for c in operand.named_children if c.type != 'comment']
+                                return exact_operand(children[0]) if len(children) == 1 else None
+                            if operand.type in ('binary_expression', 'prefix_unary_expression'):
+                                return numeric_expression_type(operand, exact_operand)
+                            if operand.type == 'member_access_expression':
+                                instance = operand.child_by_field_name('expression')
+                                field = operand.child_by_field_name('name')
+                                if (instance and field and field.type == 'identifier' and
+                                        name(field) in info[2] and info[4].get(name(field)) == 'int' and
+                                        primitive_receiver(instance, method, owner, raw, codec, bindings,
+                                                           aliases, extension_context) == 'string'):
+                                    return 'int'
+                            return primitive_receiver(operand, method, owner, raw, codec, bindings, aliases,
+                                                      extension_context)
+                        exact = positional_primitive_arguments(node, exact_operand)
+                        if exact is not None and tuple(exact) in shapes:
+                            return 'string'
             if receiver and name(function.child_by_field_name('name')) in ('GetCellValue', 'IsNull'):
                 result = bindings.external_indexed_scalar_method_result(node, method, owner, raw, codec, aliases or {})
                 if result:

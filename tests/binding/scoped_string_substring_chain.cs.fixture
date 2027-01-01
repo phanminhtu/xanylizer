@@ -1,0 +1,10 @@
+namespace Sample {
+ public static class Utils {
+  public static string Decode(this string value) => value; // target:decode
+  public static string ConvertLegacy(this string value) => value; // target:convert
+  public static string Run(string input) {
+   string str2 = input;
+   return str2.Substring(0,str2.Length-6).Decode().ConvertLegacy(); // call:decode,convert
+  }
+ }
+}
