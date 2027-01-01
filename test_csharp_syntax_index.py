@@ -18,6 +18,69 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_hashset_contains_nested_scalar_requires_exact_var_signature_and_getter(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/hashset_contains_nested_scalar_argument.cs.fixture'
+        source = original.read_text().replace('// call:visible', '// skip')
+        metadata = json.loads(original.with_name('hashset_contains_nested_scalar_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('HashSet<Type>', 'HashSet<object>'),
+                    source.replace('cell.DeclaringType', 'cell.Name'),
+                    source.replace('cachedTypes.Contains(cell.DeclaringType)', 'cachedTypes.Unknown(cell.DeclaringType)'),
+                    source.replace('cachedTypes.Contains(cell.DeclaringType)', 'cachedTypes.Contains(value: cell.DeclaringType)'),
+                    source.replace('public const string Camera', 'public static dynamic Camera'),
+                    source.replace('namespace N {', 'namespace N { class HashSet<T> { public bool Contains(T value) => true; }')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            for key, slot, value in (
+                    ('System.Collections.Generic.HashSet' + chr(96) + '1', 25, {}),
+                    ('System.Collections.Generic.HashSet' + chr(96) + '1', 25, {'Contains': False}),
+                    ('System.Reflection.MemberInfo', 24, {})):
+                saved = metadata[key][slot]
+                metadata[key][slot] = value
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+                metadata[key][slot] = saved
+
+    def test_nested_cli_foreach_needs_getter_pattern_and_exact_open_constraint(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/python-binding/nested_cli_foreach_open_constraint.cs.fixture'
+        self.assertEqual(run_case(original), 1)
+        source = original.read_text().replace('// call:find', '// skip')
+        metadata = json.loads(original.with_name('nested_cli_foreach_open_constraint.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            case.write_text(source.replace('foreach(var child', 'foreach(object child'))
+            self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            for declaring, slot in (('Vendor.Node', 24), ('Vendor.NodeCollection', 51),
+                                    ('System.Object', 22)):
+                old = metadata[declaring][slot]
+                metadata[declaring][slot] = {} if slot != 22 else None
+                case.with_name('negative.json').write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+                metadata[declaring][slot] = old
+            metadata['Vendor.Node'][2].append('Find')
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['Vendor.Node'][2].remove('Find')
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            for constraint in ('Other', 'class'):
+                case.write_text(source.replace('public static T Find<T>(this Node parent) where T : Node { // target:find',
+                    'public static T Find<T>(this Node parent) where T : Node => null; // target:find\n'
+                    '        public static T Run<T>(Node parent) where T : ' + constraint + ' {'))
+                self.assertEqual(run_case(case), 1)
+
     def test_scoped_clr_ref_requires_exact_mutable_local_and_metadata(self):
         import runpy
         root = Path(__file__).resolve().parent

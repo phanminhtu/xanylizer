@@ -2512,6 +2512,111 @@ def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindin
     return result
 
 
+def scoped_ilist_source_string_pair(invocation, method, raw, codec, bindings, owner, aliases):
+    """Two exact source strings from a parameter and its closed IList<T> peer."""
+    from csharp_receiver_binding import generic_parts
+    fn, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (invocation.type != 'invocation_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or not fn or fn.type != 'identifier' or not args):
+        return None
+    rows = [r for r in args.named_children if r.type != 'comment']
+    if len(rows) != 2:
+        return None
+    values = []
+    for row in rows:
+        children = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or row.child_by_field_name('name') or len(children) != 1 or children[0].type != 'member_access_expression':
+            return None
+        values.append(children[0])
+    first, second = values
+    source, first_member = first.child_by_field_name('expression'), first.child_by_field_name('name')
+    indexer, second_member = second.child_by_field_name('expression'), second.child_by_field_name('name')
+    if (not source or source.type != 'identifier' or not indexer or indexer.type != 'element_access_expression' or
+            not first_member or first_member.type != 'identifier' or not second_member or second_member.type != 'identifier'):
+        return None
+    collection, subscript = indexer.child_by_field_name('expression'), indexer.child_by_field_name('subscript')
+    items = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    keys = [c for c in items[0].children if c.type != 'comment'] if len(items) == 1 and items[0].type == 'argument' else []
+    if not collection or collection.type != 'identifier' or len(keys) != 1 or keys[0].type != 'identifier':
+        return None
+    index = keys[0]
+    # The index is a direct, explicitly typed Int32 for-loop declaration.
+    # No captured/nested lambda, switch, using or arbitrary inferred local.
+    current, loop = invocation.parent, None
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'switch_statement', 'switch_section', 'foreach_statement',
+                            'using_statement', 'catch_clause', 'labeled_statement'):
+            return None
+        if current.type == 'for_statement':
+            if loop is not None:
+                return None
+            loop = current
+        current = current.parent
+    if current != method or not loop:
+        return None
+    initializer = loop.child_by_field_name('initializer')
+    kind = initializer.child_by_field_name('type') if initializer and initializer.type == 'variable_declaration' else None
+    variables = [c for c in initializer.named_children if c.type == 'variable_declarator'] if initializer else []
+    name = variables[0].child_by_field_name('name') if len(variables) == 1 else None
+    if (not kind or kind.type != 'predefined_type' or text(kind, raw, codec) != 'int' or not name or
+            text(name, raw, codec).removeprefix('@') != text(index, raw, codec).removeprefix('@') or
+            bindings.receiver(index, method, owner, raw, codec, aliases or {}) != ('type', (owner, '#int'))):
+        return None
+
+    def parameter(node):
+        spelling = text(node, raw, codec).removeprefix('@')
+        parameters = method.child_by_field_name('parameters')
+        matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                   (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == spelling] if parameters else []
+        if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+            return None
+        return value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+
+    definition = 'System.Collections.Generic.IList' + chr(96) + '1'
+    ref = bindings.declared_nominal_collection_reference(collection, method, owner, raw, codec, aliases or {},
+                                                         {definition}, allow_nominal=True, allow_for_index=True)
+    parts = generic_parts(ref[1]) if ref else None
+    info = bindings.external_types.get(definition)
+    if (not parts or parts[0] != 'external::' + definition or len(parts[1]) != 1 or
+            parameter(collection) != '@' + ref[1] or not info or info[0] != 'interface' or
+            definition in bindings.types or len(info) <= 17 or type(info[17]) is not int or info[17] != 0):
+        return None
+    slot = parts[1][0]
+    if (not slot.startswith('global::') or any(c in slot for c in '!~?<>[]') or
+            bindings.external_interface_sequence_element(ref, None) != slot):
+        return None
+    # The IList declaration's own indexer proof is complete. Its known
+    # ICollection/IEnumerable ancestors must not add an indexer or Item.
+    allowed = {'System.Collections.Generic.ICollection' + chr(96) + '1',
+               'System.Collections.Generic.IEnumerable' + chr(96) + '1', 'System.Collections.IEnumerable'}
+    pending = [b for b in info[1] if b] + [base for base, _ in info[7][1]]
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        data = bindings.external_types.get(parent)
+        if (parent not in allowed or parent in bindings.types or not data or data[0] != 'interface' or
+                data[3] != '' or 'Item' in data[2] or len(data) > 9 and data[9] is not None or
+                len(data) > 17 and data[17] is not None):
+            return None
+        pending.extend(b for b in data[1] if b)
+        if len(data) > 7:
+            pending.extend(base for base, _ in data[7][1])
+    target = bindings.resolve((owner, slot))
+    first_root = bindings.receiver(source, method, owner, raw, codec, aliases or {})
+    first_ref = bindings.receiver_reference(first_root, owner) if first_root and first_root[0] == 'type' else None
+    if (target not in bindings.classes or parameter(source) != '@' + slot or not first_ref or
+            bindings.resolve(first_ref) != target):
+        return None
+    if (bindings.scalar_member(target, text(first_member, raw, codec).removeprefix('@'), owner, False, (owner, slot)) != 'string' or
+            bindings.scalar_member(target, text(second_member, raw, codec).removeprefix('@'), owner, False, (owner, slot)) != 'string'):
+        return None
+    return ScalarArguments(['string', 'string'], [None, None])
+
+
 def labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner, aliases, blocks):
     """An explicit closed List<T> local and Int32 argument in a labeled loop block."""
     from csharp_receiver_binding import generic_parts, local_scope_ranges, scope_shadows
@@ -3225,6 +3330,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             labelled = labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner, aliases, blocks)
             if labelled is not None:
                 return labelled
+        if bindings and owner and not contextual_pair and inferred_out is None and extension_context is None:
+            pair = scoped_ilist_source_string_pair(invocation, method, raw, codec, bindings, owner, aliases)
+            if pair is not None:
+                return pair
         from csharp_extension_binding import captured_index_type
         args = invocation.child_by_field_name('arguments') if invocation.type == 'invocation_expression' else None
         function = invocation.child_by_field_name('function') if args else None
@@ -3796,6 +3905,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
+            if (contained := bindings.hashset_contains_result(node, method, owner, raw, codec, aliases or {})):
+                return contained
             # A direct constructor-initializer parameter.GetType() has
             # exact System.Type result only through the existing CLR/source
             # inheritance and complete member-absence proof.

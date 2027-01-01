@@ -963,8 +963,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return 0 if slot == 0 and cursor == end else None
 
     def generic_linq_member_signature(at, arity, name):
-        """Verify exact standard dictionary key predicate / ILookup indexer VAR slots."""
-        if not blobs or arity != 2:
+        """Verify exact standard collection predicate / ILookup indexer VAR slots."""
+        if not blobs or arity != (1 if name == 'Contains' else 2):
             return None
         value = integer(at + 8 + string_size, blob_size)
         if not value or value >= blobs_size:
@@ -976,7 +976,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         count, cursor = compressed(cursor + 1, end)
         if count != 1 or cursor >= end:
             return None
-        if name == 'ContainsKey':
+        if name in ('ContainsKey', 'Contains'):
             if number('B', cursor) != 0x02:
                 return None
             cursor += 1
@@ -1486,7 +1486,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return tuple(formals) if cursor == end else None
 
-    def required_instance_formals(row, append_format=None, static=False, native_scalar=False, protected=False):
+    def required_instance_formals(row, append_format=None, static=False, native_scalar=False, protected=False, known_signature=None):
         """Exact ordinary public signature with no omittable formals."""
         if rows[7]:
             return None
@@ -1494,7 +1494,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         flags = number('H', at + 6)
         if flags & 7 not in ((6, 4) if protected else (6,)) or bool(flags & 0x10) != static or flags & 0x800:
             return None
-        signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
+        signature = (known_signature if known_signature is not None else
+                     ('@external::System.Text.StringBuilder', append_format) if append_format else
                      method_signature(at, allow_void=True, static=static, native_scalar=native_scalar))
         if not signature:
             return None
@@ -1742,7 +1743,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 for prop in range(start, end):
                     at = offsets[23] + (prop - 1) * sizes[23]
                     name = string(integer(at + 2, string_size))
-                    if name not in member_names:
+                    if name not in member_names and not (name == 'Item' and
+                            definitions[owner] == 'System.Collections.Generic.IList' + chr(96) + '1'):
                         continue
                     # Count all same-name properties, including unsupported signatures.
                     nominal = None
@@ -1782,12 +1784,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if association & 1 and prop in property_rows:
                         property_accessors.setdefault(prop, {}).setdefault(flags, []).append(method_row)
 
-    def concrete_dictionary_projections(outer):
-        """Prove exact nested Dictionary<K,V> foreach and key/value projections."""
+    def concrete_dictionary_projections(outer, nominal=False):
+        """Prove exact nested Dictionary<K,V> or nominal class foreach patterns."""
         dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
         pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
-        if (definitions[outer] != dictionary or details[outer][0] & 0x27 != 1 or
-                type_name(details[outer][1]) != 'System.Object' or
+        if (details[outer][0] & 0x27 != 1 or
+                (not nominal and (definitions[outer] != dictionary or
+                                  type_name(details[outer][1]) != 'System.Object')) or
                 not blobs or any(rows[index_] for index_ in (3, 5, 7, 19, 22))):
             return None
 
@@ -1808,7 +1811,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
             return sorted(number('H', offsets[42] + j * sizes[42]) for j in range(rows[42])
                           if integer(offsets[42] + j * sizes[42] + 4, owner_width) == owner << 1)
 
-        if type_slots(outer) != [0, 1]:
+        if type_slots(outer) != ([] if nominal else [0, 1]):
             return None
 
         def nested_type(name, base):
@@ -1906,6 +1909,45 @@ def assembly_types(data, member_names=(), extension_methods=None):
             count, cursor = compressed(cursor, end)
             return count == 2 and end - cursor == 4 and data[cursor:end] == b'\x13\x00\x13\x01'
 
+        if nominal:
+            # A complete direct public pattern beats interface and base
+            # enumeration. Decode the return TypeDef itself, not the
+            # unqualified spelling of a nested class.
+            get_enumerator = find_method(outer, 'GetEnumerator')
+            if get_enumerator is None:
+                return None
+            value = integer(get_enumerator + 8 + string_size, blob_size)
+            if not 0 < value < blobs_size:
+                return None
+            length, cursor = compressed(blobs + value, blobs + blobs_size)
+            end = cursor + length
+            if end > blobs + blobs_size or bytes(data[cursor:cursor+3]) != b'\x20\x00\x12':
+                return None
+            encoded, cursor = compressed(cursor + 3, end)
+            child = encoded >> 2
+            if (cursor != end or encoded & 3 or children.get(child) != outer or
+                    details[child][0] & 0x27 != 2 or type_slots(child) or
+                    type_name(details[child][1]) != 'System.Object'):
+                return None
+            move_next = find_method(child, 'MoveNext')
+            current = find_method(child, 'Current', getter=True)
+            if move_next is None or current is None or method_signature(move_next, zero_only=True) != ('bool', ()):
+                return None
+            signature = method_signature(current[0], zero_only=True)
+            properties = properties_by_owner.get(child, {}).get('Current', ())
+            if (not signature or signature[1] or not signature[0].startswith('@external::') or
+                    len(properties) != 1 or properties[0][1] != signature[0]):
+                return None
+            # The element type must be a visible, nongeneric top-level
+            # nominal type (resolved separately against the full CLI catalog).
+            if signature[0][11:] in definitions and any(
+                    name == signature[0][11:] and (details[i][0] & 7 != 1 or i in children)
+                    for i, name in enumerate(definitions) if i):
+                return None
+            if any(c in signature[0] for c in ('<', '[', chr(96), '+')):
+                return None
+            return {'ForeachCurrent': signature[0]}
+
         proofs = {}
         enumerator = nested_type('Enumerator', 'System.ValueType')
         if enumerator and {'GetEnumerator', 'Current'} <= set(member_names):
@@ -1982,6 +2024,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     regex_match_proofs = {}
     static_array_foreach_proofs = {}
     protected_required_proofs = {}
+    nominal_foreach_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -2007,6 +2050,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         image_from_stream_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
+        ilist_indexer_rows = []
         delegate_invokes = []
         subtraction_signatures = []
         checked_subtraction = False
@@ -2057,9 +2101,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if ((name == 'ContainsKey' and definitions[i] in
                      ('System.Collections.Generic.Dictionary' + chr(96) + '2',
                       'System.Collections.Generic.IDictionary' + chr(96) + '2')) or
-                        (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2')):
+                        (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2') or
+                        (name == 'Contains' and definitions[i] == 'System.Collections.Generic.HashSet' + chr(96) + '1')):
                     generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
-                                                 if method_flags & 7 == 6 and not method_flags & 0x10 else None))
+                                                 if method_flags & 7 == 6 and not method_flags & 0x10 and
+                                                 (name != 'Contains' or not method_flags & 0x800 and
+                                                  required_instance_formals(row, known_signature=('bool', ('!0',))) == 1) else None))
                 if name == 'ForEach' and name in member_names and definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1':
                     list_action_methods.append(concrete_list_action_signature(at, arity)
                                                if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
@@ -2186,6 +2233,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         generic_indexers.append(signature)
                         generic_integer_indexers.append(generic_accessor_signature(
                             at, arity, 1, integer_index=True) if public_instance else None)
+                        if definitions[i] == 'System.Collections.Generic.IList' + chr(96) + '1':
+                            ilist_indexer_rows.append((row, generic_integer_indexers[-1]))
                     elif name == 'set_Item':
                         signature = generic_accessor_signature(at, arity, 2, setter=True) if public_instance else None
                         generic_setters.append(signature)
@@ -2525,7 +2574,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (nominal_properties,)
-        if len(generic_linq_members) == 1 and generic_linq_members[0][1] is not None:
+        if (len(generic_linq_members) == 1 and generic_linq_members[0][1] is not None and
+                (generic_linq_members[0][0] != 'Contains' or
+                 'Contains' not in non_method_names and 'Contains' not in nested_names.get(i, ()) and
+                 'Contains' not in events_by_owner.get(i, {}))):
             name, proof = generic_linq_members[0]
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
@@ -2656,6 +2708,21 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     for count in range(3)} and 'FromStream' not in non_method_names and
                 'FromStream' not in nested_names.get(i, ()) and 'FromStream' not in events_by_owner.get(i, {})):
             image_stream_proofs[definitions[i]] = {'FromStream': 'stream_image'}
+        if (kind == 'class' and not arity and len(overload_rows.get('GetEnumerator', ())) == 1 and
+                'Current' in member_names and rows[41]):
+            # Only a direct TypeDef returning a nested class can qualify.
+            row = overload_rows['GetEnumerator'][0]
+            at = offsets[6] + (row - 1) * sizes[6]
+            value = integer(at + 8 + string_size, blob_size)
+            if blobs and 0 < value < blobs_size:
+                length, cursor = compressed(blobs + value, blobs + blobs_size)
+                end = cursor + length
+                if end <= blobs + blobs_size and bytes(data[cursor:cursor+3]) == b'\x20\x00\x12':
+                    encoded, cursor = compressed(cursor + 3, end)
+                    if cursor == end and encoded & 3 == 0 and 0 < encoded >> 2 < len(details) and details[encoded >> 2][0] & 7 == 2:
+                        proof = concrete_dictionary_projections(i, nominal=True)
+                        if proof:
+                            nominal_foreach_proofs[definitions[i]] = proof
         # A protected required-argument overload cannot satisfy a zero-call.
         # Keep this separate from the legacy public-only zero metadata:
         # on an exact derived CLR class it may precede a public inherited
@@ -2706,6 +2773,24 @@ def assembly_types(data, member_names=(), extension_methods=None):
             counts = [required_instance_formals(row) for row in group]
             if counts.count(0) == 1 and all(count is not None for count in counts):
                 zero_overload_proofs.setdefault(definitions[i], {})[name] = tuple(sorted(counts))
+        if ilist_indexer_rows and kind == 'interface' and arity == 1:
+            properties = properties_by_owner.get(i, {}).get('Item', ())
+            if (len(ilist_indexer_rows) == 1 and ilist_indexer_rows[0][1] == 0 and
+                    len(properties) == 1 and 'Item' not in direct_names and
+                    'Item' not in nested_names.get(i, ()) and 'Item' not in events_by_owner.get(i, {})):
+                prop = properties[0][0]
+                accessors = property_accessors.get(prop, {})
+                if (set(accessors) <= {1, 2} and accessors.get(2) == [ilist_indexer_rows[0][0]] and
+                        len(accessors.get(1, ())) <= 1):
+                    at = offsets[23] + (prop - 1) * sizes[23]
+                    blob = integer(at + 2 + string_size, blob_size)
+                    length, cursor = compressed(blobs + blob, blobs + blobs_size) if blobs and 0 < blob < blobs_size else (0, 0)
+                    if (length == 5 and cursor + length <= blobs + blobs_size and
+                            bytes(data[cursor:cursor + length]) == b'\x28\x01\x13\x00\x08'):
+                        entry = result[definitions[i]]
+                        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                                    None, frozenset(), None)
+                        result[definitions[i]] = entry + defaults[len(entry) - 4:] + (0,)
         if grouping_key_rows and kind == 'interface':
             properties = properties_by_owner.get(i, {}).get('Key', ())
             if (len(grouping_key_rows) == 1 and grouping_key_rows[0][1] == (0,) and
@@ -2899,6 +2984,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 53 - len(padded))
         result[declaring] = padded[:52] + (proof,) + padded[53:]
+    for declaring, proof in nominal_foreach_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 52 - len(padded))
+        result[declaring] = padded[:51] + (proof,) + padded[52:]
     return result
 
 

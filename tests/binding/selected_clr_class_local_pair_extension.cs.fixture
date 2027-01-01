@@ -1,0 +1,21 @@
+using System;
+using System.Data;
+using E;
+namespace N {
+    public class Provider {
+        public DataTable GetTable(string sql, params DataColumn[] parameters) => new DataTable(); // target:producer
+    }
+    public class Reader {
+        public Provider Data {get;} = new Provider();
+        public DataTable Run() {
+            var a = Data.GetTable("first", new DataColumn("id")); // call:producer
+            var b = Data.GetTable("second"); // call:producer
+            return a.Different(b); // call:diff
+        }
+    }
+}
+namespace E {
+    public static class Ext {
+        public static DataTable Different(this DataTable a, DataTable b) => a; // target:diff
+    }
+}

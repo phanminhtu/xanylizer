@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
-from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_datetime_extension_argument, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (ScalarArguments, source_control_point_vector_arguments, interface_callback_nominal_arguments, guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -1078,6 +1078,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     deferred_result_consumers = []
     deferred_local_scalar_extensions = []
     deferred_local_result_arguments = []
+    deferred_local_external_pairs = []
+    exact_external_class_results = {}
     exact_object_results = set()
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
@@ -1369,6 +1371,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 c.type == 'ref_type' for c in node.named_children):
                             at = source_position(projected, name, codec, file)
                             exact_object_results.add((owner, file, at['line'], at['column']))
+                        if (supported and not node.has_error and not any(c.type == 'ref_type' for c in node.named_children) and
+                                reference[1].startswith('external::') and
+                                reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class' and
+                                not any(c in reference[1] for c in ('<','!','~','?',chr(96)))):
+                            at = source_position(projected,name,codec,file)
+                            exact_external_class_results[(owner,file,at['line'],at['column'])] = reference
                         if supported and not reference[1].startswith(('#', 'external::')) and not reference[1].endswith(('[]', '[key]')):
                             # The call selector will later prove the exact
                             # declaration. Unlike name/count inference this
@@ -2771,6 +2780,27 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 args = node.child_by_field_name('arguments')
                 rows = [c for c in args.named_children if c.type!='comment'] if args else []
                 parts = [c for c in rows[0].children if c.type!='comment'] if len(rows)==1 and rows[0].type=='argument' else []
+                if len(parts)==1 and parts[0].type=='identifier' and receiver != parts[0]:
+                    # Two dominating implicit locals can independently
+                    # inherit one already selected source declaration's exact
+                    # CLR result. Save producer sites, never guess by name.
+                    target = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    namespaces = extension_scope(owner,node)
+                    if (target in extensions.methods and namespaces and not extensions.static_import and
+                            extensions.global_scope_complete and bindings.source_extension_inventory_complete and
+                            extensions.cli_extension_absent(target,bindings,namespaces)):
+                        called = bindings.local_bound_call_initializer(receiver,parent,projected,codec,aliases)
+                        argument_call = bindings.local_bound_call_initializer(parts[0],parent,projected,codec,aliases)
+                        if (called and argument_call and called != argument_call and
+                                projected[called.start_byte:called.end_byte] == projected[argument_call.start_byte:argument_call.end_byte] and
+                                projected[called.start_byte:called.end_byte].decode(codec).removeprefix('@') in source_call_names):
+                            root_at = source_position(raw,called,codec,file)
+                            arg_at = source_position(raw,argument_call,codec,file)
+                            at = source_position(raw,name,codec,file)
+                            enclosing = source_position(raw,member,codec,file)
+                            deferred_local_external_pairs.append(((owner,file,root_at['line'],root_at['column']),
+                                (owner,file,arg_at['line'],arg_at['column']),target,namespaces,
+                                (owner,file,at['line'],at['column']),(owner,file,enclosing['line'],enclosing['column'])))
                 if len(parts)==1 and parts[0].type=='invocation_expression':
                     called = bindings.local_bound_call_initializer(receiver,parent,projected,codec,aliases)
                     function = parts[0].child_by_field_name('function')
@@ -3063,11 +3093,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         count = argument_count(node)
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         mode = 'strict_scalar_extension' if field_initializer else 'extension'
+                        if receiver.id in bindings.proven_inherited_scalar_results:
+                            # A newly proved inherited scalar producer must
+                            # not feed the legacy unknown-argument arity fallback.
+                            if (not extensions.global_scope_complete or not bindings.source_extension_inventory_complete or
+                                    not extensions.cli_extension_absent(spelling, bindings, namespaces)):
+                                continue
+                            mode = 'strict_scalar_extension'
                         if not field_initializer and values is None and primitive == 'string' and count == 1 and arity is None:
                             verified_values = (scoped_string_vector_arguments(node, parent, owner, projected, codec, bindings, aliases) or
                                                scoped_external_indexed_object_arguments(node, parent, owner, projected, codec, bindings, aliases))
                             if verified_values is not None:
                                 mode, values = 'strict_scalar_extension', verified_values
+                        if not field_initializer and values is None and primitive == 'object' and count == 1 and arity is None:
+                            verified_values = scoped_datetime_extension_argument(node, parent, owner, projected, codec, bindings, aliases)
+                            if verified_values is not None:
+                                mode = 'strict_scalar_extension'
+                                if (extensions.global_scope_complete and bindings.source_extension_inventory_complete and
+                                        extensions.cli_extension_absent(spelling, bindings, namespaces)):
+                                    values = verified_values
                         if field_initializer and values is None and arity is None and bindings.field_lambda_context(
                                 node, parent, owner, projected, codec, aliases) is not None:
                             values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
@@ -4221,7 +4265,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (info.get('public') and info.get('static') and info.get('supported') and
                             signature and list(signature) == ['string'] and not signature.generic_arity and
                             not signature.params and not signature.constraints and not any(signature.modes) and
-                            not any(signature.optional)):
+                            count == 1 and list(arguments or ()) == ['string']):
+                        # The entire ordinary signature is supplied. A
+                        # default on this one string formal is unused.
                         edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_instance_positional':
@@ -4268,8 +4314,35 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 declaring = target_owner[1]
                 group = methods.get((declaring, target), ())
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-                if (declaring != owner or len(group) != 1 or enclosing is None or
+                if (declaring != owner or not group or enclosing is None or
                         (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names):
+                    continue
+                if len(group) > 1:
+                    # The lexical method-role proof is independent of
+                    # overload ranking. With one exact CLR class argument,
+                    # an own full identity signature beats every supported
+                    # nonidentity conversion, even an optional competitor.
+                    value = arguments[0] if arguments and len(arguments) == 1 else None
+                    if (not value or not value.startswith('@external::') or
+                            not bindings.exact_closed_nominal_slot(owner,value[1:]) or
+                            bindings.external_types.get(value[11:],(None,))[0] != 'class' or
+                            value[11:] in bindings.types):
+                        continue
+                    role_signatures = {}
+                    for candidate in group:
+                        row = rows_by_owner[declaring][candidate]
+                        key = declaring,*row[2:5]
+                        info, signature = method_info.get(key,{}),all_signatures.get(key)
+                        if (info.get('static') or info.get('override') or not info.get('supported') or
+                                signature is None or signature.generic_arity or signature.params or signature.constraints or
+                                any(signature.modes) or any('!' in t or '~' in t or t.startswith('?') for t in signature)):
+                            break
+                        role_signatures[candidate] = signature
+                    else:
+                        winner = exact_external_identity_winner(arguments,group,role_signatures,bindings)
+                        if (winner is not None and list(role_signatures[winner]) == list(arguments) and
+                                not any(role_signatures[winner].optional)):
+                            edges.append((declaring,winner,owner,enclosing,file,line,column,0))
                     continue
                 row = rows_by_owner[declaring][group[0]]
                 key = declaring, *row[2:5]
@@ -4923,6 +4996,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             result_sites.update((producer_site,outer_site))
         for root_site,arg_site,_,outer_site,_ in deferred_local_result_arguments:
             result_sites.update((root_site,arg_site,outer_site))
+        for root_site,arg_site,_,_,outer_site,_ in deferred_local_external_pairs:
+            result_sites.update((root_site,arg_site,outer_site))
         bound_results = {}
         if result_sites:
             for declaring, target_id, caller, _, source_file, source_line, source_column, kind in edges:
@@ -5022,6 +5097,43 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if target_id is not None and enclosing is not None:
                 edges.append((location[0],target_id,owner,enclosing,file,line,column,0))
                 bound_results.setdefault(outer_site,set()).add((location[0],target_id))
+        for root_site,arg_site,name,namespaces,outer_site,enclosing_site in deferred_local_external_pairs:
+            if bound_results.get(outer_site):
+                continue
+            selected = bound_results.get(root_site,())
+            if len(selected) != 1 or selected != bound_results.get(arg_site,()):
+                continue
+            declaring, producer_id = next(iter(selected))
+            row = rows_by_owner[declaring][producer_id]
+            if row[1] != 'Method' or len(methods.get((declaring,row[0]),())) != 1:
+                continue
+            location = declaring,*row[2:5]
+            info = method_info.get(location,{})
+            sig = all_signatures.get(location)
+            reference = exact_external_class_results.get(location)
+            if (not reference or not info.get('supported') or not info.get('public') or
+                    sig is None or sig.generic_arity or sig.constraints or any(sig.modes)):
+                continue
+            # Complete external class/member lookup plus complete extension
+            # scope and a sole ordinary identity signature for BOTH operands.
+            actual = '@' + reference[1]
+            candidates = [r for r in extensions.methods.get(name,()) if r[0] in namespaces]
+            if len(candidates) != 1:
+                continue
+            candidate = candidates[0]
+            signature = candidate[10]
+            if (signature is None or list(signature) != [actual,actual] or signature.generic_arity or
+                    signature.params or signature.constraints or any(signature.modes) or any(signature.optional)):
+                continue
+            selected_extension = extensions.resolve_external_nominal(name,actual,1,namespaces,[actual],bindings)
+            if selected_extension != candidate[1]:
+                continue
+            target_id = ids.get(selected_extension)
+            enclosing = ids.get(enclosing_site)
+            owner,file,line,column = outer_site
+            if target_id is not None and enclosing is not None:
+                edges.append((selected_extension[0],target_id,owner,enclosing,file,line,column,0))
+                bound_results.setdefault(outer_site,set()).add((selected_extension[0],target_id))
         for root_site,arg_site,name,outer_site,enclosing_site in deferred_local_result_arguments:
             if bound_results.get(outer_site):
                 continue

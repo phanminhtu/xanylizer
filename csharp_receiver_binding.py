@@ -536,6 +536,7 @@ class ReceiverBindings:
         self.grouped_linq_cache = {}
         self.alias_receiver_depth = 0
         self.proven_nominal_arguments = {}
+        self.proven_inherited_scalar_results = set()
         self.proven_constrained_action_calls = {}
         self.final_type_resolutions = None
         self.file_type_references = None
@@ -3214,6 +3215,38 @@ class ReceiverBindings:
         """Prove an exact closed Dictionary instance result with identity arguments."""
         return self._source_instance_result(node, method, owner, raw, codec, aliases, nominal=True, dictionary=True)
 
+    def inherited_closed_scalar_declaring(self, reference, name):
+        """Unique scalar-result group through exact closed source class ancestry."""
+        seen, declaring = set(), None
+        while reference:
+            current = self.resolve(reference)
+            if (current in seen or current not in self.classes or current in self.incomplete_type_bases or
+                    (current, name) in self.members or (current, name) in self.nested_names):
+                return None
+            seen.add(current)
+            parameters = self.type_parameters.get(current, ())
+            if parameters:
+                parts = generic_parts(reference[1])
+                if (not parts or len(parts[1]) != len(parameters) or
+                        not all(self.exact_closed_nominal_slot(reference[0], slot) for slot in parts[1])):
+                    return None
+            key = current, name
+            if key in self.method_returns:
+                if declaring is not None or parameters or key not in self.scalar_result_methods:
+                    return None
+                declaring = current
+            elif key in self.scalar_members:
+                return None
+            if current not in self.base_types:
+                return declaring
+            base = self.substitute(reference, self.bases.get(current))
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                return declaring if self.external_extension_safe(base, name) else None
+            reference = base
+        return None
+
     def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False, external_class=False):
         from csharp_scalar_binding import scalar_arguments, select_overload, known_enum
         from csharp_method_candidates import SCALAR_TYPES
@@ -3250,6 +3283,7 @@ class ReceiverBindings:
         # its scalar result. Unknown external inheritance remains opaque.
         current, seen = target, set()
         declaring = target
+        inherited_scalar = False
         if constructed:
             # An explicit source construction fixes the compile-time
             # receiver. Admit a single declaring scalar-result method group
@@ -3279,6 +3313,11 @@ class ReceiverBindings:
                 current = parent
             if declaring is None:
                 return None
+        elif not nominal and receiver.type == 'identifier' and (target, name) not in self.scalar_result_methods:
+            declaring = self.inherited_closed_scalar_declaring(reference, name)
+            if declaring is None:
+                return None
+            inherited_scalar = True
         else:
             while current in self.base_types:
                 if current in seen or current in self.incomplete_type_bases:
@@ -3378,6 +3417,8 @@ class ReceiverBindings:
                 self.proven_nominal_arguments[node.id] = tuple(values)
                 return value
             return None
+        if inherited_scalar and value:
+            self.proven_inherited_scalar_results.add(node.id)
         return value
 
     def own_static_external_result(self, node, method, owner, raw, codec, aliases):
@@ -8453,6 +8494,22 @@ class ReceiverBindings:
                             return 'type', (owner, element)
                     if collection.type in ('member_access_expression', 'identifier'):
                         reference = self.external_expression_reference(collection, method, owner, raw, codec, aliases)
+                        # A direct associated CLI getter can lead to a
+                        # collection with a verified public nested enumerator.
+                        # Do not use a legacy inferred collection or base
+                        # IEnumerable conversion instead of the actual pattern.
+                        if collection.type == 'member_access_expression':
+                            getter = self.exact_external_getter_chain(collection, method, owner, raw, codec, aliases)
+                            if getter and getter[1].startswith('external::'):
+                                definition = getter[1][10:]
+                                info = self.external_types.get(definition)
+                                value = info[51].get('ForeachCurrent') if info and len(info) > 51 and isinstance(info[51], dict) else None
+                                if (info and info[0] == 'class' and definition not in self.types and
+                                        'GetEnumerator' in info[2] and 'GetEnumerator' in info[12] and
+                                        'GetEnumerator' not in info[15] and isinstance(value, str) and value.startswith('@external::') and
+                                        value[11:] not in self.types and self.external_types.get(value[11:], (None,))[0] == 'class' and
+                                        self.exact_closed_nominal_slot(owner, value[1:])):
+                                    return 'type', (owner, value[1:])
                         element = self.external_interface_sequence_element(reference, None)
                         if element and self.exact_closed_nominal_slot(owner, element):
                             return 'type', (owner, element)
@@ -9856,6 +9913,36 @@ class ReceiverBindings:
             return False
         return operation is None or (operation not in info[2] and
                                      self.external_extension_safe((owner, 'external::' + enumerable), operation))
+
+    def hashset_contains_result(self, invocation, method, owner, raw, codec, aliases):
+        """Exact closed CLR HashSet<T>.Contains(T) boolean result."""
+        if invocation.type != 'invocation_expression' or invocation.has_error:
+            return None
+        function = invocation.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if receiver else None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'Contains' or
+                len(values) != 1 or values[0].type != 'member_access_expression'):
+            return None
+        nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+        definition = 'System.Collections.Generic.HashSet' + chr(96) + '1'
+        parts = generic_parts(nominal) if nominal else None
+        info = self.external_types.get(definition)
+        if (not parts or parts[0] != '@external::' + definition or len(parts[1]) != 1 or
+                not info or definition in self.types or info[0] != 'class' or
+                'Contains' not in info[2] or len(info) <= 25 or not info[25] or
+                type(info[25].get('Contains')) is not int or info[25]['Contains'] != 0):
+            return None
+        slot = parts[1][0]
+        if (not slot.startswith('external::') or slot[10:] in self.types or
+                self.external_types.get(slot[10:], (None,))[0] != 'class'):
+            return None
+        argument = self.exact_external_getter_chain(values[0], method, owner, raw, codec, aliases)
+        return 'bool' if argument and argument[1] == slot else None
 
     def source_linq_predicate_body(self, body, parameter, reference, method, owner, raw, codec, aliases, depth=0):
         """Retain the element of a framework Where through proved boolean predicate shapes."""
@@ -12004,7 +12091,9 @@ class ReceiverBindings:
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
         # Do not intercept an existing instance or competing method group.
-        if self.callback_parameter_groups.get((target, name)) != [((1, 1), (('string',), True))]:
+        group = self.callback_parameter_groups.get((target, name), ())
+        if (len(group) != 1 or group[0][0] not in ((0, 1), (1, 1)) or
+                group[0][1] != (('string',), True)):
             return None
         root = self.receiver(receiver, method, owner, raw, codec, aliases)
         if not root or root[0] != 'type' or self.resolve(root[1]) != target:

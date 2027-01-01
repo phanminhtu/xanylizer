@@ -128,7 +128,7 @@ def _valid_slots(row):
                 ('System.Data.EnumerableRowCollection', 'System.Data.EnumerableRowCollection' + chr(96) + '1'))
                 for name, item in value.items()):
             return False
-        if i == 31 and any(name not in ('AsEnumerable', 'Field', 'Select', 'Where') or
+        if i == 31 and any(name not in ('AsEnumerable', 'Field', 'Select', 'Where', 'Any', 'ToArray') or
                            not isinstance(rows, list) or not rows or
                            any(not isinstance(row, list) or len(row) != 3 or
                                type(row[0]) is not int or not 0 <= row[0] <= 16 or
@@ -195,6 +195,10 @@ def _valid_slots(row):
             return False
         if i == 52 and any(name != 'ForEach' or item is not True for name, item in value.items()):
             return False
+        if i == 51 and any(name != 'ForeachCurrent' or not isinstance(item, str) or
+                           not item.startswith('@external::') or not item[11:] or
+                           any(c in item for c in ('<', '[', chr(96), '+')) for name, item in value.items()):
+            return False
     return True
 
 
@@ -237,6 +241,8 @@ def _decode(payload, inventory_enabled):
                 any(type(value) not in SCHEMA[i] for i, value in enumerate(row)) or
                 row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
                 any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row) or
+                len(row) > 17 and row[0] == 'interface' and row[17] is not None and
+                    (name != 'System.Collections.Generic.IList' + chr(96) + '1' or row[17] != 0) or
                 len(row) > 40 and row[40] and (name != 'System.Text.Encoding' or row[0] != 'class' or
                                                'GetBytes' not in row[2]) or
                 len(row) > 44 and row[44] and (row[0] != 'struct' or

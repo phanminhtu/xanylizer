@@ -1403,7 +1403,7 @@ class ExtensionBindings:
         if element not in PRIMITIVES and not (slot.startswith('global::') and bindings.resolve((owner, slot)) or
                 (interface_slot or hashset_slot) and slot.startswith('external::') and bindings.external_types.get(slot[10:], (None,))[0] == 'class'):
             return None
-        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
+        shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases, namespaces)
         if not shape or shape[0] != 1:
             return None
         pattern_only = (not shape[2] and (interface_slot or hashset_slot) and
@@ -3024,7 +3024,7 @@ class ExtensionBindings:
         if not any(row[1] in self.explicit_nominal_zero_shapes for row in self.methods.get(spelling, ())):
             return None
         slots = [c for c in types.named_children if c.type != 'comment']
-        inferred, open_class = {}, set()
+        inferred, open_class = {}, {}
         caller_generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
         caller_names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
                         for p in caller_generic.named_children if (n := p.child_by_field_name('name'))] if caller_generic else []
@@ -3033,16 +3033,25 @@ class ExtensionBindings:
             if value:
                 inferred[index] = value
                 continue
-            # Open caller T is not a concrete type. Only a proved class
-            # constraint can entail this extension's class constraint.
+            # Open caller T is not a concrete type. An identical proved
+            # nongeneric CLR class constraint entails the candidate's
+            # nominal constraint without guessing a concrete type.
             text = raw[slot.start_byte:slot.end_byte].decode(codec).removeprefix('@')
             if slot.type != 'identifier' or text not in caller_names:
                 return None
             signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                          bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
-            if signature is None or (caller_names.index(text), 'class', False) not in signature.constraints:
+            if signature is None:
                 return None
-            open_class.add(index)
+            caller_index = caller_names.index(text)
+            supported = {base for slot_index, base, constructor in signature.constraints
+                         if slot_index == caller_index and not constructor and (base == 'class' or
+                             base and base.startswith('@external::') and base[11:] not in bindings.types and
+                             not any(c in base for c in ('<', '[', chr(96), '?')) and
+                             bindings.external_types.get(base[11:], (None,))[0] == 'class')}
+            if not supported:
+                return None
+            open_class[index] = supported
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
         reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
         if not reference:
@@ -3105,7 +3114,8 @@ class ExtensionBindings:
             closed_constraints = []
             for constraint in signature.constraints:
                 if constraint[0] in open_class:
-                    if constraint[1:] != ('class', False):
+                    if (constraint[2] or constraint[1] not in open_class[constraint[0]] or
+                            constraint[1] != 'class' and not cli_extension_absent(spelling, bindings, namespaces)):
                         return None
                 else:
                     closed_constraints.append(constraint)
@@ -4772,7 +4782,7 @@ def scoped_string_replace_callback(name, values, bindings, namespaces):
                (row[0] not in namespaces or row[2] == 'string') for row in sources)
 
 
-def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None):
+def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None, namespaces=None):
     """An exact external element's void method accepts one captured nominal class."""
     if (not element.startswith('@external::') or element[11:] in bindings.types or
             bindings.external_types.get(element[11:], (None,))[0] != 'class'):
@@ -4784,7 +4794,14 @@ def nominal_callback_argument_requires_element(node, parameter, element, method,
             raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter or not arguments):
         return False
     spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-    if (not no_extension_alternative(spelling, bindings) or
+    # An unrelated CLR extension name does not make the object callback
+    # applicable. Reuse the complete lexical namespace proof, but retain
+    # the original globally absent source extension requirement. Unknown
+    # imports, visible collisions and incomplete inventory still abstain.
+    if (not (no_extension_alternative(spelling, bindings) or
+             namespaces and bindings.source_extension_inventory_complete and
+             spelling not in bindings.source_extension_names and
+             cli_extension_absent(spelling, bindings, namespaces)) or
             not bindings.external_extension_safe((owner,'external::System.Object'), spelling)):
         return False
     rows = [c for c in arguments.named_children if c.type != 'comment']
@@ -4870,7 +4887,7 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
     if values is None:
-        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings)
+        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=namespaces)
     if any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
         return False
     if not no_extension_alternative(spelling, bindings) and not (
@@ -5305,6 +5322,26 @@ def scoped_external_indexed_object_arguments(invocation, method, owner, raw, cod
     return values if values == ['object'] else None
 
 
+def scoped_datetime_extension_argument(invocation, method, owner, raw, codec, bindings, aliases):
+    """Exact ordinary DateTime result argument, preserving its nominal identity."""
+    if invocation.has_error:
+        return None
+    def value(node):
+        if node.type not in ('identifier', 'member_access_expression', 'invocation_expression'):
+            return None
+        reference = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+        if not reference or reference[1] != 'external::System.DateTime':
+            return None
+        info = bindings.external_types.get('System.DateTime', ())
+        base = bindings.external_types.get('System.ValueType', ())
+        if (not info or info[0] != 'struct' or info[1][:1] != ('System.ValueType',) or
+                not base or base[0] != 'class' or base[1][:1] != ('System.Object',) or
+                any(name in bindings.types for name in ('System.DateTime', 'System.ValueType', 'System.Object'))):
+            return None
+        return '@' + reference[1]
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['@external::System.DateTime'] else None
+
 def scoped_string_vector_arguments(invocation, method, owner, raw, codec, bindings, aliases):
     """One exact string vector argument in a lexical scope, without interface erasure."""
     if invocation.has_error or not bindings.string_vector_sequence_conversion():
@@ -5394,7 +5431,7 @@ def external_class_scoped_identity_arguments(invocation, method, owner, raw, cod
     if (not reference or not reference[1].startswith('external::') or reference[1][10:] in bindings.types or
             bindings.external_types.get(reference[1][10:], (None,))[0] != 'class' or invocation.has_error):
         return None
-    scope, scoped = invocation.parent, False
+    scope, scoped, scoped_for = invocation.parent, False, False
     while scope and scope != method:
         if scope.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
                           'query_expression', 'catch_clause', 'using_statement'):
@@ -5402,8 +5439,11 @@ def external_class_scoped_identity_arguments(invocation, method, owner, raw, cod
         if scope.type == 'foreach_statement':
             body = scope.child_by_field_name('body')
             scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        if scope.type == 'for_statement':
+            body = scope.child_by_field_name('body')
+            scoped_for |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
         scope = scope.parent
-    if scope != method or not scoped:
+    if scope != method or not (scoped or scoped_for):
         return None
     function = invocation.child_by_field_name('function')
     member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
@@ -5411,6 +5451,29 @@ def external_class_scoped_identity_arguments(invocation, method, owner, raw, cod
         return None
     spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
     actual = '@' + reference[1]
+    arguments = invocation.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 else []
+    if (len(rows) == 1 and rows[0].type == 'argument' and not rows[0].child_by_field_name('name') and
+            len(operands) == 1 and operands[0].type == 'interpolated_string_expression' and
+            not operands[0].has_error):
+        # The holes do not change a string-targeted interpolation's static
+        # type. Require the entire visible extension group to be the exact
+        # ordinary string signature, excluding every handler competitor.
+        from csharp_scalar_binding import InterpolatedStringValue
+        visible = [row for row in extensions.methods.get(spelling, ()) if row[0] in namespaces]
+        signature = visible[0][10] if len(visible) == 1 else None
+        if (signature and list(signature) == [actual, 'string'] and not signature.generic_arity and
+                not signature.params and not signature.constraints and not any(signature.modes) and
+                not any(signature.optional) and extensions.global_scope_complete and
+                bindings.source_extension_inventory_complete and not extensions.static_import and
+                not any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports) and
+                extensions.cli_extension_absent(spelling, bindings, namespaces) and
+                bindings.external_extension_safe(reference, spelling, 1)):
+            return [InterpolatedStringValue('string')]
+        return None
+    if not scoped:
+        return None
     # Only a complete, visible, exact nominal source extension group can
     # request this extra lexical argument proof.
     candidates = [row[10] for row in extensions.methods.get(spelling, ()) if row[0] in namespaces and
