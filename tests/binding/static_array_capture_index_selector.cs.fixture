@@ -1,0 +1,11 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+    public class CountResult {
+        private static readonly string[] Statuses = { "ok", "fail" }; // target:statuses
+        private static readonly Dictionary<string,int> StatusIndexes =
+            Enumerable.Range(0, Statuses.Length) // read:statuses
+                .ToDictionary(index => Statuses[index], StringComparer.Ordinal); // read:statuses
+    }
+}

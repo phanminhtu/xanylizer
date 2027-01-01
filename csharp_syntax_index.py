@@ -741,6 +741,54 @@ def enum_static_field_context(node, types, raw, codec):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def static_array_selector_field_context(node, types, raw, codec, bindings):
+    """Exact own static array capture in a direct field-initializer selector."""
+    from csharp_method_candidates import SCALAR_TYPES
+    element = node.parent
+    if (not element or element.type != 'element_access_expression' or
+            element.child_by_field_name('expression') != node or element.has_error):
+        return None
+    selector = element.parent
+    if not selector or selector.type != 'lambda_expression' or selector.child_by_field_name('body') != element:
+        return None
+    parameter = selector.child_by_field_name('parameters')
+    if not parameter or parameter.type != 'implicit_parameter' or selector.has_error:
+        return None
+    subscript = element.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    values = [c for c in rows[0].children if c.type != 'comment'] if len(rows)==1 and rows[0].type=='argument' else []
+    def spelling(n):
+        return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+    name = spelling(node)
+    if (len(values)!=1 or values[0].type!='identifier' or spelling(values[0])!=spelling(parameter) or
+            name==spelling(parameter)):
+        return None
+    argument = selector.parent
+    args = argument.parent if argument and argument.type == 'argument' else None
+    invocation = args.parent if args and args.type == 'argument_list' else None
+    if (not invocation or invocation.type != 'invocation_expression' or invocation.has_error or
+            [c for c in argument.children if c.type!='comment'] != [selector]):
+        return None
+    field = invocation.parent
+    declaration = field.parent if field and field.type=='variable_declarator' else None
+    statement = declaration.parent if declaration and declaration.type=='variable_declaration' else None
+    if (not statement or statement.type!='field_declaration' or statement.has_error or
+            not any(c.type=='modifier' and spelling(c)=='static' for c in statement.named_children) or
+            spelling(field.child_by_field_name('name'))==name):
+        return None
+    owners=[(end-begin,key) for begin,end,key in types if begin<=node.start_byte<end]
+    if not owners:
+        return None
+    owner=min(owners)[1]
+    row=bindings.scalar_members.get((owner,name))
+    if (owner not in bindings.classes or owner in bindings.incomplete_type_bases or not row or
+            not row[1] or not row[2] or row[0] not in {kind+'[]' for kind in SCALAR_TYPES | {'object'}}):
+        return None
+    # The lambda's implicit parameter is distinct from the captured array;
+    # its actual element/index type is immaterial to the array field read.
+    return field,owner,member_name_node(field)
+
+
 def enum_attribute_context(node, types):
     """Find the direct declared member owning a constant attribute argument."""
     parent = node.parent
@@ -2349,6 +2397,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    if not context and access == 1 and parent_node.type == 'element_access_expression':
+                        context = static_array_selector_field_context(node,types,projected,codec,bindings)
                     if (not context and access == 1 and spelling in bindings.simple_type_names and
                             parent_node.type == 'member_access_expression' and
                             parent_node.child_by_field_name('expression') == node and
