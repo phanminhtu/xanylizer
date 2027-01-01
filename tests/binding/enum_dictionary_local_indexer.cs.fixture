@@ -1,0 +1,29 @@
+using System.Collections.Generic;
+namespace N {
+    enum Code { First, Second }
+    enum Mode { A, B }
+    class Item {
+        public string Name { get; set; } // target:name
+        public string Label { get; set; } // target:label
+    }
+    class Other {
+        public string Name { get; set; } // target:other
+    }
+    class Reader {
+        private Dictionary<Code, Item> dictionary = new Dictionary<Code, Item>();
+        public string Get(Code code, Mode mode) {
+            var entry = dictionary[code];
+            switch (mode) {
+                case Mode.A:
+                    return entry.Name; // read:name
+                case Mode.B:
+                    return entry.Label; // read:label
+            }
+            return "";
+        }
+        public string GetOther(Dictionary<Code, Other> dictionary, Code code) {
+            var entry = dictionary[code];
+            return entry.Name; // read:other
+        }
+    }
+}

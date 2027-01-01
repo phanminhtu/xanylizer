@@ -41,6 +41,28 @@ class SyntaxIndexTests(unittest.TestCase):
             case.write_text(source.replace('// call:bytes', '// skip').replace('// call:all', '// skip'))
             self.assertEqual(run_case(case), 5)
 
+    def test_enum_dictionary_local_indexer_requires_exact_key_and_cli_slot(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/enum_dictionary_local_indexer.cs.fixture'
+        metadata_path = fixture.with_name('enum_dictionary_local_indexer.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        source = fixture.read_text(encoding='utf-8')
+        skipped = source.replace('// read:name', '// skip').replace('// read:label', '// skip').replace('// read:other', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(skipped.replace('Code code', 'Mode code'), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
+            case.write_text(skipped.replace('Code code', 'object code'), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
+            case.write_text(skipped, encoding='utf-8')
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access

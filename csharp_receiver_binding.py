@@ -1785,6 +1785,27 @@ class ReceiverBindings:
             return candidate
         return candidate if value.startswith('global::') and self.resolve(candidate) else None
 
+    def source_enum_dictionary_local_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact closed CLR dictionary value with a lexically typed source enum key."""
+        from csharp_extension_binding import indexer_key_expression
+
+        shape = indexer_key_expression(node)
+        if not shape or node.has_error:
+            return None
+        expression, key = shape
+        if key.type != 'identifier':
+            return None
+        root = self.receiver(key, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        enum = self.resolve(reference)
+        if enum not in self.enum_members:
+            return None
+        dictionary = self.declared_dictionary_reference(expression, method, owner, raw, codec, aliases)
+        if not dictionary or not dictionary[1].startswith('external::System.Collections.Generic.Dictionary' + chr(96) + '2<'):
+            return None
+        value = self.dictionary_indexer_reference(dictionary, 'global::' + enum)
+        return value if value and value[1].startswith('global::') and self.resolve(value) in self.classes else None
+
     def source_type_qualifier_reference(self, qualifier, method, owner, raw, codec, aliases):
         """Resolve a simple source type name only when value shadows are excluded."""
         if (not qualifier or qualifier.type != 'identifier' or '+' in owner or
@@ -6642,7 +6663,8 @@ class ReceiverBindings:
                 if initializer and initializer.type == 'element_access_expression':
                     reference = (self.source_indexer_result_reference(initializer, method, owner, raw, codec, aliases) or
                                  self.generic_integer_indexer_reference(initializer, method, owner, raw, codec, aliases) or
-                                 self.external_expression_reference(initializer, method, owner, raw, codec, aliases))
+                                 self.external_expression_reference(initializer, method, owner, raw, codec, aliases) or
+                                 self.source_enum_dictionary_local_reference(initializer, method, owner, raw, codec, aliases))
                     return ('type', reference) if reference else None
                 if initializer and initializer.type == 'member_access_expression':
                     root = self.receiver(initializer, method, owner, raw, codec, aliases)
