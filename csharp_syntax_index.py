@@ -2792,12 +2792,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if values is None:
                         values = bindings.field_static_positional_arguments(node, parent, owner, projected, codec, aliases)
                         route = 'verified_field_static_positional'
+                    if values is None:
+                        values = bindings.field_direct_static_arguments(node, parent, owner, projected, codec, aliases)
+                        route = 'verified_field_static_positional'
                     if values is not None:
                         at = source_position(raw, name, codec, file)
                         enclosing = source_position(raw, member, codec, file)
                         target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                         calls.append(((route, owner), target, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], values, 'unqualified', None, len(values)))
+                elif receiver is not None and arity is None:
+                    values = bindings.field_instance_positional_arguments(node, parent, owner, projected, codec, aliases,
+                                                                           extensions, extension_scope(owner, node))
+                    if values is not None:
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        calls.append((('verified_field_instance_positional', owner), target, owner, file,
+                                      at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                      values, 'typed', None, len(values)))
                 continue
             if receiver and receiver.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal',
                     'interpolated_string_expression', 'integer_literal', 'real_literal', 'boolean_literal', 'character_literal'):
@@ -3641,6 +3654,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((declaring, candidates[0], owner, enclosing, file, line, column, 0))
                 continue
             # Keep the shared declaration-signature index intact for later deferred calls.
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_instance_positional':
+                declaring = target_owner[1]
+                group = methods.get((declaring, target), ())
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if (declaring != owner or len(group) != 1 or enclosing is None or
+                        (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names):
+                    continue
+                row = rows_by_owner[declaring][group[0]]
+                key = declaring, *row[2:5]
+                info, signature = method_info.get(key, {}), all_signatures.get(key)
+                if (info.get('static') or info.get('override') or not info.get('supported') or
+                        signature is None or signature.generic_arity or signature.params or signature.constraints or
+                        any(signature.modes) or any(signature.optional) or list(signature) != list(arguments)):
+                    continue
+                edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
+                continue
             if isinstance(target_owner, tuple) and target_owner[0] in ('verified_field_static_out', 'verified_field_static_positional'):
                 declaring = target_owner[1]
                 if (declaring, target) in nonmethods:

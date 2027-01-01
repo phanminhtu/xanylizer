@@ -3394,28 +3394,21 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
     return values or None
 
 
-def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
-    """One exact source extension result as a direct scalar indexer key."""
+def exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, bindings, aliases,
+                                              extensions, namespaces, allow_member=False):
+    """Exact fixed source scalar extension signature, guarded CLR and source scope."""
     from csharp_extension_binding import (EXTERNAL_PRIMITIVES, PRIMITIVES, cli_extension_absent,
                                           primitive_receiver)
     from csharp_assembly_types import valid_extension_namespace
-    if (node.type != 'element_access_expression' or node.has_error or not namespaces or '' not in namespaces or
+    if (call.type != 'invocation_expression' or call.has_error or not namespaces or '' not in namespaces or
             extensions.static_import or not extensions.global_scope_complete or
             not bindings.source_extension_inventory_complete or
             any(not valid_extension_namespace(scope) for scope in namespaces) or
             any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports)):
         return None
-    subscript = node.child_by_field_name('subscript')
-    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
-    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
-        return None
-    parts = [c for c in rows[0].children if c.type != 'comment']
-    if len(parts) != 1 or parts[0].type != 'invocation_expression':
-        return None
-    call = parts[0]
     function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
     receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
-    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+    if (not receiver or receiver.type not in (('identifier','member_access_expression') if allow_member else ('identifier',)) or not member or member.type != 'identifier' or
             not args or any(c.type != 'comment' for c in args.named_children)):
         return None
     name = text(member, raw, codec).removeprefix('@')
@@ -3435,7 +3428,24 @@ def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings
     if (signature is None or signature.generic_arity or signature.params or signature.constraints or
             any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
         return None
-    return [result]
+    return result
+
+
+def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
+    """One exact source extension result as a direct scalar indexer key."""
+    if node.type != 'element_access_expression' or node.has_error:
+        return None
+    subscript = node.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    parts = [c for c in rows[0].children if c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    call = parts[0]
+    result = exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, bindings, aliases,
+                                                       extensions, namespaces)
+    return [result] if result else None
 
 
 def closed_source_indexer_arguments(node, method, owner, raw, codec, bindings, aliases):

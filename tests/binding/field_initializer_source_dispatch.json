@@ -1,0 +1,169 @@
+{
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    null,
+    {},
+    {},
+    [],
+    [
+      null,
+      []
+    ],
+    {},
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "System.Action`3": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [
+      "Invoke"
+    ],
+    ""
+  ],
+  "System.MulticastDelegate": [
+    "class",
+    [
+      "System.Delegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Delegate": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.IO.FileInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.IO.FileSystemInfo": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Name"
+    ],
+    "",
+    {
+      "Name": "string"
+    }
+  ],
+  "System.Exception": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.DictionaryEntry": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [
+      "Value"
+    ],
+    "",
+    {
+      "Value": "object"
+    }
+  ],
+  "System.Drawing.Color": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.Drawing.SystemColors": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Highlight",
+      "Window"
+    ],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    {
+      "Highlight": "@external::System.Drawing.Color",
+      "Window": "@external::System.Drawing.Color"
+    }
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}

@@ -6524,6 +6524,97 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def field_instance_positional_arguments(self, invocation, field, owner, raw, codec, aliases,
+                                            extensions, namespaces):
+        """Exact source instance dispatch through a declared static field lambda."""
+        from csharp_scalar_binding import exact_zero_source_scalar_extension_result
+        from csharp_method_candidates import SCALAR_TYPES
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                not args or invocation.has_error or owner not in self.classes or self.type_parameters.get(owner) or
+                owner in self.incomplete_type_bases):
+            return None
+        expression = invocation.parent
+        if not expression or expression.type != 'lambda_expression' or expression.child_by_field_name('body') != invocation or not any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static' for c in expression.named_children):
+            return None
+        if not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                   for c in field.parent.parent.named_children):
+            return None
+        parameters = self.field_lambda_context(invocation, field, owner, raw, codec, aliases)
+        if not parameters:
+            return None
+        ref = parameters.get(raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@'))
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        if (not ref or self.resolve(ref) != owner or '<' in ref[1] or key not in self.method_returns or
+                key in self.members or key in self.nested_names):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        parts = [c for c in rows[0].children if c.type != 'comment']
+        if len(parts) != 1:
+            return None
+        operand = parts[0]
+        if operand.type == 'identifier':
+            value = parameters.get(raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@'))
+            if not value:
+                return None
+            kind = value[1]
+            if kind.startswith('#') and kind[1:] in SCALAR_TYPES | {'object'}:
+                return [kind[1:]]
+            if kind.startswith('external::') and kind[10:] not in self.types and self.external_types.get(kind[10:], (None,))[0] in ('class','struct','interface'):
+                return ['@' + kind]
+            return None
+        if operand.type != 'invocation_expression':
+            return None
+        inner = operand.child_by_field_name('function')
+        extension_receiver = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
+        root = extension_receiver
+        while root and root.type == 'member_access_expression':
+            name = root.child_by_field_name('name')
+            if not name or name.type != 'identifier':
+                return None
+            root = root.child_by_field_name('expression')
+        if not root or root.type != 'identifier' or raw[root.start_byte:root.end_byte] != raw[receiver.start_byte:receiver.end_byte]:
+            return None
+        result = exact_zero_source_scalar_extension_result(operand, field, owner, raw, codec, self, aliases,
+                                                            extensions, namespaces, allow_member=True)
+        return [result] if result else None
+
+    def field_direct_static_arguments(self, invocation, field, owner, raw, codec, aliases):
+        """Static initializer call with fixed literal/CLI static nominal arguments."""
+        from csharp_scalar_binding import numeric_literal_type
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if (invocation.parent != field or invocation.has_error or not function or function.type != 'identifier' or
+                not args or self.static_imports(field) or owner not in self.classes or owner in self.incomplete_type_bases):
+            return None
+        spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        if key not in self.method_returns or key in self.members or key in self.nested_names:
+            return None
+        values = []
+        for row in args.named_children:
+            if row.type == 'comment':
+                continue
+            parts = [c for c in row.children if c.type != 'comment']
+            if row.type != 'argument' or len(parts) != 1:
+                return None
+            operand = parts[0]
+            if operand.type == 'integer_literal':
+                value = numeric_literal_type(operand.type, raw[operand.start_byte:operand.end_byte].decode(codec))
+                if value != 'int':
+                    return None
+            else:
+                value = self.static_external_member_value(operand, field, owner, raw, codec, aliases,
+                                                          allow_direct_field=True)
+                if not value:
+                    return None
+            values.append(value)
+        return values or None
+
     def field_static_positional_arguments(self, invocation, field, owner, raw, codec, aliases):
         """Exact fixed positional arguments from a proven static field delegate body."""
         from csharp_method_candidates import SCALAR_TYPES
@@ -10125,7 +10216,7 @@ class ReceiverBindings:
             return None
         return owner, value[1:]
 
-    def static_external_member_value(self, node, method, owner, raw, codec, aliases):
+    def static_external_member_value(self, node, method, owner, raw, codec, aliases, allow_direct_field=False):
         """Prove a direct public static external nominal field/getter on a type qualifier."""
         if node.type != 'member_access_expression':
             return None
@@ -10135,7 +10226,8 @@ class ReceiverBindings:
         name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
         locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
         if (locals_ is None or scoped is None or name in locals_ or name in scoped or
-                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                (method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') and
+                 not (allow_direct_field and method.type == 'variable_declarator')) or
                 not self.unshadowed_qualifier(owner, name, require_type_name=False)):
             return None
         reference = self.reference(qualifier, owner, method, raw, codec, aliases)

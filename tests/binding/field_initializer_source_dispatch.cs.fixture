@@ -1,0 +1,26 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+namespace N {
+    class Formatter {
+        private DictionaryEntry box;
+        private static readonly Dictionary<string,Action<Formatter,int,FileInfo>> textSettings = new(StringComparer.Ordinal) {
+            ["find"] = static (form, _, file) => form.Filter(file), // call:filter
+        };
+        private static readonly Dictionary<string,Action<Formatter,int,object>> valueSettings = new(StringComparer.Ordinal) {
+            ["band"] = static (form, _, _) => form.Process(form.box.Value.IntValue()), // call:process,convert
+            ["sort"] = static (form, band, _) => form.Sort(band), // call:sort
+            ["sort2"] = static (form, band, _) => form.Sort(band), // call:sort
+        };
+        private readonly Color hotColor = Mix(SystemColors.Highlight, SystemColors.Window, 70); // call:mix
+        private static Color Mix(Color front,Color back,int alpha) => front; // target:mix
+        private void Filter(FileInfo file) {} // target:filter
+        private void Process(int band) {} // target:process
+        private void Sort(int band) {} // target:sort
+    }
+    static class Ext {
+        public static int IntValue(this object value) => 0; // target:convert
+    }
+}

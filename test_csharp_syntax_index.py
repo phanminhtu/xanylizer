@@ -302,6 +302,36 @@ class SyntaxIndexTests(unittest.TestCase):
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
 
+    def test_field_source_dispatch_requires_declared_delegate_and_cli_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/field_initializer_source_dispatch.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('field_initializer_source_dispatch.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('static (form, _, file)', '(form, _, file)').replace('// call:filter', '// skip'),
+                    source.replace('private void Filter(FileInfo file)', 'private void Filter(object file)').replace('// call:filter', '// skip'),
+                    source.replace('private void Sort(int band) {}', 'private void Sort(int band) {} private void Sort(object band) {}').replace('// call:sort', '// skip'),
+                    source.replace('private static Color Mix(', 'private Color Mix(').replace('// call:mix', '// skip'),
+                    source.replace('private void Process(int band)', 'private void Process(object band)').replace('// call:process,convert', '// call:convert'),
+                    source.replace('public static int IntValue(this object value)', 'public static int IntValue(this object value,int x=0)').replace('// call:process,convert', '// call:convert')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 5)
+            case.write_text(source.replace('// call:mix', '// skip'))
+            metadata['System.Drawing.SystemColors'][21].pop('Window')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 5)
+            metadata['System.Drawing.SystemColors'][21]['Window'] = '@external::System.Drawing.Color'
+            metadata['System.Object'][22] = ['IntValue']
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:process,convert', '// call:convert'))
+            self.assertEqual(run_case(case), 5)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent
