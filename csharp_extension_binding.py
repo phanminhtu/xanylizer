@@ -1733,9 +1733,15 @@ class ExtensionBindings:
             current = current.parent
         if not current or current == method or current.type not in ('lambda_expression', 'anonymous_method_expression'):
             return None
-        if receiver.type == 'identifier' and not any(c.type != 'comment' for c in arguments.named_children):
+        if receiver.type == 'identifier':
             primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
-            values = []
+            # An explicit local's static type is independent of its
+            # delegate; ordinary literal arguments can be proved exactly
+            # without inferring that delegate or captured values.
+            from csharp_scalar_binding import positional_literal_arguments
+            values = positional_literal_arguments(invocation, raw, codec)
+            if values is None or any(value not in PRIMITIVES | {'null'} for value in values):
+                return None
         elif receiver.type == 'invocation_expression':
             inner, inner_args = receiver.child_by_field_name('function'), receiver.child_by_field_name('arguments')
             root = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
