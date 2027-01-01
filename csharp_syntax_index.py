@@ -4254,6 +4254,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             base_nearest_exact = bool(target_owner)
                 if not target_owner:
                     continue
+            if getattr(arguments, 'nested_lambda_capture', False) and not lexical_outer_exact:
+                continue
             targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arity is None:
                 targets = [i for i in targets if not scalar_cannot_infer(arguments, method_info.get(

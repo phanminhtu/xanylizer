@@ -18,6 +18,32 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_nested_local_lambda_capture_proves_outer_constructor_and_direct_local(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/lexical_outer_nested_lambda_capture.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('lexical_outer_nested_lambda_capture.json').read_text())
+        skipped = source.replace('// call:read', '// skip').replace('// call:find', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    skipped.replace('void AddProperties', 'static void AddProperties'),
+                    skipped.replace('new Property(() =>', 'new Property(static () =>').replace('}, text =>', '}, static text =>'),
+                    source.replace('string path =', 'var path =').replace('// call:read', '// skip'),
+                    source.replace('Type type =', 'var type =').replace('// call:find', '// skip'),
+                    source.replace('Read(target,path)', 'Read(unknown,path)').replace('// call:read', '// skip'),
+                    source.replace('Find(settings,type)', 'Find(settings,unknown)').replace('// call:find', '// skip')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            metadata['System.ComponentModel.CustomTypeDescriptor'][2] = ['Read','Find']
+            companion.write_text(json.dumps(metadata))
+            case.write_text(skipped)
+            self.assertEqual(run_case(case), 2)
+
     def test_mixed_static_instance_external_identity_and_loop_typeof_require_proof(self):
         import runpy
         root = Path(__file__).resolve().parent

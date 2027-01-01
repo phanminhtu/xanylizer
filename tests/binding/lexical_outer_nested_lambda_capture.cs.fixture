@@ -1,0 +1,29 @@
+using System;
+using System.ComponentModel;
+using System.Xml.Linq;
+namespace N {
+    class Outer {
+        class Property { public Property(Func<object> get, Action<string> set) {} }
+        private static (object,object) Read(object target, string path) => (target,path); // target:read
+        private static XElement Find(XDocument settings, Type type) => settings.Root; // target:find
+        private sealed class Nested : CustomTypeDescriptor {
+            public Nested(object target, XDocument settings) {
+                Type type = target.GetType();
+                void AddProperties(object owner, string prefix) {
+                    foreach(PropertyDescriptor property in TypeDescriptor.GetProperties(owner)) {
+                        string path = prefix + property.Name;
+                        try {
+                            var propertyValue = new Property(() => {
+                                var (item,value) = Read(target,path); // call:read
+                                return value;
+                            }, text => {
+                                XElement value = Find(settings,type); // call:find
+                            });
+                        } catch { }
+                    }
+                }
+                AddProperties(target,"");
+            }
+        }
+    }
+}

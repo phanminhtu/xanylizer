@@ -2347,7 +2347,112 @@ def using_image_resource_arguments(invocation, method, raw, codec, bindings, own
     return None
 
 
+def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Prove explicit lexical captures in one constructor local function callback."""
+    from csharp_receiver_binding import anonymous_shadows, local_names, local_scope_ranges, scope_shadows, static_scope
+    if (method.type != 'local_function_statement' or method.has_error or invocation.has_error or
+            '+' not in owner or owner not in bindings.classes or bindings.type_parameters.get(owner) or
+            static_scope(method, raw, codec)):
+        return None
+    outer_body = method.parent
+    outer = outer_body.parent if outer_body and outer_body.type == 'block' else None
+    if not outer or outer.type != 'constructor_declaration' or outer.has_error or outer.child_by_field_name('body') != outer_body:
+        return None
+    function = invocation.child_by_field_name('function')
+    args = invocation.child_by_field_name('arguments')
+    rows = [r for r in args.named_children if r.type != 'comment'] if args else []
+    if not function or function.type != 'identifier' or not rows:
+        return None
+    operands = []
+    for row in rows:
+        parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+        if len(parts) != 1 or parts[0].type != 'identifier':
+            return None
+        operands.append(parts[0])
+    current, callback, path = invocation.parent, None, []
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                            'switch_statement', 'labeled_statement'):
+            return None
+        if current.type == 'lambda_expression':
+            if callback is not None or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                           for c in current.named_children):
+                return None
+            callback = current
+        elif callback is not None:
+            path.append(current)
+        current = current.parent
+    if current != method or callback is None:
+        return None
+    inner_names, outer_names = local_names(method, raw, codec), local_names(outer_body, raw, codec)
+    inner_ranges, outer_ranges = local_scope_ranges(method, raw, codec), local_scope_ranges(outer_body, raw, codec)
+    if None in (inner_names, outer_names, inner_ranges, outer_ranges):
+        return None
+    params = outer.child_by_field_name('parameters')
+    parameters = [p for p in params.named_children if p.type == 'parameter'] if params else []
+    values = []
+    for operand in operands:
+        spelling = text(operand, raw, codec).removeprefix('@')
+        shadow = anonymous_shadows(operand, method, raw, codec)
+        if shadow is None or spelling in shadow:
+            return None
+        # A simple local's explicit type is only usable in its own
+        # ancestor block after declaration; opaque header/pattern shadows
+        # reject a fallback to an outer declaration.
+        entry, context, declaration_block, boundary = None, method, None, callback.start_byte
+        for scope in path:
+            if scope.type == 'foreach_statement':
+                name = scope.child_by_field_name('left')
+                if not name or name.type != 'identifier' or text(name, raw, codec).removeprefix('@') == spelling:
+                    return None
+            if scope.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(scope, spelling, raw, codec) is not False:
+                return None
+            if scope.type == 'block' and (entry := bindings.local_declarations(scope, raw, codec).get(spelling)):
+                declaration_block = scope
+                if inner_ranges.get(spelling) != ((scope.start_byte, scope.end_byte),):
+                    return None
+                break
+        if entry is None:
+            if spelling in inner_names:
+                return None
+            context, boundary = outer, method.start_byte
+            entry = bindings.local_declarations(outer_body, raw, codec).get(spelling)
+            if entry:
+                declaration_block = outer_body
+                if outer_ranges.get(spelling) != ((outer_body.start_byte, outer_body.end_byte),):
+                    return None
+            else:
+                if spelling in outer_names:
+                    return None
+                matching = [p for p in parameters if (name := p.child_by_field_name('name')) and
+                            text(name, raw, codec).removeprefix('@') == spelling]
+                if len(matching) != 1 or any(c.type == 'modifier' for c in matching[0].named_children):
+                    return None
+                kind = matching[0].child_by_field_name('type')
+        if entry:
+            statement, declaration, variables, variable = entry
+            kind = declaration.child_by_field_name('type')
+            name = variable.child_by_field_name('name')
+            if (not declaration_block or statement.end_byte > boundary or len(variables) != 1 or
+                    not kind or kind.type == 'implicit_type' or
+                    any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                    len([c for c in variable.named_children if c != name and c.type != 'comment']) != 1):
+                return None
+        value = value_type(kind, raw, codec, bindings, owner, context, aliases)
+        if (value not in SCALAR_TYPES | {'object'} and not (value and value.startswith('@external::') and
+                value[11:] not in bindings.types and bindings.external_types.get(value[11:], (None,))[0] == 'class')):
+            return None
+        values.append(value)
+    result = ScalarArguments(values, [None] * len(values))
+    result.nested_lambda_capture = True
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        captured = nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if captured is not None:
+            return captured
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         byte_argument = exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases)
         if byte_argument is not None:
