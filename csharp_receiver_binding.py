@@ -9296,6 +9296,47 @@ class ReceiverBindings:
                            iter_info and iter_info[0] == 'interface' and enumerator not in self.types and
                            len(iter_info) > 8 and iter_info[8].get('Current') == 0) else None
 
+    def scoped_select_after_source_pipeline(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """An unrelated ordinary source Select cannot hide a verified CLR sequence's extensions."""
+        if ('Select' not in self.linq_methods or 'Select' in self.source_extension_names or
+                not self.linq_framework_import_available(invocation, 'Select') or
+                collection.type != 'invocation_expression'):
+            return None
+        function = collection.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        previous = raw[member.start_byte:member.end_byte].decode(codec) if member and member.type == 'identifier' else ''
+        if previous not in {'Where', 'OrderBy', 'OrderByDescending'}:
+            return None
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        if previous != 'Where' and not self.linq_ordered_interface_safe(owner, 'Select'):
+            return None
+        element = self.linq_foreach_source_element(collection, method, owner, raw, codec, aliases)
+        target = self.resolve(element)
+        if (not element or not target or self.type_parameters.get(target) or
+                any(c in target for c in ('+', chr(96))) or target.startswith('file:')):
+            return None
+        element = owner, 'global::' + target
+        if not self.exact_closed_nominal_slot(owner, element[1]):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        root, name = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not name or name.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        # Only the direct scalar member selector is accepted. The exact
+        # terminal Select family, including all visible competitors, must
+        # permit inference of the source element rather than a name guess.
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        from csharp_method_candidates import SCALAR_TYPES
+        if self.scalar_member(self.resolve(element), spelling, owner, False, element) not in SCALAR_TYPES:
+            return None
+        sequence = owner, 'external::' + enumerable + '<' + element[1] + '>'
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, sequence, method, owner, raw, codec, namespaces,
+                                                         require_enumerable_result=True) if namespaces else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9320,6 +9361,9 @@ class ReceiverBindings:
             nested = self.nested_list_select_member_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
             if nested:
                 return 'type', nested
+            scoped = self.scoped_select_after_source_pipeline(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if scoped:
+                return 'type', scoped
         if operation not in LINQ_OPERATIONS or operation in ('ToList', 'ToArray', 'Cast', 'ToDictionary'):
             return None
         # GroupBy(key, StringComparer) has a single framework key-selector

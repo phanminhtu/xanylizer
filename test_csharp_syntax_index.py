@@ -343,6 +343,25 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Absent', 'N.Factory'))
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Refresh[]', 'N.Factory'))
 
+    def test_scoped_select_after_source_pipeline_requires_complete_framework_and_no_source_extensions(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/linq_source_pipeline_select_scope.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace('// read:name', '// skip')
+        metadata_path = fixture.with_name('linq_source_pipeline_select_scope.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source + '\nnamespace N { static class Rival { public static string Select<T>(this IEnumerable<T> rows, System.Func<T,string> selector) => ""; } }', encoding='utf-8')
+            self.assertEqual(run_case(case), 5)
+            case.write_text(source, encoding='utf-8')
+            metadata['System.Linq.Enumerable'][31].pop('Select')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(run_case(case), 5)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
