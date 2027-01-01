@@ -57,6 +57,36 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_exact_source_enum_zero_extension_requires_identity_and_visible_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_enum_exact_extension.cs.fixture'
+        source = original.read_text().replace('// call:warning', '// skip')
+        meta = json.loads(original.with_name('source_enum_exact_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(meta))
+            for variant in (
+                    source.replace('int Run(bool selected)', 'int Run(bool selected, object Warning)'),
+                    source.replace('enum Warning { Indigo, Red }', 'enum Warning { Red }'),
+                    source.replace('public static int Paint(this Warning value) => 1;', 'public static int Paint(this Warning value, int x) => 1;'),
+                    source.replace('public static int Paint(this object value) => 0;', 'public static int Paint<T>(this T value) => 0;'),
+                    source.replace('using System;', 'using System; using OtherScope;') +
+                        '\nnamespace OtherScope { static class E { public static int Paint(this object v) => 0; } }'):
+                case.write_text(variant)
+                # Missing enum member independently invalidates only one call.
+                if 'enum Warning { Red }' in variant:
+                    variant = variant.replace(': Warning.Red\n                .Paint(); // skip',
+                                              ': Warning.Red\n                .Paint(); // call:warning')
+                    case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            meta['System.Object'][22] = ['Paint']
+            companion.write_text(json.dumps(meta))
+            self.assertEqual(run_case(case), 2)
+
     def test_switch_ref_fields_require_mutability_identity_and_scope(self):
         import runpy
         root = Path(__file__).resolve().parent

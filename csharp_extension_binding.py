@@ -265,6 +265,7 @@ class ExtensionBindings:
         self.zero_input_func_result_shapes = {}
         self.enum_object_signatures = {}
         self.enum_receiver_signatures = {}
+        self.source_enum_zero_signatures = {}
         self.extension_generic_arities = {}
         self.implicit_zero_inapplicable = set()
         self.return_only_generic = set()
@@ -362,6 +363,20 @@ class ExtensionBindings:
                     c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                     for c in declaring.named_children)):
             self.private_byte_vector_zero.add(location)
+        # Exact source enum extension receivers are not scalar/boxed
+        # receivers. Keep their zero-argument identity in a dedicated map.
+        enum_type = (bindings.resolve((owner, receiver_type[1:])) if bindings and receiver_type and
+                     receiver_type.startswith('@global::') else None)
+        if bindings and enum_type in bindings.enum_members and (
+                len(rows) == 1 and not generic and not params and not by_reference and
+                not method.has_error and 'static' in modifiers and modifiers & {'public', 'internal'} and
+                not modifiers & {'private', 'protected'} and '+' not in owner and chr(96) not in owner and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and not any(c.type == '=' for c in rows[0].children) and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            self.source_enum_zero_signatures[location] = enum_type
         namespace = owner.rpartition('.')[0]
         signature = []
         for parameter in rows[1:]:
@@ -1836,10 +1851,82 @@ class ExtensionBindings:
         winner = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
         return candidates[winner][1] if winner is not None else None
 
+    def exact_source_enum_zero_call(self, invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact enum identity, with no nearer or unproved extension candidate."""
+        from csharp_assembly_types import valid_extension_namespace
+        rows = [row for row in self.methods.get(name, ()) if namespaces and row[0] in namespaces]
+        if (not any(row[1] in self.source_enum_zero_signatures for row in rows) or
+                self.static_import or not namespaces or '' not in namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or invocation.has_error or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                not cli_extension_absent(name, bindings, namespaces)):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        if not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        reference = bindings.source_enum_key_reference(receiver, method, owner, raw, codec, aliases)
+        target = bindings.resolve((owner, reference)) if reference else None
+        qualifier = receiver.child_by_field_name('expression')
+        if not qualifier or qualifier.type != 'identifier':
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        pending, seen = [owner], set()
+        while pending:
+            item = pending.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            if (item, spelling) in bindings.method_returns:
+                return None
+            pending.extend(base for ref in bindings.type_bases.get(item, ())
+                           if (base := bindings.resolve(ref, base=True)))
+        enum_info = bindings.external_types.get('System.Enum')
+        if (target not in bindings.enum_members or not enum_info or enum_info[0] != 'class' or
+                enum_info[1][:1] != ('System.ValueType',) or 'System.Enum' in bindings.types or
+                name in bindings.enum_members[target] or
+                not bindings.external_extension_safe((owner, 'external::System.Enum'), name)):
+            return None
+        exact, possible_scopes = [], set()
+        for row in rows:
+            location = row[1]
+            if location in self.implicit_zero_inapplicable:
+                continue
+            enum = self.source_enum_zero_signatures.get(location)
+            if enum is not None:
+                if enum == target:
+                    exact.append(location)
+                    possible_scopes.add(row[0])
+                continue
+            if row[2] in PRIMITIVES - {'object'} or row[7] and row[7].endswith('[]'):
+                continue
+            signature = row[10]
+            if (signature and not signature.generic_arity and not signature.params and not any(signature.modes) and
+                    row[7] and signature[0] == row[7] and
+                    bindings.impossible_external_class_conversion('@external::System.Enum', row[7])):
+                continue
+            # Identity beats the standard boxing conversion in one
+            # extension namespace. Other interfaces, generic methods,
+            # unrecognized receivers and lexical tiers remain blockers.
+            if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
+                    signature[0] not in ('@external::System.Enum', 'object') or
+                    len(signature) != 1):
+                return None
+            possible_scopes.add(row[0])
+        return exact[0] if len(exact) == 1 and len(possible_scopes) == 1 else None
+
     def source_enum_constant_call(self, invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces):
         """Resolve Enum/object extensions on an exact source enum constant."""
         from csharp_scalar_binding import scalar_arguments, select_overload
 
+        exact = self.exact_source_enum_zero_call(invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces)
+        if exact is not None:
+            return exact
+        # A visible exact enum receiver may beat the legacy boxing path.
+        # If the new proof abstained, do not choose a boxing overload.
+        if namespaces and any(row[0] in namespaces and row[1] in self.source_enum_zero_signatures
+                              for row in self.methods.get(name, ())):
+            return None
         enum = '@external::System.Enum'
         if not namespaces or self.static_import or not any(
                 row[0] in namespaces and row[7] == enum for row in self.methods.get(name, ())):
