@@ -724,6 +724,13 @@ class ExtensionBindings:
         if node.type in ('identifier', 'member_access_expression') and bindings.linq_source_member_value(
                 node, method, owner, raw, codec, aliases) == 'byte[]':
             return True
+        if node.type == 'identifier':
+            # A definitely-positive declaration pattern records the actual
+            # array syntax, rather than the legacy List<T> array encoding.
+            pattern = bindings.positive_pattern_kind(node, method, raw, codec)
+            if pattern and pattern.type == 'array_type' and bindings.value_type(
+                    pattern, raw, codec, owner, method, aliases) == 'byte[]':
+                return True
         if node.type == 'invocation_expression':
             if self.contextual_byte_vector_call(node, method, owner, raw, codec, bindings, aliases, namespaces):
                 return True
@@ -741,10 +748,10 @@ class ExtensionBindings:
                                                                       namespaces, values, bindings)
                             if location in self.byte_vector_returns:
                                 return True
-        return declared_array_element(node, method, owner, raw, codec, bindings, aliases) == 'byte'
+        return declared_array_element(node, method, owner, raw, codec, bindings, aliases, allow_using=True) == 'byte'
 
     def exact_byte_vector_zero_call(self, invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Select a unique visible exact byte[] extension for a zero-argument call."""
+        """Select an exact byte[] extension or a proved sole object fallback."""
         if self.static_import or not namespaces or invocation.has_error:
             return None
         function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
@@ -753,14 +760,34 @@ class ExtensionBindings:
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         rows = self.methods.get(spelling, ())
-        if (spelling in ARRAY_MEMBERS | OBJECT_MEMBERS or not any(row[7] == 'byte[]' for row in rows) or
+        has_exact = any(row[7] == 'byte[]' for row in rows)
+        has_object = any(row[2] == 'object' and row[10] and list(row[10]) == ['object'] for row in rows)
+        if (spelling in ARRAY_MEMBERS | OBJECT_MEMBERS or not (has_exact or has_object) or
                 not self.cli_extension_absent(spelling, bindings, namespaces)):
             return None
+        if not has_exact:
+            # The missing family is a declared identifier (including a
+            # definitely-positive pattern). Filter out non-array roots before
+            # doing additional scope and metadata checks for object extensions.
+            if receiver.type != 'identifier':
+                return None
+            root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+            if not root or root[0] != 'type' or root[1][1] != '#byte[]':
+                return None
+            from csharp_assembly_types import valid_extension_namespace
+            array = bindings.external_types.get('System.Array')
+            # The fallback uses the genuine CLR reference conversion
+            # array -> Object, never a guessed List<T> or an unknown receiver.
+            if (not self.global_scope_complete or not bindings.source_extension_inventory_complete or
+                    '' not in namespaces or any(not valid_extension_namespace(scope) for scope in namespaces) or
+                    any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                    not array or not array[1] or array[1][0] != 'System.Object'):
+                return None
         for typename in ('System.Array', 'System.Object'):
             info = bindings.external_types.get(typename)
             if not info or info[0] != 'class' or typename in bindings.types or spelling in info[2]:
                 return None
-        exact, visible = [], set()
+        exact, fallback, visible = [], [], set()
         for row in rows:
             if row[0] not in namespaces or row[8] and row[9] > 0:
                 continue
@@ -777,9 +804,12 @@ class ExtensionBindings:
             visible.add(row[0])
             if signature[0] == 'byte[]':
                 exact.append(row[1])
-        if (len(exact) == 1 and len(visible) == 1 and
+            else:
+                fallback.append(row[1])
+        selected = exact if exact else fallback if not has_exact else []
+        if (len(selected) == 1 and len(visible) == 1 and
                 self.exact_byte_vector(receiver, method, owner, raw, codec, bindings, aliases, namespaces)):
-            return exact[0]
+            return selected[0]
         return None
 
     def enumerable_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
@@ -3079,7 +3109,7 @@ def array_lambda_key_requires_element(node, parameter, element, method, owner, r
     return False
 
 
-def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
+def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases, allow_using=False):
     """Prove a nominal one-dimensional array; List encoding is not evidence."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows, scope_shadows
 
@@ -3108,6 +3138,11 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             if (current.has_error or not body or
                     not body.start_byte <= receiver.start_byte < receiver.end_byte <= body.end_byte or
                     scope_shadows(current, name, raw, codec) is not False):
+                return None
+        elif current.type == 'using_statement' and allow_using:
+            # The exact vector proof may read a typed outer variable in a
+            # resource acquisition only when the entire header proves no shadow.
+            if current.has_error or scope_shadows(current, name, raw, codec) is not False:
                 return None
         elif current.type in SCOPED_EXPRESSIONS:
             return None

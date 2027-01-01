@@ -1,0 +1,24 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    class Reader {
+        public static string Read(object value) {
+            if (value is not byte[] bytes) return "";
+            if (bytes.Length == 0) return "";
+            try { return bytes.Display(); } // call:display
+            catch { return ""; }
+        }
+        public static Stream Open(byte[] bytes) {
+            try { using (var stream = new MemoryStream(bytes.Decode())) return new MemoryStream(); } // call:decode
+            catch { return null; }
+        }
+        public static string Direct(byte[] bytes) => bytes.Display(); // call:display
+    }
+}
+namespace E {
+    public static class Extension {
+        public static string Display(this object value) => ""; // target:display
+        public static byte[] Decode(this object value) => new byte[0]; // target:decode
+    }
+}
