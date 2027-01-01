@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -2186,6 +2186,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     target = pair_target
                         else:
                             target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                            if (receiver.type == 'identifier' and parent.type == 'method_declaration' and
+                                    not any(c.type == 'type_parameter_list' for c in parent.named_children) and
+                                    target and target[0] == 'type' and target[1][0] == owner and
+                                    target[1][1].startswith('!') and owner not in bindings.base_types and
+                                    owner not in bindings.incomplete_type_bases):
+                                # Reuse the exact effective class constraint
+                                # already recorded for C<T> where T:C<T>.
+                                # Only an own nonstatic declared value in
+                                # this lexical class is admitted; ordinary
+                                # instance accessibility checks run below.
+                                slot = target[1][1][1:]
+                                bound = bindings.recursive_class_constraints.get((owner,slot))
+                                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                                value = bindings.scalar_members.get((owner,spelling))
+                                if bound and bindings.resolve(bound) == owner and value and not value[1]:
+                                    target = ('type',bound)
                             if not target:
                                 key = parent.id, 'member_chain'
                                 if key not in shadows:
@@ -4287,6 +4303,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     return target_owner, row[2], row[3], row[4]
 
                 infos = [method_info.get(info_key(i), {}) for i in targets]
+                # An unqualified call from a static method still participates
+                # in overload resolution against instance declarations. Do
+                # not discard those candidates merely because of their mode.
+                # A unique exact closed external-identity winner across the
+                # full applicable source group can prove that the selected
+                # declaration is static without guessing incompatibility.
+                if (lookup_mode == 'unqualified' and static_context and target_owner == owner and
+                        arity is None and arguments and any(not info.get('static') for info in infos) and
+                        all(info.get('supported') for info in infos) and
+                        (winner := exact_external_identity_winner(
+                            arguments, targets, {i: all_signatures.get(info_key(i)) for i in targets}, bindings))
+                        is not None and method_info.get(info_key(winner), {}).get('static')):
+                    targets = [winner]
+                    infos = [method_info[info_key(winner)]]
+                    static_access_filtered = True
                 if lookup_mode == 'typed' and any(not info.get('public') for info in infos):
                     # The indexed source declarations share an evaluated
                     # compilation. A nonpublic assembly-accessible method

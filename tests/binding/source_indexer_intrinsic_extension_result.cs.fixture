@@ -1,0 +1,25 @@
+using System;
+namespace Sample {
+    public sealed class Item {}
+    public sealed class Registry {
+        public static Registry Tables { get; } = new Registry(); // target:tables
+        public Item this[Int64 key] => new Item(); // target:longkey
+        public Item this[int key] => new Item(); // target:intkey
+        public Item this[string key] => new Item();
+        public Item this[Type key] => new Item();
+        public Item this[Item key] => new Item();
+    }
+    public static class Extensions {
+        public static Int64 Unpack(this long id) => (Int64)(id >> 32); // target:unpack
+        public static System.Int32 Low(this long id) => (System.Int32)id; // target:low
+    }
+    public class Model {
+        public Int64 Id { get; set; } // target:id
+        public Item Reference => Registry.Tables[ // read:longkey,tables
+            Id.Unpack() // call:unpack
+        ];
+        public Item LowIndex => Registry.Tables[ // read:intkey,tables
+            Id.Low() // call:low
+        ];
+    }
+}

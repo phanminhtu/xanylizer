@@ -1,0 +1,23 @@
+using System;
+using System.Data;
+namespace N {
+    class Grid {
+        public static object Convert(Type type, DataRow row, DataSet data = null) => null; // target:convert
+        private void Convert(DataRow row, object obj, DataSet data) {}
+        public static object Read(Type kind, DataRow row, DataSet data) {
+            return Convert(kind,row,data); // call:convert
+        }
+        public object Run<T>(object source) where T : class {
+            if(source is DataTable dt && dt.Rows.Count > 0) return null;
+            else if(source is DataSet ds) {
+                if(ds.Tables.Count > 0) {
+                    DataTable table = ds.Tables[0];
+                    foreach(DataRow row in table.Rows) {
+                        return (T)Convert(typeof(T),row,ds); // call:convert
+                    }
+                }
+            }
+            return null;
+        }
+    }
+}

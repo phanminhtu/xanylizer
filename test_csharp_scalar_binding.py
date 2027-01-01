@@ -8,6 +8,36 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_reflection_filter_requires_exact_extension_and_member_metadata(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        fixture = root / 'tests/binding/reflection_attribute_filtered_out_foreach.cs.fixture'
+        meta = json.loads(fixture.with_name('reflection_attribute_filtered_out_foreach.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('reflection_attribute_filtered_out_foreach.json')
+            source = fixture.read_text()
+            # Without exact materialization, the call is unresolved, but
+            # the separately declared explicit out type remains visible.
+            path.write_text(source.replace('// call:find','// skip'))
+            for key, slot, method in (('System.Reflection.MemberInfo',5,'GetCustomAttributes'),
+                                      ('System.Linq.Enumerable',31,'Any'),
+                                      ('System.Linq.Enumerable',31,'Where'),
+                                      ('System.Linq.Enumerable',31,'ToArray')):
+                modified = json.loads(json.dumps(meta))
+                modified[key][slot].pop(method)
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path),3)
+            data.write_text(json.dumps(meta))
+            path.write_text(source.replace('// call:find','// skip').replace('!prop.GetCustomAttributes','prop.GetCustomAttributes'))
+            self.assertEqual(run_case(path),3)
+            # The narrower embedded foreach proof handles only &&, not
+            # a disjunction or false/alternative branch.
+            path.write_text(source.replace('&& record.OwnerId','|| record.OwnerId').replace('// read:owner','// skip').replace('// write:field','// skip'))
+            self.assertEqual(run_case(path),3)
+
     def test_reflection_attribute_result_requires_complete_constraints_and_candidates(self):
         import copy
         import json
