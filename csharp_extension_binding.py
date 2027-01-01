@@ -5198,6 +5198,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     return None
             if parameters and parameters.type == 'implicit_parameter' and name(parameters) == spelling:
                 iteration = bindings.linq_parameter(current, method, owner, raw, codec, aliases or {})
+                if iteration and iteration[0] == 'type' and iteration[1][1].startswith('#'):
+                    kind = iteration[1][1][1:]
+                    return kind if kind in PRIMITIVES else None
                 if iteration and iteration[0] == 'linq_iteration' and iteration[1][2] not in bindings.linq_methods:
                     root, caller, _ = iteration[1]
                     ref = bindings.receiver_reference(root, caller)

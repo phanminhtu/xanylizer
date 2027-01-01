@@ -9413,6 +9413,23 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, sequence, method, owner, raw, codec, namespaces,
                                                          require_enumerable_result=True) if namespaces else None
 
+    def scalar_source_list_select_parameter_reference(self, invocation, collection, method, owner, raw, codec, aliases):
+        """Exact closed CLR List scalar slot through a source field/property selector."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if (method.type not in ('method_declaration', 'constructor_declaration') or
+                collection.type not in ('identifier', 'member_access_expression') or
+                not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        if (not parts or parts[0] != '@external::System.Collections.Generic.List' + chr(96) + '1' or
+                len(parts[1]) != 1 or parts[1][0] not in {'#' + v for v in SCALAR_TYPES | {'object'}}):
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
+                                                         namespaces, allow_exact_list=True) if namespaces else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9434,6 +9451,9 @@ class ReceiverBindings:
         if grouped:
             return 'type', grouped
         if operation == 'Select':
+            scalar = self.scalar_source_list_select_parameter_reference(invocation, collection, method, owner, raw, codec, aliases)
+            if scalar:
+                return 'type', scalar
             nested = self.nested_list_select_member_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
             if nested:
                 return 'type', nested
