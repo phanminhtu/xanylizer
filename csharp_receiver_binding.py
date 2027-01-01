@@ -3585,6 +3585,42 @@ class ReceiverBindings:
             current = self.resolve(self.bases.get(current), base=True)
         return None
 
+    def constructed_external_class_name_absent(self, reference, name):
+        """A complete CLI generic class ancestry cannot hide a source group."""
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or not parts[0].startswith('external::'):
+            return False
+        current = parts[0][10:]
+        arity = len(parts[1])
+        seen = set()
+        while current and current not in seen:
+            if len(seen) >= 64:
+                return False
+            seen.add(current)
+            info = self.external_types.get(current)
+            match = re.search(r'`(\d+)$', current)
+            if (not info or info[0] != 'class' or current in self.types or
+                    (int(match.group(1)) if match else 0) != arity or
+                    self.external_invocation_member_blocks(info, name, None)):
+                return False
+            generic_base = info[7][0] if len(info) >= 8 else None
+            if current == 'System.Object':
+                return not info[1] and not generic_base
+            if not info[1]:
+                return False
+            if info[1][0] is None:
+                if (not isinstance(generic_base, (tuple, list)) or len(generic_base) != 2 or
+                        not isinstance(generic_base[0], str) or not isinstance(generic_base[1], (tuple, list)) or
+                        not generic_base[1] or
+                        not all(type(i) is int and 0 <= i < arity for i in generic_base[1])):
+                    return False
+                current, arity = generic_base[0], len(generic_base[1])
+            elif generic_base:
+                return False
+            else:
+                current, arity = info[1][0], 0
+        return False
+
     def method_owner(self, owner, name, methods, nonmethods, mode, nearest_known_group=False):
         """Find a source declaration when the remaining base cannot hide it."""
         chain, seen = [], set()
@@ -3603,6 +3639,14 @@ class ReceiverBindings:
             reference = self.bases.get(current)
             base = self.resolve(reference, base=True)
             if not base:
+                if (not nearest_known_group and mode in ('unqualified', 'this', 'typed') and
+                        any((item, name) in methods for item in chain) and
+                        not any(item in self.incomplete_type_bases for item in chain) and
+                        self.constructed_external_class_name_absent(reference, name.removeprefix('.'))):
+                    # New generic-base evidence permits lookup, not arity
+                    # guessing. Full source signature applicability is required.
+                    self.require_source_overload.update((item, name) for item in chain if (item, name) in methods)
+                    break
                 if reference and reference[1].startswith('external::') and self.external_extension_safe(reference, name.removeprefix('.')):
                     break
                 if (reference and reference[1].startswith('external::') and

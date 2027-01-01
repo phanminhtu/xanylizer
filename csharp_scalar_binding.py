@@ -1208,6 +1208,68 @@ def own_params_capture_argument(invocation, method, raw, codec, bindings, owner,
     return values
 
 
+def own_class_slot_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """One direct caller class slot or its exact constrained interface getter."""
+    from csharp_receiver_binding import local_names, static_scope
+    slots = bindings.type_parameters.get(owner, ())
+    function = invocation.child_by_field_name('function')
+    if (not slots or owner not in bindings.classes or '+' in owner or
+            invocation.type != 'invocation_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or static_scope(method, raw, codec) or
+            any(c.type == 'type_parameter_list' for c in method.named_children) or not function):
+        return None
+    if function.type == 'member_access_expression':
+        receiver = function.child_by_field_name('expression')
+        function = function.child_by_field_name('name')
+        if not receiver or receiver.type != 'this' or not function:
+            return None
+    if function.type != 'identifier':
+        return None
+    name = text(function, raw, codec).removeprefix('@')
+    shadows = local_names(method, raw, codec)
+    if shadows is None or name in shadows or bindings.static_imports(method):
+        return None
+    group = bindings.callback_parameter_groups.get((owner, name), ())
+    if len(group) != 1 or group[0][0] != (1, 1) or not group[0][1] or group[0][1][1]:
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'labeled_statement'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(parts) != 1:
+        return None
+    operand = parts[0]
+    member = None
+    if operand.type == 'member_access_expression':
+        member = operand.child_by_field_name('name')
+        operand = operand.child_by_field_name('expression')
+    if not operand or operand.type != 'identifier':
+        return None
+    root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+    if not root or root[0] != 'type' or root[1][0] != owner or root[1][1] not in {'!' + slot for slot in slots}:
+        return None
+    value = root[1][1]
+    if member:
+        interface = bindings.constrained_interface_member_receiver(root, owner)
+        if not interface or member.type != 'identifier':
+            return None
+        value = bindings.scalar_member(interface, text(member, raw, codec).removeprefix('@'), owner, False)
+        if value not in SCALAR_TYPES | {'object'}:
+            return None
+    if tuple(group[0][1][0]) != (value,):
+        return None
+    result = ScalarArguments([value], [None])
+    result.own_class_slot_identity = owner
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and contextual_pair is None and inferred_out is None:
         proved = bindings.proven_nominal_arguments.get(invocation.id)
@@ -1219,6 +1281,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or own_class_slot_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases))) is not None):
         return open_values
     parameters = method.child_by_field_name('parameters')
@@ -2663,6 +2726,14 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if hasattr(arguments, 'own_class_slot_identity'):
+        if (not bindings or declaring != arguments.own_class_slot_identity or len(targets) != 1 or
+                len(arguments) != 1 or any(arguments.names) or any(arguments.modes) or arguments.type_arguments):
+            return None
+        sig = signatures.get(targets[0])
+        return targets[0] if (isinstance(sig, ScalarSignature) and list(sig) == list(arguments) and
+                              not sig.generic_arity and not sig.params and not any(sig.modes) and
+                              not any(sig.optional)) else None
     if getattr(arguments, 'implicit_open_caller', False):
         return select_implicit_open_caller(arguments, targets, signatures, declaring, bindings, receiver)
     if hasattr(arguments, 'inferred_class_slot_owner'):
