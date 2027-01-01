@@ -1327,7 +1327,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return count if seen - {0} == set(range(1, count + 1)) else None
 
-    def static_field_value(at):
+    def static_field_value(at, string_empty=False):
         """Decode the exact field type of a public static non-generic nominal field."""
         if not blobs:
             return None
@@ -1336,9 +1336,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
             return None
         length, cursor = compressed(blobs + value, blobs + blobs_size)
         end = cursor + length
-        if end > blobs + blobs_size or cursor + 2 >= end or number('B', cursor) != 0x06:
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x06:
             return None
-        if number('B', cursor + 1) not in (0x11, 0x12):
+        if string_empty and cursor + 2 == end and number('B', cursor + 1) == 0x0e:
+            return '@external::System.String'
+        if cursor + 2 >= end or number('B', cursor + 1) not in (0x11, 0x12):
             return None
         encoded, cursor = compressed(cursor + 2, end)
         name = type_name(encoded)
@@ -1682,7 +1684,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     non_method_names.add(name)
                     if not arity and kind == 'class':
                         field_flags = number('H', at)
-                        static_values.setdefault(name, []).append(static_field_value(at)
+                        static_values.setdefault(name, []).append(static_field_value(at,
+                            definitions[i] == 'System.String' and name == 'Empty')
                             if field_flags & 7 == 6 and field_flags & 0x10 else None)
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]

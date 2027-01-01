@@ -18,6 +18,29 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_constructor_initializer_intrinsics_require_metadata_and_unambiguous_null(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/constructor_initializer_exact_intrinsics.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('constructor_initializer_exact_intrinsics.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('        private Child(string host) // target:host',
+                '        private Child(object other) : this("", 10) {}\n'
+                '        private Child(string host) // target:host').replace('// call:host', '// skip'))
+            self.assertEqual(run_case(case), 5)
+            case.write_text(source.replace('protected Parent(', 'private Parent(').replace('// call:base', '// read:enum'))
+            self.assertEqual(run_case(case), 5)
+            metadata['System.Array'][4] = {}
+            metadata['System.String'][21] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:bytes', '// skip').replace('// call:all', '// skip'))
+            self.assertEqual(run_case(case), 5)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access

@@ -3463,6 +3463,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, access))
+        def initializer_null_proved(arguments, candidates):
+            # A null literal cannot justify choosing a target in a competing
+            # constructor group. Admit only one complete positional signature
+            # with a known string/object null conversion.
+            if 'null' not in arguments:
+                return True
+            return (len(candidates) == 1 and candidates[0][1] is not None and
+                    len(candidates[0][1]) == len(arguments) and
+                    all(actual != 'null' or formal in ('string', 'object')
+                        for actual, formal in zip(arguments, candidates[0][1])))
+
         for enclosing_location, line, column, arguments, result in constructor_initializers:
             owner, file, _, _ = enclosing_location
             if arguments is None and result:
@@ -3473,12 +3484,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     target = bindings.resolve(reference)
                     if target in bindings.classes and not bindings.type_parameters.get(target):
                         arguments = ['@global::' + target.replace('+', '.')]
-            if (arguments is None or 'null' in arguments or any(getattr(arguments, 'names', ())) or
+            if (arguments is None or any(getattr(arguments, 'names', ())) or
                     any(getattr(arguments, 'modes', ())) or '\x60' in owner):
                 continue
             rows = [(location, signature) for location, signature, bounds in constructors.get(owner, ())
                     if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
-            if not rows or any(signature is None for _, signature in rows):
+            if (not rows or any(signature is None for _, signature in rows) or
+                    not initializer_null_proved(arguments, rows)):
                 continue
             locations = [location for location, _ in rows]
             signatures = {location: signature for location, signature in rows}
@@ -3492,7 +3504,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((owner, target_id, owner, enclosing, file, line, column, 0))
         for enclosing_location, line, column, arguments in base_initializers:
             owner, file, _, _ = enclosing_location
-            if (owner in bindings.incomplete_type_bases or 'null' in arguments or
+            if (owner in bindings.incomplete_type_bases or
                     any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ()))):
                 continue
             actual_base = bindings.bases.get(owner)
@@ -3504,7 +3516,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             candidates = [(loc, signature, accessible) for loc, signature, accessible, bounds
                           in base_constructors.get(target_owner, ())
                           if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
-            if not candidates or any(signature is None for _, signature, _ in candidates):
+            if (not candidates or any(signature is None for _, signature, _ in candidates) or
+                    not initializer_null_proved(arguments, candidates)):
                 continue
             locations = [loc for loc, _, _ in candidates]
             signatures = {loc: signature for loc, signature, _ in candidates}

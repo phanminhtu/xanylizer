@@ -1792,6 +1792,28 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not receiver or not name or name.type != 'identifier':
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
+            if invocation.type == 'constructor_initializer' and not contextual_pair:
+                # These CLR members are exact only on their intrinsic type,
+                # not similarly named source fields or collection encodings.
+                if receiver.type == 'predefined_type' and text(receiver, raw, codec) == 'string' and spelling == 'Empty':
+                    info = bindings.external_types.get('System.String', ())
+                    if (info and info[0] == 'class' and 'System.String' not in bindings.types and
+                            'Empty' in info[2] and len(info) > 21 and
+                            info[21].get('Empty') == '@external::System.String'):
+                        return 'string'
+                if receiver.type == 'identifier' and spelling == 'Length':
+                    parameter_name = text(receiver, raw, codec).removeprefix('@')
+                    value = parameter_types.get(parameter_name)
+                    declarations = [p.child_by_field_name('type') for p in parameters.named_children
+                                    if p.type == 'parameter' and (n := p.child_by_field_name('name')) and
+                                    text(n, raw, codec).removeprefix('@') == parameter_name] if parameters else []
+                    declared = declarations[0] if len(declarations) == 1 else None
+                    rank = declared.child_by_field_name('rank') if declared and declared.type == 'array_type' else None
+                    info = bindings.external_types.get('System.Array', ())
+                    if (rank and text(rank, raw, codec) == '[]' and value and value.endswith('[]') and '[' not in value[:-2] and
+                            info and info[0] == 'class' and 'System.Array' not in bindings.types and
+                            'Length' in info[2] and len(info) > 4 and info[4].get('Length') == 'int'):
+                        return 'int'
             if (not contextual_pair and receiver.type == 'identifier' and
                     text(receiver, raw, codec).removeprefix('@') in switch_names):
                 kind = bindings.switch_case_pattern_kind(receiver, method, raw, codec)
