@@ -4568,6 +4568,74 @@ class ReceiverBindings:
             return None
         return point
 
+    def source_resource_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact using-var CLR class result from a sole named-argument source group."""
+        from csharp_scalar_binding import scalar_arguments
+        if node.type != 'identifier':
+            return None
+        called = self.local_bound_call_initializer(node, method, raw, codec, aliases)
+        if not called or called.parent.type != 'member_access_expression':
+            return None
+        function = called.parent
+        call = function.parent
+        variable = call.parent if call and call.type == 'invocation_expression' else None
+        declaration = variable.parent if variable and variable.type == 'variable_declarator' else None
+        statement = declaration.parent if declaration and declaration.type == 'variable_declaration' else None
+        if (not statement or statement.type != 'local_declaration_statement' or
+                not any(c.type == 'using' for c in statement.children) or statement.has_error):
+            return None
+        # A resource declaration fixes the static type throughout its scope;
+        # exclude captures, ambiguous/opaque declarations and aliases.
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        scopes = local_scope_ranges(method, raw, codec)
+        shadow = anonymous_shadows(node, method, raw, codec)
+        block = statement.parent
+        if (not block or block.type != 'block' or scopes is None or shadow is None or spelling in shadow or
+                [r for r in scopes.get(spelling, ()) if r[0] <= node.start_byte < r[1]] !=
+                [(block.start_byte, block.end_byte)]):
+            return None
+        receiver = function.child_by_field_name('expression')
+        if not receiver or receiver.type not in ('identifier','member_access_expression'):
+            return None
+        route = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(route, owner) if route and route[0] == 'type' else None
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            reference = (owner, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        name = raw[called.start_byte:called.end_byte].decode(codec).removeprefix('@')
+        if (target not in self.classes or target in self.base_types or target in self.incomplete_type_bases or
+                self.type_parameters.get(target) or target.startswith('file:') or '+' in target or
+                (target,name) in self.members or (target,name) in self.nested_names):
+            return None
+        key = target,name
+        rows = self.external_class_result_methods.get(key,())
+        if len(rows) != 1 or len(self.nominal_result_methods.get(key,())) != 1:
+            return None
+        signature, value, accessible = rows[0]
+        if (not accessible and target != owner or signature.generic_arity or signature.params or
+                signature.constraints or any(signature.modes) or not value.startswith('@external::')):
+            return None
+        # A single named identity argument, all omitted parameters truly
+        # optional; no dynamic, conversion, overload or extension speculation.
+        values = scalar_arguments(call, method, raw, codec, self, owner, aliases)
+        if (values is None or len(values) != 1 or len(values.names) != 1 or not values.names[0] or
+                any(values.modes) or values.type_arguments or signature.names.count(values.names[0]) != 1):
+            return None
+        index = signature.names.index(values.names[0])
+        if (signature[index] != values[0] or not values[0].startswith('@') or
+                not self.exact_closed_nominal_slot(owner, values[0][1:]) or not all(optional for i,optional in enumerate(signature.optional) if i != index)):
+            return None
+        typename = value[11:]
+        if typename in self.types or self.external_types.get(typename,(None,))[0] != 'class':
+            return None
+        # Prove the actual CLR resource contract, not merely the use of
+        # using syntax. Complete metadata includes its implemented interfaces.
+        ancestry = self.grouped_linq_ancestry(typename)
+        if not ancestry or 'System.IDisposable' not in ancestry:
+            return None
+        return owner,value[1:]
+
     def external_expression_reference(self, node, method, owner, raw, codec, aliases, root=None):
         """Infer a known external value, optionally rooted in a contextual parameter."""
         from csharp_extension_binding import PRIMITIVES, captured_index_type
@@ -4665,6 +4733,11 @@ class ReceiverBindings:
             if root:
                 return root[1] if raw[node.start_byte:node.end_byte].decode(codec) == root[0] else None
             receiver = self.receiver(node, method, owner, raw, codec, aliases)
+            if (not receiver and node.parent and node.parent.type == 'member_access_expression' and
+                    node.parent.child_by_field_name('expression') == node):
+                resource = self.source_resource_reference(node, method, owner, raw, codec, aliases)
+                if resource:
+                    return resource
             if receiver and receiver[0] == 'iteration':
                 # A proved nominal DataRow vector supplies the row type in
                 # ordinary foreach scope. This retains [] provenance instead

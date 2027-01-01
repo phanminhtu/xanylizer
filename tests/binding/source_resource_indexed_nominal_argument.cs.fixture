@@ -1,0 +1,19 @@
+using System;
+using System.Data;
+using System.Dynamic;
+namespace Sample {
+    public class Filter { public string Key {get; set;} }
+    public class Provider {
+        public DataTable Read(object value=null,string key=null,Filter filter=null) => new DataTable(); // target:producer
+    }
+    public class Consumer : DynamicObject {
+        Provider Source {get;} = new Provider(); // target:source
+        public void Load(DataRow row) {} // target:row
+        public bool Load(object val=null,string key=null) => false;
+        public void Run() {
+            using var rows = Source.Read(filter: new Filter { Key = "id" }); // call:producer
+            if (rows.Rows.Count != 1) return;
+            Load(rows.Rows[0]); // call:row
+        }
+    }
+}
