@@ -8,6 +8,89 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_rectangle_show_receiver_requires_complete_vector_and_getter_proofs(self):
+        import copy
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/python-binding/rectangle_show_receiver.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(fixture), 1)
+        text = fixture.read_text().replace('// read:tip', '// skip')
+        original = json.loads(fixture.with_name('rectangle_show_receiver.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('rectangle_show_receiver.json')
+            candidate.write_text(text)
+            for mode in ('missing_show', 'duplicate_show', 'missing_base', 'missing_getter',
+                         'missing_control_method', 'missing_empty'):
+                values = copy.deepcopy(original)
+                if mode == 'missing_show':
+                    values['ExternalDisplay.ToolTip'] = values['ExternalDisplay.ToolTip'][:48]
+                elif mode == 'duplicate_show':
+                    group = values['ExternalDisplay.ToolTip'][48]['Show']
+                    group.append(next(row for row in group if len(row[1]) == 8 and
+                                      row[1][0] == '@external::System.Drawing.Rectangle'))
+                elif mode == 'missing_base':
+                    values.pop('System.MarshalByRefObject')
+                elif mode == 'missing_getter':
+                    values['ExternalDisplay.Element'][24].pop('Rect')
+                elif mode == 'missing_control_method':
+                    values['System.Windows.Forms.Control'][48].pop('RectangleToScreen')
+                else:
+                    values['System.Drawing.Rectangle'][21].pop('Empty')
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 1)
+            metadata.write_text(json.dumps(original))
+            candidate.write_text(text.replace('void Run(ExternalDisplay.Args e) {',
+                'void Run(ExternalDisplay.Args e) {\n'
+                '        Rectangle RectangleToScreen(Rectangle value) => value;')
+                .replace('); // skip', ');')
+                .replace('ToolTip.Show(RectangleToScreen', 'ToolTip.Show( // skip\n            RectangleToScreen'))
+            self.assertEqual(run_case(candidate), 1)
+            candidate.write_text(text.replace('Rectangle.Empty,false,false', 'e.Element.Rect,false,false'))
+            self.assertEqual(run_case(candidate), 1)
+            candidate.write_text(text.replace('),0,true', '),0L,true'))
+            self.assertEqual(run_case(candidate), 1)
+
+    def test_source_override_zero_callback_requires_complete_inherited_chain(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/dictionary_source_override_zero_callback.cs.fixture'
+        meta = json.loads(fixture.with_name('dictionary_source_override_zero_callback.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('dictionary_source_override_zero_callback.json')
+            source = fixture.read_text().replace('// call:visit', '// skip')
+            path.write_text(source)
+            for name in ('System.IO.MemoryStream', 'System.IO.Stream'):
+                modified = copy.deepcopy(meta)
+                modified[name][41].pop('Dispose')
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path), 2)
+            modified = copy.deepcopy(meta)
+            modified['System.IO.Stream'][41]['Dispose'] = [1]
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 2)
+            modified = copy.deepcopy(meta)
+            modified['System.IO.MemoryStream'][41]['Dispose'] = [0, 1]
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 2)
+            data.write_text(json.dumps(meta))
+            for declaration in ('protected override void Dispose(bool disposing = false)',
+                                'protected new void Dispose(bool disposing)',
+                                'protected override void Dispose(bool disposing)'):
+                replaced = source.replace('protected override void Dispose(bool disposing)', declaration)
+                if declaration == 'protected override void Dispose(bool disposing)':
+                    replaced = replaced.replace('class Model : MemoryStream, IDisposable {',
+                                                'class Model : MemoryStream, IDisposable { public void Dispose(int value) {}')
+                path.write_text(replaced)
+                self.assertEqual(run_case(path), 2)
+
     def test_overloaded_capture_callback_requires_complete_object_exclusion(self):
         import copy, json, runpy, tempfile
         from pathlib import Path

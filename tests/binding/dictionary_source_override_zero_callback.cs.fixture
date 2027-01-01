@@ -1,0 +1,30 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+namespace Demo {
+    static class Ext {
+        public static void Visit<T>(this T[] source, Action<T> callback) {}
+        public static void Visit<T>(this List<T> source, Action<T> callback) {}
+        public static void Visit<T>(this HashSet<T> source, Action<T> callback) {}
+        public static void Visit<T>(this Stack<T> source, Action<T> callback) {}
+        public static void Visit<T>(this Queue<T> source, Action<T> callback) {}
+        public static void Visit<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> callback) {} // target:visit
+        public static void Visit<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> callback) {}
+        public static void Visit<T>(this IEnumerable<T> source, Action<T> callback) {}
+        public static void Visit(this IEnumerable source, Action<object> callback) {}
+    }
+    class Model : MemoryStream, IDisposable {
+        protected override void Dispose(bool disposing) { base.Dispose(disposing); }
+    }
+    class Screen {
+        private readonly Dictionary<int,Model> models = new Dictionary<int,Model>(); // target:models
+        void Load(IList owner) {
+            models // read:models
+                .Values.Visit(model => { // call:visit
+                    owner?.Remove(model);
+                    model.Dispose();
+                });
+        }
+    }
+}

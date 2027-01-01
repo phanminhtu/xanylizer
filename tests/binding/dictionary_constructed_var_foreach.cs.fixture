@@ -1,0 +1,19 @@
+using System;
+using System.Collections.Generic;
+namespace Sample {
+ class Event { public string Text { get; set; } }
+ static class Ext {
+   public static string FormatValue(this object value,string pattern="") => ""; // target:format
+ }
+ class C {
+   void Run(Guid id) {
+     var map = new Dictionary<Guid,decimal>();
+     foreach(var entry in map)
+       if(entry.Key != id)
+         _ = new Event {
+           Text = "prefix:" +
+             entry.Value.FormatValue() // call:format
+         };
+   }
+ }
+}

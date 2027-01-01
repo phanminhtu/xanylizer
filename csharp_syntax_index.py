@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -1508,6 +1508,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if exact_arity is not None:
                             index = len(bindings.scalar_result_methods[callback_key]) - 1
                             bindings.callback_exact_arity_groups.setdefault(callback_key, {})[index] = exact_arity
+                        if (modifiers == {'protected', 'override'} and returns and
+                                projected[returns.start_byte:returns.end_byte].decode(codec) == 'void' and
+                                callback_signature and not callback_signature[1] and callback_bounds and
+                                callback_bounds[0] == callback_bounds[1] == len(callback_signature[0]) > 0 and
+                                parameters and not node.has_error and
+                                all(c.type in ('(', ')', ',', 'parameter', 'comment') for c in parameters.children) and
+                                not any(c.type == 'attribute_list' for formal in parameters.named_children
+                                        if formal.type == 'parameter' for c in formal.named_children)):
+                            bindings.protected_required_source_overrides[callback_key] = (
+                                bindings.protected_required_source_overrides.get(callback_key, 0) + 1)
                         bindings.callback_parameters[callback_key] = (
                             callback if callback_key not in bindings.callback_parameters else None)
                         if callback and 'public' in modifiers and 'static' not in modifiers:
@@ -2604,6 +2614,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     point_argument = (bindings.point_to_client_argument(parent_node.parent, parent, owner, projected, codec, aliases)
                                                       if called and call_count == 1 and qualifier_name == 'PointToClient' else None)
                                     scalar_call_arguments = None
+                                    if called and call_count == 8 and qualifier_name == 'Show':
+                                        scalar_call_arguments = bindings.rectangle_show_arguments(
+                                            parent_node.parent, parent, owner, projected, codec, aliases)
                                     if called and call_count == 1 and qualifier_name == 'ToString':
                                         scalar_call_arguments = (scalar_arguments(parent_node.parent, parent, projected, codec,
                                                                                   bindings, owner, aliases) or
@@ -2802,6 +2815,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                       aliases, extension_scope(owner, node)) or
                             extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
                                                                      aliases, extension_scope(owner, node)) or
+                            (extensions.source_this_named_action_assignment_call(node, parent, owner, projected, codec,
+                                                                                bindings, aliases, extension_scope(owner, node))
+                             if argument_count(node) == 4 else None) or
                             extensions.source_this_func_getter_call(node, parent, owner, projected, codec, bindings,
                                                                     aliases, extension_scope(owner, node)))
                 if selected:
@@ -3439,6 +3455,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('verified_array_callback', owner)
             ordinary_arguments = (proved_arguments if proved_arguments is not None else
                                   scalar_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if receiver is not None and receiver.type == 'identifier' and bindings.captured_guard_out_kind(
+                    receiver, parent, projected, codec):
+                # Do not let an inferred captured receiver take the ordinary
+                # arity-only fallback when its callback arguments are unknown.
+                ordinary_arguments = guarded_out_callback_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                if ordinary_arguments is None or arity is not None:
+                    continue
+            if (ordinary_arguments is None and arity is None and receiver is not None and
+                    receiver.type == 'identifier' and isinstance(target_owner, tuple) and target_owner[0] == 'type'):
+                ordinary_arguments = captured_loop_scalar_argument(node, parent, projected, codec, bindings, owner, aliases)
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] in ('name', 'static_type')):
                 type_reference = target_owner[1][2] if target_owner[0] == 'name' else target_owner[1]
@@ -4452,6 +4478,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     continue
             if getattr(arguments, 'nested_lambda_capture', False) and not lexical_outer_exact:
                 continue
+            if hasattr(arguments, 'guarded_out_callback') and (
+                    lookup_mode != 'typed' or target_owner != arguments.guarded_out_callback or
+                    len(methods.get((target_owner, target), ())) != 1):
+                continue
+            if hasattr(arguments, 'captured_loop_scalar') and (
+                    lookup_mode != 'typed' or target_owner != arguments.captured_loop_scalar):
+                continue
             targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arity is None:
                 targets = [i for i in targets if not scalar_cannot_infer(arguments, method_info.get(
@@ -4634,6 +4667,12 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 for i in targets}, require_scalar=bool(source_tuple_item or lexical_outer_exact or static_nearest_exact or typed_nearest_exact or base_nearest_exact or typed_internal_exact or typed_private_exact or typed_own_params_exact or static_access_filtered or filtered_lookup or constrained_type or exact_source_out or has_generic or arity is not None or is_base and not lookup_mode or
                                                        (target_owner, target) in bindings.require_source_overload),
                 bindings=bindings, receiver=receiver_reference, declaring=target_owner)
+            if hasattr(arguments, 'captured_loop_scalar') and target_id is not None:
+                key = target_owner, *rows_by_owner[target_owner][target_id][2:5]
+                sig = candidate_signatures.get(key)
+                if (not sig or sig.generic_arity or sig.params or sig.constraints or any(sig.modes) or
+                        list(sig) != list(arguments)):
+                    target_id = None
             if source_tuple_item and target_id is not None:
                 # The tuple only proves the receiver type. Require the
                 # selected public one-argument source member's exact closed

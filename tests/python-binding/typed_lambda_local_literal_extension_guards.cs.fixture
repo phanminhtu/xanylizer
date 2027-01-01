@@ -1,0 +1,16 @@
+using System;
+namespace Sample {
+ public static class Ext {
+  public static string FormatValue(this object value,string pattern) => ""; // target:format
+  public static string FormatValue(this object value,int pattern) => ""; // target:integer
+  public static void Run(dynamic pattern) {
+   Action callback = () => {
+    decimal result = 1;
+    Console.WriteLine(result.FormatValue(pattern)); // skip
+    Console.WriteLine(result.FormatValue(1)); // call:integer
+    Console.WriteLine(result.FormatValue("text")); // call:format
+   };
+   callback();
+  }
+ }
+}

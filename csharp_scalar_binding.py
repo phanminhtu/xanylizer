@@ -2496,7 +2496,308 @@ def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindin
     return result
 
 
+def labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner, aliases, blocks):
+    """An explicit closed List<T> local and Int32 argument in a labeled loop block."""
+    from csharp_receiver_binding import generic_parts, local_scope_ranges, scope_shadows
+    fn, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (invocation.type != 'invocation_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or not fn or fn.type != 'identifier' or not args):
+        return None
+    rows = [r for r in args.named_children if r.type != 'comment']
+    if len(rows) != 2:
+        return None
+    operands = []
+    for row in rows:
+        values = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or row.child_by_field_name('name') or len(values) != 1:
+            return None
+        operands.append(values[0])
+    first, second = operands
+    if first.type != 'identifier' or second.type not in ('identifier', 'integer_literal'):
+        return None
+    label = loop = False
+    scopes = []
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('switch_statement', 'switch_section', 'lambda_expression', 'anonymous_method_expression',
+                            'local_function_statement', 'query_expression', 'using_statement', 'catch_clause'):
+            return None
+        if current.type == 'labeled_statement':
+            if not any(c.type == 'block' for c in current.named_children):
+                return None
+            label = True
+        if current.type in ('for_statement', 'foreach_statement'):
+            loop = True
+            scopes.append(current)
+        current = current.parent
+    if current != method or not label or not loop:
+        return None
+    ranges = local_scope_ranges(method, raw, codec)
+    if ranges is None:
+        return None
+
+    def declaration(node):
+        spelling = text(node, raw, codec).removeprefix('@')
+        for scope in scopes:
+            if scope.type == 'foreach_statement':
+                item = scope.child_by_field_name('left')
+                if not item or item.type != 'identifier' or text(item, raw, codec).removeprefix('@') == spelling:
+                    return None
+            elif scope_shadows(scope, spelling, raw, codec) is not False:
+                return None
+        # Exact lexical type, not a reachability or value inference. The
+        # only declaration must belong to a genuine enclosing block and
+        # occur before the use. Goto cannot change a local's static type.
+        for block in blocks:
+            entry = bindings.local_declarations(block, raw, codec).get(spelling)
+            if entry:
+                statement, declared, variables, variable = entry
+                if (ranges.get(spelling) != ((block.start_byte, block.end_byte),) or
+                        statement.end_byte > invocation.start_byte or len(variables) != 1 or
+                        any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children)):
+                    return None
+                kind = declared.child_by_field_name('type')
+                initializer = [c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment']
+                value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+                return (value, initializer[0]) if kind and kind.type != 'implicit_type' and len(initializer) == 1 else None
+        return None
+
+    declared = declaration(first)
+    if not declared:
+        return None
+    value, initializer = declared
+    parts = generic_parts(value) if value else None
+    definition = 'System.Collections.Generic.List' + chr(96) + '1'
+    info = bindings.external_types.get(definition)
+    if (not parts or parts[0] != '@external::' + definition or len(parts[1]) != 1 or
+            not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
+            definition in bindings.types or not bindings.exact_closed_nominal_slot(owner, value[1:]) or
+            initializer.type != 'object_creation_expression' or
+            value_type(initializer.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != value):
+        return None
+    if second.type == 'integer_literal':
+        scalar = numeric_literal_type(second.type, text(second, raw, codec))
+    else:
+        declared = declaration(second)
+        scalar = declared[0] if declared else None
+    if scalar != 'int':
+        return None
+    arguments = ScalarArguments([value, 'int'], [None, None])
+    arguments.labelled_loop_list = True
+    return arguments
+
+def nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Direct exact CLR Nullable<T>.Value arguments from ordinary parameters."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+    if (method.type != 'method_declaration' or invocation.has_error or
+            method.has_error or invocation.type != 'invocation_expression'):
+        return None
+    arguments = invocation.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    parameters = method.child_by_field_name('parameters')
+    if len(rows) != 2 or not parameters:
+        return None
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(operands) != 1 or operands[0].type != 'member_access_expression':
+            return None
+        leaf = operands[0].child_by_field_name('name')
+        if not leaf or leaf.type != 'identifier' or text(leaf, raw, codec) != 'Value':
+            return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    declared = {}
+    for parameter in parameters.named_children:
+        name, kind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
+        if (parameter.type == 'parameter' and name and kind and kind.type == 'nullable_type' and
+                not any(c.type == 'modifier' for c in parameter.named_children)):
+            declared[text(name, raw, codec).removeprefix('@')] = kind
+    shadow, scoped = local_names(method.child_by_field_name('body'), raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if shadow is None or scoped is None:
+        return None
+    nullable = 'System.Nullable' + chr(96) + '1'
+    info = bindings.external_types.get(nullable, ())
+    if len(info) <= 8 or 'Value' not in info[2] or info[8].get('Value') != 0:
+        return None
+    values, names = [], set()
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(operands) != 1:
+            return None
+        node = operands[0]
+        if node.type != 'member_access_expression':
+            return None
+        instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if (not instance or instance.type != 'identifier' or not member or member.type != 'identifier' or
+                text(member, raw, codec) != 'Value'):
+            return None
+        spelling = text(instance, raw, codec).removeprefix('@')
+        if spelling not in declared or spelling in names or spelling in shadow | scoped:
+            return None
+        reference = bindings.reference(declared[spelling], owner, method, raw, codec, aliases or {})
+        root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+        actual = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or actual != reference:
+            return None
+        value = bindings.external_nullable_underlying('@' + reference[1])
+        if not value:
+            return None
+        names.add(spelling)
+        values.append(value)
+    result = ScalarArguments(values, [None]*2)
+    result.nullable_parameter_vector = True
+    return result
+
+def guarded_out_callback_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact positional operands for a captured explicit out receiver."""
+    from csharp_receiver_binding import local_scope_ranges
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            not bindings.captured_guard_out_kind(receiver, method, raw, codec)):
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(ref)
+    if target not in bindings.classes or bindings.type_parameters.get(target) or any(c in ref[1] for c in '<!~?['):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if not args:
+        return None
+    if not rows:
+        result = ScalarArguments([], [])
+        result.guarded_out_callback = target
+        return result
+    if len(rows) != 2:
+        return None
+    parts = [[c for c in row.children if c.type != 'comment'] if row.type == 'argument' else [] for row in rows]
+    if (len(parts[0]) != 1 or parts[0][0].type != 'identifier' or len(parts[1]) != 2 or
+            parts[1][0].type != 'ref' or parts[1][1].type != 'identifier'):
+        return None
+    current, block = invocation.parent, None
+    while current and current != method:
+        if current.type == 'block':
+            if block is not None:
+                return None
+            block = current
+        elif current.type == 'lambda_expression':
+            if not block or current.child_by_field_name('body') != block:
+                return None
+            break
+        elif current.type in ('if_statement', 'switch_statement', 'for_statement', 'foreach_statement',
+                              'while_statement', 'do_statement', 'using_statement', 'catch_clause',
+                              'local_function_statement', 'query_expression', 'anonymous_method_expression'):
+            return None
+        current = current.parent
+    if current is None or current == method or not block:
+        return None
+    ranges = local_scope_ranges(current, raw, codec)
+    values = []
+    for operand in (parts[0][0], parts[1][1]):
+        spelling = text(operand, raw, codec).removeprefix('@')
+        entry = bindings.local_declarations(block, raw, codec).get(spelling)
+        if not entry or not ranges or ranges.get(spelling) != ((block.start_byte, block.end_byte),):
+            return None
+        statement, declaration, variables, variable = entry
+        kind, name = declaration.child_by_field_name('type'), variable.child_by_field_name('name')
+        initializer = [c for c in variable.named_children if c != name and c.type != 'comment']
+        if (statement.end_byte > invocation.start_byte or len(variables) != 1 or len(initializer) != 1 or
+                not kind or kind.type == 'implicit_type' or
+                any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children)):
+            return None
+        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if not value:
+            return None
+        values.append(value)
+    list_type = '@external::System.Collections.Generic.List' + chr(96) + '1<'
+    if not values[0].startswith(list_type) or values[1] != 'string':
+        return None
+    element = bindings.nominal_sequence_element(values[0])
+    if not element or not element.startswith('global::') or not bindings.exact_closed_nominal_slot(owner, element):
+        return None
+    result = ScalarArguments(values, [None, None], modes=['', 'ref'])
+    result.guarded_out_callback = target
+    return result
+
+
+def captured_loop_scalar_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """One explicitly typed loop-block local captured by an ordinary callback."""
+    from csharp_receiver_binding import anonymous_shadows, local_scope_ranges, scope_shadows
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error:
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            len(operands) != 1 or operands[0].type != 'identifier'):
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(ref)
+    if target not in bindings.classes or bindings.type_parameters.get(target) or any(c in ref[1] for c in '<!~?['):
+        return None
+    operand, spelling = operands[0], text(operands[0], raw, codec).removeprefix('@')
+    shadows = anonymous_shadows(operand, method, raw, codec)
+    if shadows is None or spelling in shadows:
+        return None
+    current, callback = operand.parent, None
+    while current and current != method:
+        if current.type == 'lambda_expression':
+            if callback is not None or current.has_error or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                                             for c in current.named_children):
+                return None
+            callback = current
+        elif current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                              'switch_statement', 'labeled_statement'):
+            return None
+        if current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if not variable or variable.type != 'identifier' or text(variable, raw, codec).removeprefix('@') == spelling:
+                return None
+        elif current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                current, spelling, raw, codec) is not False:
+            return None
+        if callback is not None and current.type == 'block' and (entry := bindings.local_declarations(current, raw, codec).get(spelling)):
+            # Only directly declared outer loop locals, not guessed
+            # closure values or a local from an unrelated branch.
+            loop = current.parent
+            if (not loop or loop.type not in ('for_statement', 'foreach_statement') or
+                    loop.child_by_field_name('body') != current):
+                return None
+            ranges = local_scope_ranges(method, raw, codec)
+            statement, declaration, variables, variable = entry
+            kind, name = declaration.child_by_field_name('type'), variable.child_by_field_name('name')
+            if (not ranges or ranges.get(spelling) != ((current.start_byte, current.end_byte),) or
+                    statement.end_byte > callback.start_byte or len(variables) != 1 or
+                    not kind or kind.type == 'implicit_type' or
+                    any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                    len([c for c in variable.named_children if c != name and c.type != 'comment']) != 1):
+                return None
+            value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+            if value not in SCALAR_TYPES:
+                return None
+            result = ScalarArguments([value], [None])
+            result.captured_loop_scalar = target
+            return result
+        current = current.parent
+    return None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        nullable = nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if nullable is not None:
+            return nullable
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         captured = nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if captured is not None:
@@ -2573,6 +2874,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     setter_value = False
     proved_context = False
     literal_only = False
+    labelled_scope = False
     while current != method:
         current = current.parent
         if current == method and current.type == 'local_function_statement':
@@ -2662,6 +2964,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return None
         if current.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
             literal_only = True
+        if current.type == 'labeled_statement':
+            labelled_scope = True
         if (method.type in ('property_declaration', 'indexer_declaration') and current.type == 'accessor_declaration' and
                 any(c.type in ('set', 'init') for c in current.children)):
             setter_value = True
@@ -2729,6 +3033,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         return result if result in PRIMITIVES else None
 
     if literal_only:
+        if labelled_scope and bindings and owner and not contextual_pair and inferred_out is None and extension_context is None:
+            labelled = labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner, aliases, blocks)
+            if labelled is not None:
+                return labelled
         from csharp_extension_binding import captured_index_type
         args = invocation.child_by_field_name('arguments') if invocation.type == 'invocation_expression' else None
         function = invocation.child_by_field_name('function') if args else None
@@ -4503,6 +4811,26 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'labelled_loop_list', False):
+        return exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings)
+    if getattr(arguments, 'nullable_parameter_vector', False):
+        if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values() for t in sig or ())]):
+            return None
+        return exact_external_identity_winner(arguments, targets, signatures, bindings)
+    if hasattr(arguments, 'guarded_out_callback'):
+        if not bindings or declaring != arguments.guarded_out_callback or len(targets) != 1:
+            return None
+        sig = signatures.get(targets[0])
+        if (not isinstance(sig, ScalarSignature) or sig.generic_arity or sig.params or sig.constraints or
+                any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ())):
+            return None
+        if not arguments:
+            return targets[0] if all(sig.optional) and not any(sig.modes) else None
+        if len(sig) != 2 or any(sig.optional) or list(sig.modes) != ['', 'ref'] or list(arguments.modes) != ['', 'ref']:
+            return None
+        element = bindings.nominal_sequence_element(arguments[0])
+        sequence = '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<'
+        return targets[0] if element and list(sig) == [sequence + element + '>', 'string'] and arguments[1] == 'string' else None
     if getattr(arguments, 'exact_nominal_fallback', False):
         if len(arguments) != 1 or not targets:
             return None

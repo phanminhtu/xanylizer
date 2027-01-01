@@ -18,6 +18,54 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/captured_guard_out_list_ref.cs.fixture'
+        source = original.read_text()
+        skipped = source.replace('// call:create', '// skip').replace('// call:insert', '// skip')
+        metadata = json.loads(original.with_name('captured_guard_out_list_ref.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    skipped.replace('out Table table', 'out var table'),
+                    skipped.replace('if(!tables.TryGetValue("raw",out Table table))', 'if(false && !tables.TryGetValue("raw",out Table table))'),
+                    skipped.replace('                return;', '                Console.WriteLine("no exit");'),
+                    skipped.replace('Task.Run(() =>', 'Task.Run(static () =>')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            for variant in (
+                    source.replace('List<Record> rows = new List<Record>()', 'List<object> rows = new List<object>()'),
+                    source.replace('string message =', 'const string message ='),
+                    source.replace('Insert(rows,ref message)', 'Insert(rows,message)'),
+                    source.replace('public int Insert(IEnumerable<Record>', 'public int Insert(IEnumerable<object>')):
+                case.write_text(variant.replace('// call:insert', '// skip'))
+                self.assertEqual(run_case(case), 2)
+            metadata['System.Collections.Generic.List' + chr(96) + '1'][7] = [None, []]
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:insert', '// skip'))
+            self.assertEqual(run_case(case), 2)
+
+    def test_explicit_loop_local_callback_requires_exact_scope_and_scalar_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        source = (root / 'tests/binding/explicit_loop_local_lambda_argument.cs.fixture').read_text().replace('// call:read', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    source.replace('string filename =', 'var filename ='),
+                    source.replace('string filename =', 'dynamic filename ='),
+                    source.replace('Task.Run(() =>', 'Task.Run(static () =>'),
+                    source.replace('reader.Read(filename)', 'reader.Read(unknown)'),
+                    source.replace('public string Read(string text)', 'public string Read(object text)').replace('=> text;', '=> null;'),
+                    source.replace('reader.Read(filename)', 'reader.Read(filename + "")')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_internal_inherited_cli_argument_requires_exact_base_and_single_group(self):
         import runpy
         root = Path(__file__).resolve().parent

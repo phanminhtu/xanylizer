@@ -1,0 +1,24 @@
+using System;
+using System.Threading.Tasks;
+namespace N {
+    class Reader {
+        public string Read(string text) => text; // target:read
+        public string Read(string[] values) => null;
+        public string Read() => null;
+    }
+    class Caller {
+        async Task Run(string[] values) {
+            Reader reader = new Reader();
+            try {
+                for(int i=0;i<values.Length;i++) {
+                    string filename = values[i];
+                    try {
+                        var result = await Task.Run(() => {
+                            return reader.Read(filename); // call:read
+                        });
+                    } catch {}
+                }
+            } catch {}
+        }
+    }
+}

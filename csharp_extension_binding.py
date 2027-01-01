@@ -1733,9 +1733,15 @@ class ExtensionBindings:
             current = current.parent
         if not current or current == method or current.type not in ('lambda_expression', 'anonymous_method_expression'):
             return None
-        if receiver.type == 'identifier' and not any(c.type != 'comment' for c in arguments.named_children):
+        if receiver.type == 'identifier':
             primitive = lambda_local_primitive_type(receiver, method, raw, codec, bindings)
-            values = []
+            # An explicit local's static type is independent of its
+            # delegate; ordinary literal arguments can be proved exactly
+            # without inferring that delegate or captured values.
+            from csharp_scalar_binding import positional_literal_arguments
+            values = positional_literal_arguments(invocation, raw, codec)
+            if values is None or any(value not in PRIMITIVES | {'null'} for value in values):
+                return None
         elif receiver.type == 'invocation_expression':
             inner, inner_args = receiver.child_by_field_name('function'), receiver.child_by_field_name('arguments')
             root = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
@@ -1922,6 +1928,150 @@ class ExtensionBindings:
         if len(candidates) != 1 or not bindings.conversion_safe((actual, candidates[0][10][0])):
             return None
         return [(invocation, name, candidates[0][1])]
+
+    def source_this_named_action_assignment_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """A complete named string/Action/int/bool extension group on CLR-derived this."""
+        from csharp_assembly_types import valid_extension_namespace
+        from csharp_receiver_binding import static_scope
+        from csharp_scalar_binding import numeric_literal_type
+
+        if (self.static_import or not self.global_scope_complete or not namespaces or '' not in namespaces or
+                not bindings.source_extension_inventory_complete or invocation.has_error or method.has_error or
+                method.type != 'method_declaration' or owner not in bindings.classes or
+                '+' in owner or chr(96) in owner or static_scope(method, raw, codec) or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports)):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if receiver else None
+        if not receiver or receiver.type != 'this' or not member or member.type != 'identifier' or not arguments:
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(name, ()) if row[0] in namespaces]
+        if len(rows) != 1 or name in OBJECT_MEMBERS or not self.cli_extension_absent(name, bindings, namespaces):
+            return None
+        signature = rows[0][10]
+        if (not signature or signature.params or signature.generic_arity or signature.constraints or any(signature.modes) or
+                list(signature[1:]) != ['string', '@external::System.Action', 'int', 'bool'] or
+                not signature[0].startswith('@external::') or not all(signature.names) or
+                len(set(signature.names)) != len(signature) or
+                any(c in signature[0] for c in ('<', '!', '~', '?', '['))):
+            return None
+        formal = signature[0][11:]
+        delegate = bindings.external_types.get('System.Action')
+        if (not delegate or delegate[0] != 'class' or delegate[1][:1] != ('System.MulticastDelegate',) or
+                'System.Action' in bindings.types or len(delegate) <= 19 or delegate[19] is None or tuple(delegate[19]) != ()):
+            return None
+        # Prove a real class upcast, never an interface/implicit user
+        # conversion or a missing/hidden source or CLR instance method.
+        current, seen = owner, set()
+        while current in bindings.classes:
+            key = current, name
+            if (current in seen or current in bindings.incomplete_type_bases or key in bindings.scalar_members or
+                    key in bindings.scalar_result_methods or key in bindings.method_returns or
+                    key in bindings.members or key in bindings.nested_names):
+                return None
+            seen.add(current)
+            base = bindings.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                current = base[1][10:]
+                break
+            current = bindings.resolve(base, base=True)
+        else:
+            return None
+        reached = False
+        while current:
+            info = bindings.external_types.get(current)
+            if (current in seen or current in bindings.types or not info or info[0] != 'class' or name in info[2]):
+                return None
+            seen.add(current)
+            reached |= current == formal
+            if current == 'System.Object':
+                break
+            current = info[1][0] if info[1] else None
+        if not reached or current != 'System.Object':
+            return None
+
+        # This call occurs in the actual instance method, not an anonymous
+        # or local-function capture with another implicit target or scope.
+        current = invocation.parent
+        while current and current != method:
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                                'query_expression', 'for_statement', 'foreach_statement', 'catch_clause'):
+                return None
+            current = current.parent
+        if current != method:
+            return None
+
+        def exact_parameter(node, expected):
+            if not node or node.type != 'identifier':
+                return False
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            parameters = method.child_by_field_name('parameters')
+            matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                       (n := p.child_by_field_name('name')) and raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') == spelling] if parameters else []
+            if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
+                    bindings.value_type(matches[0].child_by_field_name('type'), raw, codec, owner, method, aliases) != expected):
+                return False
+            root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+            reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            return bool(reference and reference[1] == '#' + expected)
+
+        arguments_by_name = {}
+        for argument in arguments.named_children:
+            if argument.type == 'comment':
+                continue
+            identifier = argument.child_by_field_name('name') if argument.type == 'argument' else None
+            parts = [c for c in argument.children if c.type != 'comment']
+            if (not identifier or identifier.type != 'identifier' or len(parts) != 3 or
+                    parts[0] != identifier or parts[1].type != ':'):
+                return None
+            label = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+            if label in arguments_by_name:
+                return None
+            arguments_by_name[label] = parts[2]
+        if set(arguments_by_name) != set(signature.names[1:]):
+            return None
+        key, action, interval, force = (arguments_by_name[label] for label in signature.names[1:])
+        if (key.type != 'interpolated_string_expression' or interval.type != 'integer_literal' or
+                numeric_literal_type('integer_literal', raw[interval.start_byte:interval.end_byte].decode(codec)) != 'int' or
+                not exact_parameter(force, 'bool') or action.type != 'lambda_expression' or
+                any(c.type in ('modifier', 'async') for c in action.children)):
+            return None
+        holes = [c for c in key.named_children if c.type == 'interpolation']
+        if len(holes) != 1:
+            return None
+        capture = [c for c in holes[0].named_children if c.type not in ('interpolation_brace', 'comment')]
+        if len(capture) != 1 or not exact_parameter(capture[0], 'string'):
+            return None
+        parameters, body = action.child_by_field_name('parameters'), action.child_by_field_name('body')
+        if (not parameters or parameters.type != 'parameter_list' or any(c.type != 'comment' for c in parameters.named_children) or
+                not body or body.type != 'assignment_expression'):
+            return None
+        operator = body.child_by_field_name('operator')
+        lhs, rhs = body.child_by_field_name('left'), body.child_by_field_name('right')
+        if (not operator or operator.type != '=' or not lhs or lhs.type != 'member_access_expression' or
+                not exact_parameter(rhs, 'string')):
+            return None
+        index, prop = lhs.child_by_field_name('expression'), lhs.child_by_field_name('name')
+        if not index or index.type != 'element_access_expression' or not prop or prop.type != 'identifier':
+            return None
+        collection, subscript = index.child_by_field_name('expression'), index.child_by_field_name('subscript')
+        items = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        values = [c for c in items[0].children if c.type != 'comment'] if len(items) == 1 and items[0].type == 'argument' else []
+        if (not collection or collection.type != 'identifier' or len(values) != 1 or
+                not exact_parameter(values[0], 'string') or
+                raw[values[0].start_byte:values[0].end_byte] != raw[capture[0].start_byte:capture[0].end_byte]):
+            return None
+        # C# assignment is a statement expression, so the lambda is
+        # void-compatible independently of the assignment's value type.
+        # The sole exact Action formal and captured parameters establish
+        # the outer invocation; never infer an inner indexer/property edge
+        # or its type from this proof.
+        return [(invocation, member, rows[0][1])]
 
     def source_this_func_getter_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Select a zero-input Func<T> on source this in an exact value getter."""
@@ -4663,6 +4813,8 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
         return False
     if not bindings.external_extension_safe((owner, 'external::System.Object'), spelling, len(values)):
         return False
+    if not values and element.startswith('@global::'):
+        return bindings.source_inherited_public_zero(owner, element, spelling)
     primitive = {'byte': 'System.Byte', 'string': 'System.String'}.get(element)
     current = primitive or (element[11:] if element.startswith('@external::') else None)
     if not current:

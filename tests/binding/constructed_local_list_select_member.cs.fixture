@@ -1,0 +1,15 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+    public class Base {}
+    public class Item : Base {
+        public string Name { get; set; } // target:name
+    }
+    public class Unrelated { public string Select() => ""; }
+    public class Store {
+        public string Run() {
+            var rows = new List<Item>();
+            return $"names={string.Join(",", rows.Select(item => item.Name))}"; // read:name
+        }
+    }
+}

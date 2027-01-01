@@ -1,0 +1,23 @@
+using System.Data;
+namespace Sample {
+ public sealed class Grid {
+   public DataColumn this[int x, int y] => null; // target:cell
+   public DataColumn this[int x, string y] => null; // target:textcell
+ }
+ public static class Extensions {
+   public static decimal ConvertValue(this object value) => 0; // target:convert
+   public static void Flag(this DataColumn value, int mode) {} // target:flag
+ }
+ public class Reader {
+   Grid Grid { get; } = new Grid(); // target:grid
+   void Run(int x,int y,string name) {
+      _ = Grid[x,y] // read:grid,cell
+          .DefaultValue
+          .ConvertValue(); // call:convert
+      Grid[x,y] // read:grid,cell
+          .Flag(1); // call:flag
+      Grid[x,name] // read:grid,textcell
+          .Flag(1); // call:flag
+   }
+ }
+}

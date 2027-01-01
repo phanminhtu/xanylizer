@@ -1,0 +1,13 @@
+using System;
+using System.Windows.Forms;
+namespace N {
+ static class Extensions {
+  public static void RefreshLater(this Control host, string key, Action update, int interval=100, bool force=false) {} // target:action
+ }
+ public partial class Widget : UserControl {}
+ public partial class Widget {
+    public void Show(string part, string val, bool final=false) {
+       this.RefreshLater(key: $"Widget_{part}", update: () => Controls[part].Text = val, interval: 100, force: final); // call:action
+    }
+ }
+}
