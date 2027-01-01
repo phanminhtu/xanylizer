@@ -527,6 +527,7 @@ class ReceiverBindings:
         self.external_types = external_types or {}
         self.block_locals = {}
         self.block_pattern_guards = {}
+        self.assigned_pattern_receivers = set()
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -738,6 +739,7 @@ class ReceiverBindings:
             self.file_type_references.clear()
         self.block_locals = {}
         self.block_pattern_guards = {}
+        self.assigned_pattern_receivers.clear()
         self.block_out_locals = {}
         self.block_deconstruction_locals = {}
         self.inferred_out_values = {}
@@ -7252,6 +7254,53 @@ class ReceiverBindings:
             kind = positive(condition, False)
             return kind if kind and kind.type != 'implicit_type' else None
 
+        def first_branch_assignment(guard):
+            # Only a direct simple assignment in the first statement of a
+            # straight-line true branch. Its following statements can
+            # execute or throw, but cannot bypass the initialization.
+            if guard.has_error or guard.child_by_field_name('alternative'):
+                return None
+            branch = guard.child_by_field_name('consequence')
+            items = [c for c in branch.named_children if c.type != 'comment'] if branch and branch.type == 'block' else [branch]
+            if not items or any(not c or c.type != 'expression_statement' for c in items):
+                return None
+            expressions = [c for c in items[0].named_children if c.type != 'comment']
+            if len(expressions) != 1 or expressions[0].type != 'assignment_expression':
+                return None
+            expression = expressions[0]
+            left, operator, right = (expression.child_by_field_name(k) for k in ('left','operator','right'))
+            if (not left or left.type != 'identifier' or not operator or operator.type != '=' or
+                    not right or right.type != 'object_creation_expression' or right.has_error):
+                return None
+            return left, right.child_by_field_name('type')
+
+        def assigned_negative_guard(guard):
+            assignment = first_branch_assignment(guard)
+            if not assignment:
+                return None
+            left, created = assignment
+            if not created or raw[left.start_byte:left.end_byte].decode(codec).removeprefix('@') != spelling:
+                return None
+            condition = guard.child_by_field_name('condition')
+            if (not condition or condition.type != 'prefix_unary_expression' or
+                    not any(c.type == '!' for c in condition.children)):
+                return None
+            parts = [c for c in condition.named_children if c.type != 'comment']
+            part = parts[0] if len(parts) == 1 else None
+            while part and part.type == 'parenthesized_expression':
+                parts = [c for c in part.named_children if c.type != 'comment']
+                part = parts[0] if len(parts) == 1 else None
+            if not part or part.type != 'is_pattern_expression':
+                return None
+            pattern = part.child_by_field_name('pattern')
+            if not pattern or pattern.type != 'declaration_pattern':
+                return None
+            kind = positive(condition, False)
+            if (not kind or kind.type not in ('identifier','qualified_name','alias_qualified_name') or
+                    raw[kind.start_byte:kind.end_byte].decode(codec) != raw[created.start_byte:created.end_byte].decode(codec)):
+                return None
+            return kind
+
         current, captured = node.parent, False
         while current and current != method:
             if current.type == 'lambda_expression':
@@ -7284,15 +7333,19 @@ class ReceiverBindings:
                     self.block_pattern_guards[current] = tuple(
                         previous for previous in reversed(current.named_children)
                         if previous.type == 'labeled_statement' or
-                        previous.type == 'if_statement' and direct_exit(previous.child_by_field_name('consequence')))
+                        previous.type == 'if_statement' and (direct_exit(previous.child_by_field_name('consequence')) or
+                                                             first_branch_assignment(previous)))
                 for previous in self.block_pattern_guards[current]:
                     if previous.end_byte > node.start_byte:
                         continue
                     if previous.type == 'labeled_statement':
                         break
                     kind = (captured_negative_guard(previous) if captured else
-                            positive(previous.child_by_field_name('condition'), False))
+                            positive(previous.child_by_field_name('condition'), False)
+                            if direct_exit(previous.child_by_field_name('consequence')) else assigned_negative_guard(previous))
                     if kind:
+                        if not captured and not direct_exit(previous.child_by_field_name('consequence')):
+                            self.assigned_pattern_receivers.add((node.id, method.id))
                         return kind
             if current.type == 'foreach_statement':
                 variable = current.child_by_field_name('left')
