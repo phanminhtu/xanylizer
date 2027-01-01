@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using E;
+namespace N {
+    public enum Mode { One }
+    public class Base {
+        public string RenderOptional(Mode mode) => ""; // target:optional
+        public void RenderOptional(Mode mode, int count = 0) {}
+        public string RenderParams(Mode mode) => ""; // target:params
+        public void RenderParams(Mode mode, params string[] args) {}
+        public string RenderAttribute(Mode mode) => ""; // target:attribute
+        public void RenderAttribute(Mode mode, [Optional] object extra) {}
+    }
+    static class Pipeline {
+        public static string Run<T>(IEnumerable<T> items, Mode mode) where T : Base {
+            string result = "";
+            items.Visit(item => result += item.RenderOptional(mode)); // skip
+            items.Visit(item => result += item.RenderParams(mode)); // skip
+            items.Visit(item => result += item.RenderAttribute(mode)); // skip
+            return result;
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Visit<T>(this IEnumerable<T> items, Action<T> action) {} // target:visit
+    }
+}

@@ -2764,8 +2764,7 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
     rows = bindings.scalar_result_methods.get(key)
     if (target not in bindings.classes or target in bindings.incomplete_type_bases or
             bindings.type_parameters.get(target) or key in bindings.members or key in bindings.nested_names or
-            not rows or any(row is None or not row[2] and target != owner for row in rows) or
-            not bindings.callback_group_safe(target, name, method)):
+            not rows or not bindings.callback_group_safe(target, name, method)):
         return None
     def capture(part):
         if part.type != 'identifier' or raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') == parameter:
@@ -2782,6 +2781,15 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
 
     values = positional_literal_arguments(node, raw, codec, capture)
     if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return None
+    arities = bindings.callback_exact_arity_groups.get(key, {})
+    if arities:
+        # A void/ref or otherwise unsupported overload cannot participate
+        # when its fully proved arity excludes the actual positional count.
+        # Unknown metadata and optional/params-compatible candidates block.
+        rows = [row for i, row in enumerate(rows) if row is not None or i not in arities or
+                arities[i][0] <= len(values) <= arities[i][1]]
+    if not rows or any(row is None or not row[2] and target != owner for row in rows):
         return None
     signatures = {i: row[0] for i, row in enumerate(rows)}
     selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)

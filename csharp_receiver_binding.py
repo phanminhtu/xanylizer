@@ -482,6 +482,7 @@ class ReceiverBindings:
         self.static_scalar_result_methods = {}
         self.callback_parameters = {}
         self.callback_parameter_groups = {}
+        self.callback_exact_arity_groups = {}
         self.source_copy_constructors = {}
         self.public_callback_parameters = set()
         self.source_extension_names = set()

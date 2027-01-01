@@ -998,6 +998,29 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         callback_key = owner, spelling
                         bindings.callback_parameter_groups.setdefault(callback_key, []).append(
                             (callback_bounds, callback_signature))
+                        # Exact arity is independent of the return type.
+                        # Record only plain, well-formed parameter syntax
+                        # with known ordinary modes and no params/attributes.
+                        exact_arity = None
+                        if (result_row is None and parameters and not node.has_error and not parameters.has_error and
+                                all(c.type in ('(', ')', ',', 'parameter', 'comment') for c in parameters.children)):
+                            formals = [c for c in parameters.named_children if c.type == 'parameter']
+                            known = True
+                            for formal in formals:
+                                modes = [projected[c.start_byte:c.end_byte].decode(codec) for c in formal.named_children
+                                         if c.type == 'modifier']
+                                if (not formal.child_by_field_name('type') or not formal.child_by_field_name('name') or
+                                        modes not in ([], ['ref'], ['out'], ['in']) or
+                                        any(c.type == 'attribute_list' for c in formal.named_children) or
+                                        modes and any(c.type == '=' for c in formal.children)):
+                                    known = False
+                                    break
+                            if known:
+                                exact_arity = (sum(not any(c.type == '=' for c in formal.children)
+                                                   for formal in formals), len(formals))
+                        if exact_arity is not None:
+                            index = len(bindings.scalar_result_methods[callback_key]) - 1
+                            bindings.callback_exact_arity_groups.setdefault(callback_key, {})[index] = exact_arity
                         bindings.callback_parameters[callback_key] = (
                             callback if callback_key not in bindings.callback_parameters else None)
                         if callback and 'public' in modifiers and 'static' not in modifiers:
