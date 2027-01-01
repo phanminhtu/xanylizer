@@ -418,6 +418,33 @@ the index digest, commit, analysis level and unverified source freshness. Python
 inferred references may still be incomplete; check `status` before trusting the
 current source, and reopen the session after rebuilding the index.
 
+### Batch exact FindUsage for agents
+
+For multiple members in one snapshot, avoid starting Python once per symbol.
+Pass an ordered JSON array of request objects to one process:
+
+```json
+[
+  {"target": "Star.Connection.xColumn.Name", "kind": "Write", "limit": 20},
+  {"target": "Namespace.Type.Method(int)", "offset": 10, "limit": 10}
+]
+```
+
+```sh
+python xanylizer.py findusage-batch requests.json --path analysis-out/python-syntax/index.json
+python query_index.py findusage-batch - --path analysis-out/python-syntax/index.json < requests.json
+```
+
+Each request uses the same exact target, pagination and kind rules as FindUsage.
+The returned JSON array is in request order; each successful item is the
+unchanged single FindUsage response, including ambiguous/not-found statuses and
+unverified source freshness. Invalid individual requests produce an explicit
+`status: error` item with its zero-based request index; the process returns exit
+code 1 if any request failed. Invalid batch JSON or a non-array input is rejected.
+The batch reuses one read-only index session and its bounded shard cache; no
+source files are scanned and no compiler is invoked. For freshness, check
+`status` separately just as for a single FindUsage query.
+
 ### Structural evidence for missing C# references
 
 After producing fresh Python and Roslyn indexes for the same project and

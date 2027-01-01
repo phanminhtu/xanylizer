@@ -1,0 +1,19 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+namespace N
+{
+    class Tag { public string Text {get;set;} // target:text
+        public int Count {get;set;} // target:count
+    }
+    class Formatter
+    {
+        static readonly Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>> rules =
+            new Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>>() {
+                ["one"] = static (form, band, name, e) => {
+                    ((Tag)e.TypedValue.Value).Text = name; // write:text
+                    ((Tag)e.TypedValue.Value).Count = band; // write:count
+                }
+            };
+    }
+}

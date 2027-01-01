@@ -1823,7 +1823,83 @@ def captured_local_source_ref_arguments(invocation, method, raw, codec, bindings
     return ScalarArguments(values, [None, None], [], modes)
 
 
+def using_resource_parameter_vector(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact declared parameters and scalar source getter in a using resource."""
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else function
+    if (not member or member.type != 'identifier' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration'):
+        return None
+    # A direct resource initializer, possibly a conditional branch, is not
+    # inside the using body. Do not extend inference to arbitrary captures,
+    # nested invocations, or a resource declaration with earlier variables.
+    current = invocation
+    while current.parent and current.parent.type in ('conditional_expression', 'parenthesized_expression'):
+        parent = current.parent
+        if parent.type == 'conditional_expression' and current not in (
+                parent.child_by_field_name('consequence'), parent.child_by_field_name('alternative')):
+            return None
+        current = parent
+    variable = current.parent
+    declaration = variable.parent if variable and variable.type == 'variable_declarator' else None
+    using = declaration.parent if declaration and declaration.type == 'variable_declaration' else None
+    if (not using or using.type != 'using_statement' or using.has_error or
+            len([c for c in declaration.named_children if c.type == 'variable_declarator']) != 1 or
+            any(c.type == 'modifier' for c in declaration.named_children) or
+            [c for c in variable.named_children if c.type != 'comment' and c != variable.child_by_field_name('name')] != [current]):
+        return None
+    scope = using.parent
+    while scope and scope != method:
+        if scope.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression',
+                          'for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
+            return None
+        scope = scope.parent
+    if scope != method:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) not in (2, 3):
+        return None
+    parameters = method.child_by_field_name('parameters')
+    values = []
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+        if len(operands) != 1:
+            return None
+        operand = operands[0]
+        if operand.type == 'identifier':
+            name = text(operand, raw, codec).removeprefix('@')
+            matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                       (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == name] if parameters else []
+            if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+                return None
+            value = value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+            receiver = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+            ref = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+            if value in SCALAR_TYPES | {'object'}:
+                if not ref or ref[1] != '#' + value:
+                    return None
+            elif (not value or not value.startswith('@global::') or any(c in value for c in ('!', '~', '?', '<', '[', chr(96))) or
+                  not ref or bindings.resolve(ref) not in bindings.classes or
+                  bindings.resolve(ref) != bindings.resolve(('', value[1:]))):
+                return None
+        elif operand.type == 'member_access_expression':
+            value = bindings.linq_source_member_value(operand, method, owner, raw, codec, aliases or {})
+            if value not in SCALAR_TYPES | {'object'}:
+                return None
+        else:
+            return None
+        values.append(value)
+    if not any(v.startswith('@global::') for v in values) or not any(v in SCALAR_TYPES | {'object'} for v in values):
+        return None
+    return ScalarArguments(values, [None] * len(values))
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        resource = using_resource_parameter_vector(invocation, method, raw, codec, bindings, owner, aliases)
+        if resource is not None:
+            return resource
     if bindings and owner and contextual_pair is None and inferred_out is None:
         predicate = bindings.contextual_generic_predicate_arguments(invocation, method, owner, raw, codec, aliases or {})
         if predicate is not None:
@@ -1896,6 +1972,27 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+        if current and current.type == 'lambda_expression' and bindings and owner and not contextual_pair:
+            # Explicitly created source receiver and named bool literals
+            # carry no captured argument types. Preserve the names for
+            # exact optional-slot applicability across the full group.
+            function = invocation.child_by_field_name('function')
+            args = invocation.child_by_field_name('arguments')
+            instance = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+            member = function.child_by_field_name('name') if instance else None
+            if (instance and instance.type == 'object_creation_expression' and not instance.has_error and
+                    member and member.type == 'identifier' and args and not invocation.has_error):
+                reference = bindings.reference(instance.child_by_field_name('type'), owner, method, raw, codec, aliases or {})
+                target = bindings.resolve(reference)
+                rows = [c for c in args.named_children if c.type != 'comment']
+                if target in bindings.classes and not bindings.type_parameters.get(target) and rows:
+                    for row in rows:
+                        label = row.child_by_field_name('name') if row.type == 'argument' else None
+                        values = [c for c in row.children if c != label and c.type not in (':', 'comment')]
+                        if not label or len(values) != 1 or values[0].type != 'boolean_literal':
+                            break
+                    else:
+                        return positional_literal_arguments(invocation, raw, codec, allow_named=True)
         if current and current.type == 'lambda_expression' and bindings and owner and not contextual_pair:
             # No captured argument can affect this call: its instance is
             # explicitly created and its method type arguments are explicit.
@@ -3025,6 +3122,35 @@ def incompatible_leading_argument(arguments, formal, bindings):
     return owner in bindings.classes and bindings.source_hierarchy(owner) is not None
 
 
+def exact_named_bool_identity_winner(arguments, targets, signatures):
+    """An exact named Boolean identity beats every nonidentity conversion."""
+    if (not isinstance(arguments, ScalarArguments) or not arguments or any(value != 'bool' for value in arguments) or
+            not all(arguments.names) or len(set(arguments.names)) != len(arguments.names) or
+            any(arguments.modes) or arguments.type_arguments):
+        return None
+    exact = []
+    for target in targets:
+        sig = signatures.get(target)
+        if not isinstance(sig, ScalarSignature):
+            return None
+        if any(name not in sig.names for name in arguments.names):
+            continue
+        positions = [sig.names.index(name) for name in arguments.names]
+        if any(not optional and position not in positions for position, optional in enumerate(sig.optional)):
+            continue
+        modes = [sig.modes[p] for p in positions]
+        if any(mode in ('ref', 'out') for mode in modes):
+            continue
+        if (sig.generic_arity or sig.constraints or sig.params or any(modes) or
+                any(value.startswith('?') or '!' in value or '~' in value for value in sig)):
+            return None
+        if all(sig[position] == 'bool' for position in positions):
+            exact.append(target)
+    # Do not decide optional-parameter ties here. An exactly matching
+    # supplied vector uniquely dominates every candidate needing a conversion.
+    return exact[0] if len(exact) == 1 else None
+
+
 def exact_external_identity_winner(arguments, targets, signatures, bindings=None):
     """Identity is better than every nonidentity conversion for each argument.
 
@@ -3585,7 +3711,9 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     convert = bindings.implicit_conversion if bindings else lambda a, b: a == b or b in WIDENING.get(a, ())
     if bindings and not bindings.conversion_safe([*arguments, *(t for s in candidates for t in s)]):
         return None
-    identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
+    identity = exact_named_bool_identity_winner(arguments, targets, signatures)
+    if identity is None:
+        identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_external_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:

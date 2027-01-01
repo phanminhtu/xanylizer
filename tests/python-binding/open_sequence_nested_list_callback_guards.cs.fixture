@@ -1,0 +1,35 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    public class Base {}
+    public class Other : Base {}
+    public enum Mode { One }
+    public static class Pipeline {
+        public static void Run<T>(IEnumerable<T> items, Mode mode) where T : Base {
+            items.Fixed(2) // call:fixedBatch
+                .Visit(batch => { // skip
+                    _ = batch.ToText(mode); // skip
+                });
+            items.Batch(2) // call:batch
+                .Visit(batch => { // skip
+                    _ = batch.ToText(mode); // skip
+                    Console.WriteLine(batch);
+                });
+            items.Batch(2) // call:batch
+                .Choose(batch => { // skip
+                    _ = batch.ToText(mode); // skip
+                });
+        }
+        public static string ToText<T>(this IEnumerable<T> items, Mode mode) where T : Base => ""; // target:text
+        public static IEnumerable<List<Other>> Fixed<T>(this IEnumerable<T> items, int size) => new List<List<Other>>(); // target:fixedBatch
+        public static IEnumerable<List<T>> Batch<T>(this IEnumerable<T> items, int size) => new List<List<T>>(); // target:batch
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Visit<T>(this IEnumerable<T> items, Action<T> action) {} // target:visit
+        public static void Choose<T>(this IEnumerable<T> items, Action<T> action) {} // target:choose
+        public static void Choose<T,U>(this IEnumerable<T> items, Action<U> action) {}
+    }
+}

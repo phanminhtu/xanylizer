@@ -265,12 +265,14 @@ class ExtensionBindings:
         self.zero_input_func_result_shapes = {}
         self.enum_object_signatures = {}
         self.enum_receiver_signatures = {}
+        self.source_enum_zero_signatures = {}
         self.extension_generic_arities = {}
         self.implicit_zero_inapplicable = set()
         self.return_only_generic = set()
         self.explicit_nominal_zero_shapes = {}
         self.constrained_sequence_enum_shapes = {}
         self.open_sequence_scalar_shapes = {}
+        self.open_sequence_list_return_shapes = set()
 
     def global_import(self, spelling):
         if not re.match(r'global\b', spelling):
@@ -362,6 +364,20 @@ class ExtensionBindings:
                     c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
                     for c in declaring.named_children)):
             self.private_byte_vector_zero.add(location)
+        # Exact source enum extension receivers are not scalar/boxed
+        # receivers. Keep their zero-argument identity in a dedicated map.
+        enum_type = (bindings.resolve((owner, receiver_type[1:])) if bindings and receiver_type and
+                     receiver_type.startswith('@global::') else None)
+        if bindings and enum_type in bindings.enum_members and (
+                len(rows) == 1 and not generic and not params and not by_reference and
+                not method.has_error and 'static' in modifiers and modifiers & {'public', 'internal'} and
+                not modifiers & {'private', 'protected'} and '+' not in owner and chr(96) not in owner and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and not any(c.type == '=' for c in rows[0].children) and
+                declaring and declaring.type == 'class_declaration' and any(
+                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                    for c in declaring.named_children)):
+            self.source_enum_zero_signatures[location] = enum_type
         namespace = owner.rpartition('.')[0]
         signature = []
         for parameter in rows[1:]:
@@ -478,6 +494,9 @@ class ExtensionBindings:
                 slot = raw[slots[0].start_byte:slots[0].end_byte].decode(codec).removeprefix('@')
                 if exact_generic_slot(receiver_node, slot, enumerable, method, owner, raw, codec, bindings):
                     self.open_sequence_scalar_shapes[location] = formal
+                    if exact_nested_list_sequence_return(method.child_by_field_name('returns'), slot,
+                                                         method, owner, raw, codec, bindings):
+                        self.open_sequence_list_return_shapes.add(location)
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
@@ -1836,10 +1855,82 @@ class ExtensionBindings:
         winner = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
         return candidates[winner][1] if winner is not None else None
 
+    def exact_source_enum_zero_call(self, invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact enum identity, with no nearer or unproved extension candidate."""
+        from csharp_assembly_types import valid_extension_namespace
+        rows = [row for row in self.methods.get(name, ()) if namespaces and row[0] in namespaces]
+        if (not any(row[1] in self.source_enum_zero_signatures for row in rows) or
+                self.static_import or not namespaces or '' not in namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or invocation.has_error or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                not cli_extension_absent(name, bindings, namespaces)):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        if not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        reference = bindings.source_enum_key_reference(receiver, method, owner, raw, codec, aliases)
+        target = bindings.resolve((owner, reference)) if reference else None
+        qualifier = receiver.child_by_field_name('expression')
+        if not qualifier or qualifier.type != 'identifier':
+            return None
+        spelling = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        pending, seen = [owner], set()
+        while pending:
+            item = pending.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            if (item, spelling) in bindings.method_returns:
+                return None
+            pending.extend(base for ref in bindings.type_bases.get(item, ())
+                           if (base := bindings.resolve(ref, base=True)))
+        enum_info = bindings.external_types.get('System.Enum')
+        if (target not in bindings.enum_members or not enum_info or enum_info[0] != 'class' or
+                enum_info[1][:1] != ('System.ValueType',) or 'System.Enum' in bindings.types or
+                name in bindings.enum_members[target] or
+                not bindings.external_extension_safe((owner, 'external::System.Enum'), name)):
+            return None
+        exact, possible_scopes = [], set()
+        for row in rows:
+            location = row[1]
+            if location in self.implicit_zero_inapplicable:
+                continue
+            enum = self.source_enum_zero_signatures.get(location)
+            if enum is not None:
+                if enum == target:
+                    exact.append(location)
+                    possible_scopes.add(row[0])
+                continue
+            if row[2] in PRIMITIVES - {'object'} or row[7] and row[7].endswith('[]'):
+                continue
+            signature = row[10]
+            if (signature and not signature.generic_arity and not signature.params and not any(signature.modes) and
+                    row[7] and signature[0] == row[7] and
+                    bindings.impossible_external_class_conversion('@external::System.Enum', row[7])):
+                continue
+            # Identity beats the standard boxing conversion in one
+            # extension namespace. Other interfaces, generic methods,
+            # unrecognized receivers and lexical tiers remain blockers.
+            if (not signature or signature.generic_arity or signature.params or any(signature.modes) or
+                    signature[0] not in ('@external::System.Enum', 'object') or
+                    len(signature) != 1):
+                return None
+            possible_scopes.add(row[0])
+        return exact[0] if len(exact) == 1 and len(possible_scopes) == 1 else None
+
     def source_enum_constant_call(self, invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces):
         """Resolve Enum/object extensions on an exact source enum constant."""
         from csharp_scalar_binding import scalar_arguments, select_overload
 
+        exact = self.exact_source_enum_zero_call(invocation, receiver, name, method, owner, raw, codec, bindings, aliases, namespaces)
+        if exact is not None:
+            return exact
+        # A visible exact enum receiver may beat the legacy boxing path.
+        # If the new proof abstained, do not choose a boxing overload.
+        if namespaces and any(row[0] in namespaces and row[1] in self.source_enum_zero_signatures
+                              for row in self.methods.get(name, ())):
+            return None
         enum = '@external::System.Enum'
         if not namespaces or self.static_import or not any(
                 row[0] in namespaces and row[7] == enum for row in self.methods.get(name, ())):
@@ -1920,6 +2011,131 @@ class ExtensionBindings:
                 return None  # An unproved visible overload may participate.
             candidates.append(row[1])
         return candidates[0] if len(candidates) == 1 else None
+
+    def open_nested_list_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Bind a proved IEnumerable<List<T>> source result and its open-T list callback."""
+        if (not self.open_sequence_list_return_shapes or not self.enumerable_actions or
+                invocation.has_error or self.static_import or not namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete):
+            return None
+        function = invocation.child_by_field_name('function')
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if (
+            function and function.type == 'member_access_expression') else (None, None)
+        if not receiver or receiver.type != 'invocation_expression' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if not any(row[1] in self.enumerable_actions for row in rows):
+            return None
+        producer = self.open_sequence_scalar_call(receiver, method, owner, raw, codec, bindings, aliases, namespaces)
+        if producer not in self.open_sequence_list_return_shapes:
+            return None
+        enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+        action = 'System.Action' + chr(96) + '1'
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        action_info = bindings.external_types.get(action)
+        if (not action_info or action_info[0] != 'class' or action_info[1][:1] != ('System.MulticastDelegate',) or
+                action in bindings.types or not bindings.external_extension_safe((owner, 'external::' + enumerable), spelling) or
+                not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        bound = single_source_class_constraint(method, owner, raw, codec, bindings, aliases)
+        if not bound:
+            return None
+        base = bindings.resolve(('', bound[1][1:]))
+        if base not in bindings.classes:
+            return None
+        args = invocation.child_by_field_name('arguments')
+        arguments = [c for c in args.named_children if c.type != 'comment'] if args else []
+        if len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+            return None
+        values = [c for c in arguments[0].children if c.type != 'comment']
+        expression = values[0] if len(values) == 1 and values[0].type == 'lambda_expression' else None
+        parameter = expression.child_by_field_name('parameters') if expression else None
+        body = expression.child_by_field_name('body') if expression else None
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or
+                body.type not in ('block', 'invocation_expression', 'assignment_expression') or
+                any(c.type == 'async' for c in expression.children)):
+            return None
+        param_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        uses, proved, inner = set(), set(), []
+        pending = [body]
+        while pending:
+            node = pending.pop()
+            if node.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                             'query_expression', 'yield_statement') or (node.type == 'return_statement' and node.named_children):
+                return None
+            if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == param_name:
+                uses.add(node.id)
+            if node.type == 'invocation_expression':
+                f = node.child_by_field_name('function')
+                r, n = (f.child_by_field_name('expression'), f.child_by_field_name('name')) if (
+                    f and f.type == 'member_access_expression') else (None, None)
+                if r and r.type == 'identifier' and raw[r.start_byte:r.end_byte].decode(codec).removeprefix('@') == param_name:
+                    if not n or n.type != 'identifier':
+                        return None
+                    called = raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                    # Prove the generic List<VAR> -> IEnumerable<VAR> slot
+                    # projection (the base is only a representative for the
+                    # open slot, never substituted as the actual T).
+                    representative = '@external::' + list_type + '<' + bound[1][1:] + '>'
+                    if (bindings.nominal_sequence_element(representative, called) != bound[1][1:] or
+                            not cli_extension_absent(called, bindings, namespaces)):
+                        return None
+                    actual_args = node.child_by_field_name('arguments')
+                    items = [c for c in actual_args.named_children if c.type != 'comment'] if actual_args else []
+                    operands = [c for c in items[0].children if c.type != 'comment'] if (
+                        len(items) == 1 and items[0].type == 'argument' and not items[0].child_by_field_name('name')) else []
+                    if len(operands) != 1 or operands[0].type != 'identifier':
+                        return None
+                    operand = operands[0]
+                    if raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@') == param_name:
+                        return None
+                    root = bindings.receiver(operand, method, owner, raw, codec, aliases)
+                    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                    enum = bindings.resolve(ref)
+                    if enum not in bindings.enum_members:
+                        return None
+                    enum_value = '@global::' + enum.replace('+', '.')
+                    matches = []
+                    for row in self.methods.get(called, ()):
+                        if row[0] not in namespaces:
+                            continue
+                        if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                            continue
+                        shape = self.constrained_sequence_enum_shapes.get(row[1])
+                        if not shape:
+                            return None
+                        constraint, formal = shape
+                        target = bindings.resolve(('', constraint[1:]))
+                        if formal == enum_value and target and bindings.source_derives_from(base, target):
+                            matches.append(row[1])
+                    if len(matches) != 1:
+                        return None
+                    proved.add(r.id)
+                    inner.append((node, n, matches[0]))
+            pending.extend(node.named_children)
+        if not inner or uses != proved:
+            return None
+        candidates = []
+        for row in rows:
+            if row[8] and (1 < row[9] or 1 > row[3] and not (row[10] and row[10].params)):
+                continue
+            shape = self.array_shapes.get(row[1])
+            if not shape or shape[1] != 1:
+                return None
+            # The receiver's static interface cannot convert to a concrete
+            # collection or array. Action<object> cannot bind the proved
+            # inner calls on the nested list parameter.
+            if shape[0] in ('array', 'concrete_collection', 'object_sequence'):
+                continue
+            if row[1] not in self.enumerable_actions:
+                return None
+            candidates.append(row[1])
+        if len(candidates) != 1:
+            return None
+        producer_function = receiver.child_by_field_name('function')
+        producer_name = producer_function.child_by_field_name('name')
+        return [(invocation, name, candidates[0]), (receiver, producer_name, producer), *inner]
 
     def constrained_sequence_enum_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """A proven List<T> element satisfying the source class constraint and exact enum argument."""
@@ -2695,6 +2911,24 @@ def exact_generic_slot(node, slot, definition, method, owner, raw, codec, bindin
     prefix = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
     return (not bindings.scoped_type(prefix, owner, method, 1) and
             bindings.scoped_type(prefix, owner, method, 1, external=True) == definition and definition not in bindings.types)
+
+
+def exact_nested_list_sequence_return(node, slot, method, owner, raw, codec, bindings):
+    """Exact declared IEnumerable<List<method-slot>> result."""
+    generic = node if node and node.type == 'generic_name' else node.child_by_field_name('name') if node else None
+    if not generic or generic.type != 'generic_name':
+        return False
+    identifier = next((c for c in generic.named_children if c.type == 'identifier'), None)
+    arguments = next((c for c in generic.named_children if c.type == 'type_argument_list'), None)
+    values = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    if not identifier or len(values) != 1:
+        return False
+    prefix = raw[node.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+    return (not bindings.scoped_type(prefix, owner, method, 1) and
+            bindings.scoped_type(prefix, owner, method, 1, external=True) == enumerable and enumerable not in bindings.types and
+            exact_generic_slot(values[0], slot, list_type, method, owner, raw, codec, bindings))
 
 
 def exact_open_sequence_receiver(invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces, spelling):

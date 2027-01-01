@@ -1,0 +1,23 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    class Row {
+        public string Category { get; set; } // target:category
+        public string Name { get; set; } // target:name
+        public int Level { get; set; } // target:level
+    }
+    class Unrelated {
+        public string Select() => "";
+    }
+    class Reader {
+        public void Run(List<Row> rows) {
+            var direct = rows
+                .Where(r => r.Category.StartsWith("x") && r.Category != "y") // read:category
+                .Select(r => r.Name); // read:name
+            var ordered = rows
+                .Where(r => r.Category.StartsWith("x") && r.Category != "y") // read:category
+                .OrderBy(r => r.Level) // read:level
+                .Select(r => r.Name); // read:name
+        }
+    }
+}

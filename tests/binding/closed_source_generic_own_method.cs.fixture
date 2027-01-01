@@ -1,0 +1,22 @@
+using System;
+using System.Collections.ObjectModel;
+namespace N {
+    interface IItem { long ID { get; } }
+    class Worker : IItem { public long ID => 0; }
+    class Items<T> : KeyedCollection<long,T> where T : IItem {
+        protected override long GetKeyForItem(T item) => item.ID;
+        public bool Contains(string name) => true; // target:contains
+    }
+    class Table {
+        public Items<Worker> Columns { get; } = new Items<Worker>();
+    }
+    class Record { public Table Table {get;} = new Table(); }
+    class Reader {
+        public Table Table { get; } = new Table();
+        bool Run(object obj, string key, bool updating) {
+            if (updating || obj is not Record record || !record.Table.Columns
+                .Contains(key)) return false; // call:contains
+            return true;
+        }
+    }
+}

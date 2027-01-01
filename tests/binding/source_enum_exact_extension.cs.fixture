@@ -1,0 +1,20 @@
+using System;
+using System.ComponentModel;
+namespace N {
+    enum Warning { Indigo, Red }
+    enum Other { Red }
+    class Reader : Component {
+        int Run(bool selected) {
+            return selected ? Warning.Indigo
+                .Paint() // call:warning
+                : Warning.Red
+                .Paint(); // call:warning
+        }
+    }
+    static class Colors {
+        public static int Paint(this Warning value) => 1; // target:warning
+        public static int Paint(this Other value) => 0;
+        public static int Paint(this string value) => 0;
+        public static int Paint(this object value) => 0;
+    }
+}

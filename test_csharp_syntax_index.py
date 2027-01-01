@@ -18,6 +18,40 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_enum_initializer_bitwise_members_reject_unknown_and_forward_values(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/enum_initializer_bitwise_members.cs.fixture'
+        source = original.read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.write_text(source.replace('All = Menu | Pan // read:menu,pan', 'All = Missing | Unknown // skip'))
+            self.assertEqual(run_case(case), 1)
+            case.write_text(source.replace('        Menu = 1, // target:menu\n        Pan = 2, // target:pan\n        All = Menu | Pan // read:menu,pan', '        All = Menu | Pan, // skip\n        Menu = 1, // target:menu\n        Pan = 2 // target:pan'))
+            self.assertEqual(run_case(case), 1)
+    def test_field_delegate_cast_member_requires_exact_object_operand_and_delegate(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/field_delegate_exact_cast_write.cs.fixture'
+        source = original.read_text().replace('// write:text', '// skip').replace('// write:count', '// skip')
+        metadata = json.loads(original.with_name('field_delegate_exact_cast_write.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('e.TypedValue.Value', 'e.Unknown'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            metadata['System.Reflection.CustomAttributeTypedArgument'][4]['Value'] = 'string'
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Reflection.CustomAttributeTypedArgument'][4]['Value'] = 'object'
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][10] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_static_field_positional_requires_exact_delegate_and_no_unknown_arguments(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -57,6 +91,59 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_exact_source_enum_zero_extension_requires_identity_and_visible_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_enum_exact_extension.cs.fixture'
+        source = original.read_text().replace('// call:warning', '// skip')
+        meta = json.loads(original.with_name('source_enum_exact_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(meta))
+            for variant in (
+                    source.replace('int Run(bool selected)', 'int Run(bool selected, object Warning)'),
+                    source.replace('enum Warning { Indigo, Red }', 'enum Warning { Red }'),
+                    source.replace('public static int Paint(this Warning value) => 1;', 'public static int Paint(this Warning value, int x) => 1;'),
+                    source.replace('public static int Paint(this object value) => 0;', 'public static int Paint<T>(this T value) => 0;'),
+                    source.replace('using System;', 'using System; using OtherScope;') +
+                        '\nnamespace OtherScope { static class E { public static int Paint(this object v) => 0; } }'):
+                case.write_text(variant)
+                # Missing enum member independently invalidates only one call.
+                if 'enum Warning { Red }' in variant:
+                    variant = variant.replace(': Warning.Red\n                .Paint(); // skip',
+                                              ': Warning.Red\n                .Paint(); // call:warning')
+                    case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            meta['System.Object'][22] = ['Paint']
+            companion.write_text(json.dumps(meta))
+            self.assertEqual(run_case(case), 2)
+    def test_closed_generic_source_own_method_requires_complete_fixed_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/closed_source_generic_own_method.cs.fixture'
+        source = original.read_text().replace('// call:contains', '// skip')
+        metadata = json.loads(original.with_name('closed_source_generic_own_method.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('bool Contains(string name)', 'bool Contains(object name)'),
+                    source.replace('bool Contains(string name)', 'bool Contains(string name, int optional = 1)'),
+                    source.replace('bool Contains(string name)', 'bool Contains(T name)'),
+                    source.replace('public bool Contains(string name)', 'private bool Contains(string name)'),
+                    source.replace('bool Contains(string name) => true;', 'bool Contains(string name) => true;\n        public bool Contains(object name) => false;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata.pop('System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_switch_ref_fields_require_mutability_identity_and_scope(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -342,6 +429,25 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Other', 'N.Factory'))
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Absent', 'N.Factory'))
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Refresh[]', 'N.Factory'))
+
+    def test_scoped_select_after_source_pipeline_requires_complete_framework_and_no_source_extensions(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/linq_source_pipeline_select_scope.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace('// read:name', '// skip')
+        metadata_path = fixture.with_name('linq_source_pipeline_select_scope.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source + '\nnamespace N { static class Rival { public static string Select<T>(this IEnumerable<T> rows, System.Func<T,string> selector) => ""; } }', encoding='utf-8')
+            self.assertEqual(run_case(case), 5)
+            case.write_text(source, encoding='utf-8')
+            metadata['System.Linq.Enumerable'][31].pop('Select')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(run_case(case), 5)
 
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature

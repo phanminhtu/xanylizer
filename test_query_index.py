@@ -118,6 +118,75 @@ class QueryIndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Shard hash mismatch'):
             Index(self.path).findusage('Star.A.P')
 
+    def test_findusage_batch_order_exact_results_and_errors(self):
+        path = self.folder / 'types/a.json'
+        shard = json.loads(path.read_bytes())
+        shard['Members'].append(['.Run(int)', 'Method', [[0, 9, 1]]])
+        shard['References'].append([3, 1, 10, 5, -1, 4])
+        raw = json.dumps(shard).encode()
+        path.write_bytes(raw)
+        self.entries[0][5] = hashlib.sha256(raw).hexdigest()
+        self.save()
+        requests = [
+            {'target': 'Star.A.P'},
+            {'target': 'Star.A#1', 'kind': 'Write', 'limit': 0},
+            {'target': 'Star.A.P', 'offset': 1, 'limit': 1},
+            {'target': 'Star.A.Run'},
+            {'target': 'Star.A.Missing'},
+            {'target': 'Star.A.Run()'},
+            {'target': 'Star.A.P', 'kind': 'bad'},
+            {'target': 'Star.A.P', 'limit': True},
+            {'target': 'Star.A.P', 'offset': -1},
+            {'target': 'Star.A.P', 'kind': 1},
+            {'target': 'Star.A.P', 'unknown': 1},
+            {'target': ''},
+            'not an object',
+            {'target': 'Star.A.P', 'limit': 1},
+        ]
+        index = Index(self.path)
+        expected = [index.findusage(**r) for r in requests[:6]]
+        expected.append(index.findusage(**requests[-1]))
+        with patch.object(Path, 'open', side_effect=AssertionError('unexpected file read')):
+            actual = index.findusage_batch(requests)
+        self.assertEqual(actual[:6] + actual[-1:], expected)
+        self.assertEqual([row['status'] for row in actual[:6]],
+                         ['found', 'found', 'found', 'ambiguous', 'not_found', 'found'])
+        self.assertEqual(actual[5]['total'], 0)
+        self.assertEqual([row['request_index'] for row in actual[6:-1]], list(range(6, 13)))
+        self.assertTrue(all(row['status'] == 'error' for row in actual[6:-1]))
+        self.assertTrue(all(row['source_freshness'] == 'unverified' for row in expected))
+        self.assertEqual(index.verified_shard.cache_info().misses, 1)
+        self.assertEqual(index.findusage_batch([]), [])
+        with self.assertRaisesRegex(ValueError, 'array'):
+            index.findusage_batch({'target': 'Star.A.P'})
+        # Both CLI entry points preserve exact results and ordered error records.
+        request_file = self.root / 'requests.json'
+        request_file.write_text(json.dumps(requests), encoding='utf-8')
+        for entry in ('query_index.py', 'xanylizer.py'):
+            command = [sys.executable, str(Path(__file__).with_name(entry)),
+                       'findusage-batch', str(request_file), '--path', str(self.path)]
+            run = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertEqual(json.loads(run.stdout), actual)
+            command[3] = '-'
+            run = subprocess.run(command, input=json.dumps(requests[:6]), capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout), actual[:6])
+            run = subprocess.run(command, input='{}', capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('array', run.stderr)
+            run = subprocess.run(command, input='invalid', capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+        # A changed manifest is still rejected, never silently reopened.
+        with self.path.open('a', encoding='utf-8') as stream:
+            stream.write(' ')
+        self.assertEqual(index.findusage_batch(requests[:1])[0]['status'], 'error')
+        self.assertIn('Reopen', index.findusage_batch(requests[:1])[0]['error'])
+        path.write_text('{}', encoding='utf-8')
+        corrupt = Index(self.path).findusage_batch(requests[:1])[0]
+        self.assertEqual(corrupt['status'], 'error')
+        self.assertIn('Shard hash mismatch', corrupt['error'])
+
     def test_index_session_reuses_shards(self):
         session = Index(self.path)
         for _ in range(2):

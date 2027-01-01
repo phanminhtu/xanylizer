@@ -1,0 +1,5 @@
+{
+ "System.Data.DataTable": ["class", ["System.Object"], [], ""],
+ "System.DateTime": ["struct", ["System.ValueType"], [], ""],
+ "System.Object": ["class", [], [], ""]
+}

@@ -1,0 +1,12 @@
+using System;
+namespace N
+{
+    [Flags]
+    enum Options
+    {
+        None = 0,
+        Menu = 1, // target:menu
+        Pan = 2, // target:pan
+        All = Menu | Pan // read:menu,pan
+    }
+}

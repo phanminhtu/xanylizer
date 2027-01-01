@@ -59,6 +59,7 @@ commands = {
     'index-all': 'index_all.py',
     'query': 'query_index.py',
     'findusage': 'query_index.py',
+    'findusage-batch': 'query_index.py',
     'structural-query': 'csharp_structural_index.py',
     'candidate-build': 'csharp_candidate_index.py',
     'candidate-query': 'csharp_candidate_index.py',
@@ -126,8 +127,8 @@ if __name__ == '__main__':
         sys.exit(0)
     if command == 'capabilities':
         sys.argv.insert(1, '--capabilities')
-    if command == 'findusage':
-        sys.argv.insert(1, 'findusage')
+    if command in ('findusage', 'findusage-batch'):
+        sys.argv.insert(1, command)
     if command in ('candidate-build', 'candidate-query'):
         sys.argv.insert(1, command.removeprefix('candidate-'))
     runpy.run_path(str(Path(__file__).with_name(commands[command])), run_name='__main__')
