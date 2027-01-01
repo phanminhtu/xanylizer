@@ -1557,6 +1557,24 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         'invocation_expression', 'parenthesized_expression', 'cast_expression', 'member_binding_expression',
                         'alias_qualified_name', 'object_creation_expression') and name and name.type == 'identifier' and access and not is_call:
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    if (not context and access == 1 and receiver.type == 'identifier' and
+                            parent_node.type == 'argument' and parent_node.parent.type == 'argument_list'):
+                        invocation = parent_node.parent.parent
+                        if invocation and invocation.type == 'invocation_expression':
+                            function = invocation.child_by_field_name('function')
+                            if function and function.type == 'identifier' and projected[
+                                    function.start_byte:function.end_byte].decode(codec) == 'nameof':
+                                candidate = member_context(invocation, types, projected, codec, bindings, aliases)
+                                if candidate:
+                                    parent, owner, member = candidate
+                                    target = bindings.qualified_nameof_member_receiver(node, invocation, parent, owner,
+                                                                                         projected, codec, aliases)
+                                    if target:
+                                        at = source_position(raw, name, codec, file)
+                                        enclosing = source_position(raw, member, codec, file)
+                                        accesses.append((target, projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@'),
+                                                         owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'], 1))
+                                        continue
                     enum_candidate = (access == 1 and receiver.type in ('identifier', 'member_access_expression') and
                                       projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@') in enum_value_names)
                     deferred_constant = (deferred_string_constant_context(node, types, projected, codec, bindings, aliases)

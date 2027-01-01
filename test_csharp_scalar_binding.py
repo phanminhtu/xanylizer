@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_qualified_nameof_does_not_bind_shadowed_or_ambiguous_source_type(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/qualified_nameof_source_property_guards.cs.fixture'), 4)
+
+
     def test_named_generic_predicate_does_not_publish_ambiguous_or_unproved_context(self):
         import runpy
         from pathlib import Path

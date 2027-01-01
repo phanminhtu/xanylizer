@@ -3510,7 +3510,7 @@ class ReceiverBindings:
                     return False
         return True
 
-    def simple_nameof_operand(self, invocation, method, owner, raw, codec):
+    def simple_nameof_operand(self, invocation, method, owner, raw, codec, qualified=False):
         """Prove the contextual operator, not a user-defined method/delegate."""
         if owner not in self.kinds or invocation is None or invocation.type != 'invocation_expression' or method.type not in (
                 'method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration'):
@@ -3522,7 +3522,7 @@ class ReceiverBindings:
         arguments = invocation.child_by_field_name('arguments')
         items = [item for item in arguments.named_children if item.type != 'comment'] if arguments else []
         values = [item for item in items[0].named_children if item.type != 'comment'] if len(items) == 1 and items[0].type == 'argument' else []
-        if len(values) != 1 or values[0].type != 'identifier' or any(
+        if len(values) != 1 or values[0].type != ('member_access_expression' if qualified else 'identifier') or any(
                 c.type in ('ref', 'out', 'in', ':') for c in items[0].children):
             return None
         lexical = local_names(method, raw, codec)
@@ -3537,6 +3537,27 @@ class ReceiverBindings:
                 return None
             current = current.rpartition('+')[0]
         return values[0]
+
+    def qualified_nameof_member_receiver(self, node, invocation, method, owner, raw, codec, aliases):
+        """A direct source Type.Member symbol name, not a runtime static access."""
+        if self.simple_nameof_operand(invocation, method, owner, raw, codec, qualified=True) != node:
+            return None
+        qualifier, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        reference = self.source_type_qualifier_reference(qualifier, method, owner, raw, codec, aliases)
+        target = self.resolve(reference)
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = target, spelling
+        if (target not in self.classes or target in self.incomplete_type_bases or self.type_parameters.get(target) or
+                key in self.nested_names or key in self.method_returns):
+            return None
+        value = self.scalar_members.get(key)
+        if not value or not value[2] or not value[3]:
+            return None
+        # A public directly-declared member is accessible by nameof even
+        # when it is not static. Preserve the existing read-edge policy.
+        return ('static_field_constant', target) if value[1] else ('type', reference)
 
     def conversion_safe(self, values):
         for value in values:
