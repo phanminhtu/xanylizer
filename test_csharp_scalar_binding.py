@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_using_resource_parameter_vector_rejects_body_unknown_and_local(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/using_resource_parameter_vector_guards.cs.fixture'), 3)
+
+
     def test_declared_params_forwarding_rejects_unproved_indexer_constraint_and_array(self):
         import runpy
         from pathlib import Path

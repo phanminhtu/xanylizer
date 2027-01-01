@@ -1,0 +1,23 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+namespace N {
+public class Filter {}
+public class Table { public string ViewName {get;set;} }
+public class Service {
+    public DataTable Read(string name,Filter filter) => null; // target:read
+    public List<T> Read<T>(string name,Filter filter) => null;
+}
+public class Base {
+    public Table Table {get;} = new Table();
+    public Service Data {get;} = new Service();
+    public DataTable Get(object value,string name,Filter filter) => null; // target:get
+    public DataTable Get(DateTime from,DateTime to,object date=null) => null;
+    public void Load(object value=null,string name=null,Filter filter=null) {
+        using (DataTable table = Data.Read(Table.ViewName,filter)) {} // call:read
+    }
+    public void Load2(object value=null,string name=null,Filter filter=null) {
+        using (DataTable table = filter==null ? null : Get(value,name,filter)) {} // call:get
+    }
+}
+}

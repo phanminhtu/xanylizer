@@ -1823,7 +1823,83 @@ def captured_local_source_ref_arguments(invocation, method, raw, codec, bindings
     return ScalarArguments(values, [None, None], [], modes)
 
 
+def using_resource_parameter_vector(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact declared parameters and scalar source getter in a using resource."""
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else function
+    if (not member or member.type != 'identifier' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration'):
+        return None
+    # A direct resource initializer, possibly a conditional branch, is not
+    # inside the using body. Do not extend inference to arbitrary captures,
+    # nested invocations, or a resource declaration with earlier variables.
+    current = invocation
+    while current.parent and current.parent.type in ('conditional_expression', 'parenthesized_expression'):
+        parent = current.parent
+        if parent.type == 'conditional_expression' and current not in (
+                parent.child_by_field_name('consequence'), parent.child_by_field_name('alternative')):
+            return None
+        current = parent
+    variable = current.parent
+    declaration = variable.parent if variable and variable.type == 'variable_declarator' else None
+    using = declaration.parent if declaration and declaration.type == 'variable_declaration' else None
+    if (not using or using.type != 'using_statement' or using.has_error or
+            len([c for c in declaration.named_children if c.type == 'variable_declarator']) != 1 or
+            any(c.type == 'modifier' for c in declaration.named_children) or
+            [c for c in variable.named_children if c.type != 'comment' and c != variable.child_by_field_name('name')] != [current]):
+        return None
+    scope = using.parent
+    while scope and scope != method:
+        if scope.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression',
+                          'for_statement', 'foreach_statement', 'using_statement', 'catch_clause'):
+            return None
+        scope = scope.parent
+    if scope != method:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) not in (2, 3):
+        return None
+    parameters = method.child_by_field_name('parameters')
+    values = []
+    for row in rows:
+        operands = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+        if len(operands) != 1:
+            return None
+        operand = operands[0]
+        if operand.type == 'identifier':
+            name = text(operand, raw, codec).removeprefix('@')
+            matches = [p for p in parameters.named_children if p.type == 'parameter' and
+                       (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == name] if parameters else []
+            if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+                return None
+            value = value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+            receiver = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+            ref = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+            if value in SCALAR_TYPES | {'object'}:
+                if not ref or ref[1] != '#' + value:
+                    return None
+            elif (not value or not value.startswith('@global::') or any(c in value for c in ('!', '~', '?', '<', '[', chr(96))) or
+                  not ref or bindings.resolve(ref) not in bindings.classes or
+                  bindings.resolve(ref) != bindings.resolve(('', value[1:]))):
+                return None
+        elif operand.type == 'member_access_expression':
+            value = bindings.linq_source_member_value(operand, method, owner, raw, codec, aliases or {})
+            if value not in SCALAR_TYPES | {'object'}:
+                return None
+        else:
+            return None
+        values.append(value)
+    if not any(v.startswith('@global::') for v in values) or not any(v in SCALAR_TYPES | {'object'} for v in values):
+        return None
+    return ScalarArguments(values, [None] * len(values))
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        resource = using_resource_parameter_vector(invocation, method, raw, codec, bindings, owner, aliases)
+        if resource is not None:
+            return resource
     if bindings and owner and contextual_pair is None and inferred_out is None:
         predicate = bindings.contextual_generic_predicate_arguments(invocation, method, owner, raw, codec, aliases or {})
         if predicate is not None:

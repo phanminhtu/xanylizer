@@ -1,0 +1,33 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+namespace N {
+public class Filter {}
+public class Table { public string ViewName {get;set;} }
+public class Service {
+    public DataTable Read(string name,Filter filter) => null; // target:read
+    public List<T> Read<T>(string name,Filter filter) => null;
+}
+public class Caller {
+    public Table Table {get;} = new Table();
+    public Service Data {get;} = new Service();
+    public void Body(Filter filter) {
+        using (DataTable table = new DataTable()) {
+            Data.
+            Read( // skip
+                Table.ViewName,filter);
+        }
+    }
+    public void Unknown(Filter filter) {
+        using (DataTable table = Data.
+            Read( // skip
+            Unknown.ViewName,filter)) {}
+    }
+    public void Local(Filter filter) {
+        var local = filter;
+        using (DataTable table = Data.
+            Read( // skip
+            Table.ViewName,local)) {}
+    }
+}
+}
