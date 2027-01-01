@@ -14,8 +14,10 @@ namespace N
         {
             Changed?.Invoke(value); // call:other
         }
+        void FollowUp() {} // target:follow
         void Run(string text, string query, Exception[] values)
         {
+            FollowUp(); // call:follow
             Changed?.Invoke(this, rectangle); // call:rect
             ErrorEvent?.Invoke(text, query, values); // call:array
         }

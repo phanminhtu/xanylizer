@@ -1715,9 +1715,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       owner in bindings.classes):
                                     spelling = projected[condition.start_byte:condition.end_byte].decode(codec).removeprefix('@')
                                     event = own_delegate_events.get((owner, spelling))
-                                    shadows = local_names(parent, projected, codec)
-                                    if (event and shadows is not None and spelling not in shadows and
-                                            bindings.implicit_member(condition, parent, owner, projected, codec, shadows)):
+                                    event_shadows = local_names(parent, projected, codec)
+                                    if (event and event_shadows is not None and spelling not in event_shadows and
+                                            bindings.implicit_member(condition, parent, owner, projected, codec, event_shadows)):
                                         reference = owner, event[1:]
                                         event_proved = True
                             delegate = bindings.resolve(reference)
