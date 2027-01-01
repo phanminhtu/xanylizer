@@ -2177,6 +2177,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                               at['line'], at['column'], enclosing['line'], enclosing['column'],
                               None, 'unqualified', arity, argument_count(node)))
                 continue
+            if receiver is not None and arity is None and not field_initializer and projected[name.start_byte:name.end_byte].decode(codec) == 'ForEach':
+                list_action = bindings.concrete_list_property_action_parameter(node, parent, owner, projected, codec, aliases)
+                if list_action:
+                    expression, parameter, reference = list_action
+                    bindings.contextual_parameters[expression.id] = parameter, reference
+                    # The exact external instance method wins over every
+                    # source extension; there is no source invocation edge.
+                    continue
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
             if source_action:

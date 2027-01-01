@@ -1396,6 +1396,25 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertIsNone(bindings.interface_dictionary_foreach_reference(
             ('N.Record', 'external::' + dictionary + '<#string,!0>')))
 
+    def test_concrete_list_action_metadata_cache_roundtrip_and_strict_slot(self):
+        import json
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache, _decode
+        path = Path(__file__).with_name('tests') / 'binding' / 'closed_list_property_instance_action.json'
+        name = 'System.Collections.Generic.List' + chr(96) + '1'
+        payload = {name: json.loads(path.read_text())[name]}
+        types, _ = _decode(json.dumps([payload, None, None, None]), False)
+        self.assertEqual(types[name][39], {'ForEach': 0})
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', set(), types, None)
+            self.assertEqual(cache.get('hash', set()), (types, None))
+        for invalid in ({'ForEach': False}, {'ForEach': 1}, {'Other': 0}, {'ForEach': None}):
+            changed = json.loads(json.dumps(payload))
+            changed[name][39] = invalid
+            with self.assertRaises(ValueError):
+                _decode(json.dumps([changed, None, None, None]), False)
+
     def test_grouped_anonymous_projection_metadata_cache_strict_slots(self):
         import json
         import sqlite3

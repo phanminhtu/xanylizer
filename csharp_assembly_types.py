@@ -867,6 +867,28 @@ def assembly_types(data, member_names=(), extension_methods=None):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
+    def concrete_list_action_signature(at, arity):
+        """Exact List<T>.ForEach(Action<T>) ordinary instance method signature."""
+        if not blobs or arity != 1:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count != 1 or cursor + 3 > end or bytes(data[cursor:cursor + 3]) != b'\x01\x15\x12':
+            return None
+        encoded, cursor = compressed(cursor + 3, end)
+        count, cursor = compressed(cursor, end)
+        if (type_name(encoded) != 'System.Action' + chr(96) + '1' or count != 1 or
+                cursor >= end or number('B', cursor) != 0x13):
+            return None
+        slot, cursor = compressed(cursor + 1, end)
+        return 0 if slot == 0 and cursor == end else None
+
     def generic_linq_member_signature(at, arity, name):
         """Verify exact standard dictionary key predicate / ILookup indexer VAR slots."""
         if not blobs or arity != 2:
@@ -1709,6 +1731,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
+    list_action_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1727,6 +1750,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         overload_rows, zero_candidates = {}, set()
         generic_enumerators = []
         generic_linq_members = []
+        list_action_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -1773,6 +1797,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2')):
                     generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
                                                  if method_flags & 7 == 6 and not method_flags & 0x10 else None))
+                if name == 'ForEach' and name in member_names and definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1':
+                    list_action_methods.append(concrete_list_action_signature(at, arity)
+                                               if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
                         name in ('op_Implicit', 'op_CheckedImplicit')):
@@ -2249,6 +2276,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_sequence_methods,)
+        if (list_action_methods == [0] and 'ForEach' not in non_method_names and
+                'ForEach' not in nested_names.get(i, ())):
+            list_action_proofs[definitions[i]] = {'ForEach': 0}
         for name in zero_candidates - non_method_names - nested_names.get(i, set()):
             group = overload_rows[name]
             if len(group) < 2:
@@ -2343,6 +2373,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:38] + ({'ConcreteInterfaces': tuple(concrete)},) + padded[39:]
+    for declaring, proof in list_action_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:39] + (proof,) + padded[40:]
     return result
 
 

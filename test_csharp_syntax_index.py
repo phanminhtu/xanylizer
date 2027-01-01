@@ -534,6 +534,31 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
 
+    def test_concrete_list_property_action_requires_exact_cli_instance_and_delegate(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/closed_list_property_instance_action.cs.fixture'
+        metadata_path = fixture.with_name('closed_list_property_instance_action.json')
+        source = fixture.read_text(encoding='utf-8').replace('// write:label', '// skip').replace('// read:name,qty', '// skip')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            case.write_text(source, encoding='utf-8')
+            name = 'System.Collections.Generic.List' + chr(96) + '1'
+            for bad in ('slot', 'delegate', 'type_shadow'):
+                metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+                if bad == 'slot':
+                    metadata[name][39] = {}
+                elif bad == 'delegate':
+                    metadata.pop('System.Action' + chr(96) + '1')
+                else:
+                    # A class with an identically named non-CLR List must
+                    # not receive this concrete CLR instance proof.
+                    case.write_text(source + '\nnamespace N { class List<T> {} }', encoding='utf-8')
+                info.write_text(json.dumps(metadata), encoding='utf-8')
+                self.assertEqual(run_case(case), 3)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access

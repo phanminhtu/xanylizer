@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Part {
+        public string Name { get; set; } // target:name
+        public string Label { get; set; } // target:label
+        public decimal Qty { get; set; } // target:qty
+    }
+    class Order {
+        public List<Part> Parts { get; set; } = new List<Part>(); // target:parts
+    }
+    class Reader {
+        Order order = new Order(); // target:order
+        void Run() {
+            order.Parts // read:order,parts
+                .ForEach(item => item.Label = // write:label
+                $"{item.Name} x {item.Qty}"); // read:name,qty
+        }
+    }
+    static class OtherExtensions {
+        public static void ForEach<T>(this IEnumerable<T> items, Action<T> action) {}
+    }
+}

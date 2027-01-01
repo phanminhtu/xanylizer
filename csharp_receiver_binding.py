@@ -9413,6 +9413,48 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, sequence, method, owner, raw, codec, namespaces,
                                                          require_enumerable_result=True) if namespaces else None
 
+    def concrete_list_property_action_parameter(self, invocation, method, owner, raw, codec, aliases):
+        """Exact CLR instance List<T>.ForEach(Action<T>) on a proved source member."""
+        from csharp_extension_binding import lambda_action_shape
+
+        if (not invocation or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration')):
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        collection, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not collection or collection.type not in ('identifier', 'member_access_expression') or
+                not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ForEach'):
+            return None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        action = 'System.Action' + chr(96) + '1'
+        info, delegate, obj = (self.external_types.get(n) for n in (list_name, action, 'System.Object'))
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or 'ForEach' not in info[2] or
+                len(info) <= 39 or not isinstance(info[39], dict) or type(info[39].get('ForEach')) is not int or info[39]['ForEach'] != 0 or
+                not delegate or delegate[0] != 'class' or delegate[1][:1] != ('System.MulticastDelegate',) or
+                not obj or obj[0] != 'class' or obj[1] or 'ForEach' in obj[2] or
+                any(n in self.types for n in (list_name, action, 'System.Object'))):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
+            return None
+        element = parts[1][0]
+        target = self.resolve((owner, element))
+        if (not element.startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner, element)):
+            return None
+        shape = lambda_action_shape(invocation, '@' + element, method, owner, raw, codec, self, aliases)
+        if not shape or shape[0] != 1:
+            return None
+        argument = next((c for c in args.named_children if c.type == 'argument'), None)
+        expression = next((c for c in argument.named_children if c.type == 'lambda_expression'), None) if argument else None
+        parameter = expression.child_by_field_name('parameters') if expression else None
+        if not parameter or parameter.type != 'implicit_parameter':
+            return None
+        return expression, raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@'), (owner, element)
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9426,6 +9468,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'ForEach':
+            action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
+            if action and action[0] == expression:
+                return 'type', action[2]
         if operation == 'OrderBy' and collection.type == 'identifier':
             grouped_foreach = self.ordered_group_foreach_parameter(invocation, expression, collection, method, owner, raw, codec, aliases)
             if grouped_foreach:
