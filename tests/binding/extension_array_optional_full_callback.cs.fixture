@@ -1,0 +1,40 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader : System.ComponentModel.Component {
+        public static object Convert(Type type, DataRow row, DataSet dataset = null) => null; // target:three
+        public static object Convert(Type type, DataRow row) => null; // target:two
+        private void Convert(DataRow row, object instance, DataSet dataset) {} // target:fill
+        public static void Read(Type[] types, DataRow[] rows, DataSet dataset) {
+            foreach (Type type in types) {
+                Type childType = type;
+                DataRow[] childRows = rows;
+                childRows.Visit(row => { // call:array
+                    object child = Convert(childType, row, dataset); // call:three
+                });
+            }
+        }
+        public void Fill(DataRow[] rows, DataSet dataset) {
+            rows.Visit(row => { // call:array
+                object child = new object();
+                Convert(row, child, dataset); // call:fill
+            });
+        }
+        static void Record(IEnumerable entries, string name) {}
+        public void Hide(string[] names, IEnumerable entries) {
+            names.Visit(name => { // call:array
+                Record(entries, name);
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

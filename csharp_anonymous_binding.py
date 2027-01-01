@@ -118,6 +118,41 @@ def anonymous_local_initializer(node, method, raw, codec, bindings, aliases):
     return None
 
 
+def static_byte_vector_scalar(node, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Exact static CLR scalar result from a single proved byte vector."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+    if not extension_context or node.type != 'invocation_expression' or node.has_error:
+        return None
+    function, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    if not function or function.type != 'member_access_expression' or not args:
+        return None
+    qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+            raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'ToBase64String'):
+        return None
+    name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    if (locals_ is None or scoped is None or name in locals_ or name in scoped or
+            bindings.static_imports(method) or bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False) or
+            bindings.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Convert'):
+        return None
+    info = bindings.external_types.get('System.Convert')
+    if ('System.Convert' in bindings.types or not info or info[0] != 'class' or
+            'ToBase64String' not in info[2] or len(info) <= 23 or
+            info[23].get('ToBase64String(byte[])') != 'string'):
+        return None
+    arguments = [c for c in args.named_children if c.type != 'comment']
+    if len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name'):
+        return None
+    values = [c for c in arguments[0].children if c.type != 'comment']
+    if len(values) != 1 or not values[0].is_named:
+        return None
+    extensions, namespaces = extension_context
+    return 'string' if extensions.exact_byte_vector(values[0], method, owner, raw, codec, bindings, aliases,
+                                                     namespaces) else None
+
+
 def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, extension_context=None, depth=0):
     """Return a display key and property anchors, or no proof for the entire shape.
 
@@ -159,6 +194,9 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
                                                              aliases, extension_context[1])
             if field:
                 return named_display_type(field, owner, bindings)
+        static = static_byte_vector_scalar(expression, method, owner, raw, codec, bindings, aliases, extension_context)
+        if static:
+            return static
         value = primitive_receiver(expression, method, owner, raw, codec, bindings, aliases, extension_context)
         if value in PRIMITIVES:
             return value

@@ -969,13 +969,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         callback = None
                         callback_signature = None
                         callback_bounds = parameter_range(node, allow_params=True)
-                        if callback_bounds and callback_bounds[0] == callback_bounds[1] and not any(c.type in ('type_parameter_list',
+                        if callback_bounds and not any(c.type in ('type_parameter_list',
                                 'explicit_interface_specifier') for c in node.named_children):
                             sig = scalar_signature(node, projected, codec, allow_static=True,
                                                    bindings=bindings, owner=owner, aliases=aliases)
-                            if sig and not sig.params and not any(sig.modes) and not any(sig.optional):
+                            if sig and not sig.params and not any(sig.modes):
+                                # A complete optional signature is still
+                                # exact when every formal is supplied. Keep
+                                # the old one-argument proof unchanged.
                                 callback_signature = tuple(sig), 'static' in modifiers
-                                if len(sig) == 1:
+                                if len(sig) == 1 and not any(sig.optional):
                                     callback = sig[0], 'static' in modifiers
                         callback_key = owner, spelling
                         bindings.callback_parameter_groups.setdefault(callback_key, []).append(
@@ -1996,6 +1999,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                   extension_scope(owner, node)) or
                                 extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scope(owner, node)) or
+                                extensions.closed_dictionary_identity_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                           extension_scope(owner, node)) or
                                 extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
                                 extensions.enumerable_action_call(node, parent, owner, projected, codec, bindings, aliases,
@@ -2930,7 +2935,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     row = rows_by_owner[declaring][candidate]
                     signature = all_signatures.get((declaring, *row[2:5]))
                     if (signature and list(signature) == arguments and not signature.generic_arity and
-                            not signature.params and not any(signature.optional) and not any(signature.modes)):
+                            not signature.params and not any(signature.modes)):
+                        # All formals, including optional ones, were proved
+                        # supplied by the enclosing callback selection.
                         exact.append(candidate)
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                 if len(exact) == 1 and enclosing is not None:
@@ -3463,6 +3470,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
             if target_id is not None and enclosing is not None:
                 edges.append((target_owner, target_id, owner, enclosing, file, line, column, access))
+        def initializer_null_proved(arguments, candidates):
+            # A null literal cannot justify choosing a target in a competing
+            # constructor group. Admit only one complete positional signature
+            # with a known string/object null conversion.
+            if 'null' not in arguments:
+                return True
+            return (len(candidates) == 1 and candidates[0][1] is not None and
+                    len(candidates[0][1]) == len(arguments) and
+                    all(actual != 'null' or formal in ('string', 'object')
+                        for actual, formal in zip(arguments, candidates[0][1])))
+
         for enclosing_location, line, column, arguments, result in constructor_initializers:
             owner, file, _, _ = enclosing_location
             if arguments is None and result:
@@ -3473,12 +3491,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     target = bindings.resolve(reference)
                     if target in bindings.classes and not bindings.type_parameters.get(target):
                         arguments = ['@global::' + target.replace('+', '.')]
-            if (arguments is None or 'null' in arguments or any(getattr(arguments, 'names', ())) or
+            if (arguments is None or any(getattr(arguments, 'names', ())) or
                     any(getattr(arguments, 'modes', ())) or '\x60' in owner):
                 continue
             rows = [(location, signature) for location, signature, bounds in constructors.get(owner, ())
                     if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
-            if not rows or any(signature is None for _, signature in rows):
+            if (not rows or any(signature is None for _, signature in rows) or
+                    not initializer_null_proved(arguments, rows)):
                 continue
             locations = [location for location, _ in rows]
             signatures = {location: signature for location, signature in rows}
@@ -3492,7 +3511,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((owner, target_id, owner, enclosing, file, line, column, 0))
         for enclosing_location, line, column, arguments in base_initializers:
             owner, file, _, _ = enclosing_location
-            if (owner in bindings.incomplete_type_bases or 'null' in arguments or
+            if (owner in bindings.incomplete_type_bases or
                     any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ()))):
                 continue
             actual_base = bindings.bases.get(owner)
@@ -3504,7 +3523,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             candidates = [(loc, signature, accessible) for loc, signature, accessible, bounds
                           in base_constructors.get(target_owner, ())
                           if bounds is None or bounds[0] <= len(arguments) <= bounds[1]]
-            if not candidates or any(signature is None for _, signature, _ in candidates):
+            if (not candidates or any(signature is None for _, signature, _ in candidates) or
+                    not initializer_null_proved(arguments, candidates)):
                 continue
             locations = [loc for loc, _, _ in candidates]
             signatures = {loc: signature for loc, signature, _ in candidates}

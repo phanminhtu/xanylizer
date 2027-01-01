@@ -254,6 +254,7 @@ class ExtensionBindings:
         self.enumerable_actions = set()
         self.hashset_actions = set()
         self.dictionary_projection_actions = {}
+        self.closed_dictionary_signatures = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
@@ -384,6 +385,24 @@ class ExtensionBindings:
                                               bindings=bindings, owner=owner, aliases=aliases, extension=True)
             if full_signature and receiver != 'generic':
                 full_signature[0] = receiver
+        # Keep closed Dictionary identity separate from legacy scalar/boxed
+        # resolution: the latter loses the CLR generic receiver slots.
+        if (bindings and receiver_type and receiver_type.startswith('@external::') and
+                not method.has_error and 'static' in modifiers and modifiers & {'public', 'internal'} and
+                '+' not in owner and chr(96) not in owner and not generic and not by_reference and
+                not params and not any(optional)):
+            from csharp_receiver_binding import generic_parts
+            from csharp_scalar_binding import scalar_signature
+            slots = generic_parts(receiver_type)
+            definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+            if (slots and slots[0] == '@external::' + definition and len(slots[1]) == 2 and
+                    bindings.external_types.get(definition, (None,))[0] == 'class' and
+                    definition not in bindings.types):
+                exact = scalar_signature(method, raw, codec, allow_static=True, extension=True,
+                                         bindings=bindings, owner=owner, aliases=aliases)
+                if (exact and not exact.params and not any(exact.optional) and not any(exact.modes) and
+                        all(value == receiver_type for value in exact)):
+                    self.closed_dictionary_signatures[location] = tuple(exact)
         # A constrained object extension is a real competitor for an
         # inherited nominal receiver and an exact enum argument.
         if (bindings and receiver in ('object', 'generic') and generic and not params and not by_reference and
@@ -904,6 +923,61 @@ class ExtensionBindings:
             parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
             bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
         return [(invocation, name, candidates[0][1])]
+
+    def closed_dictionary_identity_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Bind a closed CLR Dictionary extension only with identity arguments."""
+        from csharp_receiver_binding import generic_parts
+        from csharp_assembly_types import valid_extension_namespace
+        if (not self.closed_dictionary_signatures or self.static_import or invocation.has_error or
+                not namespaces or '' not in namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports)):
+            return None
+        function, arguments = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not arguments:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        candidates = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if (not any(row[1] in self.closed_dictionary_signatures for row in candidates) or
+                spelling in OBJECT_MEMBERS or not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        reference = bindings.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+        slots = generic_parts(reference[1]) if reference else None
+        if (not slots or slots[0] != 'external::' + definition or len(slots[1]) != 2 or
+                definition in bindings.types or
+                not bindings.external_extension_safe((owner, slots[0]), spelling)):
+            return None
+        values = ['@' + reference[1]]
+        for argument in arguments.named_children:
+            if argument.type == 'comment':
+                continue
+            children = [c for c in argument.children if c.type != 'comment']
+            if (argument.type != 'argument' or argument.child_by_field_name('name') or
+                    len(children) != 1 or children[0].type not in ('identifier', 'member_access_expression')):
+                return None
+            ref = bindings.declared_dictionary_reference(children[0], method, owner, raw, codec, aliases)
+            if not ref or ref[1] != reference[1]:
+                return None
+            values.append('@' + ref[1])
+        count = len(values) - 1
+        possible = []
+        for row in candidates:
+            if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
+                continue
+            shape = self.closed_dictionary_signatures.get(row[1])
+            # An unknown visible declaration could have nearer lexical
+            # precedence, infer generic arguments, or supply a conversion.
+            if shape is None:
+                return None
+            if tuple(values) != shape:
+                return None  # Do not infer a generic conversion between distinct closed types.
+            possible.append(row)
+        return [(invocation, name, possible[0][1])] if len(possible) == 1 else None
 
     def dictionary_projection_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Choose exact Dictionary nested collection extension over interface conversions."""
@@ -3209,7 +3283,9 @@ def multi_callback_requires_element(node, parameter, element, method, owner, raw
         if not row:
             return False
         formals, static = row
-        if not bindings.conversion_safe((*actuals, *formals)):
+        # The declaration inventory now retains optional signatures. An
+        # omitted argument still needs a separate applicability proof.
+        if len(formals) != len(actuals) or not bindings.conversion_safe((*actuals, *formals)):
             return False
         signatures.append((formals, static))
     exact = [row for row in signatures if tuple(actuals) == row[0] and

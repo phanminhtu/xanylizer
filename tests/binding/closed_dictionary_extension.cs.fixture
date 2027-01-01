@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Reader {
+        Dictionary<string,string> first = new Dictionary<string,string>();
+        Dictionary<string,string> Second { get; } = new Dictionary<string,string>();
+        Dictionary<string,string> Make() => new Dictionary<string,string>();
+        string Run() {
+            Dictionary<string,string> local = Make();
+            local.Combine(first); // call:combine
+            local.Combine(Second); // call:combine
+            return local.Render(); // call:render
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Combine(this Dictionary<string,string> main, Dictionary<string,string> target) {} // target:combine
+        public static string Render(this Dictionary<string,string> main) => ""; // target:render
+    }
+}

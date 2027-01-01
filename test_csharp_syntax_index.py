@@ -18,6 +18,29 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_constructor_initializer_intrinsics_require_metadata_and_unambiguous_null(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/constructor_initializer_exact_intrinsics.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('constructor_initializer_exact_intrinsics.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('        private Child(string host) // target:host',
+                '        private Child(object other) : this("", 10) {}\n'
+                '        private Child(string host) // target:host').replace('// call:host', '// skip'))
+            self.assertEqual(run_case(case), 5)
+            case.write_text(source.replace('protected Parent(', 'private Parent(').replace('// call:base', '// read:enum'))
+            self.assertEqual(run_case(case), 5)
+            metadata['System.Array'][4] = {}
+            metadata['System.String'][21] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:bytes', '// skip').replace('// call:all', '// skip'))
+            self.assertEqual(run_case(case), 5)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
@@ -582,6 +605,45 @@ namespace N {
             incomplete = deepcopy(external)
             incomplete['System.Object'] = incomplete['System.Object'][:22]
             self.assertEqual(totals(incomplete), {'each': 0, 'append': 0})
+
+    def test_anonymous_static_byte_vector_scalar_requires_exact_qualifier_argument_and_metadata(self):
+        from csharp_anonymous_binding import static_byte_vector_scalar
+        from csharp_extension_binding import ExtensionBindings
+        raw = b"""using System;
+        class A {
+            void Run(byte[] bytes, int[] ints, object unknown) {
+                var a = new { Value = Convert.ToBase64String(bytes) };
+                var b = new { Value = Convert.ToBase64String(ints) };
+                var c = new { Value = Convert.ToBase64String(unknown) };
+                var d = new { Value = Convert.ToBase64String(bytes, 0, 1) };
+                var e = new { Value = Convert.ToBase64String(inArray: bytes) };
+            }
+            void Unknown(byte[] bytes, object Convert) {
+                var x = new { Value = Convert.ToBase64String(bytes) };
+            }
+        }"""
+        codec, tree = parse_source(raw)
+        cls = tree.root_node.named_children[-1]
+        methods = cls.child_by_field_name('body').named_children
+        bindings = ReceiverBindings(['A'])
+        bindings.external_types['System.Convert'] = ('class', (), frozenset({'ToBase64String'}), None,
+            *([None] * 19), {'ToBase64String(byte[])': 'string'})
+        bindings.global_namespaces.add('System')
+        extensions = ExtensionBindings()
+        def check():
+            actual = []
+            for method in methods:
+                pending = [method]
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'invocation_expression':
+                        actual.append(static_byte_vector_scalar(node, method, 'A', raw, codec, bindings,
+                                                               {}, (extensions, {'System'})))
+                    pending.extend(reversed(node.named_children))
+            return actual
+        self.assertEqual(check(), ['string', None, None, None, None, None])
+        bindings.external_types['System.Convert'] = bindings.external_types['System.Convert'][:23] + ({},)
+        self.assertEqual(check(), [None] * 6)
 
     def test_anonymous_scalar_shapes_group_exact_properties_and_reject_unknown_values(self):
         with tempfile.TemporaryDirectory() as directory:

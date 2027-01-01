@@ -1287,6 +1287,31 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                              for c in items.named_children if c.type != 'comment'] if items else []
             if not generic_types or not all(generic_types):
                 return None
+        if generic_types and not contextual_pair and args and invocation.type == 'invocation_expression':
+            # A named explicitly created nominal argument is independent of
+            # loop locals, as are the explicit receiver and method type slots.
+            # Preserve the name for complete optional/overload applicability;
+            # do not turn unknown captured arguments into generic candidates.
+            called = invocation.child_by_field_name('function')
+            instance = called.child_by_field_name('expression') if called and called.type == 'member_access_expression' else None
+            rows = [c for c in args.named_children if c.type != 'comment']
+            row = rows[0] if len(rows) == 1 and rows[0].type == 'argument' else None
+            name = row.child_by_field_name('name') if row else None
+            operands = [c for c in row.named_children if c != name and c.type != 'comment'] if row else []
+            if (instance and instance.type == 'object_creation_expression' and not instance.has_error and
+                    name and len(operands) == 1 and operands[0].type == 'object_creation_expression' and
+                    not operands[0].has_error and not any(c.type in ('ref', 'out', 'in') for c in row.children)):
+                def closed_source_type(node):
+                    value = value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+                    if (value and value.startswith('@global::') and not any(c in value for c in ('!', '~', '?', '<', chr(96))) and
+                            bindings.resolve(('', value[1:])) in bindings.classes):
+                        return value
+                    return None
+                if (closed_source_type(instance) and closed_source_type(operands[0]) and
+                        all(value.startswith('@global::') and not any(c in value for c in ('!', '~', '?', '<', chr(96))) and
+                            bindings.resolve(('', value[1:])) in bindings.classes for value in generic_types)):
+                    return positional_literal_arguments(invocation, raw, codec, type_arguments=generic_types,
+                                                        typed_value=closed_source_type, allow_named=True)
         has_out = bool(bindings and owner and not contextual_pair and args and any(
             c.type == 'argument' and any(x.type == 'out' for x in c.children) for c in args.named_children))
         has_ref = bool(bindings and owner and not contextual_pair and args and any(
@@ -1792,6 +1817,28 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not receiver or not name or name.type != 'identifier':
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
+            if invocation.type == 'constructor_initializer' and not contextual_pair:
+                # These CLR members are exact only on their intrinsic type,
+                # not similarly named source fields or collection encodings.
+                if receiver.type == 'predefined_type' and text(receiver, raw, codec) == 'string' and spelling == 'Empty':
+                    info = bindings.external_types.get('System.String', ())
+                    if (info and info[0] == 'class' and 'System.String' not in bindings.types and
+                            'Empty' in info[2] and len(info) > 21 and
+                            info[21].get('Empty') == '@external::System.String'):
+                        return 'string'
+                if receiver.type == 'identifier' and spelling == 'Length':
+                    parameter_name = text(receiver, raw, codec).removeprefix('@')
+                    value = parameter_types.get(parameter_name)
+                    declarations = [p.child_by_field_name('type') for p in parameters.named_children
+                                    if p.type == 'parameter' and (n := p.child_by_field_name('name')) and
+                                    text(n, raw, codec).removeprefix('@') == parameter_name] if parameters else []
+                    declared = declarations[0] if len(declarations) == 1 else None
+                    rank = declared.child_by_field_name('rank') if declared and declared.type == 'array_type' else None
+                    info = bindings.external_types.get('System.Array', ())
+                    if (rank and text(rank, raw, codec) == '[]' and value and value.endswith('[]') and '[' not in value[:-2] and
+                            info and info[0] == 'class' and 'System.Array' not in bindings.types and
+                            'Length' in info[2] and len(info) > 4 and info[4].get('Length') == 'int'):
+                        return 'int'
             if (not contextual_pair and receiver.type == 'identifier' and
                     text(receiver, raw, codec).removeprefix('@') in switch_names):
                 kind = bindings.switch_case_pattern_kind(receiver, method, raw, codec)

@@ -1,0 +1,20 @@
+using System;
+namespace N {
+    class Bytes {
+        public Bytes(byte[] data) : this(data, 0, data.Length) {} // call:bytes
+        private Bytes(byte[] data, int start, int count) {} // target:bytes
+    }
+    enum Kind { One } // target:enum
+    class Parent {
+        protected Parent(Kind kind, string host, int port, string user, string pass) {} // target:base
+    }
+    class Child : Parent {
+        public Child() : this(null) {} // call:host
+        private Child(string host) // target:host
+            : this(host, 10) {} // call:port
+        private Child(string host, int port) // target:port
+            : this(host, port, string.Empty, string.Empty) {} // call:all
+        private Child(string host, int port, string user, string pass) // target:all
+            : base(Kind.One, host, port, user, null) {} // call:base
+    }
+}

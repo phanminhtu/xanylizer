@@ -1,0 +1,26 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        public static object Convert(Type type, DataRow row, DataSet dataset = null) => null; // target:optional
+        public static object Convert(Type type, DataRow row) => null; // target:required
+        public static void Run(Type type, DataRow[] rows) {
+            rows.Visit(row => Convert(type, row)); // skip
+        }
+        public static void Compete(Type type, DataRow row, DataSet dataset = null) {}
+        public static void Compete(Type type, object row, DataSet dataset = null) {}
+        public static void RunOther(Type type, DataRow[] rows, DataSet dataset) {
+            rows.Visit(row => Compete(type, row, dataset)); // skip
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}
