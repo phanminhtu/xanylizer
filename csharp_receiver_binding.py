@@ -10361,6 +10361,136 @@ class ReceiverBindings:
                                                          namespaces, require_enumerable_result=True,
                                                          keyed_base=keyed_base) if namespaces else None
 
+    def captured_source_tolist_any_parameter(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """Exact captured CLR List<T> from an interface ToList and nested Any."""
+        from csharp_method_candidates import SCALAR_TYPES
+        if (method.type not in ('method_declaration','constructor_declaration') or
+                collection.type != 'identifier' or invocation.has_error or
+                not self.linq_framework_import_available(invocation,'Any') or
+                self.global_var_alias or 'var' in self.simple_type_names or
+                any('var' in scope for scope in aliases.values())):
+            return None
+        shape = self.grouped_linq_call(invocation,'Any',1,raw,codec)
+        if not shape or shape[1][0] != expression:
+            return None
+        parameter = expression.child_by_field_name('parameters')
+        body = expression.child_by_field_name('body')
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'invocation_expression' or
+                any(c.type in ('modifier','async') for c in expression.children)):
+            return None
+        def spelling(n):
+            return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+        name = spelling(collection)
+        # The receiver is a dominating var local outside the enclosing
+        # one-parameter lambda. Neither its own nor the nested lambda's
+        # parameter can shadow the local. Opaque scopes remain blockers.
+        current, outer, initializer = collection.parent, None, None
+        while current and current != method:
+            if current.type == 'lambda_expression':
+                if (outer is not None or current.has_error or any(c.type in ('modifier','async') for c in current.children)):
+                    return None
+                names = local_names(current,raw,codec)
+                outer = current.child_by_field_name('parameters')
+                if not outer or outer.type != 'implicit_parameter' or names is None or name in names:
+                    return None
+            elif current.type in SCOPED_EXPRESSIONS:
+                return None
+            if current.type == 'block':
+                entry = self.local_declarations(current,raw,codec).get(name)
+                if entry:
+                    statement,declaration,variables,variable = entry
+                    kind = declaration.child_by_field_name('type')
+                    if (statement.end_byte > collection.start_byte or statement.has_error or
+                            not kind or kind.type != 'implicit_type' or len(variables)!=1 or
+                            any(c.type not in ('variable_declaration',';') for c in statement.children)):
+                        return None
+                    var_name = variable.child_by_field_name('name')
+                    values = [c for c in variable.named_children if c!=var_name and c.type!='comment']
+                    initializer = values[0] if len(values)==1 else None
+                    break
+            current=current.parent
+        if not outer or not initializer or initializer.type!='invocation_expression':
+            return None
+        call = self.grouped_linq_call(initializer,'ToList',0,raw,codec)
+        source = call[0] if call else None
+        if not source or source.type!='identifier':
+            return None
+        tick=chr(96)
+        enumerable='System.Collections.Generic.IEnumerable'+tick+'1'
+        nominal=self.declared_nominal_collection_reference(source,method,owner,raw,codec,aliases,
+                                                            frozenset({enumerable}),allow_nominal=True)
+        element=self.framework_tolist_element_reference(initializer,nominal,method,owner,raw,codec)
+        target=self.resolve(element)
+        if (not element or not element[1].startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner,element[1])):
+            return None
+        # For the bounded nested predicate, the captured outer argument
+        # and direct readable source getter are exact lexical operands.
+        function,args=body.child_by_field_name('function'),body.child_by_field_name('arguments')
+        qualifier,member=(function.child_by_field_name('expression'),function.child_by_field_name('name')) if function and function.type=='member_access_expression' else (None,None)
+        if (not qualifier or qualifier.type!='predefined_type' or spelling(qualifier)!='object' or
+                not member or spelling(member)!='Equals' or not args):
+            return None
+        rows=[c for c in args.named_children if c.type!='comment']
+        operands=[]
+        for row in rows:
+            parts=[c for c in row.children if c.type!='comment'] if row.type=='argument' else []
+            if len(parts)!=1:
+                return None
+            operands.append(parts[0])
+        if (len(operands)!=2 or operands[0].type!='member_access_expression' or
+                operands[1].type!='identifier' or spelling(operands[1])!=spelling(outer) or
+                spelling(outer)==spelling(parameter)):
+            return None
+        instance,member=operands[0].child_by_field_name('expression'),operands[0].child_by_field_name('name')
+        if (not instance or instance.type!='identifier' or spelling(instance)!=spelling(parameter) or
+                not member or member.type!='identifier' or
+                self.scalar_member(target,spelling(member),owner,False,element) not in SCALAR_TYPES | {'object'}):
+            return None
+        # The exact nominal List result fixes Any's receiver. Every visible
+        # framework overload group must match its complete CLI signatures;
+        # alternate receiver classes/structs cannot compete through a
+        # user-defined conversion or an unproved ancestry.
+        list_name='System.Collections.Generic.List'+tick+'1'
+        reference=owner,'external::'+list_name+'<'+element[1]+'>'
+        ancestry=self.framework_receiver_definitions(reference,'Any')
+        parallel='System.Linq.ParallelQuery'+tick+'1'
+        queryable='System.Linq.IQueryable'+tick+'1'
+        immutable='System.Collections.Immutable.ImmutableArray'+tick+'1'
+        if (not ancestry or enumerable not in ancestry or any(n in ancestry for n in (parallel,queryable,immutable))):
+            return None
+        fn='System.Func'+tick+'2<$0,#bool>'
+        expr='System.Linq.Expressions.Expression'+tick+'1<'+fn+'>'
+        def group(receiver,predicate):
+            return ((1,'#bool',(receiver+'<$0>',)),(1,'#bool',(receiver+'<$0>',predicate)))
+        expected={
+            'System.Linq.Enumerable':group(enumerable,fn),
+            'System.Linq.ParallelEnumerable':group(parallel,fn),
+            'System.Linq.Queryable':group(queryable,expr),
+            'System.Linq.ImmutableArrayExtensions':(*group(immutable,fn),(1,'#bool',(immutable+'+Builder<$0>',))),
+        }
+        namespaces=self.grouped_linq_namespaces(invocation,owner,raw,codec)
+        candidates=self.framework_extension_candidates('Any',invocation,method,namespaces,expected)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        def operator_free(names):
+            return all(n not in self.types and (self.external_types[n][0]=='interface' or
+                       self.external_types[n][0] in ('class','struct') and len(self.external_types[n])>14 and
+                       self.external_types[n][14] is False) for n in names)
+        if not operator_free(ancestry):
+            return None
+        for declaring,receiver in (('System.Linq.ParallelEnumerable',parallel),
+                                   ('System.Linq.ImmutableArrayExtensions',immutable)):
+            if declaring not in candidates:
+                continue
+            other=self.grouped_linq_ancestry(receiver)
+            if not other or list_name in other or receiver in ancestry or not operator_free(other):
+                return None
+        if ('System.Linq.Queryable' in candidates and (queryable in self.types or
+                self.external_types.get(queryable,(None,))[0]!='interface')):
+            return None
+        return element
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -10374,6 +10504,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'Any':
+            captured = self.captured_source_tolist_any_parameter(invocation,expression,collection,method,owner,raw,codec,aliases)
+            if captured:
+                return 'type',captured
         if operation == 'ForEach':
             action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
             if action and action[0] == expression:

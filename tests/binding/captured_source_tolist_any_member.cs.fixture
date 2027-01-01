@@ -1,0 +1,13 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+    public class Item {
+        public object PrimValue { get; set; } // target:prim
+    }
+    public class Store {
+        public List<object> Update(IEnumerable<Item> data, List<object> oldIDs) {
+            var records = data.ToList();
+            return oldIDs.Where(key => !records.Any(record => object.Equals(record.PrimValue, key))).ToList(); // read:prim
+        }
+    }
+}
