@@ -1,0 +1,23 @@
+using System;
+namespace Sample {
+    public class NetworkFailure : Exception {}
+    public sealed class HttpFailure : NetworkFailure {
+        internal bool EmptyMessageBody { get; set; } // target:empty
+    }
+    public sealed class OtherFailure : Exception {
+        internal bool EmptyMessageBody { get; set; } // target:other
+    }
+    public class Request {
+        public bool Execute(bool keepAlive) {
+            try { throw new HttpFailure(); }
+            catch (HttpFailure ex) {
+                if (keepAlive && ex.EmptyMessageBody) return true; // read:empty
+                ex.EmptyMessageBody = false; // write:empty
+                return false;
+            }
+            catch (OtherFailure ex) {
+                return ex.EmptyMessageBody; // read:other
+            }
+        }
+    }
+}

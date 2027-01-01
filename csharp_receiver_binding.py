@@ -7410,7 +7410,7 @@ class ReceiverBindings:
         value = parts[1][index]
         return (owner, value) if value.startswith('global::') and self.resolve((owner, value)) in self.classes else None
 
-    def receiver(self, node, method, owner, raw, codec, aliases, allow_nominal_tuple=False):
+    def receiver(self, node, method, owner, raw, codec, aliases, allow_nominal_tuple=False, allow_source_catch_member=False):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
 
@@ -7737,6 +7737,45 @@ class ReceiverBindings:
                                 kind = initializer.child_by_field_name('type')
                             reference = self.reference(kind, owner, method, raw, codec, aliases)
                             return ('type', reference) if reference else None
+                elif current.type == 'catch_clause' and allow_source_catch_member:
+                    # An explicitly named source exception has a fixed
+                    # receiver type throughout its own catch body. Keep
+                    # filter/cross-scope and general argument proofs closed.
+                    declarations = [c for c in current.named_children if c.type == 'catch_declaration']
+                    declaration = declarations[0] if len(declarations) == 1 else None
+                    body = current.child_by_field_name('body')
+                    if declaration and text(declaration.child_by_field_name('name')) == name:
+                        if (current.has_error or declaration.has_error or not body or
+                                not body.start_byte <= node.start_byte < body.end_byte or
+                                any(name in self.local_declarations(block,raw,codec) for block in blocks)):
+                            return None
+                        kind = declaration.child_by_field_name('type')
+                        reference = self.reference(kind,owner,method,raw,codec,aliases)
+                        target = self.resolve(reference)
+                        exception = 'System.Exception'
+                        if (target not in self.classes or '+' in target or self.type_parameters.get(target) or
+                                exception in self.types or self.external_types.get(exception,(None,))[0] != 'class'):
+                            return None
+                        # Follow only the complete source class base path;
+                        # an unresolved generic base or alternate source
+                        # type is not an exception proof.
+                        current_type, seen = target, set()
+                        while current_type in self.classes and current_type not in seen:
+                            if (current_type in self.incomplete_type_bases or self.type_parameters.get(current_type)):
+                                break
+                            seen.add(current_type)
+                            base = self.bases.get(current_type)
+                            if not base:
+                                break
+                            next_type = self.resolve(base,base=True)
+                            if next_type:
+                                current_type = next_type
+                                continue
+                            if (base[1].startswith('external::') and
+                                    self.implicit_conversion('@'+base[1],'@external::'+exception)):
+                                return 'type',reference
+                            break
+                        return None
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
             elif current.type == 'switch_section':

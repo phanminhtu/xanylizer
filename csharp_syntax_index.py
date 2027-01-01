@@ -2185,7 +2185,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         pair_target[1][1].startswith('global::') and bindings.resolve(pair_target[1])):
                                     target = pair_target
                         else:
-                            target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                            target = bindings.receiver(receiver, parent, owner, projected, codec, aliases,
+                                                       allow_source_catch_member=True)
                             if (receiver.type == 'identifier' and parent.type == 'method_declaration' and
                                     not any(c.type == 'type_parameter_list' for c in parent.named_children) and
                                     target and target[0] == 'type' and target[1][0] == owner and
