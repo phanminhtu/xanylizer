@@ -2697,6 +2697,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         if node.type == 'implicit_array_creation_expression':
             return homogeneous_implicit_array(node, expression)
         if node.type == 'invocation_expression' and owner:
+            # A direct constructor-initializer parameter.GetType() has
+            # exact System.Type result only through the existing CLR/source
+            # inheritance and complete member-absence proof.
+            if invocation.type == 'constructor_initializer' and not contextual_pair:
+                function = node.child_by_field_name('function')
+                receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+                member = function.child_by_field_name('name') if receiver else None
+                if (receiver and receiver.type == 'identifier' and member and member.type == 'identifier' and
+                        text(member, raw, codec).removeprefix('@') == 'GetType' and
+                        text(receiver, raw, codec).removeprefix('@') in parameter_types):
+                    kind = type_indexer_operand(node, method, owner, raw, codec, bindings, aliases or {})
+                    if kind:
+                        return kind
             # An ordinary parameterless String.Trim has exact static
             # string result, including as a nested concatenation operand.
             # Require the receiver's lexical declaration and the complete

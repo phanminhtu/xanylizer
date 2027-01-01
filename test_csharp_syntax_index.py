@@ -143,6 +143,38 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_constructor_initializer_nominal_null_and_type_require_exact_conversion(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/constructor_initializer_nominal_null_type.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('constructor_initializer_nominal_null_type.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            engine_skip = source.replace('// call:engine', '// skip')
+            type_skip = source.replace('// call:type', '// skip')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    engine_skip.replace('private Engine(Table table, object value, string name, DataRow row) {}',
+                        'private Engine(Table table, object value, string name, DataRow row) {} private Engine(Table table, object value, string name, object row) {}'),
+                    engine_skip.replace('private Engine(Table table, object value, string name, DataRow row)',
+                        'private Engine(object table, object value, string name, DataRow row)'),
+                    type_skip.replace('class Item {}', 'class Item : MissingBase {}'),
+                    type_skip.replace('item.GetType()', 'item.GetType(1)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(engine_skip)
+            metadata['System.Data.DataRow'][0] = 'struct'
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Data.DataRow'][0] = 'class'
+            metadata['System.Object'][11] = {}
+            case.write_text(type_skip)
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent

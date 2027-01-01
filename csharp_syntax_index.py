@@ -3943,13 +3943,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         def initializer_null_proved(arguments, candidates):
             # A null literal cannot justify choosing a target in a competing
             # constructor group. Admit only one complete positional signature
-            # with a known string/object null conversion.
+            # with a known reference null conversion.
             if 'null' not in arguments:
                 return True
-            return (len(candidates) == 1 and candidates[0][1] is not None and
-                    len(candidates[0][1]) == len(arguments) and
-                    all(actual != 'null' or formal in ('string', 'object')
-                        for actual, formal in zip(arguments, candidates[0][1])))
+            if len(candidates) != 1 or candidates[0][1] is None or len(candidates[0][1]) != len(arguments):
+                return False
+            signature = candidates[0][1]
+            if all(actual != 'null' or formal in ('string', 'object')
+                   for actual, formal in zip(arguments, signature)):
+                return True
+            # A known closed CLI class can consume null with every other
+            # operand an exact identity. No ambiguity or unmodeled user
+            # conversion enters the sole complete fixed constructor group.
+            return (not signature.generic_arity and not signature.params and not signature.constraints and
+                    not any(signature.modes) and not any(signature.optional) and
+                    all((actual == formal if actual != 'null' else formal in ('string', 'object') or
+                         formal.startswith('@external::') and not any(c in formal for c in ('<','!', '~', '?', '[', chr(96))) and
+                         formal[11:] not in bindings.types and
+                         bindings.external_types.get(formal[11:], (None,))[0] == 'class')
+                        for actual, formal in zip(arguments, signature)))
 
         for enclosing_location, line, column, arguments, result in constructor_initializers:
             owner, file, _, _ = enclosing_location
