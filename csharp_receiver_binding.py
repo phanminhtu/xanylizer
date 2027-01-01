@@ -5499,6 +5499,16 @@ class ReceiverBindings:
                 declaration = self.nested_open_generic_definition(returns, node, owner, raw, codec, aliases)
                 if declaration:
                     template = 'declaration::' + declaration
+        if template is None and returns and returns.type in ('identifier', 'qualified_name') and not self.type_parameters.get(owner):
+            # The exact selected generic declaration can also return a
+            # fixed source class unrelated to its method slot.
+            reference = self.reference(returns, owner, node, raw, codec, aliases)
+            target = self.resolve(reference)
+            if (target in self.types and chr(96) not in target and reference and
+                    not any(c in reference[1] for c in ('!', '~', '?', '<', '['))):
+                # The declaration pass may not have visited a nested type yet.
+                # Check its final class kind and slots after exact call selection.
+                template = 'fixed_source::' + target
         self.generic_source_methods.setdefault((owner, name), []).append(
             (len(names), bounds, signature, template, public, static))
 
@@ -5736,6 +5746,11 @@ class ReceiverBindings:
         if target is None or not templates[target]:
             return None
         template = templates[target]
+        if template.startswith('fixed_source::'):
+            result = template[len('fixed_source::'):]
+            if result not in self.classes or self.type_parameters.get(result) or not self.visible_type({result}, owner):
+                return None
+            return owner, 'global::' + result.replace('+', '.')
         inferred = dict(enumerate(type_arguments))
         value = inferred[int(template[1:])] if template.startswith('~') else substitute_external_parameter(template, inferred)
         if value in SCALAR_TYPES | {'object'}:

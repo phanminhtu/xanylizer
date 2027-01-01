@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_unconstrained_explicit_slot_rejects_stronger_constraint_and_unproved_group(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/unconstrained_explicit_lexical_slot_guards.cs.fixture'), 4)
+
+
     def test_open_constructor_caller_rejects_unknown_constraint_group_and_capture(self):
         import runpy
         from pathlib import Path

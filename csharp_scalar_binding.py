@@ -1078,6 +1078,67 @@ def open_constructor_caller_argument(invocation, method, raw, codec, bindings, o
     return values
 
 
+def unconstrained_explicit_lexical_slot_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """An unconstrained own generic static target with an exact lexical T slot."""
+    from csharp_receiver_binding import local_names, anonymous_shadows, possible_shadows, static_scope
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type != 'generic_name' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or owner not in bindings.classes or '+' in owner or
+            owner in bindings.base_types or owner in bindings.incomplete_type_bases or
+            not static_scope(method, raw, codec) or bindings.static_imports(method)):
+        return None
+    identifier = next((c for c in function.named_children if c.type == 'identifier'), None)
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+    method_slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    slots = [text(slot, raw, codec) for slot in method_slots if slot] if generic else list(bindings.type_parameters.get(owner, ()))
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (not identifier or len(slots) != 1 or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', slots[0]) or text(actual[0], raw, codec) != slots[0]):
+        return None
+    spelling = text(identifier, raw, codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if (lexical is None or scoped is None or spelling in lexical or spelling in scoped or
+            spelling in possible_shadows(method, raw, codec) or slots[0] in scoped):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(operands) != 1 or operands[0].type != 'identifier':
+        return None
+    operand = operands[0]
+    parameter = text(operand, raw, codec).removeprefix('@')
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and (n := p.child_by_field_name('name')) and
+               text(n, raw, codec).removeprefix('@') == parameter] if parameters else []
+    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+        return None
+    value = value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+    receiver = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+    if value not in SCALAR_TYPES | {'object'} or not reference or reference[1] != '#' + value:
+        return None
+    group = bindings.generic_source_methods.get((owner, spelling), ())
+    if len(group) != 1 or (owner, spelling) in bindings.members or (owner, spelling) in bindings.nested_names:
+        return None
+    arity, bounds, signature, _, _, static = group[0]
+    if (arity != 1 or not static or not signature or signature.constraints or signature.params or
+            any(signature.modes) or list(signature) != [value]):
+        return None
+    result = ScalarArguments([value], [None], ('!caller',))
+    result.caller_generic_constraint = (0, None, False)
+    result.caller_generic_owner = owner
+    return result
+
+
 def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Bind an explicit single caller slot without pretending it is a concrete type."""
     function = invocation.child_by_field_name('function')
@@ -1525,6 +1586,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return list(proved)
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases) or unconstrained_explicit_lexical_slot_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or open_constructor_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
