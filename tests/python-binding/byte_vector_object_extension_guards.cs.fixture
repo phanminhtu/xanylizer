@@ -1,0 +1,31 @@
+using System;
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Reader {
+        public void Run(byte[] bytes, List<byte> list) {
+            bytes.Display(); // call:display
+            bytes.Generic(); // skip
+            bytes.Clone(); // skip
+            list.Display(); // skip
+        }
+    }
+}
+namespace E {
+    public static class Ext {
+        public static string Display(this object value) => ""; // target:display
+        public static string Generic(this object value) => ""; // target:genericObject
+        public static object Clone(this object value) => value; // target:clone
+        public static string Generic<T>(this T value) => ""; // target:genericExact
+    }
+}
+namespace Shadow {
+    class Reader {
+        public void Run(byte[] bytes) {
+            bytes.Display(); // skip
+        }
+    }
+    static class Near {
+        public static string Display(this object value) => "";
+    }
+}

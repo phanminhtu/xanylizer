@@ -1,0 +1,26 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        public void Run(DataRow[] rows) {
+            rows.Visit(row => Console.WriteLine(row.NormalizeObject())); // call:array,normalize
+        }
+        public Reader(params Exception[] errors) {
+            try {
+                if (errors != null)
+                    errors.Visit(error => Console.WriteLine(error.NormalizeObject())); // call:array,normalize
+            } catch {}
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static object NormalizeObject(this object value) => value; // target:normalize
+    }
+}

@@ -1,0 +1,31 @@
+using System;
+using E;
+namespace N {
+    class Row {
+        public Int64 Code { get; set; } // target:code
+        public long Key => Code.Unpack(); // call:long
+        public bool IsValid => Code.Unpack() == 1L; // call:long
+        public Int32 Sequence { get; set; }
+        public int ReadSequence => Sequence.Unpack(); // call:int
+        public Boolean Enabled { get; set; }
+        public bool ReadEnabled => Enabled.Toggle(); // call:bool
+    }
+    class Reader {
+        public long Read(Row row) => row.Code.Unpack(); // call:long
+    }
+}
+namespace E {
+    public static class Ext {
+        public static long Unpack(this long value) => value >> 32; // target:long
+        public static long Unpack(this object value) => 0; // target:object
+        public static int Unpack(this int value) => value; // target:int
+        public static bool Toggle(this bool value) => !value; // target:bool
+    }
+}
+namespace Shadow {
+    public sealed class Int64 {}
+    class Reader {
+        public Int64 Code { get; set; } = new Int64();
+        public long Key => Code.Unpack(); // call:object
+    }
+}

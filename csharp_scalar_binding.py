@@ -43,7 +43,16 @@ def value_type(node, raw, codec, bindings, owner, context, aliases):
     if node.type == 'predefined_type':
         spelling = text(node, raw, codec)
         return spelling if spelling in SCALAR_TYPES or spelling == 'object' else None
-    return bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
+    value = bindings.value_type(node, raw, codec, owner, context, aliases or {}) if bindings and owner else None
+    if value == '@external::System.String':
+        # The CLR nominal name and C# predefined keyword describe the
+        # same overload type. Normalize only the exact resolved framework
+        # identity; source String classes/aliases remain nominal.
+        info = bindings.external_types.get('System.String', ())
+        if (info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                'System.String' not in bindings.types):
+            return 'string'
+    return value
 
 
 def external_enum(value, bindings):
@@ -793,6 +802,71 @@ def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owne
     return result
 
 
+def explicit_open_caller_forwarding(invocation, method, raw, codec, bindings, owner, aliases):
+    """Forward a complete declared parameter vector to a proved source receiver."""
+    f = invocation.child_by_field_name('function')
+    if (not f or f.type != 'member_access_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration'):
+        return None
+    receiver, name = f.child_by_field_name('expression'), f.child_by_field_name('name')
+    if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'generic_name':
+        return None
+    reference = bindings.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases or {})
+    target = bindings.resolve(reference)
+    if (target not in bindings.classes or bindings.type_parameters.get(target) or
+            not reference or any(c in reference[1] for c in ('!', '~', '?', '<', '[', chr(96)))):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (len(slots) != 1 or not slots[0] or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', text(slots[0], raw, codec)) or
+            text(slots[0], raw, codec) != text(actual[0], raw, codec)):
+        return None
+    slot = text(slots[0], raw, codec)
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if (not caller or caller.constraints != [(0, 'class', False)] or caller.params or any(caller.modes) or
+            len(caller) < 2 or not any('#~0' in kind for kind in caller)):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) != len(caller) or any(row.type != 'argument' for row in rows):
+        return None
+    for row, parameter, kind in zip(rows, caller.names, caller):
+        operands = [c for c in row.children if c.type != 'comment']
+        if (len(operands) != 1 or operands[0].type != 'identifier' or
+                text(operands[0], raw, codec).removeprefix('@') != parameter):
+            return None
+        operand = operands[0]
+        if '#~0' in kind:
+            if open_caller_parameter(operand, method, raw, codec, bindings, owner, aliases, slot) != kind:
+                return None
+        else:
+            root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+            ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if kind in SCALAR_TYPES | {'object'}:
+                if not ref or ref[1] != '#' + kind:
+                    return None
+            elif (not kind.startswith('@global::') or any(c in kind for c in ('!', '~', '?', '<', '[', chr(96))) or
+                  not ref or bindings.resolve(ref) != bindings.resolve(('', kind[1:])) or
+                  bindings.resolve(ref) not in bindings.classes):
+                return None
+    values = ScalarArguments(list(caller), [None] * len(caller), ('!caller',))
+    values.caller_generic_constraint = caller.constraints[0]
+    values.caller_generic_forwarding = target
+    return values
+
+
 def exact_open_caller_single_argument(invocation, method, raw, codec, bindings, owner, aliases):
     """Prove one explicit caller-class slot and a closed/open nominal operand."""
     f = invocation.child_by_field_name('function')
@@ -1141,6 +1215,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return list(proved)
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
@@ -2256,6 +2331,84 @@ def exact_external_identity_winner(arguments, targets, signatures, bindings=None
     return winners[0] if len(winners) == 1 else None
 
 
+def exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings):
+    """Identity across invariant, closed CLI class constructions.
+
+    Do not infer variance, generic slots, user conversions or unknown
+    competitors. Every other argument has the same exact scalar type.
+    """
+    from csharp_receiver_binding import generic_parts
+    if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
+            any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ()) or
+            any(type(value) is not str for value in arguments)):
+        return None
+
+    def identity(value):
+        # These are closed nominal slots, not variance or assignability.
+        if any(c in value for c in ('!', '~', '?', '<', '>', '[', chr(96))):
+            return None
+        if value.startswith('external::'):
+            name = value[10:]
+            if name not in bindings.types and bindings.external_types.get(name, (None,))[0] in (
+                    'class', 'struct', 'interface'):
+                return ('external', name)
+        elif value.startswith('global::'):
+            # The already-bound nominal slot can be a private nested
+            # type. Resolve its canonical qualified identity, not an
+            # artificial access from an unrelated empty caller.
+            matches = bindings.qualified_types.get(value[8:], ())
+            name = next(iter(matches)) if len(matches) == 1 else None
+            if (name in bindings.types and name not in bindings.incomplete_type_bases and
+                    not bindings.type_parameters.get(name) and
+                    bindings.kinds.get(name) in ('class', 'struct', 'record', 'interface', 'enum')):
+                return ('source', name)
+        return None
+
+    def construction(value):
+        if not value.startswith('@external::'):
+            return None
+        parts = generic_parts(value)
+        if not parts:
+            return None
+        definition = parts[0][11:]
+        _, marker, arity = definition.rpartition(chr(96))
+        info = bindings.external_types.get(definition)
+        # CLI generic classes directly based on Object cannot carry
+        # interface/delegate variance. Do not treat a class-like delegate
+        # metadata entry or source shadow as invariant evidence.
+        if (not marker or not arity.isascii() or not arity.isdecimal() or int(arity) != len(parts[1]) or
+                definition in bindings.types or not info or info[0] != 'class' or
+                info[1][:1] != ('System.Object',)):
+            return None
+        slots = tuple(identity(slot) for slot in parts[1])
+        return (definition, slots) if all(slots) else None
+
+    constructed = [construction(value) for value in arguments]
+    if not any(constructed) or any(not shape and value not in SCALAR_TYPES | {'object'}
+                                    for value, shape in zip(arguments, constructed)):
+        return None
+    exact = []
+    for target in targets:
+        signature = signatures.get(target)
+        if (not isinstance(signature, ScalarSignature) or signature.generic_arity or signature.params or
+                signature.constraints or any(signature.modes) or any(signature.optional) or
+                len(signature) != len(arguments)):
+            return None
+        same = True
+        for actual, formal, shape in zip(arguments, signature, constructed):
+            if not shape:
+                if actual != formal:
+                    return None
+                continue
+            other = construction(formal)
+            if not other or other[0] != shape[0]:
+                return None
+            same &= shape == other
+        if same:
+            exact.append(target)
+    return exact[0] if len(exact) == 1 else None
+
+
 def exact_source_identity_winner(arguments, targets, signatures, bindings):
     """Exact source class identity against closed nominal conversion competitors."""
     if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
@@ -2536,6 +2689,19 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values()
                                                                        for t in sig or ())]):
             return None
+        if getattr(arguments, 'caller_generic_forwarding', None):
+            # A complete same-receiver group with one exact identity vector;
+            # no inference or conversion to an unproved open generic type.
+            if (declaring != arguments.caller_generic_forwarding or len(targets) != 1 or
+                    arguments.type_arguments != ('!caller',) or any(arguments.names) or any(arguments.modes)):
+                return None
+            signature = signatures.get(targets[0])
+            if (isinstance(signature, ScalarSignature) and signature.generic_arity == 1 and
+                    not signature.params and not any(signature.modes) and
+                    all(c == arguments.caller_generic_constraint for c in signature.constraints) and
+                    list(signature) == list(arguments)):
+                return targets[0]
+            return None
         if getattr(arguments, 'caller_generic_array', False):
             return select_open_caller_array(arguments, targets, signatures, declaring, bindings)
         if hasattr(arguments, 'caller_generic_target'):
@@ -2563,6 +2729,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     identity = exact_explicit_generic_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_external_identity_winner(arguments, targets, signatures, bindings)
+    if identity is None:
+        identity = exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_source_identity_winner(arguments, targets, signatures, bindings)
     if identity is not None:

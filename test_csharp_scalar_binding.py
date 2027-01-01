@@ -8,6 +8,82 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_open_caller_forwarding_requires_exact_unambiguous_target_signature(self):
+        owner, target, data = 'N.Parent', 'N.Service', 'N.Filter'
+        values = ['object', 'string',
+                  '@external::System.Linq.Expressions.Expression`1<external::System.Func`2<#~0,#bool>>',
+                  '@global::N.Filter']
+        bindings = ReceiverBindings([owner, target, data])
+        bindings.classes.update((owner, target, data))
+        bindings.kinds.update({name: 'class' for name in bindings.classes})
+        args = ScalarArguments(values, [None] * 4, ('!caller',))
+        args.caller_generic_constraint = (0, 'class', False)
+        args.caller_generic_forwarding = target
+
+        def signature(types=values, constraint=(0, 'class', False)):
+            return ScalarSignature(types, ['value', 'name', 'expression', 'filter'], [True] * 4,
+                                   generic_arity=1, constraints=[constraint])
+        self.assertEqual(select_overload(args, [1], {1: signature()}, bindings=bindings, declaring=target), 1)
+        self.assertIsNone(select_overload(args, [1], {1: signature()}, bindings=bindings, declaring=owner))
+        self.assertIsNone(select_overload(args, [1, 2], {1: signature(), 2: signature()},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: signature(constraint=(0, 'class', True))},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: signature([*values[:2], 'object', values[3]])},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: None}, bindings=bindings, declaring=target))
+    def test_closed_generic_class_identity_requires_invariant_complete_group(self):
+        from csharp_scalar_binding import exact_closed_generic_class_identity_winner
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Consumer', 'N.Consumer+Item'], external_types={
+            definition: ('class', ('System.Object',), frozenset(), ''),
+            'System.Exception': ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        bindings.kinds['N.Consumer+Item'] = 'class'
+        a = '@external::' + definition + '<external::System.Exception>'
+        b = '@external::' + definition + '<global::N.Consumer.Item>'
+        def sig(value, scalar='int', **kwargs):
+            return ScalarSignature([value, scalar], ['values', 'status'], [False, False], **kwargs)
+        def select(args, signatures):
+            return exact_closed_generic_class_identity_winner(args, list(signatures), signatures, bindings)
+        known = {1: sig(a), 2: sig(b)}
+        self.assertEqual(select([a, 'int'], known), 1)
+        self.assertEqual(select([b, 'int'], known), 2)
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: None}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(a)}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, 'long')}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, generic_arity=1)}))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b, params=True)}))
+        self.assertIsNone(select(['dynamic', 'int'], known))
+        self.assertIsNone(select([a, 'int'], {1: sig(a), 2: sig(b.replace('global::N.Consumer.Item', 'global::Unknown'))}))
+        self.assertIsNone(select(ScalarArguments([a, 'int'], ['values', None], [], ['', '']), known))
+        original = bindings.external_types[definition]
+        bindings.external_types[definition] = ('interface', (), frozenset(), '')
+        self.assertIsNone(select([a, 'int'], known))
+        bindings.external_types[definition] = ('class', ('System.MulticastDelegate',), frozenset(), '')
+        self.assertIsNone(select([a, 'int'], known))
+        bindings.external_types[definition] = original
+        bindings.types.add(definition)
+        self.assertIsNone(select([a, 'int'], known))
+    def test_clr_string_alias_requires_exact_framework_identity(self):
+        from csharp_scalar_binding import value_type
+        from types import SimpleNamespace
+        node = SimpleNamespace(type='identifier')
+        info = ('class', ('System.Object',), frozenset(), '')
+        bindings = SimpleNamespace(value_type=lambda *args: '@external::System.String',
+                                   external_types={'System.String': info}, types=set())
+        call = lambda: value_type(node, b'', 'utf-8', bindings, 'N.Consumer', None, {})
+        self.assertEqual(call(), 'string')
+        bindings.external_types.clear()
+        self.assertEqual(call(), '@external::System.String')
+        bindings.external_types['System.String'] = ('class', ('Other.Base',), frozenset(), '')
+        self.assertEqual(call(), '@external::System.String')
+        bindings.external_types['System.String'] = info
+        bindings.types.add('System.String')
+        self.assertEqual(call(), '@external::System.String')
+        bindings.value_type = lambda *args: '@global::N.String'
+        self.assertEqual(call(), '@global::N.String')
+
     def test_scoped_named_explicit_generic_creation_argument_requires_closed_nominal_types(self):
         owner, model, filter_type = 'N.Caller', 'N.Model', 'N.Filter'
         for expression, expected in (

@@ -1,0 +1,17 @@
+using System;
+namespace N {
+    class Consumer {
+        int Pick(string value) => 1; // target:text
+        int Pick(object value) => 2;
+        int Run(String key) => Pick(key); // call:text
+        int Run2(System.String key) => Pick(key); // call:text
+    }
+}
+namespace Shadow {
+    class String {}
+    class Consumer {
+        int Pick(String value) => 3; // target:source
+        int Pick(string value) => 4;
+        int Run(String key) => Pick(key); // call:source
+    }
+}

@@ -1,0 +1,25 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        void Run(DataRow[] rows) {
+            rows.Visit(row => Console.WriteLine(row.ChangedObject())); // skip
+            rows.Visit(row => Console.WriteLine(row.OptionalObject())); // skip
+            rows.Visit(row => Console.WriteLine("{0}{1}", row.NormalizeObject(), row)); // skip
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+        public static object ChangedObject(this object value) => value; // target:object
+        public static object ChangedObject(this DataRow value) => value;
+        public static object NormalizeObject(this object value) => value;
+        public static object OptionalObject(this object value, bool flag = false) => value;
+    }
+}

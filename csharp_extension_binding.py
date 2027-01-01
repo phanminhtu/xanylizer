@@ -724,6 +724,13 @@ class ExtensionBindings:
         if node.type in ('identifier', 'member_access_expression') and bindings.linq_source_member_value(
                 node, method, owner, raw, codec, aliases) == 'byte[]':
             return True
+        if node.type == 'identifier':
+            # A definitely-positive declaration pattern records the actual
+            # array syntax, rather than the legacy List<T> array encoding.
+            pattern = bindings.positive_pattern_kind(node, method, raw, codec)
+            if pattern and pattern.type == 'array_type' and bindings.value_type(
+                    pattern, raw, codec, owner, method, aliases) == 'byte[]':
+                return True
         if node.type == 'invocation_expression':
             if self.contextual_byte_vector_call(node, method, owner, raw, codec, bindings, aliases, namespaces):
                 return True
@@ -741,10 +748,10 @@ class ExtensionBindings:
                                                                       namespaces, values, bindings)
                             if location in self.byte_vector_returns:
                                 return True
-        return declared_array_element(node, method, owner, raw, codec, bindings, aliases) == 'byte'
+        return declared_array_element(node, method, owner, raw, codec, bindings, aliases, allow_using=True) == 'byte'
 
     def exact_byte_vector_zero_call(self, invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
-        """Select a unique visible exact byte[] extension for a zero-argument call."""
+        """Select an exact byte[] extension or a proved sole object fallback."""
         if self.static_import or not namespaces or invocation.has_error:
             return None
         function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
@@ -753,14 +760,34 @@ class ExtensionBindings:
             return None
         spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
         rows = self.methods.get(spelling, ())
-        if (spelling in ARRAY_MEMBERS | OBJECT_MEMBERS or not any(row[7] == 'byte[]' for row in rows) or
+        has_exact = any(row[7] == 'byte[]' for row in rows)
+        has_object = any(row[2] == 'object' and row[10] and list(row[10]) == ['object'] for row in rows)
+        if (spelling in ARRAY_MEMBERS | OBJECT_MEMBERS or not (has_exact or has_object) or
                 not self.cli_extension_absent(spelling, bindings, namespaces)):
             return None
+        if not has_exact:
+            # The missing family is a declared identifier (including a
+            # definitely-positive pattern). Filter out non-array roots before
+            # doing additional scope and metadata checks for object extensions.
+            if receiver.type != 'identifier':
+                return None
+            root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+            if not root or root[0] != 'type' or root[1][1] != '#byte[]':
+                return None
+            from csharp_assembly_types import valid_extension_namespace
+            array = bindings.external_types.get('System.Array')
+            # The fallback uses the genuine CLR reference conversion
+            # array -> Object, never a guessed List<T> or an unknown receiver.
+            if (not self.global_scope_complete or not bindings.source_extension_inventory_complete or
+                    '' not in namespaces or any(not valid_extension_namespace(scope) for scope in namespaces) or
+                    any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) or
+                    not array or not array[1] or array[1][0] != 'System.Object'):
+                return None
         for typename in ('System.Array', 'System.Object'):
             info = bindings.external_types.get(typename)
             if not info or info[0] != 'class' or typename in bindings.types or spelling in info[2]:
                 return None
-        exact, visible = [], set()
+        exact, fallback, visible = [], [], set()
         for row in rows:
             if row[0] not in namespaces or row[8] and row[9] > 0:
                 continue
@@ -777,9 +804,12 @@ class ExtensionBindings:
             visible.add(row[0])
             if signature[0] == 'byte[]':
                 exact.append(row[1])
-        if (len(exact) == 1 and len(visible) == 1 and
+            else:
+                fallback.append(row[1])
+        selected = exact if exact else fallback if not has_exact else []
+        if (len(selected) == 1 and len(visible) == 1 and
                 self.exact_byte_vector(receiver, method, owner, raw, codec, bindings, aliases, namespaces)):
-            return exact[0]
+            return selected[0]
         return None
 
     def enumerable_action_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
@@ -3079,7 +3109,7 @@ def array_lambda_key_requires_element(node, parameter, element, method, owner, r
     return False
 
 
-def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases):
+def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases, allow_using=False):
     """Prove a nominal one-dimensional array; List encoding is not evidence."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows, scope_shadows
 
@@ -3108,6 +3138,11 @@ def declared_array_element(receiver, method, owner, raw, codec, bindings, aliase
             if (current.has_error or not body or
                     not body.start_byte <= receiver.start_byte < receiver.end_byte <= body.end_byte or
                     scope_shadows(current, name, raw, codec) is not False):
+                return None
+        elif current.type == 'using_statement' and allow_using:
+            # The exact vector proof may read a typed outer variable in a
+            # resource acquisition only when the entire header proves no shadow.
+            if current.has_error or scope_shadows(current, name, raw, codec) is not False:
                 return None
         elif current.type in SCOPED_EXPRESSIONS:
             return None
@@ -3608,6 +3643,45 @@ def byte_append_format_argument(node, parameter, method, owner, raw, codec, bind
                 bindings.external_extension_safe((owner, 'external::System.Object'), 'AppendFormat'))
 
 
+def same_object_extension_callback_use(node, element, raw, codec, bindings, namespaces):
+    """Both contextual receiver views select exactly the same object extension."""
+    if (node.type != 'identifier' or not element or not element.startswith('@external::') or
+            any(c in element for c in ('<', '!', '~', '?', '[', chr(96))) or
+            element[11:] in bindings.types or
+            bindings.external_types.get(element[11:], (None,))[0] != 'class'):
+        return False
+    function = node.parent
+    call = function.parent if function and function.type == 'member_access_expression' else None
+    if (not call or call.type != 'invocation_expression' or call.has_error or
+            call.child_by_field_name('function') != function or
+            function.child_by_field_name('expression') != node):
+        return False
+    name, args = function.child_by_field_name('name'), call.child_by_field_name('arguments')
+    if not name or name.type != 'identifier' or not args or any(c.type != 'comment' for c in args.named_children):
+        return False
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    ext = bindings.extension_bindings
+    if (not ext or not namespaces or '' not in namespaces or ext.static_import or
+            not ext.global_scope_complete or not bindings.source_extension_inventory_complete or
+            not cli_extension_absent(spelling, bindings, namespaces) or
+            not bindings.external_extension_safe(('', 'external::System.Object'), spelling)):
+        return False
+    # Do not erase an overload that is specific to the actual element.
+    # Require one fully declared positional non-generic object extension.
+    rows = [row for row in ext.methods.get(spelling, ()) if row[0] in namespaces]
+    if len(rows) != 1:
+        return False
+    row = rows[0]
+    signature = row[10]
+    if (row[2] != 'object' or not signature or list(signature) != ['object'] or signature.generic_arity or
+            signature.params or any(signature.modes) or any(signature.optional) or
+            ext.scalar_returns.get(row[1]) not in PRIMITIVES):
+        return False
+    actual = ext.resolve_external_class(spelling, element, 0, namespaces, [], bindings)
+    common = ext.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
+    return actual == common == row[1]
+
+
 def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
                                       element_value=None):
     """Prove each parameter use accepts both the element and object delegates."""
@@ -3626,7 +3700,7 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
     lexical_parameter_safe = False
-    if element_value in ('string', 'byte'):
+    if element_value in ('string', 'byte') or element_value and element_value.startswith('@external::'):
         from csharp_receiver_binding import anonymous_shadows, local_names
         lexical, scoped, inner = (local_names(method, raw, codec),
                                   anonymous_shadows(invocation, method, raw, codec),
@@ -3640,6 +3714,9 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
             if (lexical_parameter_safe and element_value == 'byte' and
                     byte_append_format_argument(node, parameter_name, method, owner, raw, codec, bindings, aliases)):
+                continue
+            if lexical_parameter_safe and same_object_extension_callback_use(
+                    node, element_value, raw, codec, bindings, namespaces):
                 continue
             # The built-in string+string and string+object operations both
             # produce a string. Prove the independent operand's static
@@ -3803,6 +3880,10 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
                  array_lambda_member(receiver, parameter, element, owner, raw, codec, bindings)
                  if receiver.type == 'member_access_expression' else
                  array_lambda_indexer(receiver, parameter, element, method, owner, raw, codec, bindings, aliases))
+    if (primitive not in PRIMITIVES and receiver.type == 'identifier' and non_generic_safe and
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter and
+            same_object_extension_callback_use(receiver, element, raw, codec, bindings, namespaces)):
+        primitive = 'object'  # The same source target in both receiver views.
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
 
@@ -4208,7 +4289,21 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if result or not node or node.type not in ('identifier', 'member_access_expression'):
         return result
     value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
-    return value if value in PRIMITIVES else None
+    if value in PRIMITIVES:
+        return value
+    # A source getter declared as a CLR primitive alias (e.g. Int64)
+    # has precisely the keyword type, not a boxed nominal struct. Require
+    # genuine intrinsic metadata and an unambiguous external identity.
+    primitive = EXTERNAL_PRIMITIVES.get(value)
+    if primitive in SCALAR_TYPES - {'string'} and value.startswith('@external::'):
+        name = value[11:]
+        info = bindings.external_types.get(name)
+        base = bindings.external_types.get('System.ValueType')
+        if (info and name not in bindings.types and info[0] == 'struct' and
+                info[1][:1] == ('System.ValueType',) and base and base[0] == 'class' and
+                base[1][:1] == ('System.Object',) and 'System.ValueType' not in bindings.types):
+            return primitive
+    return None
 
 
 def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
