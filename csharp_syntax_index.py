@@ -2071,8 +2071,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                           owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
                                           None, receiver.type, None, argument_count(call)))
                         continue
-                constrained_sequence = (extensions.constrained_sequence_enum_call(
-                    node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node))
+                constrained_sequence = ((extensions.open_sequence_scalar_call(
+                    node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node)) or
+                    extensions.constrained_sequence_enum_call(
+                    node, parent, owner, projected, codec, bindings, aliases, extension_scope(owner, node)))
                     if arity is None and not field_initializer else None)
                 if constrained_sequence:
                     at = source_position(raw, name, codec, file)

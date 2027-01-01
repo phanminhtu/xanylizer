@@ -85,7 +85,15 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
     if bindings.scoped_type(spelling, owner, context, len(parts)):
         return None
     definition = bindings.scoped_type(spelling, owner, context, len(parts), external=True)
-    if not definition or bindings.external_types[definition][0] != 'class':
+    if not definition:
+        return None
+    kind = bindings.external_types[definition][0]
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    # Admit only the exact open, single-slot framework sequence interface;
+    # arbitrary interfaces and nested open interface templates stay opaque.
+    if kind != 'class' and not (definition == enumerable and kind == 'interface' and
+                                len(parts) == 1 and parts[0].type == 'identifier' and
+                                text(parts[0], raw, codec).removeprefix('@') in generic_names):
         return None
     values, has_parameter = [], False
     for part in parts:
@@ -648,7 +656,12 @@ def open_caller_parameter(node, method, raw, codec, bindings, owner, aliases, sl
     parameters = method.child_by_field_name('parameters')
     matches = [p for p in parameters.named_children if p.type == 'parameter' and
                (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == name] if parameters else []
-    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+    if len(matches) != 1:
+        return None
+    modifiers = [text(c, raw, codec) for c in matches[0].named_children if c.type == 'modifier']
+    first = next((p for p in parameters.named_children if p.type == 'parameter'), None)
+    if modifiers and not (modifiers == ['this'] and matches[0] == first and
+                          any(c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children)):
         return None
     kind = matches[0].child_by_field_name('type')
     value = open_external_parameter(kind, raw, codec, bindings, owner, method, aliases, [slot]) if kind else None
@@ -690,6 +703,17 @@ def open_caller_external_class_chain(value, bindings):
             return seen if not info[1] else None
         name = info[1][0] if info[1] else None
     return None
+
+
+def exact_open_sequence_identity(value, bindings):
+    """A verified exact open IEnumerable<method-slot-0> identity."""
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    info = bindings.external_types.get(enumerable)
+    parent = bindings.external_types.get('System.Collections.IEnumerable')
+    return bool(value == '@external::' + enumerable + '<#~0>' and
+                info and info[0] == 'interface' and tuple(info[1]) == ('System.Collections.IEnumerable',) and
+                parent and parent[0] == 'interface' and not parent[1] and
+                enumerable not in bindings.types and 'System.Collections.IEnumerable' not in bindings.types)
 
 
 def open_caller_nominal_result(node, method, raw, codec, bindings, owner, aliases, slot):
@@ -793,7 +817,8 @@ def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owne
     if len(parts) != 1 or parts[0].type != 'identifier':
         return None
     value = open_caller_parameter(parts[0], method, raw, codec, bindings, owner, aliases, text(slots[0], raw, codec))
-    if not value or value.count('#~0') != 1 or not open_caller_external_class_chain(value, bindings):
+    if not value or value.count('#~0') != 1 or not (
+            open_caller_external_class_chain(value, bindings) or exact_open_sequence_identity(value, bindings)):
         return None
     result = ScalarArguments([value], [None])
     result.implicit_open_caller = True
@@ -2984,7 +3009,7 @@ def select_implicit_open_caller(arguments, targets, signatures, declaring, bindi
                     bindings.type_parameters.get(t) for t in hierarchy)):
             return None
     value = arguments[0]
-    if (not open_caller_external_class_chain(value, bindings) or
+    if (not (open_caller_external_class_chain(value, bindings) or exact_open_sequence_identity(value, bindings)) or
             not bindings.conversion_safe([value, *(t for sig in signatures.values() for t in sig or ())])):
         return None
     exact = []

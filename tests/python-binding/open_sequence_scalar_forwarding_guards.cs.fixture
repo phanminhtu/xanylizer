@@ -1,0 +1,24 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Base {}
+    enum Mode { One }
+    static class Pipeline {
+        public static void Run<T>(this IEnumerable<T> items, Mode mode) where T : Base {
+            items.Batch(1); // call:batch
+            items.Choose(1); // skip
+            items.ToText(mode); // skip
+            Execute(items); // call:execute
+        }
+        private static void Execute<T>(IEnumerable<T> items) where T : Base {} // target:execute
+    }
+}
+namespace E {
+    static class Ext {
+        public static IEnumerable<List<T>> Batch<T>(this IEnumerable<T> items, int size) => new List<List<T>>(); // target:batch
+        public static void Choose<T>(this IEnumerable<T> items, int size) {}
+        public static void Choose<T,U>(this IEnumerable<T> items, U size) {} // target:choose
+        public static string ToText<T>(this IEnumerable<T> items, N.Mode mode) where T : N.Base => ""; // target:text
+        public static string ToText<T,U>(this IEnumerable<T> items, U mode) => ""; // target:textGeneric
+    }
+}
