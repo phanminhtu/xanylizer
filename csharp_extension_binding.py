@@ -4208,7 +4208,21 @@ def primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, 
     if result or not node or node.type not in ('identifier', 'member_access_expression'):
         return result
     value = bindings.linq_source_member_value(node, method, owner, raw, codec, aliases or {})
-    return value if value in PRIMITIVES else None
+    if value in PRIMITIVES:
+        return value
+    # A source getter declared as a CLR primitive alias (e.g. Int64)
+    # has precisely the keyword type, not a boxed nominal struct. Require
+    # genuine intrinsic metadata and an unambiguous external identity.
+    primitive = EXTERNAL_PRIMITIVES.get(value)
+    if primitive in SCALAR_TYPES - {'string'} and value.startswith('@external::'):
+        name = value[11:]
+        info = bindings.external_types.get(name)
+        base = bindings.external_types.get('System.ValueType')
+        if (info and name not in bindings.types and info[0] == 'struct' and
+                info[1][:1] == ('System.ValueType',) and base and base[0] == 'class' and
+                base[1][:1] == ('System.Object',) and 'System.ValueType' not in bindings.types):
+            return primitive
+    return None
 
 
 def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None, extension_context=None):
