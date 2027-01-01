@@ -1,0 +1,33 @@
+namespace N {
+    class Builder {
+        public void Print(string value = "") {} // target:print
+        public void Close(string value = "") {} // target:close
+        public new string ToString() => ""; // target:stringify
+        public static Builder operator +(Builder Builder, string s) {
+            Builder.Print(s); // call:print
+            return Builder;
+        }
+        public static Builder operator +(Builder Builder, Builder other) {
+            Builder += other.ToString(); // call:stringify
+            return Builder;
+        }
+        public static Builder operator *(Builder Builder, string s) {
+            Builder.Close(s); // call:close
+            return Builder;
+        }
+    }
+    class Bag<T> {
+        public void Add(T child) {} // target:bag
+        public static Bag<T> operator +(Bag<T> t, T child) {
+            t.Add(child); // call:bag
+            return t;
+        }
+    }
+    class Items<T> {
+        public void Add(T child) {} // target:items
+        public static Items<T> operator +(Items<T> t, T child) {
+            t.Add(child); // call:items
+            return t;
+        }
+    }
+}

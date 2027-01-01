@@ -280,9 +280,79 @@ def member_name_node(node):
         return None
     if node.type == 'indexer_declaration':
         return next((child for child in node.children if child.type == 'this'), None)
+    if node.type == 'operator_declaration':
+        return node.child_by_field_name('operator')
     if node.type == 'conversion_operator_declaration':
         return next((child for child in node.children if child.type in ('implicit', 'explicit')), None)
     return node.child_by_field_name('name')
+
+
+def operator_parameter_call_arguments(invocation, operator, owner, raw, codec, bindings, aliases):
+    """Exact instance call through a binary operator's declared own-type parameter."""
+    from csharp_receiver_binding import generic_parts
+    from csharp_scalar_binding import value_type
+    if (operator.type != 'operator_declaration' or operator.has_error or invocation.has_error or
+            owner not in bindings.classes or owner in bindings.incomplete_type_bases or owner.startswith('file:') or
+            not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static' for c in operator.named_children)):
+        return None
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+    if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or not args:
+        return None
+    body = operator.child_by_field_name('body')
+    current = invocation.parent
+    while current is not None and current != operator:
+        if current.type not in ('block','expression_statement','assignment_expression','return_statement',
+                                'arrow_expression_clause','argument','argument_list','invocation_expression',
+                                'binary_expression','parenthesized_expression','member_access_expression'):
+            return None
+        current = current.parent
+    if current != operator or not body or not body.start_byte <= invocation.start_byte < body.end_byte:
+        return None
+    parameters = operator.child_by_field_name('parameters')
+    rows = [c for c in parameters.named_children if c.type != 'comment'] if parameters else []
+    if len(rows) != 2 or any(p.type != 'parameter' or any(c.type == 'modifier' for c in p.named_children) for p in rows):
+        return None
+    declared = {}
+    for parameter in rows:
+        kind, name = parameter.child_by_field_name('type'), parameter.child_by_field_name('name')
+        if not kind or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling in declared:
+            return None
+        declared[spelling] = kind
+    shadows = local_names(body, raw, codec)
+    if shadows is None or set(declared) & shadows:
+        return None
+    receiver_kind = declared.get(raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@'))
+    reference = bindings.reference(receiver_kind, owner, operator, raw, codec, aliases)
+    if not reference or bindings.resolve(reference) != owner:
+        return None
+    slots = bindings.type_parameters.get(owner, ())
+    if slots:
+        parts = generic_parts(reference[1])
+        if not parts or parts[0] != 'global::' + owner or tuple(parts[1]) != tuple('!' + slot for slot in slots):
+            return None
+    elif any(c in reference[1] for c in ('<','!', '~','?',chr(96))):
+        return None
+    values = []
+    for row in args.named_children:
+        if row.type == 'comment':
+            continue
+        parts = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(parts) != 1 or parts[0].type != 'identifier':
+            return None
+        kind = declared.get(raw[parts[0].start_byte:parts[0].end_byte].decode(codec).removeprefix('@'))
+        value = value_type(kind, raw, codec, bindings, owner, operator, aliases)
+        if value is None and kind and kind.type == 'identifier':
+            slot = bindings.reference(kind, owner, operator, raw, codec, aliases)
+            if slot and slot[0] == owner and slot[1] in {'!' + name for name in slots}:
+                value = slot[1]
+        if value not in PRIMITIVES and value not in {'!' + slot for slot in slots}:
+            return None
+        values.append(value)
+    return values
 
 
 def member_context(node, types, raw, codec, bindings=None, aliases=None):
@@ -2141,7 +2211,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 continue
             parent = node.parent
             while parent and parent.type not in ('method_declaration', 'constructor_declaration',
-                    'local_function_statement', 'property_declaration', 'indexer_declaration', 'accessor_declaration', 'global_statement'):
+                    'local_function_statement', 'property_declaration', 'indexer_declaration', 'accessor_declaration',
+                    'operator_declaration', 'global_statement'):
                 if (parent.type == 'variable_declarator' and parent.parent.type == 'variable_declaration' and
                         parent.parent.parent.type == 'field_declaration'):
                     break
@@ -2159,7 +2230,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 member = member_name_node(parent)
             field_initializer = bool(parent and parent.type == 'variable_declarator')
             if not parent or parent.type not in ('method_declaration', 'constructor_declaration',
-                                                 'local_function_statement', 'property_declaration', 'indexer_declaration', 'variable_declarator'):
+                                                 'local_function_statement', 'property_declaration', 'indexer_declaration',
+                                                 'operator_declaration', 'variable_declarator'):
                 if not (parent and parent.type == 'global_statement' and top_level(parent) and entry):
                     continue
             owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
@@ -2168,6 +2240,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (not member and parent.type != 'global_statement') or not owners:
                 continue
             owner = min(owners)[1]
+            if parent.type == 'operator_declaration':
+                values = operator_parameter_call_arguments(node, parent, owner, projected, codec, bindings, aliases) if arity is None else None
+                if values is not None:
+                    at = source_position(raw, name, codec, file)
+                    enclosing = source_position(raw, member, codec, file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_operator_parameter_call', owner), '.' + spelling, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                  values, 'operator_parameter', None, len(values)))
+                continue
             if receiver is None and arity is not None and not field_initializer and bindings.nested_open_generic_call_definition(
                     node, parent, owner, projected, codec, aliases):
                 spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -3353,6 +3435,23 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                 if len(exact) == 1 and enclosing is not None:
                     edges.append((declaring, exact[0], owner, enclosing, file, line, column, 0))
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_operator_parameter_call':
+                declaring = target_owner[1]
+                group = methods.get((declaring, target), ())
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if (declaring != owner or len(group) != 1 or enclosing is None or
+                        (declaring, target) in nonmethods or (declaring, target.removeprefix('.')) in bindings.nested_names):
+                    continue
+                row = rows_by_owner[declaring][group[0]]
+                key = declaring, *row[2:5]
+                info, signature = method_info.get(key, {}), all_signatures.get(key)
+                if (not info.get('public') or info.get('static') or info.get('override') or
+                        not info.get('supported') or signature is None or signature.generic_arity or
+                        signature.params or signature.constraints or any(signature.modes) or
+                        list(signature) != list(arguments)):
+                    continue
+                edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'local':
                 local_owner, local_file, local_line, local_column = target_owner[1]
