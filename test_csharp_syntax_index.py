@@ -343,6 +343,27 @@ class SyntaxIndexTests(unittest.TestCase):
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Absent', 'N.Factory'))
         self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Refresh[]', 'N.Factory'))
 
+    def test_source_delegate_conditional_invoke_requires_applicable_declared_signature(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        source = """namespace N {
+            public delegate void Callback(object value, bool edit, bool option = false);
+            class Reader {
+                public Callback callback; // target:field
+                void Run(object value, bool edit) {
+                    callback?.Invoke(value, edit); // read:field
+                }
+            }
+        }"""
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'delegate_guards.cs.fixture'
+            for bad in (source.replace('value, edit);', 'value, "wrong");'),
+                        source.replace('bool option = false', 'bool option'),
+                        source.replace('value, edit);', 'value: value, edit: edit);')):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 1)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
