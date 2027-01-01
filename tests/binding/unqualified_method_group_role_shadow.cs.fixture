@@ -1,0 +1,25 @@
+using System;
+using System.Data;
+using System.IO;
+namespace N {
+    class Child { public bool Load() => true; }
+    class Reader {
+        Child Records;
+        private void Load(DataRow row) {} // target:load
+        bool Run(DataTable rows) {
+            Load(rows.Rows[0]); // call:load
+            return Records?.Load() ?? true;
+        }
+    }
+    class Splash {
+        private delegate void UpdateString(string value);
+        private void UpdateStatus(string text) {} // target:status
+        void Status(FileSystemEventArgs e, bool invoke) {
+            if(invoke) {
+                UpdateString action = new UpdateString(UpdateStatus);
+                action(e.FullPath);
+            }
+            else UpdateStatus(e.FullPath); // call:status
+        }
+    }
+}

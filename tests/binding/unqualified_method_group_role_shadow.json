@@ -1,0 +1,86 @@
+{
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "object",
+    {},
+    {},
+    [
+      [
+        "int"
+      ],
+      [
+        "string"
+      ],
+      [
+        "@external::System.Data.DataColumn"
+      ],
+      [
+        "int",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "string",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "@external::System.Data.DataColumn",
+        "@external::System.Data.DataRowVersion"
+      ]
+    ]
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.IO.FileSystemEventArgs": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "FullPath"
+    ],
+    "",
+    {
+      "FullPath": "string"
+    }
+  ]
+}

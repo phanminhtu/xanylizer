@@ -302,6 +302,28 @@ class SyntaxIndexTests(unittest.TestCase):
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
 
+    def test_unqualified_method_group_roles_exclude_real_local_and_opaque_delegate_shadows(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/unqualified_method_group_role_shadow.cs.fixture'
+        source = original.read_text()
+        metadata = original.with_name('unqualified_method_group_role_shadow.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            load_skip = source.replace('// call:load', '// skip')
+            status_skip = source.replace('// call:status', '// skip')
+            for variant in (
+                    status_skip.replace('new UpdateString(UpdateStatus)', 'new Unknown(UpdateStatus)'),
+                    status_skip.replace('if(invoke) {', 'System.Action<string> UpdateStatus = s => {}; if(invoke) {'),
+                    status_skip.replace('private void UpdateStatus(string text) {}', 'private void UpdateStatus(string text) {} private void UpdateStatus(object text) {}'),
+                    load_skip.replace('Load(rows.Rows[0]);', 'System.Action<DataRow> Load = r => {}; Load(rows.Rows[0]);'),
+                    load_skip.replace('private void Load(DataRow row)', 'private void Load(object row)'),
+                    load_skip.replace('private void Load(DataRow row)', 'private void Load(DataRow row, int count = 0)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent

@@ -441,6 +441,59 @@ def operator_parameter_call_arguments(invocation, operator, owner, raw, codec, b
     return values
 
 
+def exact_method_role_only_shadow(method, invocation, spelling, owner, raw, codec, bindings, aliases):
+    """A method-group use or conditional member name is not a lexical local."""
+    if (method.type != 'method_declaration' or method.has_error or invocation.has_error or
+            owner not in bindings.classes or bindings.static_imports(method) or static_scope(method, raw, codec) or
+            (owner, spelling) not in bindings.method_returns or (owner, spelling) in bindings.members or
+            (owner, spelling) in bindings.nested_names):
+        return False
+    names = local_names(method, raw, codec)
+    scoped = anonymous_shadows(invocation, method, raw, codec)
+    if names is None or scoped is None or spelling in names or spelling in scoped:
+        return False
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression','anonymous_method_expression','local_function_statement','query_expression'):
+            return False
+        current = current.parent
+    if current != method:
+        return False
+    pending, seen_role = [method], False
+    own_name = method.child_by_field_name('name')
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type not in ('identifier','implicit_parameter') or node == own_name:
+            continue
+        token = raw[node.start_byte:node.end_byte].decode(codec)
+        if token.removeprefix('@') != spelling:
+            continue
+        if node.type != 'identifier' or token != spelling:
+            return False
+        parent = node.parent
+        if parent.type == 'invocation_expression' and parent.child_by_field_name('function') == node:
+            continue
+        if parent.type in ('member_access_expression','member_binding_expression') and parent.child_by_field_name('name') == node:
+            seen_role = True
+            continue
+        if parent.type != 'argument' or [c for c in parent.children if c.type != 'comment'] != [node]:
+            return False
+        args = parent.parent
+        creation = args.parent if args and args.type == 'argument_list' else None
+        if (not creation or creation.type != 'object_creation_expression' or
+                [c for c in args.named_children if c.type != 'comment'] != [parent]):
+            return False
+        kind = creation.child_by_field_name('type')
+        ref = bindings.reference(kind, owner, method, raw, codec, aliases)
+        target = bindings.resolve(ref)
+        if (target not in bindings.types or bindings.kinds.get(target) != 'delegate' or
+                bindings.type_parameters.get(target)):
+            return False
+        seen_role = True
+    return seen_role
+
+
 def member_context(node, types, raw, codec, bindings=None, aliases=None):
     parent, property_body = node.parent, False
     complex_initializer = False
@@ -2913,6 +2966,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (parent.type != 'method_declaration' or not method_name or
                             projected[method_name.start_byte:method_name.end_byte].decode(codec).removeprefix('@') != spelling or
                             locals_ is None or spelling in locals_ or scoped is None or spelling in scoped):
+                        if arity is None and exact_method_role_only_shadow(
+                                parent, node, spelling, owner, projected, codec, bindings, aliases):
+                            values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
+                            if values is not None and not any(getattr(values, 'names', ())) and not any(
+                                    getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ()):
+                                at = source_position(raw, name, codec, file)
+                                enclosing = source_position(raw, member, codec, file)
+                                calls.append((('verified_method_group_role_shadow', owner), '.' + spelling, owner, file,
+                                              at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                              values, 'unqualified', None, len(values)))
+                                continue
                         if (arity is None and not static_scope(parent, projected, codec) and
                                 type_position_only_shadow(parent, node, spelling, projected, codec, bindings, owner, aliases)):
                             values = type_shadow_array_arguments(node, parent, projected, codec, bindings, owner, aliases)
@@ -3664,6 +3728,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                              list(candidate_group_signatures[selected]) == arguments and
                              not any(candidate_group_signatures[selected].modes))):
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_method_group_role_shadow':
+                declaring = target_owner[1]
+                group = methods.get((declaring, target), ())
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if (declaring != owner or len(group) != 1 or enclosing is None or
+                        (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names):
+                    continue
+                row = rows_by_owner[declaring][group[0]]
+                key = declaring, *row[2:5]
+                info, signature = method_info.get(key, {}), all_signatures.get(key)
+                if (info.get('static') or info.get('override') or not info.get('supported') or
+                        signature is None or signature.generic_arity or signature.params or signature.constraints or
+                        any(signature.modes) or any(signature.optional) or list(signature) != list(arguments)):
+                    continue
+                edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_type_shadow_array':
                 declaring = target_owner[1]
