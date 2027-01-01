@@ -1,0 +1,34 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+namespace N {
+ class Form {
+   class Target {}
+   bool Add(List<DataRow> list, int status) => true; // target:external
+   bool Add(List<Target> list, int status) => true; // target:nested
+   void A(List<DataRow> input) {
+     List<DataRow> current = new List<DataRow>();
+     foreach (DataRow item in input) {
+       current.Add(item);
+       if (item == null) goto Submit;
+       continue;
+     Submit:
+       {
+          if (!Add(current, 1)) return; // call:external
+       }
+     }
+   }
+   void B(int total) {
+     for(int i=0;i<total;i++) {
+        if (i==0) goto Submit;
+        continue;
+     Submit:
+        {
+           List<Target> rows = new List<Target>();
+           int status = total<2?1:2;
+           if (!Add(rows,status)) return; // call:nested
+        }
+     }
+   }
+ }
+}
