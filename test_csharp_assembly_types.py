@@ -604,6 +604,25 @@ def concrete_dictionary_fixture(variant='exact'):
     return data
 
 
+class ExtensionNamespaceCacheTests(unittest.TestCase):
+    def test_only_exact_immutable_namespace_validation_is_cached(self):
+        from csharp_assembly_types import valid_extension_namespace, _valid_ordinary_extension_namespace
+        import re
+        pattern = r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*'
+        class UnhashableString(str):
+            __hash__ = None
+        values = ['', 'System.Linq', '_A.B2', 'A..B', 'A-B', 'Tên.B', ['System'], None,
+                  UnhashableString('System.Linq'), UnhashableString('A..B')]
+        _valid_ordinary_extension_namespace.cache_clear()
+        try:
+            for value in values * 2:
+                expected = isinstance(value, str) and (value == '' or bool(re.fullmatch(pattern, value)))
+                self.assertEqual(valid_extension_namespace(value), expected)
+            self.assertGreater(_valid_ordinary_extension_namespace.cache_info().hits, 0)
+        finally:
+            _valid_ordinary_extension_namespace.cache_clear()
+
+
 class AssemblyTypeTests(unittest.TestCase):
     def test_inherited_same_name_point_to_client_requires_exact_nominal_call(self):
         import json

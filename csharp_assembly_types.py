@@ -10,10 +10,21 @@ import struct
 from project_evidence import pe_info
 
 
+_EXTENSION_NAMESPACE_PATTERN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*')
+
+
+@lru_cache(maxsize=4096)
+def _valid_ordinary_extension_namespace(namespace):
+    return namespace == '' or bool(_EXTENSION_NAMESPACE_PATTERN.fullmatch(namespace))
+
+
 def valid_extension_namespace(namespace):
-    """Exact ordinary CLR namespace; unsupported spellings fail closed."""
-    return isinstance(namespace, str) and (namespace == '' or bool(
-        re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', namespace)))
+    """Exact ordinary CLR namespace; cache only immutable ordinary strings."""
+    if not isinstance(namespace, str):
+        return False
+    if type(namespace) is str:
+        return _valid_ordinary_extension_namespace(namespace)
+    return namespace == '' or bool(_EXTENSION_NAMESPACE_PATTERN.fullmatch(namespace))
 
 
 class ExtensionInventory(set):
