@@ -1,0 +1,20 @@
+using E;
+namespace N {
+    class Reader {
+        void Run(object[] values) {
+            foreach (var item in values) {
+                object value = item;
+                if (value != null) {
+                    _ = value.Encode().Normalize(); // call:encode,normalize
+                }
+            }
+        }
+        object Direct(object value) => value.Encode().Normalize(); // call:encode,normalize
+    }
+}
+namespace E {
+    static class Ext {
+        public static byte[] Encode(this object value) => new byte[0]; // target:encode
+        public static object Normalize(this object value) => value; // target:normalize
+    }
+}

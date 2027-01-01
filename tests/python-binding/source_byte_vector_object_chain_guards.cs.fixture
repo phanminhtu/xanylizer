@@ -1,0 +1,21 @@
+using E;
+namespace N {
+    class Reader {
+        public void Run(object value) {
+            _ = value.Encode()
+                .Normalize(); // skip
+            _ = value.Wrap()
+                .Choose(); // skip
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static byte[] Encode(this object value) => new byte[0]; // target:encode
+        public static string Encode<T>(this T value) => "";
+        public static object Normalize(this object value) => value; // target:normalize
+        public static byte[] Wrap(this object value) => new byte[0];
+        public static object Choose(this object value) => value;
+        public static object Choose<T>(this T value) => value; // target:generic
+    }
+}

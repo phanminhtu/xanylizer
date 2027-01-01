@@ -259,6 +259,7 @@ class ExtensionBindings:
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
+        self.object_byte_vector_returns = set()
         self.private_byte_vector_zero = set()
         self.func_selector_shapes = {}
         self.zero_input_func_shapes = {}
@@ -536,6 +537,10 @@ class ExtensionBindings:
                 self.nominal_returns[location] = value
             if value == 'byte[]' and nominal:
                 self.byte_vector_returns.add(location)
+            if value == 'byte[]' and receiver == 'object' and list(full_signature) == ['object']:
+                # A zero-argument source extension with a declared vector
+                # return, on the exact Object receiver (not guessed boxing).
+                self.object_byte_vector_returns.add(location)
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
@@ -801,6 +806,21 @@ class ExtensionBindings:
                 receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
                 if receiver and name and name.type == 'identifier':
                     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    if any(row[1] in self.object_byte_vector_returns for row in self.methods.get(spelling, ())):
+                        from csharp_assembly_types import valid_extension_namespace
+                        args = node.child_by_field_name('arguments')
+                        if (args and not any(c.type != 'comment' for c in args.named_children) and
+                                not self.static_import and self.global_scope_complete and
+                                bindings.source_extension_inventory_complete and namespaces and '' in namespaces and
+                                all(valid_extension_namespace(scope) for scope in namespaces) and
+                                not any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) and
+                                self.cli_extension_absent(spelling, bindings, namespaces) and
+                                primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases,
+                                                   (self, namespaces)) == 'object'):
+                            location = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings,
+                                                    require_applicable=True)
+                            if location in self.object_byte_vector_returns:
+                                return True
                     if any(row[1] in self.byte_vector_returns for row in self.methods.get(spelling, ())) and self.cli_extension_absent(spelling, bindings, namespaces):
                         reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases)
                         values = scalar_arguments(node, method, raw, codec, bindings, owner, aliases)
@@ -830,10 +850,20 @@ class ExtensionBindings:
             # The missing family is a declared identifier (including a
             # definitely-positive pattern). Filter out non-array roots before
             # doing additional scope and metadata checks for object extensions.
-            if receiver.type != 'identifier':
-                return None
-            root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
-            if not root or root[0] != 'type' or root[1][1] != '#byte[]':
+            if receiver.type == 'identifier':
+                root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+                if not root or root[0] != 'type' or root[1][1] != '#byte[]':
+                    return None
+            elif receiver.type == 'invocation_expression':
+                # Only exact zero-object source vector producers enter
+                # the nested proof. Unknown invocation returns stay opaque.
+                f = receiver.child_by_field_name('function')
+                n = f.child_by_field_name('name') if f and f.type == 'member_access_expression' else None
+                if not n or n.type != 'identifier' or not any(
+                        row[1] in self.object_byte_vector_returns for row in
+                        self.methods.get(raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@'), ())):
+                    return None
+            else:
                 return None
             from csharp_assembly_types import valid_extension_namespace
             array = bindings.external_types.get('System.Array')
