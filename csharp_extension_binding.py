@@ -264,6 +264,8 @@ class ExtensionBindings:
         self.object_byte_vector_returns = set()
         self.private_byte_vector_zero = set()
         self.func_selector_shapes = {}
+        self.list_enum_selector_shapes = set()
+        self.closed_positional_arities = {}
         self.zero_input_func_shapes = {}
         self.zero_input_func_result_shapes = {}
         self.enum_object_signatures = {}
@@ -340,6 +342,32 @@ class ExtensionBindings:
         by_reference = any(c.type == 'modifier' for row in rows[1:] for c in row.named_children)
         simple = base_simple and not generic and not params and not by_reference
         optional = [any(c.type == '=' for c in row.children) for row in rows[1:]]
+        if (bindings and not method.has_error and not params and not by_reference and not any(optional) and
+                'static' in modifiers and modifiers & {'public', 'internal'} and
+                '+' not in owner and chr(96) not in owner and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this']):
+            self.closed_positional_arities[location] = len(rows) - 1
+            if len(rows) == 2 and generic and not any(
+                    c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
+                    for c in method.named_children):
+                from csharp_scalar_binding import open_external_parameter
+                names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
+                         for p in type_parameters.named_children if (n := p.child_by_field_name('name'))]
+                if len(names) == 2:
+                    list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+                    func_type = 'System.Func' + chr(96) + '2'
+                    func_info = bindings.external_types.get(func_type)
+                    receiver_shape = open_external_parameter(receiver_node, raw, codec, bindings, owner, method,
+                                                             aliases or {}, names)
+                    selector_shape = open_external_parameter(rows[1].child_by_field_name('type'), raw, codec,
+                                                             bindings, owner, method, aliases or {}, names)
+                    for item, result in ((0, 1), (1, 0)):
+                        if (receiver_shape == '@external::' + list_type + '<#~' + str(item) + '>' and
+                                selector_shape == '@external::' + func_type + '<#~' + str(item) + ',#~' + str(result) + '>' and
+                                func_info and func_info[0] == 'class' and
+                                func_info[1][:1] == ('System.MulticastDelegate',) and func_type not in bindings.types):
+                            self.list_enum_selector_shapes.add(location)
         if not method.has_error and 'static' in modifiers:
             from csharp_scalar_binding import method_has_return_only_type_parameter
             # Return types and constraints never participate in implicit
@@ -1905,6 +1933,79 @@ class ExtensionBindings:
         target = self.resolve_external_class(spelling, actual, 2, namespaces,
                                              ['@external::System.Action', owner_type], bindings)
         return [(invocation, name, target)] if target == rows[0][1] else None
+
+    def list_enum_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Prove List<T> and a direct source integral member explicitly cast to a source enum."""
+        from csharp_receiver_binding import generic_parts
+        from csharp_assembly_types import valid_extension_namespace
+
+        if (not self.list_enum_selector_shapes or invocation.has_error or self.static_import or
+                not namespaces or '' not in namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports)):
+            return None
+        function = invocation.child_by_field_name('function')
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if (
+            function and function.type == 'member_access_expression') else (None, None)
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if (not any(row[1] in self.list_enum_selector_shapes for row in rows) or
+                spelling in OBJECT_MEMBERS or not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        reference = bindings.declared_nominal_collection_reference(receiver, method, owner, raw, codec, aliases,
+                                                                    {definition}, allow_nominal=True)
+        slots = generic_parts(reference[1]) if reference else None
+        if (not slots or slots[0] != 'external::' + definition or len(slots[1]) != 1 or
+                definition in bindings.types or
+                not bindings.external_extension_safe((owner, slots[0]), spelling)):
+            return None
+        slot = slots[1][0]
+        target = bindings.resolve((owner, slot)) if slot.startswith('global::') else None
+        if target not in bindings.classes or bindings.type_parameters.get(target) or target in bindings.incomplete_type_bases:
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows_args = [c for c in args.named_children if c.type != 'comment'] if args else []
+        operands = [c for c in rows_args[0].children if c.type != 'comment'] if (
+            len(rows_args) == 1 and rows_args[0].type == 'argument' and not rows_args[0].child_by_field_name('name')) else []
+        expression = operands[0] if len(operands) == 1 and operands[0].type == 'lambda_expression' else None
+        parameter = expression.child_by_field_name('parameters') if expression else None
+        body = expression.child_by_field_name('body') if expression else None
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'cast_expression' or
+                any(c.type in ('async', 'static') for c in expression.children)):
+            return None
+        kind, value = body.child_by_field_name('type'), body.child_by_field_name('value')
+        if not kind or not value or value.type != 'member_access_expression':
+            return None
+        root, member = value.child_by_field_name('expression'), value.child_by_field_name('name')
+        if not root or root.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        param_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        if raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@') != param_name:
+            return None
+        enum = bindings.value_type(kind, raw, codec, owner, method, aliases)
+        if not enum or not enum.startswith('@global::') or bindings.resolve((owner, enum[1:])) not in bindings.enum_members:
+            return None
+        member_name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if ((target, member_name) not in bindings.scalar_members or
+                bindings.scalar_member(target, member_name, owner, False, (owner, slot)) not in
+                ('sbyte', 'byte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong')):
+            return None
+        candidates = []
+        for row in rows:
+            count = self.closed_positional_arities.get(row[1])
+            if count is not None and count != 1:
+                continue
+            if row[1] not in self.list_enum_selector_shapes:
+                return None
+            candidates.append(row)
+        if len(candidates) != 1:
+            return None
+        bindings.contextual_parameters[expression.id] = param_name, (owner, slot)
+        return [(invocation, name, candidates[0][1])]
 
     def func_selector_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prove every generic Func selector before emitting either outer or inner calls."""

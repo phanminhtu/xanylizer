@@ -1,0 +1,22 @@
+using System;
+using System.Collections.Generic;
+using Demo;
+namespace Demo {
+    enum Status { Open }
+    class Record {
+        public int ID {get;set;} // target:id
+    }
+    static class Helpers {
+        public static Dictionary<TKey,T> Map<TKey,T>(this List<T> source, Func<T,TKey> key) => new Dictionary<TKey,T>(); // target:map
+        public static Dictionary<TKey,TValue> Map<TKey,T,TValue>(this List<T> source, Func<T,TKey> key, Func<T,TValue> value) => new Dictionary<TKey,TValue>();
+    }
+    class Consumer {
+        void Run(List<Record> records) {
+            _ = records.Map( // call:map
+                row => (Status)row.ID); // read:id
+            List<Record> local = new List<Record>();
+            _ = local.Map( // call:map
+                item => (Status)item.ID); // read:id
+        }
+    }
+}

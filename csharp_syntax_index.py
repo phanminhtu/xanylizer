@@ -2518,6 +2518,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                   extension_scope(owner, node)) or
                                 extensions.zero_action_this_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
+                                extensions.list_enum_selector_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                   extension_scope(owner, node)) or
                                 extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scope(owner, node)) or
                                 extensions.open_nested_list_action_call(node, parent, owner, projected, codec, bindings, aliases,

@@ -8,6 +8,37 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_source_list_enum_selector_requires_unique_shape_and_cli_inventory(self):
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/source_list_enum_selector.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        text = fixture.read_text().replace('// call:map', '// skip').replace('// read:id', '// skip')
+        original = json.loads(fixture.with_name('source_list_enum_selector.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('source_list_enum_selector.json')
+            candidate.write_text(text)
+            import copy
+            for missing in ('System.Func' + chr(96) + '2', 'System.Collections.Generic.List' + chr(96) + '1'):
+                values = copy.deepcopy(original)
+                values.pop(missing)
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 4)
+            values = copy.deepcopy(original)
+            values['System.Object'][22] = ['Map']
+            metadata.write_text(json.dumps(values))
+            self.assertEqual(run_case(candidate), 4)
+            metadata.write_text(json.dumps(original))
+            # Unsupported optional competing overload cannot be excluded
+            # by merely counting the supplied arguments.
+            candidate.write_text(text.replace('static class Helpers {', 'static class Helpers {\n'
+                '        public static int Map<T>(this List<T> source, Func<T,Status> key, int count = 0) => 0;'))
+            self.assertEqual(run_case(candidate), 4)
+
     def test_keyed_property_selector_rejects_hidden_instance_method_and_unknown_cli_candidates(self):
         import runpy, tempfile, json
         from pathlib import Path
