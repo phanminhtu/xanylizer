@@ -2136,7 +2136,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   None, receiver.type, None, 1))
                     continue
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
-                selected = (extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
+                selected = (extensions.source_this_external_zero_call(node, parent, owner, projected, codec, bindings,
+                                                                      aliases, extension_scope(owner, node)) or
+                            extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
                                                                      aliases, extension_scope(owner, node)) or
                             extensions.source_this_func_getter_call(node, parent, owner, projected, codec, bindings,
                                                                     aliases, extension_scope(owner, node)))

@@ -18,6 +18,29 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_source_this_external_zero_extension_requires_complete_scope_and_base(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_this_external_zero_extension.cs.fixture'
+        source = original.read_text()
+        skipped = source.replace('// call:paint', '// skip')
+        metadata = json.loads(original.with_name('source_this_external_zero_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(skipped.replace('public static void Paint(this Exception value) {}', 'public static void Paint<T>(this T value) {}'))
+            self.assertEqual(run_case(case), 1)
+            case.write_text(skipped)
+            metadata['System.Object'][22] = ['Paint']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][22] = []
+            metadata['System.Exception'][2] = ['Paint']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_enum_initializer_bitwise_members_reject_unknown_and_forward_values(self):
         import runpy
         root = Path(__file__).resolve().parent

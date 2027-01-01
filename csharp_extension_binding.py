@@ -1380,6 +1380,60 @@ class ExtensionBindings:
         target = self.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
         return [(invocation, name, target)] if target else None
 
+    def source_this_external_zero_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Zero-argument extension on source this with an exact CLR class upcast."""
+        from csharp_receiver_binding import static_scope
+        if (self.static_import or not namespaces or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                owner not in bindings.classes or owner in bindings.incomplete_type_bases or
+                '+' in owner or chr(96) in owner or static_scope(method, raw, codec)):
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args or any(
+                c.type != 'comment' for c in args.named_children):
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'this' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if (not rows or not bindings.unshadowed_qualifier(owner, spelling, require_type_name=False) or
+                not cli_extension_absent(spelling, bindings, namespaces) or
+                not bindings.source_extension_inventory_complete):
+            return None
+        current = invocation.parent
+        while current != method:
+            if not current or current.type == 'local_function_statement' or current.type in (
+                    'lambda_expression', 'anonymous_method_expression') and any(c.type == 'modifier' and
+                    raw[c.start_byte:c.end_byte].decode(codec) == 'static' for c in current.children):
+                return None
+            current = current.parent
+        actual = '@global::' + owner
+        candidates = []
+        for row in rows:
+            signature = row[10]
+            if not signature or signature.generic_arity or signature.params or signature.constraints or any(signature.modes):
+                return None
+            if len(signature) != 1:
+                # Required explicit argument excludes this ordinary
+                # candidate; an optional competing shape needs proof.
+                if not any(signature.optional[1:]) and len(signature) > 1:
+                    continue
+                return None
+            formal = signature[0]
+            if (not formal.startswith('@external::') or formal[11:] in bindings.types or
+                    bindings.external_types.get(formal[11:], (None,))[0] != 'class' or
+                    any(c in formal for c in ('<', '!', '~', '?', '['))):
+                return None
+            applicable = bindings.implicit_conversion(actual, formal)
+            if applicable is True:
+                candidates.append(row)
+            elif applicable is not False:
+                return None
+        if len(candidates) != 1 or not bindings.conversion_safe((actual, candidates[0][10][0])):
+            return None
+        return [(invocation, name, candidates[0][1])]
+
     def source_this_action_block_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Select an Action block on source this, excluding proved non-inferable Func<T>."""
         from csharp_receiver_binding import static_scope
