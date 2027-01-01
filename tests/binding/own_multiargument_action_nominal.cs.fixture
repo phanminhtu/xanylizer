@@ -1,0 +1,24 @@
+using System;
+using System.Data;
+using System.Data.Common;
+namespace Sample {
+ public static class Extensions {
+  public static int Tag(this DbDataReader reader) => 1; // target:reader
+  public static int Tag(this object reader) => 2; // target:obj
+ }
+ public class Store {
+  public DataTable Run(string command, DbParameter[] parameters = null, Action<DbDataReader> process = null) => null; // target:run
+  private string Build(out DbParameter[] parameters) { parameters = null; return ""; } // target:build
+  public void QueryOut() {
+   string command = Build(out DbParameter[] args); // call:build
+   Run(command, args, reader => {
+    reader.Tag(); // call:reader
+   });
+  }
+  public void Query(string str, DbParameter[] args) {
+   Run(str, args, reader => {
+    reader.Tag(); // call:reader
+   });
+  }
+ }
+}

@@ -6036,6 +6036,82 @@ class ReceiverBindings:
             inputs, list(signatures), signatures, require_scalar=True, bindings=self))
         return outputs[chosen] if chosen is not None else None
 
+    def own_multiargument_action_parameter(self, expression, method, owner, raw, codec, aliases):
+        """Exact unqualified own call with supplied scalar/vector slots and Action<T>."""
+        from csharp_extension_binding import declared_array_element
+        from csharp_method_candidates import SCALAR_TYPES
+        from csharp_scalar_binding import value_type
+
+        if (not expression or expression.type != 'lambda_expression' or expression.has_error or
+                method.type != 'method_declaration' or method.has_error or owner not in self.classes or
+                self.type_parameters.get(owner) or owner in self.base_types or owner in self.incomplete_type_bases):
+            return None
+        parameter = expression.child_by_field_name('parameters')
+        body = expression.child_by_field_name('body')
+        argument = expression.parent
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        invocation = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        function = invocation.child_by_field_name('function') if invocation and invocation.type == 'invocation_expression' else None
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'block' or
+                not function or function.type != 'identifier' or invocation.has_error or
+                any(c.type == 'async' for c in expression.children)):
+            return None
+        scope = invocation.parent
+        while scope and scope != method:
+            if scope.type in SCOPED_EXPRESSIONS:
+                return None
+            scope = scope.parent
+        name = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        local = local_names(method, raw, codec)
+        key = owner, name
+        group = self.callback_parameter_groups.get(key)
+        if (scope != method or local is None or name in local or key in self.members or key in self.nested_names or
+                not group or len(group) != 1 or not group[0][1] or not self.callback_group_safe(owner, name, method)):
+            return None
+        formals, static = group[0][1]
+        rows = [c for c in arguments.named_children if c.type != 'comment']
+        if len(rows) != len(formals) or len(rows) < 2 or rows[-1] != argument or static_scope(method, raw, codec) and not static:
+            return None
+        operands = []
+        for row in rows:
+            parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+            if len(parts) != 1 or not parts[0].is_named:
+                return None
+            operands.append(parts[0])
+        if operands[-1] != expression or not formals[-1].startswith('@external::System.Action' + chr(96) + '1<'):
+            return None
+        slots = self.delegate_parameter_types(formals[-1], owner)
+        if (not slots or len(slots) != 1 or not slots[0].startswith('external::') or
+                not self.exact_pair_slot(owner, slots[0]) or self.external_types.get(slots[0][10:], (None,))[0] != 'class'):
+            return None
+        vector = False
+        for operand, formal in zip(operands[:-1], formals[:-1]):
+            if operand.type != 'identifier':
+                return None
+            if formal in SCALAR_TYPES | {'object'}:
+                root = self.receiver(operand, method, owner, raw, codec, aliases)
+                ref = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                if not ref or ref[1] != '#' + formal:
+                    return None
+            elif formal.startswith('@external::') and formal.endswith('[]') and not formal[:-2].endswith('[]'):
+                # A lossy collection reference cannot prove a CLR vector.
+                # Preserve exact parameter/local vectors and a dominating
+                # explicitly typed declaration in an earlier out argument.
+                if declared_array_element(operand, method, owner, raw, codec, self, aliases) != formal[:-2]:
+                    kind = self.explicit_out_kind(operand, method, raw, codec)
+                    if not kind or value_type(kind, raw, codec, self, owner, method, aliases) != formal:
+                        return None
+                if not self.exact_pair_slot(owner, formal[1:-2]):
+                    return None
+                vector = True
+            else:
+                return None
+        if not vector:
+            return None
+        # No inferred type arguments, omitted optional formals or overload
+        # ranking. The exact source group and delegate supply the slot.
+        return owner, slots[0]
+
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
         from csharp_extension_binding import lambda_action_shape
@@ -6969,6 +7045,10 @@ class ReceiverBindings:
                     event = self.contextual_event_parameters.get(current.id, {}).get(name)
                     if event:
                         return 'type', event
+                    action = self.own_multiargument_action_parameter(current, method, owner, raw, codec, aliases)
+                    if action:
+                        self.contextual_parameters[current.id] = name, action
+                        return 'type', action
                     return self.linq_parameter(current, method, owner, raw, codec, aliases)
                 for parameter in parameters.named_children if parameters and parameters.type == 'parameter_list' else ():
                     if parameter.type == 'parameter' and text(parameter.child_by_field_name('name')) == name:
