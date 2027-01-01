@@ -1,0 +1,14 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Web;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run<T>(T obj) {
+            var props = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var projected = props.Select(p => new { Key = HttpUtility.UrlEncode(p.Name), Value = HttpUtility.UrlEncode(p.GetValue(obj)?.ToString()) });
+            Probe(); // call:probe
+        }
+    }
+}

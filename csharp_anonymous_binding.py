@@ -153,6 +153,102 @@ def static_byte_vector_scalar(node, method, owner, raw, codec, bindings, aliases
                                                      namespaces) else None
 
 
+def static_reflection_string_scalar(node, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Exact static string encoding of a proved string, including reflected object text."""
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    from csharp_scalar_binding import scalar_signature
+
+    def plain_call(call, name):
+        if not call or call.type != 'invocation_expression' or call.has_error:
+            return None
+        function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or spelling(member) != name or not args:
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        receiver = function.child_by_field_name('expression')
+        return (receiver, values[0]) if receiver and len(values) == 1 and values[0].is_named else None
+
+    def spelling(part):
+        return raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') if part else None
+
+    def exact_group(typename, member, expected):
+        info = bindings.external_types.get(typename)
+        if (not info or typename in bindings.types or info[0] != 'class' or member not in info[2] or len(info) <= 37):
+            return False
+        rows = info[37].get(member, ())
+        return (isinstance(rows, (tuple,list)) and len(rows) == len(expected) and
+                all(isinstance(row,(tuple,list)) and len(row)==3 and type(row[0]) is int and
+                    isinstance(row[1],str) and isinstance(row[2],(tuple,list)) and
+                    all(isinstance(item,str) for item in row[2]) for row in rows) and
+                {(arity, result, tuple(formals)) for arity, result, formals in rows} == expected)
+
+    call = plain_call(node, 'UrlEncode')
+    if not call or not extension_context:
+        return None
+    qualifier, operand = call
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    name = spelling(qualifier)
+    if (qualifier.type != 'identifier' or lexical is None or scoped is None or name in lexical | scoped or
+            bindings.static_imports(method) or bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False) or
+            bindings.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Web.HttpUtility' or
+            not exact_group('System.Web.HttpUtility','UrlEncode',{
+                (0,'#string',('#string',)), (0,'#string',('#string','System.Text.Encoding')),
+                (0,'#string',('#byte[]',)), (0,'#string',('#byte[]','#int','#int'))})):
+        return None
+    if primitive_receiver(operand, method, owner, raw, codec, bindings, aliases, extension_context) == 'string':
+        return 'string'
+    if operand.type != 'conditional_access_expression':
+        return None
+    condition = operand.child_by_field_name('condition')
+    parts = [c for c in operand.named_children if c != condition and c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    function, args = parts[0].child_by_field_name('function'), parts[0].child_by_field_name('arguments')
+    member = function.child_by_field_name('name') if function and function.type == 'member_binding_expression' else None
+    if not member or spelling(member) != 'ToString' or not args or any(c.type != 'comment' for c in args.named_children):
+        return None
+    call = plain_call(condition, 'GetValue')
+    if not call:
+        return None
+    receiver, value = call
+    # This conditional-access shape is only legal and statically typed if
+    # the reflected argument is an ordinary caller generic slot (boxing).
+    if receiver.type != 'identifier' or value.type != 'identifier' or method.type != 'method_declaration':
+        return None
+    selector = node
+    while selector and selector != method and selector.type != 'lambda_expression':
+        selector = selector.parent
+    if not selector or selector == method or bindings.contextual_parameters.get(selector.id) != (
+            spelling(receiver), (owner, 'external::System.Reflection.PropertyInfo')):
+        return None
+    signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                bindings=bindings, owner=owner, aliases=aliases)
+    captured = spelling(value)
+    scope = anonymous_shadows(value, method, raw, codec)
+    if (not signature or signature.generic_arity != 1 or signature.constraints or signature.params or
+            any(signature.modes) or scope is None or captured in scope or captured not in signature.names or
+            signature[signature.names.index(captured)] != '~0'):
+        return None
+    if not exact_group('System.Reflection.PropertyInfo','GetValue',{
+            (0,'#object',('#object',)), (0,'#object',('#object','#object[]')),
+            (0,'#object',('#object','System.Reflection.BindingFlags','System.Reflection.Binder','#object[]','System.Globalization.CultureInfo'))}):
+        return None
+    obj = bindings.external_types.get('System.Object')
+    member_info = bindings.external_types.get('System.Reflection.MemberInfo')
+    if (not obj or obj[0] != 'class' or obj[1] or 'System.Object' in bindings.types or
+            len(obj) <= 11 or obj[11].get('ToString') is None or
+            obj[11]['ToString'][0] != 'string' or [tuple(s) for s in obj[11]['ToString'][1]] != [()] or
+            not member_info or member_info[0] != 'class' or member_info[1][:1] != ('System.Object',) or
+            'System.Reflection.MemberInfo' in bindings.types or any('GetValue' in i[2] for i in (obj,member_info))):
+        return None
+    return 'string'
+
+
 def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, extension_context=None, depth=0):
     """Return a display key and property anchors, or no proof for the entire shape.
 
@@ -195,6 +291,9 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
                                                              aliases, extension_context[1])
             if field:
                 return named_display_type(field, owner, bindings)
+        static = static_reflection_string_scalar(expression, method, owner, raw, codec, bindings, aliases, extension_context)
+        if static:
+            return static
         static = static_byte_vector_scalar(expression, method, owner, raw, codec, bindings, aliases, extension_context)
         if static:
             return static

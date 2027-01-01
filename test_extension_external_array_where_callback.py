@@ -62,5 +62,22 @@ class ExternalArrayAnonymousSelectorTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 2)
 
+class ReflectionScalarAnonymousSelectorTests(unittest.TestCase):
+    def test_unknown_scalar_groups_abstain(self):
+        fixture = ROOT / 'tests/binding/anonymous_reflection_scalar_selector.cs.fixture'
+        source = fixture.read_text().replace('?.ToString()) });', '?.ToString()) }); // skip')
+        metadata = json.loads(fixture.with_name('anonymous_reflection_scalar_selector.json').read_text())
+        for typename, slot, member in (
+                ('System.Reflection.PropertyInfo',37,'GetValue'),
+                ('System.Web.HttpUtility',37,'UrlEncode'),
+                ('System.Object',11,'ToString')):
+            with self.subTest(typename=typename), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                data[typename][slot].pop(member)
+                file.write_text(source)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 2)
+
 if __name__ == '__main__':
     unittest.main()
