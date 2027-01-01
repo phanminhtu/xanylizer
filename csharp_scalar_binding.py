@@ -2340,6 +2340,37 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+        if (current and current.type == 'lambda_expression' and bindings and owner and
+                not contextual_pair and inferred_out is None and extension_context is None):
+            # A source static scalar member is independent of callback
+            # parameter inference. The declaration and every lexical shadow
+            # are checked before using its exact compile-time type.
+            function = invocation.child_by_field_name('function')
+            args = invocation.child_by_field_name('arguments')
+            rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            from csharp_receiver_binding import anonymous_shadows
+            scope, valid_scope = current, True
+            while scope and scope != method:
+                if (scope.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression') or
+                        scope.type == 'lambda_expression' and (scope != current or any(
+                            c.type == 'modifier' and text(c, raw, codec) == 'static' for c in scope.named_children))):
+                    valid_scope = False
+                    break
+                scope = scope.parent
+            if (valid_scope and scope == method and function and function.type == 'identifier' and rows and
+                    not invocation.has_error and not method.has_error and
+                    anonymous_shadows(function, method, raw, codec) is not None):
+                values = []
+                for row in rows:
+                    parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+                    if len(parts) != 1 or parts[0].type != 'member_access_expression':
+                        break
+                    value = bindings.static_source_member_value(parts[0], method, owner, raw, codec, aliases or {})
+                    if type(value) is not str or value not in SCALAR_TYPES:
+                        break
+                    values.append(value)
+                else:
+                    return ScalarArguments(values, [None] * len(values))
         if current and current.type == 'lambda_expression' and bindings and owner and not contextual_pair:
             # Explicitly created source receiver and named bool literals
             # carry no captured argument types. Preserve the names for

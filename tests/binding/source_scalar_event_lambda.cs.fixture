@@ -1,0 +1,19 @@
+using System;
+namespace N {
+    static class Keys { public const string Refresh = "R"; }
+    class Base { protected virtual void Click(string text) {} }
+    class Work : Base {
+       protected override void Click(string text) {} // target:update
+       event EventHandler Event;
+       void Run() {
+          for(int i=0;i<3;i++) {
+             foreach(var x in new[]{1,2}) {
+                 Event += (s,e) => { Click( // call:update
+                     Keys.Refresh); };
+             }
+             Event += (s,e) => Click( // call:update
+                 Keys.Refresh);
+          }
+       }
+    }
+}
