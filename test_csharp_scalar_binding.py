@@ -3640,6 +3640,28 @@ class ScalarBindingTests(unittest.TestCase):
         self.assertFalse(nested_static_extension_import('using static Library.Helper;', 'N', bindings))
         self.assertTrue(nested_static_extension_import('using static global::Library.Helper;', 'N', bindings))
 
+    def test_static_source_import_requires_complete_source_class_ancestry(self):
+        from csharp_extension_binding import ExtensionBindings, nested_static_extension_import
+        derived, middle, root = 'Library.Derived', 'Library.Middle', 'Library.Root'
+        bindings = ReceiverBindings([derived, middle, root])
+        bindings.classes.update((derived, middle, root))
+        bindings.extension_bindings = ExtensionBindings()
+        bindings.base_types.update((derived, middle))
+        bindings.bases.update({derived: (derived, 'global::' + middle),
+                               middle: (middle, 'global::' + root)})
+        call = lambda: nested_static_extension_import('using static Library.Derived;', '', bindings)
+        self.assertTrue(call())
+        bindings.extension_bindings.extension_declaring_types.add(root)
+        self.assertFalse(call())
+        bindings.extension_bindings.extension_declaring_types.clear()
+        bindings.incomplete_type_bases.add(middle)
+        self.assertFalse(call())
+        bindings.incomplete_type_bases.clear()
+        bindings.bases[middle] = (middle, 'external::Library.Unknown')
+        self.assertFalse(call())
+        bindings.bases[middle] = (middle, 'global::' + derived)
+        self.assertFalse(call())
+
     def test_extension_import_scope_is_lexical_and_nested_static_type_is_safe(self):
         from csharp_extension_binding import visible_namespaces
         def scopes(source, owner='N.C', nested=True):

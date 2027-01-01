@@ -1,0 +1,22 @@
+using static Helpers.Derived;
+using System;
+using Extensions;
+namespace Helpers {
+ public class Root {}
+ public class Middle : Root {}
+ public class Derived : Middle { public static int Unrelated => 0; }
+}
+namespace Extensions {
+ public static class E {
+    public static int ConvertValue(this object value) => 1; // target:convert
+ }
+}
+namespace Sample {
+ public class Reader {
+   void Run(string tag) {
+     string value = tag.Trim();
+     if (value.StartsWith("g",StringComparison.OrdinalIgnoreCase))
+       _ = value.Substring(1).ConvertValue(); // call:convert
+   }
+ }
+}

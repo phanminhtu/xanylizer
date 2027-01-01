@@ -92,14 +92,24 @@ def nested_static_extension_import(spelling, namespace, bindings):
     if '+' in owner:
         return True
     # A root/global-qualified static import of a uniquely resolved source
-    # class contributes no extension candidates when the complete declaration
-    # inventory proves that it has none. Keep inherited, incomplete and
-    # external type imports opaque; nested imports retain their old proof.
+    # class contributes no extension candidates when its complete source-only
+    # declaration ancestry proves there are none. Keep unknown, generic,
+    # incomplete and external base types opaque.
     extensions = bindings.extension_bindings
-    return bool(owner == qualified and owner in bindings.classes and
-                owner not in bindings.base_types and owner not in bindings.incomplete_type_bases and
-                bindings.source_extension_inventory_complete and extensions is not None and
-                owner not in extensions.extension_declaring_types)
+    if (owner != qualified or not bindings.source_extension_inventory_complete or extensions is None):
+        return False
+    seen = set()
+    while owner:
+        if (owner in seen or owner not in bindings.classes or owner in bindings.external_types or
+                owner in bindings.incomplete_type_bases or bindings.type_parameters.get(owner) or
+                owner in extensions.extension_declaring_types):
+            return False
+        seen.add(owner)
+        if owner not in bindings.base_types:
+            return True
+        reference = bindings.bases.get(owner)
+        owner = bindings.resolve(reference, base=True) if reference else None
+    return False
 
 
 def lexical_extension_namespace(spelling, namespace, bindings):
