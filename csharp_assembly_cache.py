@@ -15,7 +15,7 @@ SCHEMA = (
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -181,6 +181,11 @@ def _valid_slots(row):
                            for name, rows_ in value.items()):
             return False
         if i == 47 and any(name != 'SplitCharVector' or item is not True for name, item in value.items()):
+            return False
+        if i == 48 and any(name not in ('Show', 'RectangleToScreen') or not _array(rows_, lambda signature:
+                           isinstance(signature, list) and len(signature) == 2 and
+                           isinstance(signature[0], str) and _strings(signature[1]))
+                           for name, rows_ in value.items()):
             return False
     return True
 

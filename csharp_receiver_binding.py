@@ -1932,6 +1932,34 @@ class ReceiverBindings:
         if not called and self.external_member((value[0], 'external::' + target), name):
             return True
         if called and count != 0:
+            rectangle = '@external::System.Drawing.Rectangle'
+            vector = (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
+            if (name == 'Show' and count == 8 and isinstance(arguments, (tuple, list)) and
+                    tuple(arguments) == vector):
+                info = self.external_types.get(target, ())
+                group = info[48].get(name) if len(info) > 48 and info[48] else None
+                if (not info or info[0] != 'class' or name not in info[2] or not group or
+                        len(info) <= 15 or name in info[15] or any(not isinstance(row, (tuple, list)) or len(row) != 2 or
+                            not isinstance(row[0], str) or not isinstance(row[1], (tuple, list)) or
+                            not all(isinstance(part, str) for part in row[1]) for row in group)):
+                    return False
+                signatures = [(result, tuple(formals)) for result, formals in group]
+                # Identity on every argument wins over any conversion,
+                # but duplicate exact overloads or unknown/static/base
+                # declarations are not a proof of an instance receiver.
+                if signatures.count(('void', vector)) != 1 or sum(formals == vector for _, formals in signatures) != 1:
+                    return False
+                current, seen = (info[1][0] if info[1] else None), {target}
+                while current and current not in seen:
+                    base = self.external_types.get(current)
+                    if (not base or base[0] != 'class' or current in self.types or name in base[2] or
+                            len(base) <= 15 or name in base[15]):
+                        return False
+                    if current == 'System.Object':
+                        return not base[1]
+                    seen.add(current)
+                    current = base[1][0] if base[1] else None
+                return False
             # A same-name source Type value is needed for these complete
             # CLR instance-only method groups. The operand need not have a
             # proved static type to identify the receiver: neither the
@@ -4534,6 +4562,116 @@ class ReceiverBindings:
         info = found[1]
         shape = info[11].get(name) if len(info) > 11 and info[11] else None
         return bool(shape and shape[0] == point and tuple(tuple(row) for row in shape[1]) == ((point,),))
+
+    def exact_external_getter_chain(self, node, method, owner, raw, codec, aliases, depth=0):
+        """Prove a bounded external property chain through actual associated getters."""
+        if not node or depth > 4 or node.has_error:
+            return None
+        if node.type == 'identifier':
+            root = self.receiver(node, method, owner, raw, codec, aliases)
+            ref = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            return ref if ref and ref[1].startswith('external::') and ref[1][10:] not in self.types else None
+        if node.type != 'member_access_expression':
+            return None
+        receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not member or member.type != 'identifier':
+            return None
+        base = self.exact_external_getter_chain(receiver, method, owner, raw, codec, aliases, depth + 1)
+        if not base:
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        current, seen = base[1][10:], set()
+        while current and current not in seen:
+            seen.add(current)
+            info = self.external_types.get(current)
+            if (not info or current in self.types or info[0] not in ('class', 'struct') or
+                    len(info) <= 15 or spelling in info[15]):
+                return None
+            if spelling in info[2]:
+                value = info[24].get(spelling) if len(info) > 24 and info[24] else None
+                if (value and value.startswith('@external::') and info[4].get(spelling) == value and
+                        value[11:] in self.external_types and value[11:] not in self.types):
+                    return owner, value[1:]
+                return None
+            current = info[1][0] if info[0] == 'class' and info[1] else None
+        return None
+
+    def rectangle_show_arguments(self, invocation, method, owner, raw, codec, aliases):
+        """Prove RectangleToScreen(getter chain), int, booleans and Rectangle.Empty."""
+        from csharp_scalar_binding import numeric_literal_type
+
+        rectangle = '@external::System.Drawing.Rectangle'
+        if invocation.has_error or method.type != 'method_declaration' or static_scope(method, raw, codec):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        if len(rows) != 8 or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return None
+        values = [[c for c in row.children if c.type != 'comment'] for row in rows]
+        if any(len(value) != 1 or not value[0].is_named for value in values):
+            return None
+        values = [row[0] for row in values]
+        first, width, empty = values[0], values[1], values[5]
+        if (first.type != 'invocation_expression' or first.has_error or width.type != 'integer_literal' or
+                numeric_literal_type(width.type, raw[width.start_byte:width.end_byte].decode(codec)) != 'int' or
+                any(values[i].type != 'boolean_literal' for i in (2, 3, 4, 6, 7)) or
+                empty.type != 'member_access_expression'):
+            return None
+        name = first.child_by_field_name('function')
+        if (not name or name.type != 'identifier' or
+                raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'RectangleToScreen'):
+            return None
+        locals_, scoped = local_names(method, raw, codec), anonymous_shadows(name, method, raw, codec)
+        if locals_ is None or scoped is None or 'RectangleToScreen' in locals_ or 'RectangleToScreen' in scoped:
+            return None
+        inner = first.child_by_field_name('arguments')
+        entries = [c for c in inner.named_children if c.type != 'comment'] if inner else []
+        if len(entries) != 1 or entries[0].type != 'argument' or entries[0].child_by_field_name('name'):
+            return None
+        operands = [c for c in entries[0].children if c.type != 'comment']
+        if len(operands) != 1 or operands[0].type != 'member_access_expression':
+            return None
+        reference = self.exact_external_getter_chain(operands[0], method, owner, raw, codec, aliases)
+        if not reference or '@' + reference[1] != rectangle:
+            return None
+        found = self.source_class_external_member_info(owner, 'RectangleToScreen')
+        if not found or found[0] != 'System.Windows.Forms.Control':
+            return None
+        # The nearest external method proof also needs complete nested-
+        # name absence through the derived external path.
+        current, seen = owner, set()
+        while current in self.classes and current not in seen:
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                current = base[1][10:]
+                break
+            current = self.resolve(base, base=True)
+        while current and current not in seen:
+            seen.add(current)
+            row = self.external_types.get(current)
+            if (not row or row[0] != 'class' or current in self.types or len(row) <= 15 or
+                    'RectangleToScreen' in row[15]):
+                return None
+            if current == 'System.Windows.Forms.Control':
+                break
+            current = row[1][0] if row[1] else None
+        if current != 'System.Windows.Forms.Control':
+            return None
+        info = found[1]
+        group = info[48].get('RectangleToScreen') if len(info) > 48 and info[48] else None
+        if (not group or len(group) != 1 or group[0][0] != rectangle or tuple(group[0][1]) != (rectangle,)):
+            return None
+        member = empty.child_by_field_name('name')
+        if (not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'Empty' or
+                self.static_external_member_value(empty, method, owner, raw, codec, aliases) != rectangle or
+                'System.Drawing.Rectangle' in self.types or
+                self.external_types.get('System.Drawing.Rectangle', (None,))[0] != 'struct'):
+            return None
+        return (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
 
     def point_to_client_argument(self, invocation, method, owner, raw, codec, aliases):
         """One exact Cursor.Position point, including a same-name inherited Cursor getter."""
