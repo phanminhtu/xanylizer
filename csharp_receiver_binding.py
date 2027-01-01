@@ -11369,6 +11369,88 @@ class ReceiverBindings:
             pending = next_level
         return None
 
+    def same_name_foreach_static_string_reference(self, invocation, receiver, method, owner, raw, codec, aliases):
+        """Exact same-name local/type qualifier and two proved string operands."""
+        if (receiver.type != 'identifier' or method.type != 'method_declaration' or
+                invocation.has_error or method.has_error or self.static_imports(method)):
+            return None
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec)
+        if not re.fullmatch(r'[A-Za-z_]\w*', spelling) or spelling not in self.simple_type_names:
+            return None
+        reference = self.reference(receiver, owner, method, raw, codec, aliases)
+        target = self.resolve(reference)
+        if (target not in self.classes or self.type_parameters.get(target) or target in self.base_types or
+                target in self.incomplete_type_bases or target in self.external_types or
+                not self.unshadowed_qualifier(owner, spelling, require_type_name=False)):
+            return None
+        function = invocation.child_by_field_name('function')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier':
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        # Do not intercept an existing instance or competing method group.
+        if self.callback_parameter_groups.get((target, name)) != [((1, 1), (('string',), True))]:
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        if not root or root[0] != 'type' or self.resolve(root[1]) != target:
+            return None
+        current, loop, declaration = invocation.parent, None, None
+        ranges = local_scope_ranges(method, raw, codec)
+        if ranges is None:
+            return None
+        while current and current != method:
+            if current.type in (SCOPED_EXPRESSIONS - {'foreach_statement'}) | {'switch_section', 'labeled_statement'}:
+                return None
+            if current.type == 'foreach_statement':
+                if loop is not None:
+                    return None
+                loop = current
+                item = loop.child_by_field_name('left')
+                if not item or item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) == spelling:
+                    return None
+            elif current.type == 'for_statement':
+                return None
+            elif current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    if declaration is not None or loop is not None or ranges.get(spelling) != ((current.start_byte, current.end_byte),):
+                        return None
+                    declaration = entry
+            current = current.parent
+        if current != method or not loop or not declaration:
+            return None
+        statement, declared, variables, variable = declaration
+        kind = declared.child_by_field_name('type')
+        initializers = [c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment']
+        if (statement.end_byte > invocation.start_byte or len(variables) != 1 or
+                any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                not kind or kind.type != 'identifier' or raw[kind.start_byte:kind.end_byte].decode(codec) != spelling or
+                self.resolve(self.reference(kind, owner, method, raw, codec, aliases)) != target or
+                len(initializers) != 1 or initializers[0].type != 'object_creation_expression' or
+                self.resolve(self.reference(initializers[0].child_by_field_name('type'), owner, method, raw, codec, aliases)) != target):
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if len(values) != 1 or rows[0].child_by_field_name('name') or values[0].type != 'binary_expression':
+            return None
+        binary = values[0]
+        operator, left, right = (binary.child_by_field_name(name) for name in ('operator', 'left', 'right'))
+        if (not operator or operator.type != '+' or not left or left.type != 'member_access_expression' or
+                not right or right.type != 'member_access_expression' or
+                self.static_source_member_value(left, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        element, member = right.child_by_field_name('expression'), right.child_by_field_name('name')
+        if (not element or element.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[element.start_byte:element.end_byte] != raw[item.start_byte:item.end_byte]):
+            return None
+        element_root = self.receiver(element, method, owner, raw, codec, aliases)
+        element_ref = self.receiver_reference(element_root, owner) if element_root and element_root[0] == 'type' else None
+        if (not element_ref or self.resolve(element_ref) not in self.classes or
+                self.linq_source_member_value(right, method, owner, raw, codec, aliases) != 'string'):
+            return None
+        return reference
+
     def static_setter_vector_initializer_reference(self, invocation, receiver, method, owner, raw, codec, aliases):
         """Exact static source call in a same-type local initialized from byte[] setter value."""
         if (method.type != 'property_declaration' or invocation.has_error or method.has_error or

@@ -3312,6 +3312,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if arity is None and receiver.type == 'identifier' and argument_count(node) == 1:
+                    same_local = bindings.same_name_foreach_static_string_reference(
+                        node, receiver, parent, owner, projected, codec, aliases)
+                    if same_local:
+                        at = source_position(raw, name, codec, file)
+                        enclosing = source_position(raw, member, codec, file)
+                        target = '.' + projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        calls.append((('verified_same_name_local_static_concat', same_local), target, owner, file,
+                                      at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                      ['string'], receiver.type, None, 1))
+                        continue
                 if (arity is None and receiver.type == 'identifier' and parent.type == 'method_declaration' and
                         not any(c.type == 'type_parameter_list' for c in parent.named_children) and
                         target_owner and target_owner[0] == 'type' and target_owner[1][0] == owner and
@@ -4061,6 +4072,22 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((declaring, candidates[0], owner, enclosing, file, line, column, 0))
                 continue
             # Keep the shared declaration-signature index intact for later deferred calls.
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_same_name_local_static_concat':
+                declaring = bindings.resolve(target_owner[1])
+                group = methods.get((declaring, target), ())
+                enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                if (declaring in bindings.classes and declaring not in bindings.base_types and
+                        len(group) == 1 and enclosing is not None and (declaring, target) not in nonmethods and
+                        (declaring, target[1:]) not in bindings.nested_names):
+                    row = rows_by_owner[declaring][group[0]]
+                    key = declaring, *row[2:5]
+                    info, signature = method_info.get(key, {}), all_signatures.get(key)
+                    if (info.get('public') and info.get('static') and info.get('supported') and
+                            signature and list(signature) == ['string'] and not signature.generic_arity and
+                            not signature.params and not signature.constraints and not any(signature.modes) and
+                            not any(signature.optional)):
+                        edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
+                continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_field_instance_positional':
                 declaring = target_owner[1]
                 group = methods.get((declaring, target), ())
