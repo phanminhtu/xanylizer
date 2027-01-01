@@ -6,6 +6,7 @@ import mmap
 import re
 from pathlib import Path
 import struct
+import uuid
 
 from project_evidence import pe_info
 
@@ -64,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -220,6 +221,205 @@ def assembly_types(data, member_names=(), extension_methods=None):
         for i in range(1, width):
             value = (value << 8) | number('B', at + i)
         return value, at + width
+
+    if identity_requests is not None:
+        # Opt-in declaration catalog only: independent of the active type
+        # inventory and V2 reference resolver. Publish no source edges.
+        if rows[32] != 1 or rows[0] != 1 or any(rows[t] for t in (3, 5, 7, 19, 22)) or any(
+                not number('I', offsets[38] + r * sizes[38]) & 1 for r in range(rows[38])):
+            raise ValueError('Unsupported assembly/member lists in external catalog.')
+        if rows[6] >= 1 << 24 or rows[23] >= 1 << 24:
+            raise ValueError("Member token table overflow.")
+        assembly_at = offsets[32]
+        major, minor, build, revision = struct.unpack_from('<HHHH', data, assembly_at + 4)
+        assembly_flags = number('I', assembly_at + 12)
+        key_index = integer(assembly_at + 16, blob_size)
+        assembly_name = string(integer(assembly_at + 16 + blob_size, string_size))
+        culture = string(integer(assembly_at + 16 + blob_size + string_size, string_size))
+        if (not re.fullmatch(r'[A-Za-z0-9_.-]+', assembly_name) or
+                culture and not re.fullmatch(r'[A-Za-z0-9_-]+', culture) or
+                bool(key_index) != bool(assembly_flags & 1)):
+            raise ValueError('Invalid assembly identity.')
+        token = None
+        if key_index:
+            if not blobs or key_index >= blobs_size:
+                raise ValueError('Invalid assembly key.')
+            length, start = compressed(blobs + key_index, blobs + blobs_size)
+            if length <= 0 or start + length > blobs + blobs_size:
+                raise ValueError('Invalid assembly key.')
+            token = hashlib.sha1(data[start:start + length]).digest()[-8:][::-1].hex()
+        guids, guid_length = heaps.get('#GUID', (0, 0))
+        module_at = offsets[0]
+        mvid_index = integer(module_at + 2 + string_size, guid_size)
+        mvid_offset = (mvid_index - 1) * 16
+        if not guids or not mvid_index or mvid_offset + 16 > guid_length:
+            raise ValueError('Missing module identity.')
+        module_mvid = str(uuid.UUID(bytes_le=bytes(data[guids + mvid_offset:guids + mvid_offset + 16])))
+        if module_mvid == '00000000-0000-0000-0000-000000000000':
+            raise ValueError('Invalid module identity.')
+        identity = {'name': assembly_name, 'version': f'{major}.{minor}.{build}.{revision}',
+                    'culture': culture or 'neutral', 'public_key_token': token,
+                    'flags': assembly_flags, 'module_mvid': module_mvid}
+        # No nominal TypeDefOrRef guessing: only exact ECMA intrinsic
+        # signature elements. Reject custom modifiers, arrays, ref and generic.
+        primitive = {1: 'System.Void', 2: 'System.Boolean', 3: 'System.Char', 4: 'System.SByte',
+                     5: 'System.Byte', 6: 'System.Int16', 7: 'System.UInt16', 8: 'System.Int32',
+                     9: 'System.UInt32', 10: 'System.Int64', 11: 'System.UInt64', 12: 'System.Single',
+                     13: 'System.Double', 14: 'System.String', 24: 'System.IntPtr', 25: 'System.UIntPtr',
+                     28: 'System.Object'}
+
+        def signature(blob_index, conventions):
+            if not blobs or not 0 < blob_index < blobs_size:
+                return None
+            length, start = compressed(blobs + blob_index, blobs + blobs_size)
+            end = start + length
+            if end > blobs + blobs_size or start >= end or number('B', start) not in conventions:
+                return None
+            convention = number('B', start)
+            count, start = compressed(start + 1, end)
+            if not 0 <= count <= 32 or start + count + 1 != end:
+                return None
+            values = tuple(primitive.get(number('B', p)) for p in range(start, end))
+            if any(value is None for value in values) or 'System.Void' in values[1:]:
+                return None
+            return convention, values[0], values[1:]
+
+        methods_start = [d[3] for d in details[1:]]
+        fields_start = [d[2] for d in details[1:]]
+        if (methods_start != sorted(methods_start) or fields_start != sorted(fields_start) or
+                not methods_start or methods_start[0] != 1 or fields_start[0] != 1 or
+                any(not 1 <= m <= rows[6] + 1 for m in methods_start) or
+                any(not 1 <= f <= rows[4] + 1 for f in fields_start)):
+            raise ValueError('Invalid member list.')
+        generic_types, generic_methods = set(), set()
+        for j in range(rows[42]):
+            at = offsets[42] + j * sizes[42]
+            owner = integer(at + 4, coded(1, (2, 6)))
+            row, tag = owner >> 1, owner & 1
+            if not 1 <= row <= rows[6 if tag else 2]:
+                raise ValueError('Invalid generic owner.')
+            (generic_methods if tag else generic_types).add(row)
+        nested = {}
+        for j in range(rows[41]):
+            at = offsets[41] + j * sizes[41]
+            child, parent = integer(at, index(2)), integer(at + index(2), index(2))
+            if not 1 <= child <= rows[2] or not 1 <= parent <= rows[2] or child == parent:
+                raise ValueError('Invalid nested owner.')
+            nested.setdefault(parent, set()).add(definition_names[child])
+        # Keep exact forwarded names as blockers, not declarations.
+        forwarded = {qualified(offsets[39] + j * sizes[39], 8) for j in range(rows[39])}
+        maps = {}
+        for table_id, member_table in ((21, 23), (18, 20)):
+            entries = [(integer(offsets[table_id] + j * sizes[table_id], index(2)),
+                        integer(offsets[table_id] + j * sizes[table_id] + index(2), index(member_table)))
+                       for j in range(rows[table_id])]
+            if (len({o for o, _ in entries}) != len(entries) or
+                    any(not 1 <= o <= rows[2] or not 1 <= start <= rows[member_table] + 1
+                        for o, start in entries) or
+                    any(a[1] > b[1] for a, b in zip(entries, entries[1:])) or
+                    (rows[member_table] and (not entries or entries[0][1] != 1))):
+                raise ValueError('Invalid property/event map.')
+            maps[member_table] = {o: (start, entries[j + 1][1] if j + 1 < len(entries)
+                                       else rows[member_table] + 1) for j, (o, start) in enumerate(entries)}
+        semantics, associated_methods = {}, {}
+        for j in range(rows[24]):
+            at = offsets[24] + j * sizes[24]
+            flag, method = number('H', at), integer(at + 2, index(6))
+            association = integer(at + 2 + index(6), coded(1, (20, 23)))
+            prop, tag = association >> 1, association & 1
+            if not 1 <= prop <= rows[23 if tag else 20] or not 1 <= method <= rows[6]:
+                raise ValueError('Invalid associated accessor.')
+            associated_methods[method] = associated_methods.get(method, 0) + 1
+            if tag:
+                semantics.setdefault(prop, {}).setdefault(flag, []).append(method)
+
+        def method_row(row, accessor=False):
+            at = offsets[6] + (row - 1) * sizes[6]
+            flags = number('H', at + 6)
+            name = string(integer(at + 8, string_size))
+            if (row in generic_methods or bool(flags & 0x800) != accessor or
+                    associated_methods.get(row, 0) != (1 if accessor else 0)):
+                return None
+            static = bool(flags & 0x10)
+            sig = signature(integer(at + 8 + string_size, blob_size), {0 if static else 0x20})
+            if sig is None:
+                return None
+            return name, flags, static, sig[1], sig[2]
+
+        output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
+        for owner, requested in identity_requests.items():
+            owners = [j for j in range(1, len(definitions)) if definitions[j] == owner]
+            if not owners:
+                continue
+            groups = output['defined'][owner] = {}
+            if len(owners) != 1 or details[owners[0]][0] & 7 != 1 or owners[0] in generic_types:
+                groups.update({name: None for name in requested})
+                continue
+            o = owners[0]
+            _, _, field_start, method_start = details[o]
+            end_fields, end_methods = details[o + 1][2:] if o + 1 < len(details) else (rows[4] + 1, rows[6] + 1)
+            fields = {string(integer(offsets[4] + (r - 1) * sizes[4] + 2, string_size))
+                      for r in range(field_start, end_fields)}
+            events = {string(integer(offsets[20] + (r - 1) * sizes[20] + 2, string_size))
+                      for r in range(*maps[20].get(o, (0, 0)))}
+            for name in requested:
+                groups[name] = None
+                if name in fields or name in events or name in nested.get(o, ()):
+                    continue
+                method_rows = []
+                for row in range(method_start, end_methods):
+                    at = offsets[6] + (row - 1) * sizes[6]
+                    if (string(integer(at + 8, string_size)) == name and
+                            number('H', at + 6) & 7 == 6):
+                        method_rows.append(row)
+                props = [r for r in range(*maps[23].get(o, (0, 0)))
+                         if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
+                if method_rows and props:
+                    continue
+                if method_rows:
+                    members, signatures = [], set()
+                    for row in method_rows:
+                        info = method_row(row)
+                        if not info or name.startswith('.'):
+                            break
+                        _, _, static, result, args = info
+                        key = static, args
+                        if key in signatures:
+                            break
+                        signatures.add(key)
+                        members.append({'kind': 'method', 'name': name, 'static': static,
+                                        'return_type': result, 'parameter_types': list(args),
+                                        'metadata_token': 0x06000000 | row})
+                    if len(members) == len(method_rows):
+                        groups[name] = members
+                elif len(props) == 1:
+                    prop = props[0]
+                    at = offsets[23] + (prop - 1) * sizes[23]
+                    sig = signature(integer(at + 2 + string_size, blob_size), {0x08, 0x28})
+                    accessors = semantics.get(prop, {})
+                    if (not sig or sig[1] == 'System.Void' or sig[2] or
+                            set(accessors) not in ({2}, {1, 2}) or any(len(v) != 1 for v in accessors.values()) or
+                            any(not method_start <= v[0] < end_methods for v in accessors.values())):
+                        continue
+                    static, result = sig[0] == 0x08, sig[1]
+                    getter = accessors[2][0]
+                    gi = method_row(getter, accessor=True)
+                    if (not gi or gi[0] != 'get_' + name or gi[1] & 7 != 6 or gi[2:] != (static, result, ())):
+                        continue
+                    setter = accessors.get(1, [None])[0]
+                    setter_public = None
+                    if setter is not None:
+                        si = method_row(setter, accessor=True)
+                        if not si or si[0] != 'set_' + name or si[2:] != (static, 'System.Void', (result,)):
+                            continue
+                        setter_public = si[1] & 7 == 6
+                    groups[name] = [{'kind': 'property', 'name': name, 'static': static,
+                                     'return_type': result, 'parameter_types': [],
+                                     'metadata_token': 0x17000000 | prop,
+                                     'getter_token': 0x06000000 | getter,
+                                     'setter_token': (0x06000000 | setter) if setter is not None else None,
+                                     'setter_public': setter_public}]
+        return output
 
     # Method-level ExtensionAttribute is a complete collision inventory for
     # C# extension lookup, including internal types and duplicate type names.

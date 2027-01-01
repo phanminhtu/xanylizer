@@ -348,6 +348,19 @@ or an empty result. It does not measure how many calls were skipped.
 
 `python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file FILE --diff` produces insertion offsets and an optional diff for supported identity hints. It checks source hashes and preserves the original encoding and line endings. The target declaration may be in another partial-type file. The command never writes source and does not establish compiler binding. Existing named arguments, unsupported overloads and conditional types are skipped. The Roslyn `replace --named-arguments` path remains available for broader cases.
 
+
+An independent opt-in read-only mode uses an existing fresh Python Syntax V2
+index: `named-preview PROJECT.csproj --evaluated msbuild.json --file FILE
+--syntax-index analysis-out/python-syntax/index.json --diff`. The mode verifies
+the evaluated compile list, constants, source hashes and indexed cross-type
+source invocation/declaration anchors. Initially it supports direct ordinary
+calls through explicit source-class parameters, exact primitive identity
+arguments and one complete public non-generic required positional signature.
+Unknown, inherited/competing groups, named/optional/ref/params arguments,
+ambiguous lexical scopes and conditional files are skipped. The output is
+explicitly candidate-only, never validates or applies edits, and does not
+change the legacy preview or compiler-validated application route.
+
 `named-apply-python` adds a compiler-validated application path for those
 Python plans. Supply a fresh semantic index, an MSBuild export and the
 Xanylizer validator DLL. Running through the .NET tool supplies the DLL.
