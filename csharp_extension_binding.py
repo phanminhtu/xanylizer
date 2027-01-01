@@ -258,6 +258,8 @@ class ExtensionBindings:
         self.concurrent_bag_sequence_shapes = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
+        self.array_returns = {}
+        self.array_zero_receivers = {}
         self.byte_vector_returns = set()
         self.object_byte_vector_returns = set()
         self.private_byte_vector_zero = set()
@@ -528,6 +530,32 @@ class ExtensionBindings:
                 self.zero_input_func_shapes[location] = nominal
                 if zero_input_func_returns_type_parameter(method, raw, codec):
                     self.zero_input_func_result_shapes[location] = nominal
+        def exact_vector(kind):
+            if not bindings or not kind or kind.type != 'array_type' or kind.has_error:
+                return None
+            rank, element = kind.child_by_field_name('rank'), kind.child_by_field_name('type')
+            if (not rank or not element or element.type == 'array_type' or
+                    raw[rank.start_byte:rank.end_byte].decode(codec) != '[]'):
+                return None
+            value = bindings.value_type(element, raw, codec, owner, method, aliases or {})
+            return value if value in PRIMITIVES or (value and value.startswith('@') and
+                         bindings.exact_pair_slot(owner, value[1:])) else None
+
+        if simple and full_signature and not method.has_error:
+            vector = exact_vector(method.child_by_field_name('returns'))
+            if vector:
+                self.array_returns[location] = vector
+        if (not generic and len(rows) == 1 and 'static' in modifiers and
+                modifiers & {'public','internal'} and not modifiers & {'private','protected'} and
+                '+' not in owner and chr(96) not in owner and not method.has_error and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and
+                not any(c.type == '=' for c in rows[0].children) and not params and
+                not any(c.type in ('type_parameter_constraints_clause','explicit_interface_specifier')
+                        for c in method.named_children)):
+            vector = exact_vector(receiver_node)
+            if vector:
+                self.array_zero_receivers[location] = vector
         result = primitive_type(method.child_by_field_name('returns'), raw, codec)
         if simple and full_signature and result:
             self.scalar_returns[location] = result
@@ -544,6 +572,91 @@ class ExtensionBindings:
         self.methods.setdefault(name, []).append((namespace, location, receiver, arity,
                                                   bool(supported), signature, known_other, receiver_type,
                                                   bool(simple or full_signature), required, full_signature))
+
+    def result_array_scope_safe(self, name, namespaces, owner, bindings):
+        from csharp_assembly_types import valid_extension_namespace
+        array, obj = bindings.external_types.get('System.Array'), bindings.external_types.get('System.Object')
+        return bool(array and array[0] == 'class' and array[1][:1] == ('System.Object',) and
+                    obj and obj[0] == 'class' and not obj[1] and namespaces and '' in namespaces and
+                    self.global_scope_complete and not self.static_import and
+                    bindings.source_extension_inventory_complete and
+                    all(valid_extension_namespace(scope) for scope in namespaces) and
+                    not any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) and
+                    name not in ARRAY_MEMBERS | OBJECT_MEMBERS and
+                    'System.Array' not in bindings.types and 'System.Object' not in bindings.types and
+                    bindings.external_extension_safe((owner,'external::System.Array'), name) and
+                    cli_extension_absent(name, bindings, namespaces))
+
+    def resolve_exact_array_zero(self, name, element, owner, namespaces, bindings):
+        """A unique ordinary concrete vector receiver with zero arguments."""
+        if not element or not self.result_array_scope_safe(name,namespaces,owner,bindings):
+            return None
+        rows = [row for row in self.methods.get(name,()) if row[0] in namespaces and
+                not (row[8] and row[9] > 0)]
+        return (rows[0][1] if len(rows)==1 and
+                self.array_zero_receivers.get(rows[0][1]) == element else None)
+
+    def exact_array_zero_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        if not self.array_zero_receivers or not namespaces or not receiver or node.has_error:
+            return None
+        fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        member = fn.child_by_field_name('name') if fn and fn.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if not any(row[0] in namespaces and row[1] in self.array_zero_receivers for row in self.methods.get(name,())):
+            return None
+        element = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
+        return self.resolve_exact_array_zero(name,element,owner,namespaces,bindings) if element else None
+
+    def deferred_source_array_consumer(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Prepare a consumer, but never infer or rank the producer overload.
+
+        The collector may know a uniform closed return element for every
+        possible visible source extension declaration. Only the exact
+        producer edge selected by ordinary deferred binding can authorize
+        the consumer edge; do not install speculative callback context.
+        """
+        if (not self.array_returns or not namespaces or not receiver or receiver.type != 'invocation_expression' or
+                node.has_error or receiver.has_error or method.type not in ('method_declaration','constructor_declaration')):
+            return None
+        fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        member = fn.child_by_field_name('name') if fn and fn.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or not args:
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if name not in self.methods or not self.result_array_scope_safe(name,namespaces,owner,bindings):
+            return None
+        count = sum(c.type == 'argument' for c in args.named_children)
+        if count not in (0,1):
+            return None
+        producer, producer_args = receiver.child_by_field_name('function'), receiver.child_by_field_name('arguments')
+        called = producer.child_by_field_name('name') if producer and producer.type == 'member_access_expression' else None
+        if not called or called.type != 'identifier' or not producer_args:
+            return None
+        producer_name = raw[called.start_byte:called.end_byte].decode(codec).removeprefix('@')
+        producer_count = sum(c.type == 'argument' for c in producer_args.named_children)
+        possible = [row for row in self.methods.get(producer_name,()) if row[0] in namespaces and
+                    not (row[8] and (producer_count < row[9] or
+                         producer_count > row[3] and not (row[10] and row[10].params)))]
+        if not possible or any(row[1] not in self.array_returns for row in possible):
+            return None
+        elements = {self.array_returns[row[1]] for row in possible}
+        if len(elements) != 1:
+            return None
+        element = next(iter(elements))
+        if count == 0:
+            location = self.resolve_exact_array_zero(name,element,owner,namespaces,bindings)
+        else:
+            shape = lambda_action_shape(node,element,method,owner,raw,codec,bindings,aliases,namespaces)
+            if not shape or shape[0] != 1:
+                return None
+            non_generic_safe = shape[2] or array_action_object_key_or_unused(
+                node,method,owner,raw,codec,bindings,aliases,namespaces,element)
+            location = self.resolve_array(name,count,namespaces,non_generic_safe)
+        if not location:
+            return None
+        return called, frozenset(row[1] for row in possible), element, location
 
     def resolve_string_sequence(self, name, actual, count, namespaces, arguments, bindings):
         """Resolve a proven string collection sequence vs object extension overloads."""
@@ -3549,10 +3662,17 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
         reference = owner, 'external::System.Type'
     else:
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
-        if not root or root[0] != 'type':
-            return None
-        reference = bindings.receiver_reference(root, owner)
-    if not reference or not reference[1].startswith('external::'):
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference and receiver.type in ('identifier', 'member_access_expression'):
+        # An exact source field/getter with external nominal static type
+        # may not appear in the ordinary local receiver table. Reuse its
+        # lexical/source access proof; an unknown local is not a member.
+        value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases or {})
+        if (value and value.startswith('@external::') and value[11:] not in bindings.types and
+                bindings.external_types.get(value[11:], (None,))[0] == 'class'):
+            reference = owner, value[1:]
+    if (not reference or not reference[1].startswith('external::') or
+            reference[1][10:] in bindings.types):
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
     if not bindings.external_array_overloads(reference, spelling):
@@ -4747,6 +4867,40 @@ def string_split_indexer_type(node, infer, raw, codec):
     return None
 
 
+def math_scalar_result(node, method, owner, raw, codec, bindings, aliases, infer):
+    """A complete ordinary CLR Math method group and one exact scalar formal."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+
+    if node.has_error or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        return None
+    function = node.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+        return None
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    info = bindings.external_types.get('System.Math')
+    if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
+            'System.Math' in bindings.types or 'System.Object' in bindings.types or
+            len(info) <= 23 or not isinstance(info[23], dict) or
+            spelling not in info[2] or not any(key.startswith(spelling + '(') for key in info[23])):
+        return None
+    name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    if (lexical is None or scoped is None or name in lexical or name in scoped or
+            method.type == 'property_declaration' and name == 'value' or bindings.static_imports(method) or
+            bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False) or
+            bindings.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Math'):
+        return None
+    values = positional_primitive_arguments(node, infer)
+    if values is None or len(values) != 1 or values[0] not in SCALAR_TYPES:
+        return None
+    result = info[23].get(spelling + '(' + values[0] + ')')
+    return result if result in SCALAR_TYPES else None
+
+
 def path_root_result(node, method, owner, raw, codec, bindings, aliases, infer):
     """Exact System.IO.Path.GetPathRoot(string) on an unshadowed type name."""
     from csharp_receiver_binding import local_names, anonymous_shadows
@@ -5118,6 +5272,12 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             if (nullable and nullable[1].startswith('#') and nullable[1].endswith('?') and
                     not any(c.type == 'argument' for c in arguments.named_children)):
                 return nullable[1][1:-1]
+            if receiver and receiver.type == 'identifier':
+                result = math_scalar_result(node, method, owner, raw, codec, bindings, aliases or {},
+                                            lambda operand: primitive_receiver(
+                                                operand, method, owner, raw, codec, bindings, aliases, extension_context))
+                if result:
+                    return result
             if receiver and name(function.child_by_field_name('name')) == 'GetPathRoot':
                 result = path_root_result(node, method, owner, raw, codec, bindings, aliases or {},
                                           lambda operand: primitive_receiver(
@@ -5392,6 +5552,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     return None
             if parameters and parameters.type == 'implicit_parameter' and name(parameters) == spelling:
                 iteration = bindings.linq_parameter(current, method, owner, raw, codec, aliases or {})
+                if iteration and iteration[0] == 'type' and iteration[1][1].startswith('#'):
+                    kind = iteration[1][1][1:]
+                    return kind if kind in PRIMITIVES else None
                 if iteration and iteration[0] == 'linq_iteration' and iteration[1][2] not in bindings.linq_methods:
                     root, caller, _ = iteration[1]
                     ref = bindings.receiver_reference(root, caller)

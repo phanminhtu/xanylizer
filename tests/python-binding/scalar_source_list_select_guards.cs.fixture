@@ -1,0 +1,18 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+ public class Filter {
+  public List<object> Values { get; set; } // target:values
+ }
+ public static class Ext {
+  public static string ToText(this object value) => ""; // target:objectToText
+  public static string ToText(this string value) => value; // target:stringToText
+  public static IEnumerable<string> Select(this List<object> values, Func<string,string> selector) => new string[0]; // target:customSelect
+ }
+ public class Store {
+  public string Query(Filter filter) {
+   return string.Join(", ", filter.Values.Select(name => name.ToText())); // read:values
+  }
+ }
+}

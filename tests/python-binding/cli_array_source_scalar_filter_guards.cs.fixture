@@ -1,0 +1,17 @@
+using System.Data;
+namespace Sample {
+ public class Result { public bool HasAnything() => true; }
+ public class LocalTable {
+  public Result Select(string value) => new Result(); // target:localSelect
+ }
+ public class Store {
+  public DataTable Table { get; set; }
+  public bool Run() {
+   var Table = new LocalTable();
+   return Table.Select("").HasAnything(); // call:localSelect
+  }
+ }
+ public static class Extensions {
+  public static bool HasAnything<T>(this T[] rows) => true; // target:has
+ }
+}

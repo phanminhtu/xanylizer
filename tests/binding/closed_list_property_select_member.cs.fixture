@@ -1,0 +1,20 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace N {
+    class Part {
+        public string Label { get; set; } // target:label
+    }
+    class Order {
+        public List<Part> Parts { get; set; } = new List<Part>(); // target:parts
+    }
+    class Reader {
+        Order order = new Order(); // target:order
+        void Run() {
+            var result = order.Parts // read:order,parts
+                .Select(item => item.Label); // read:label
+        }
+    }
+    class Unrelated {
+        public string Select() => "";
+    }
+}

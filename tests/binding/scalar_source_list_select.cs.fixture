@@ -1,0 +1,21 @@
+using System.Collections.Generic;
+using System.Linq;
+namespace Sample {
+ public class Filter {
+  public List<object> Values { get; set; }
+  public List<string> Labels { get; set; }
+ }
+ public static class Ext {
+  public static string ToText(this object value) => ""; // target:objectToText
+  public static string ToText(this string value) => value; // target:stringToText
+ }
+ public class Store {
+  public static string QuoteIdentifier(string value) => value; // target:quote
+  public string Query(Filter filter) {
+   return string.Join(", ", filter.Values.Select(name => QuoteIdentifier(name.ToText()))); // call:quote,objectToText
+  }
+  public string QueryLabels(Filter filter) {
+   return string.Join(", ", filter.Labels.Select(name => QuoteIdentifier(name.ToText()))); // call:quote,stringToText
+  }
+ }
+}

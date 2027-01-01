@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -746,6 +746,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     nearest_using_arguments = {}
     source_extensions = []
+    deferred_array_consumers = []
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
     own_delegate_events = {}
@@ -1052,6 +1053,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        # An exact ordinary own method may return a CLR
+                        # class. Keep every competing source declaration as
+                        # a row, including unsupported/unknown signatures.
+                        external_row = None
+                        if (supported and not node.has_error and 'static' not in modifiers and
+                                reference and reference[1].startswith('external::') and
+                                reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class'):
+                            sig = scalar_signature(node, projected, codec, bindings=bindings, owner=owner, aliases=aliases)
+                            if (sig is not None and not sig.generic_arity and not sig.params and not sig.constraints and
+                                    not any(sig.optional) and not any(sig.modes)):
+                                external_row = sig, '@' + reference[1]
+                        if external_row is not None:
+                            bindings.own_external_nominal_returns.setdefault((owner, spelling), []).append(external_row)
+
                         if (supported and not node.has_error and 'static' not in modifiers and
                                 returns.type in ('generic_name', 'qualified_name')):
                             value = bindings.value_type(returns, projected, codec, owner, node, aliases)
@@ -2153,6 +2169,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                                   bindings, owner, aliases) or
                                                                  contextual_scalar_arguments(parent_node.parent, parent, owner,
                                                                                              projected, codec, bindings, aliases))
+                                    if called and call_count == 1 and qualifier_name in ('IsInstanceOfType', 'GetProperties'):
+                                        args = parent_node.parent.child_by_field_name('arguments')
+                                        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+                                        if (len(rows) == 1 and rows[0].type == 'argument' and
+                                                not rows[0].child_by_field_name('name') and
+                                                len([c for c in rows[0].children if c.type != 'comment']) == 1 and
+                                                not parent_node.parent.has_error and
+                                                bindings.same_external_nominal_type(
+                                                    (owner, 'external::System.Type'),
+                                                    bindings.reference(node, owner, parent, projected, codec, aliases))):
+                                            # This token proves syntax only, never an argument type.
+                                            scalar_call_arguments = ('ordinary-one-argument',)
                                     qualifier = (qualifier_name, called, location['line'], location['column'],
                                                  bindings.reference(node, owner, parent, projected, codec, aliases), call_count,
                                                  point_argument, scalar_call_arguments)
@@ -2228,6 +2256,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                               at['line'], at['column'], enclosing['line'], enclosing['column'],
                               None, 'unqualified', arity, argument_count(node)))
                 continue
+            if receiver is not None and arity is None and not field_initializer and projected[name.start_byte:name.end_byte].decode(codec) == 'ForEach':
+                list_action = bindings.concrete_list_property_action_parameter(node, parent, owner, projected, codec, aliases)
+                if list_action:
+                    expression, parameter, reference = list_action
+                    bindings.contextual_parameters[expression.id] = parameter, reference
+                    # The exact external instance method wins over every
+                    # source extension; there is no source invocation edge.
+                    continue
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
             if source_action:
@@ -2351,6 +2387,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'], None,
                                   receiver.type, None, 0))
                     continue
+                exact_array_zero = (extensions.exact_array_zero_call(node, receiver, parent, owner, projected, codec,
+                                    bindings, aliases, extension_scope(owner,node))
+                                    if arity is None and not field_initializer else None)
+                if exact_array_zero:
+                    at = source_position(raw,name,codec,file)
+                    enclosing = source_position(raw,member,codec,file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension',exact_array_zero),'.' + spelling,owner,file,
+                                  at['line'],at['column'],enclosing['line'],enclosing['column'],None,receiver.type,None,0))
+                    continue
                 array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases,
                                                         extension_scope(owner, node))
                                if not field_initializer else None)
@@ -2386,6 +2432,20 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
+                if arity is None and not field_initializer and receiver.type == 'invocation_expression':
+                    prepared = extensions.deferred_source_array_consumer(
+                        node,receiver,parent,owner,projected,codec,bindings,aliases,extension_scope(owner,node))
+                    if prepared:
+                        called, producer_locations, element, location = prepared
+                        producer_at = source_position(raw,called,codec,file)
+                        at = source_position(raw,name,codec,file)
+                        enclosing = source_position(raw,member,codec,file)
+                        deferred_array_consumers.append(((owner,file,producer_at['line'],producer_at['column']),
+                                                         producer_locations,element,location,
+                                                         (owner,file,at['line'],at['column']),
+                                                         (owner,file,enclosing['line'],enclosing['column'])))
+                    # The ordinary collector still runs below. A successful
+                    # existing binding must never be replaced by this route.
                 if arity is None and not field_initializer and receiver.type == 'member_access_expression':
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                     enum_target = extensions.source_enum_constant_call(
@@ -2794,6 +2854,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 ordinary_arguments = (own_params_capture_argument(
                     node, parent, projected, codec, bindings, owner, aliases) or
                     own_fixed_capture_arguments(node, parent, projected, codec, bindings, owner, aliases))
+            if ordinary_arguments is None and arity is None:
+                ordinary_arguments = single_nominal_source_arguments(node, parent, projected, codec, bindings,
+                                                                      owner, aliases)
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] == 'type'):
                 ordinary_arguments = switch_ref_field_arguments(node, parent, projected, codec,
@@ -3924,12 +3987,32 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         # need a call-site map. Reuse the already selected symbol, not a new
         # name/count-only overload guess for the result receiver.
         result_sites = {receiver[1][0] for receiver, *_ in accesses if receiver[0] in ('bound_call_result', 'bound_local_call_result')}
+        for producer_site, _, _, _, outer_site, _ in deferred_array_consumers:
+            result_sites.update((producer_site,outer_site))
         bound_results = {}
         if result_sites:
             for declaring, target_id, caller, _, source_file, source_line, source_column, kind in edges:
                 site = caller, source_file, source_line, source_column
                 if kind == 0 and site in result_sites:
                     bound_results.setdefault(site, set()).add((declaring, target_id))
+        for producer_site, allowed, element, location, outer_site, enclosing_site in deferred_array_consumers:
+            selected = bound_results.get(producer_site, ())
+            if len(selected) != 1 or bound_results.get(outer_site):
+                continue
+            producer_owner, producer_id = next(iter(selected))
+            producer_row = rows_by_owner[producer_owner][producer_id]
+            if producer_row[1] != 'Method':
+                continue
+            producer_location = producer_owner,*producer_row[2:5]
+            if producer_location not in allowed or extensions.array_returns.get(producer_location) != element:
+                continue
+            target_owner = location[0]
+            target_id = ids.get(location)
+            enclosing = ids.get(enclosing_site)
+            owner,file,line,column = outer_site
+            if target_id is not None and enclosing is not None:
+                edges.append((target_owner,target_id,owner,enclosing,file,line,column,0))
+                bound_results.setdefault(outer_site,set()).add((target_owner,target_id))
         for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
             if receiver[0] in ('bound_call_result', 'bound_local_call_result'):
                 site, fallback = receiver[1]

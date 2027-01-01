@@ -1,0 +1,21 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+namespace Sample {
+ public class Query {
+  public List<object> Terms { get; set; }
+  public string Filter() => ""; // target:filter
+ }
+ public class Store {
+  public DataTable Table { get; set; }
+  public Type Reflected { get; set; }
+  public bool HasProperties() => Reflected.GetProperties().HasAnything(); // call:has
+  public bool HasAny(object value) {
+   var parameters = new Query { Terms = new() { value } };
+   return Table.Select(parameters.Filter()).HasAnything(); // call:filter,has
+  }
+ }
+ public static class Extensions {
+  public static bool HasAnything<T>(this T[] rows) => rows.Length > 0; // target:has
+ }
+}

@@ -178,5 +178,53 @@ class NominalCallbackArgumentTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 1)
 
+class SelectedSourceArrayResultTests(unittest.TestCase):
+    def test_unknown_or_different_producer_and_consumer_abstain(self):
+        fixture = ROOT / 'tests/binding/extension_selected_source_array_result.cs.fixture'
+        source = fixture.read_text()
+        metadata = json.loads(fixture.with_name('extension_selected_source_array_result.json').read_text())
+        for problem in ('nonarray_return','different_element','instance_producer',
+                        'cli_consumer','concrete_overload','array_metadata'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                if problem in ('nonarray_return','different_element','instance_producer'):
+                    text = text.replace('// call:each','// skip').replace('.HasRows(); // call:has','.HasRows(); // skip',1)
+                    if problem == 'nonarray_return':
+                        text = text.replace('static class Producers {', '''
+    static class Producers {
+        public static object RowsFor(this DataTable table, int query) => null;''')
+                    elif problem == 'different_element':
+                        text = text.replace('static class Producers {', '''
+    static class Producers {
+        public static int[] RowsFor(this DataTable table, int query) => null;''')
+                    else:
+                        text = text.replace('public DataTable Table { get; set; }','public ProducerOwner Table { get; set; }')
+                        text = text.replace('static class Producers {','''
+    public class ProducerOwner {
+        public DataRow[] RowsFor(string query) => new DataRow[0]; // target:instance
+    }
+    static class Producers {''')
+                        text = text.replace('RowsFor(this DataTable table, string query) => table.Select(query)',
+                                            'RowsFor(this ProducerOwner table, string query) => new DataRow[0]')
+                        text = text.replace('// call:producer','// call:instance')
+                elif problem == 'cli_consumer':
+                    data['System.Object'][22].append('Each')
+                    data['System.Object'][26]['Each'] = ['System']
+                    text = text.replace('// call:each','// skip')
+                elif problem == 'concrete_overload':
+                    text = text.replace('static class Consumers {', '''
+    static class Consumers {
+        public static bool HasRows(this object value) => false;''')
+                    text = text.replace('// call:has','// skip')
+                else:
+                    data.pop('System.Array')
+                    text = text.replace('// call:each','// skip').replace('// call:has','// skip')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 5)
+
+
 if __name__ == '__main__':
     unittest.main()

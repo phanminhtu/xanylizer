@@ -143,6 +143,55 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_switch_section_ref_scalar_local_requires_same_case_mutability_and_exact_mode(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/switch_section_ref_scalar_local.cs.fixture'
+        source = original.read_text().replace('// call:ref', '// skip')
+        metadata = original.with_name('switch_section_ref_scalar_local.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            for variant in (
+                    source.replace('string result = "";','var result = "";'),
+                    source.replace('string result = "";','const string result = "";'),
+                    source.replace('string result = "";','string result;'),
+                    source.replace('string result = "";','string result = ""; break; case "Other":'),
+                    source.replace('ref string result,','out string result,'),
+                    source.replace('foreach (DataRow row in tb.Rows)', 'foreach (DataRow result in tb.Rows)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
+    def test_nominal_source_argument_fallback_requires_exact_complete_return_and_capture(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/exact_nominal_argument_source_result.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('exact_nominal_argument_source_result.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            getter_skip = source.replace(': Receive( // call:stream', ': Receive( // skip')
+            wrap_skip = source.replace('return Receive( // call:stream', 'return Receive( // skip')
+            capture_skip = source.replace('// call:row', '// skip')
+            uri_skip = source.replace('// call:uri', '// skip')
+            for variant in (
+                    getter_skip.replace('internal Stream ClientStream', 'private Stream ClientStream'),
+                    wrap_skip.replace('private Stream Wrap(Stream item)', 'private object Wrap(Stream item)'),
+                    wrap_skip.replace('private Stream Wrap(Stream item) => item;', 'private Stream Wrap(Stream item) => item; private Stream Wrap<T>(T item) => null;').replace('// call:wrap',''),
+                    capture_skip.replace('DataRow sale =', 'var sale ='),
+                    capture_skip.replace('rows.Visit(element =>', 'rows.Visit(static element =>'),
+                    source.replace('// call:uri', '// call:obj').replace('class DerivedClient : HttpClient {}', 'class DerivedClient : HttpClient { public new object BaseAddress {get;} }')):
+                case.write_text(variant)
+                self.assertGreaterEqual(run_case(case), 5)
+            metadata['System.Net.Http.HttpClient'][4] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(uri_skip)
+            self.assertGreaterEqual(run_case(case), 5)
+
     def test_captured_for_tuple_key_requires_lexical_int_and_native_string_result(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -619,6 +668,50 @@ class SyntaxIndexTests(unittest.TestCase):
                         source.replace('value, edit);', 'value: value, edit: edit);')):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
+
+    def test_direct_list_property_select_requires_complete_framework_and_no_source_extension(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/closed_list_property_select_member.cs.fixture'
+        metadata_path = fixture.with_name('closed_list_property_select_member.json')
+        source = fixture.read_text(encoding='utf-8').replace('// read:label', '// skip')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source + '\nnamespace N { static class Rival { public static string Select<T>(this IEnumerable<T> rows, System.Func<T,string> selector) => ""; } }', encoding='utf-8')
+            self.assertEqual(run_case(case), 2)
+            case.write_text(source, encoding='utf-8')
+            metadata['System.Linq.Enumerable'][31].pop('Select')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(run_case(case), 2)
+
+    def test_concrete_list_property_action_requires_exact_cli_instance_and_delegate(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/closed_list_property_instance_action.cs.fixture'
+        metadata_path = fixture.with_name('closed_list_property_instance_action.json')
+        source = fixture.read_text(encoding='utf-8').replace('// write:label', '// skip').replace('// read:name,qty', '// skip')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            case.write_text(source, encoding='utf-8')
+            name = 'System.Collections.Generic.List' + chr(96) + '1'
+            for bad in ('slot', 'delegate', 'type_shadow'):
+                metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+                if bad == 'slot':
+                    metadata[name][39] = {}
+                elif bad == 'delegate':
+                    metadata.pop('System.Action' + chr(96) + '1')
+                else:
+                    # A class with an identically named non-CLR List must
+                    # not receive this concrete CLR instance proof.
+                    case.write_text(source + '\nnamespace N { class List<T> {} }', encoding='utf-8')
+                info.write_text(json.dumps(metadata), encoding='utf-8')
+                self.assertEqual(run_case(case), 3)
 
     def test_own_fieldlike_event_delegate_invoke_declines_unproved_values(self):
         import runpy

@@ -557,6 +557,7 @@ class ReceiverBindings:
         self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.own_external_nominal_returns = {}
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
@@ -1856,6 +1857,35 @@ class ReceiverBindings:
         if not called and self.external_member((value[0], 'external::' + target), name):
             return True
         if called and count != 0:
+            # A same-name source Type value is needed for these complete
+            # CLR instance-only method groups. The operand need not have a
+            # proved static type to identify the receiver: neither the
+            # declaring type nor its base declares a same-name static member.
+            if (target == 'System.Type' and count == 1 and arguments == ('ordinary-one-argument',) and
+                    name in ('IsInstanceOfType', 'GetProperties')):
+                info = self.external_types.get(target, ())
+                if not info or info[0] != 'class' or name not in info[2]:
+                    return False
+                group = (info[11].get(name) if name == 'IsInstanceOfType' and len(info) > 11 else
+                         info[5].get(name) if name == 'GetProperties' and len(info) > 5 else None)
+                if not group or len(group) != 2:
+                    return False
+                expected = (('bool', {('object',)}) if name == 'IsInstanceOfType' else
+                            ('@external::System.Reflection.PropertyInfo', {(), ('@external::System.Reflection.BindingFlags',)}))
+                signatures = tuple(tuple(row) for row in group[1])
+                if group[0] != expected[0] or len(signatures) != len(expected[1]) or set(signatures) != expected[1]:
+                    return False
+                current, seen = (info[1][0] if info[1] else None), {target}
+                while current and current not in seen:
+                    base = self.external_types.get(current, ())
+                    if (not base or current in self.types or base[0] != 'class' or name in base[2] or
+                            len(base) > 15 and name in base[15]):
+                        return False
+                    if current == 'System.Object':
+                        return not base[1]
+                    seen.add(current)
+                    current = base[1][0] if base[1] else None
+                return False
             # Exact DateTime formatting overload: all declared ToString
             # signatures are non-static CLI instance methods in slot 11.
             # Only the actual string argument and exact nominal identity
@@ -2857,7 +2887,44 @@ class ReceiverBindings:
         values = closed_source_indexer_arguments(node, method, owner, raw, codec, self, aliases)
         match = self.closed_source_indexer_match(reference, self.source_indexers.get(target), values, 1, owner)
         result = self.substitute(reference, match[4]) if match else None
-        return result if result and '!' not in result[1] else None
+        return (result if result and '!' not in result[1] else
+                self.keyed_source_indexer_result(reference, values, owner))
+
+    def keyed_source_indexer_result(self, reference, arguments, caller):
+        """Exact inherited numeric indexers of a closed source KeyedCollection."""
+        if (not reference or arguments not in (['long'], ['int']) or
+                any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ()))):
+            return None
+        target = self.resolve(reference)
+        base = self.bases.get(target)
+        if (target not in self.classes or target in self.incomplete_type_bases or not base or
+                self.type_bases.get(target) != [base]):
+            return None
+        # Every direct source indexer must have a known string-only
+        # parameter, which cannot accept an Int32 or Int64 key. Keep other
+        # source overloads and unsupported signatures excluded.
+        rows = self.source_indexers.get(target, ())
+        if not rows or any(row[1] != ['string'] for row in rows):
+            return None
+        specialized = self.substitute(reference, base)
+        parts = generic_parts(specialized[1]) if specialized else None
+        keyed = 'System.Collections.ObjectModel.KeyedCollection' + chr(96) + '2'
+        collection = 'System.Collections.ObjectModel.Collection' + chr(96) + '1'
+        info, coll, obj = (self.external_types.get(name) for name in (keyed, collection, 'System.Object'))
+        if (not parts or parts[0] != 'external::' + keyed or len(parts[1]) != 2 or
+                parts[1][0] != '#long' or any(name in self.types for name in (keyed, collection, 'System.Object')) or
+                not all(row and row[0] == 'class' for row in (info, coll, obj)) or
+                len(info) <= 9 or len(coll) <= 17 or tuple(info[9] or ()) != (1, 0) or
+                type(coll[17]) is not int or coll[17] != 0 or not info[7][0] or
+                info[7][0][0] != collection or tuple(info[7][0][1]) != (1,) or
+                coll[1][:1] != ('System.Object',) or coll[7][0] or obj[1] or
+                obj[3] != ''):
+            return None
+        # Int64 uses the exact keyed getter; Int32 can use the inherited
+        # positional getter. Both return the same substituted TItem.
+        result = caller, parts[1][1]
+        return (result if result[1].startswith('global::') and not any(c in result[1] for c in '<!~?[') and
+                self.resolve(result) in self.classes else None)
 
     def source_indexer_result_reference(self, node, method, owner, raw, codec, aliases):
         """Return the selected readable source indexer result using prepass declarations."""
@@ -9327,6 +9394,36 @@ class ReceiverBindings:
                 return 'type', (owner, element + '[]')
         return None
 
+    def direct_list_property_select_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """A direct scalar selector on an exact CLR List<T> source member chain."""
+        from csharp_method_candidates import SCALAR_TYPES
+        if (not invocation or invocation.has_error or method.type not in ('method_declaration', 'constructor_declaration') or
+                collection.type != 'member_access_expression' or expression.has_error or
+                not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'member_access_expression':
+            return None
+        root, member = body.child_by_field_name('expression'), body.child_by_field_name('name')
+        if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
+            return None
+        element = parts[1][0]
+        target = self.resolve((owner, element))
+        if not element.startswith('global::') or target not in self.classes or not self.exact_closed_nominal_slot(owner, element):
+            return None
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if self.scalar_member(target, spelling, owner, False, (owner, element)) not in SCALAR_TYPES:
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
+                                                         namespaces, allow_exact_list=True) if namespaces else None
+
     def nested_list_select_member_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
         """Prove a direct nested-class List selector used to return an enumerator."""
         if (not invocation or invocation.has_error or method.type != 'method_declaration' or
@@ -9543,6 +9640,65 @@ class ReceiverBindings:
         return self.framework_select_parameter_reference(invocation, sequence, method, owner, raw, codec, namespaces,
                                                          require_enumerable_result=True) if namespaces else None
 
+    def concrete_list_property_action_parameter(self, invocation, method, owner, raw, codec, aliases):
+        """Exact CLR instance List<T>.ForEach(Action<T>) on a proved source member."""
+        from csharp_extension_binding import lambda_action_shape
+
+        if (not invocation or invocation.has_error or
+                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration', 'indexer_declaration')):
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        collection, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not collection or collection.type not in ('identifier', 'member_access_expression') or
+                not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec) != 'ForEach'):
+            return None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        action = 'System.Action' + chr(96) + '1'
+        info, delegate, obj = (self.external_types.get(n) for n in (list_name, action, 'System.Object'))
+        if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or 'ForEach' not in info[2] or
+                len(info) <= 39 or not isinstance(info[39], dict) or type(info[39].get('ForEach')) is not int or info[39]['ForEach'] != 0 or
+                not delegate or delegate[0] != 'class' or delegate[1][:1] != ('System.MulticastDelegate',) or
+                not obj or obj[0] != 'class' or obj[1] or 'ForEach' in obj[2] or
+                any(n in self.types for n in (list_name, action, 'System.Object'))):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
+            return None
+        element = parts[1][0]
+        target = self.resolve((owner, element))
+        if (not element.startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner, element)):
+            return None
+        shape = lambda_action_shape(invocation, '@' + element, method, owner, raw, codec, self, aliases)
+        if not shape or shape[0] != 1:
+            return None
+        argument = next((c for c in args.named_children if c.type == 'argument'), None)
+        expression = next((c for c in argument.named_children if c.type == 'lambda_expression'), None) if argument else None
+        parameter = expression.child_by_field_name('parameters') if expression else None
+        if not parameter or parameter.type != 'implicit_parameter':
+            return None
+        return expression, raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@'), (owner, element)
+
+    def scalar_source_list_select_parameter_reference(self, invocation, collection, method, owner, raw, codec, aliases):
+        """Exact closed CLR List scalar slot through a source field/property selector."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        if (method.type not in ('method_declaration', 'constructor_declaration') or
+                collection.type not in ('identifier', 'member_access_expression') or
+                not self.linq_framework_import_available(invocation, 'Select')):
+            return None
+        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        parts = generic_parts(value) if value else None
+        if (not parts or parts[0] != '@external::System.Collections.Generic.List' + chr(96) + '1' or
+                len(parts[1]) != 1 or parts[1][0] not in {'#' + v for v in SCALAR_TYPES | {'object'}}):
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        return self.framework_select_parameter_reference(invocation, (owner, value[1:]), method, owner, raw, codec,
+                                                         namespaces, allow_exact_list=True) if namespaces else None
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -9556,6 +9712,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'ForEach':
+            action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
+            if action and action[0] == expression:
+                return 'type', action[2]
         if operation == 'OrderBy' and collection.type == 'identifier':
             grouped_foreach = self.ordered_group_foreach_parameter(invocation, expression, collection, method, owner, raw, codec, aliases)
             if grouped_foreach:
@@ -9564,9 +9724,15 @@ class ReceiverBindings:
         if grouped:
             return 'type', grouped
         if operation == 'Select':
+            scalar = self.scalar_source_list_select_parameter_reference(invocation, collection, method, owner, raw, codec, aliases)
+            if scalar:
+                return 'type', scalar
             nested = self.nested_list_select_member_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
             if nested:
                 return 'type', nested
+            direct = self.direct_list_property_select_reference(invocation, expression, collection, method, owner, raw, codec, aliases)
+            if direct:
+                return 'type', direct
             scoped = self.scoped_select_after_source_pipeline(invocation, expression, collection, method, owner, raw, codec, aliases)
             if scoped:
                 return 'type', scoped

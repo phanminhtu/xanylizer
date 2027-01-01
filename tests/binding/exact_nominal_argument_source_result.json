@@ -1,0 +1,229 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    false
+  ],
+  "System.IO.Stream": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    false
+  ],
+  "System.IO.MemoryStream": [
+    "class",
+    [
+      "System.IO.Stream"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    false
+  ],
+  "System.Int64": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    false
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    false
+  ],
+  "System.Data.DataTable": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Rows"
+    ],
+    "",
+    {
+      "Rows": "@external::System.Data.DataRowCollection"
+    }
+  ],
+  "System.Data.DataRowCollection": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "@external::System.Data.DataRow",
+    {},
+    {},
+    [
+      [
+        "int"
+      ]
+    ]
+  ],
+  "System.Data.DataRow": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "Item"
+    ],
+    "object",
+    {},
+    {},
+    [
+      [
+        "int"
+      ],
+      [
+        "string"
+      ],
+      [
+        "@external::System.Data.DataColumn"
+      ],
+      [
+        "int",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "string",
+        "@external::System.Data.DataRowVersion"
+      ],
+      [
+        "@external::System.Data.DataColumn",
+        "@external::System.Data.DataRowVersion"
+      ]
+    ]
+  ],
+  "System.Net.Http.HttpClient": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [
+      "BaseAddress"
+    ],
+    "",
+    {
+      "BaseAddress": "@external::System.Uri"
+    }
+  ],
+  "System.Uri": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Action`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.IEnumerable": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.IEnumerable`1": [
+    "interface",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.List`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Queue`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Stack`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.HashSet`1": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [],
+    [],
+    ""
+  ]
+}

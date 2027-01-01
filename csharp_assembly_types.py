@@ -867,6 +867,28 @@ def assembly_types(data, member_names=(), extension_methods=None):
             positions.append(position)
         return tuple(positions) if cursor == end else None
 
+    def concrete_list_action_signature(at, arity):
+        """Exact List<T>.ForEach(Action<T>) ordinary instance method signature."""
+        if not blobs or arity != 1:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if count != 1 or cursor + 3 > end or bytes(data[cursor:cursor + 3]) != b'\x01\x15\x12':
+            return None
+        encoded, cursor = compressed(cursor + 3, end)
+        count, cursor = compressed(cursor, end)
+        if (type_name(encoded) != 'System.Action' + chr(96) + '1' or count != 1 or
+                cursor >= end or number('B', cursor) != 0x13):
+            return None
+        slot, cursor = compressed(cursor + 1, end)
+        return 0 if slot == 0 and cursor == end else None
+
     def generic_linq_member_signature(at, arity, name):
         """Verify exact standard dictionary key predicate / ILookup indexer VAR slots."""
         if not blobs or arity != 2:
@@ -1162,7 +1184,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return (arity == 1 and cursor + 2 == end and
                 (number('B', cursor), number('B', cursor + 1)) == (0x03, 0x0e))
 
-    def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False):
+    def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False, native_scalar=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
             return None
@@ -1189,6 +1211,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                       0x06: 'short', 0x07: 'ushort', 0x08: 'int', 0x09: 'uint',
                       0x0a: 'long', 0x0b: 'ulong', 0x0c: 'float', 0x0d: 'double',
                       0x0e: 'string', 0x1c: 'object'}
+        if native_scalar:
+            # Native integer is distinct from int/long. Decode it only
+            # for complete overload inventories that explicitly support it.
+            primitives.update({0x18: 'nint', 0x19: 'nuint'})
 
         def read_type():
             nonlocal cursor
@@ -1307,16 +1333,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return tuple(formals) if cursor == end else None
 
-    def required_instance_formals(row, append_format=None):
-        """Exact ordinary public instance signature with no omittable formals."""
+    def required_instance_formals(row, append_format=None, static=False, native_scalar=False):
+        """Exact ordinary public signature with no omittable formals."""
         if rows[7]:
             return None
         at = offsets[6] + (row - 1) * sizes[6]
         flags = number('H', at + 6)
-        if flags & 7 != 6 or flags & (0x10 | 0x800):
+        if flags & 7 != 6 or bool(flags & 0x10) != static or flags & 0x800:
             return None
         signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
-                     method_signature(at, allow_void=True))
+                     method_signature(at, allow_void=True, static=static, native_scalar=native_scalar))
         if not signature:
             return None
         count = len(signature[1])
@@ -1709,6 +1735,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
+    list_action_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1727,6 +1754,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         overload_rows, zero_candidates = {}, set()
         generic_enumerators = []
         generic_linq_members = []
+        list_action_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -1736,6 +1764,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
         path_root_signatures, base64_signatures = [], []
+        math_static_groups = {}
         static_callback_methods, append_format_methods, static_predicate_methods = [], [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
@@ -1773,6 +1802,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         (name == 'get_Item' and definitions[i] == 'System.Linq.ILookup' + chr(96) + '2')):
                     generic_linq_members.append((name, generic_linq_member_signature(at, arity, name)
                                                  if method_flags & 7 == 6 and not method_flags & 0x10 else None))
+                if name == 'ForEach' and name in member_names and definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1':
+                    list_action_methods.append(concrete_list_action_signature(at, arity)
+                                               if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
                         name in ('op_Implicit', 'op_CheckedImplicit')):
@@ -1826,6 +1858,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if method_flags & 7 == 6:
                         base64_signatures.append(base64_signature(at) if method_flags & 0x10 and
                                                  not method_flags & 0x800 else None)
+                if definitions[i] == 'System.Math' and name in member_names and method_flags & 7 == 6:
+                    proof = (method_signature(at, static=True, native_scalar=True) if method_flags & 0x10 and
+                             not method_flags & 0x800 else None)
+                    if not proof or required_instance_formals(row, static=True, native_scalar=True) != len(proof[1]):
+                        proof = None
+                    math_static_groups.setdefault(name, []).append(proof)
                 if name == 'GetPathRoot' and definitions[i] == 'System.IO.Path' and name in member_names:
                     if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800:
                         path_root_signatures.append(method_signature(at, static=True))
@@ -1932,7 +1970,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
                             datetime_arithmetic or name == 'PointToClient' and definitions[i] == 'System.Windows.Forms.Control' or
                             name in ('StartsWith', 'EndsWith', 'Contains', 'Substring', 'Replace') and definitions[i] == 'System.String' or
-                            name == 'GetType' and definitions[i] == 'System.Object'):
+                            name == 'GetType' and definitions[i] == 'System.Object' or
+                            name == 'IsInstanceOfType' and definitions[i] == 'System.Type'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
                         if datetime_arithmetic or name in ('Substring', 'Replace') and definitions[i] == 'System.String':
@@ -2029,7 +2068,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
         info = (kind, bases, frozenset(names), indexer)
         array_methods = {}
         for name, signatures in overloads.items():
-            if all(signatures) and len({signature[0] for signature in signatures}) == 1:
+            if (all(signatures) and len({signature[0] for signature in signatures}) == 1 and
+                    (definitions[i] != 'System.Type' or name != 'GetProperties' or
+                     name not in non_method_names and name not in nested_names.get(i, ()) and
+                     name not in events_by_owner.get(i, {}))):
                 array_methods[name] = (signatures[0][0], tuple(signature[1] for signature in signatures))
         if (indexer and indexer_signatures and all(signature and signature[0] == indexer and signature[1]
                                                    for signature in indexer_signatures)):
@@ -2062,8 +2104,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'Replace', 'PointToClient') or name not in non_method_names) and
-                          (name not in ('Substring', 'Replace') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
+                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'Replace', 'PointToClient', 'IsInstanceOfType') or name not in non_method_names) and
+                          (name not in ('Substring', 'Replace', 'IsInstanceOfType') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
         # An ordinary void method with one exact nominal class formal is
@@ -2177,6 +2219,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if (base64_signatures.count(1) == 1 and all(base64_signatures) and
                 'ToBase64String' not in non_method_names and 'ToBase64String' not in nested_names.get(i, ())):
             static_results['ToBase64String(byte[])'] = 'string'
+        # A complete ordinary Math overload group can prove a single
+        # positional identity conversion without inferring any other
+        # numeric conversion or guessing the result from the method name.
+        if definitions[i] == 'System.Math' and kind == 'class' and parent == 'System.Object':
+            numeric = {'int', 'long', 'float', 'double', 'decimal', 'bool', 'char'}
+            for name, signatures in math_static_groups.items():
+                if (not all(signatures) or name in non_method_names or name in nested_names.get(i, ()) or
+                        name in event_types):
+                    continue
+                for value, formals in signatures:
+                    if (len(formals) == 1 and value in numeric and formals[0] in numeric and
+                            sum(other[1] == formals for other in signatures) == 1):
+                        static_results[name + '(' + formals[0] + ')'] = value
         if static_results:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
@@ -2272,6 +2327,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_sequence_methods,)
+        if (list_action_methods == [0] and 'ForEach' not in non_method_names and
+                'ForEach' not in nested_names.get(i, ())):
+            list_action_proofs[definitions[i]] = {'ForEach': 0}
         for name in zero_candidates - non_method_names - nested_names.get(i, set()):
             group = overload_rows[name]
             if len(group) < 2:
@@ -2366,6 +2424,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:38] + ({'ConcreteInterfaces': tuple(concrete)},) + padded[39:]
+    for declaring, proof in list_action_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:39] + (proof,) + padded[40:]
     return result
 
 

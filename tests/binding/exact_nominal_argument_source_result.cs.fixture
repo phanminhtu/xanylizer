@@ -1,0 +1,53 @@
+using System;
+using System.IO;
+using System.Data;
+using System.Net.Http;
+namespace N {
+    class Request { internal Stream ClientStream {get;} = new MemoryStream(); }
+    class Wrapper : MemoryStream {}
+    class Response {
+        Request request = new Request();
+        int Receive(Stream stream) => 0; // target:stream
+        int Receive(long length) => 0; // target:long
+        private Stream Wrap(Stream item) => item; // target:wrap
+        int Std(bool chunked) { return chunked ? Receive(1L) // call:long
+            : Receive( // call:stream
+                request.ClientStream); }
+        int Zip() {
+            Wrapper wrapped = new Wrapper();
+            return Receive( // call:stream
+                Wrap(wrapped)); // call:wrap
+        }
+    }
+    class DerivedClient : HttpClient {}
+    class Model {
+        public void SetInfo(Uri row) {} // target:uri
+        public void SetInfo(DataRow row) {}
+        public void SetInfo(DataTable table) {}
+        public void SetInfo(object value) {} // target:obj
+        public void Update(DataRow row) {} // target:row
+        public void Update(ref string text, bool log=true) {}
+        public void Update(object value=null, bool log=true) {}
+    }
+    class Child : Model {}
+    class Control {
+        DerivedClient Grid = new DerivedClient();
+        void Run() {
+            Child item = new Child();
+            item.SetInfo( // call:uri
+                Grid.BaseAddress);
+        }
+        void Loop(DataTable table, DataRow[] rows) {
+            DataRow sale = table.NewRow();
+            Child item = new Child();
+            foreach (DataRow row in table.Rows)
+                rows.Visit(element => {
+                    sale[0] = element[0];
+                    item.Update(sale); // call:row
+                });
+        }
+    }
+    static class Ext {
+        public static void Visit<T>(this T[] rows, Action<T> action) {}
+    }
+}
