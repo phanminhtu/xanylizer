@@ -665,9 +665,18 @@ class ExtensionBindings:
             return None
         candidates = [row for row in self.methods.get(name, ()) if row[0] in namespaces and not (
             row[8] and (row[9] > 1 or row[3] < 1 and not (row[10] and row[10].params)))]
-        if (not candidates or len({row[0] for row in candidates}) != 1 or any(
+        if (not candidates or any(
                 not row[10] or row[10].generic_arity or row[10].params or any(row[10].modes) or
-                any(row[10].optional) for row in candidates) or not any(
+                any(row[10].optional) for row in candidates)):
+            return None
+        # A nearer namespace may declare only an unrelated CLR class
+        # extension (e.g. Image), so it does not stop extension lookup for
+        # an array.  Exclude only fully decoded, operator-free class chains
+        # before checking the remaining namespace tier; an interface,
+        # unknown conversion or applicable competitor still blocks us.
+        candidates = [row for row in candidates if not row[10] or not
+                      bindings.impossible_external_array_conversion('byte[]', row[10][0])]
+        if (len({row[0] for row in candidates}) != 1 or not any(
                 list(row[10]) == ['byte[]', 'byte[]'] for row in candidates)):
             return None
         if not self.result_array_scope_safe(name, namespaces, owner, bindings):

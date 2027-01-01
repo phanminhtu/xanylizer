@@ -2264,8 +2264,12 @@ def using_body_byte_parameter_argument(invocation, method, raw, codec, bindings,
     parameters = method.child_by_field_name('parameters')
     matches = [p for p in parameters.named_children if p.type == 'parameter' and
                (name := p.child_by_field_name('name')) and text(name, raw, codec) == text(operand, raw, codec)] if parameters else []
-    if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
-            value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'byte[]'):
+    if len(matches) != 1 or value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'byte[]':
+        return None
+    modifiers = [text(c, raw, codec) for c in matches[0].named_children if c.type == 'modifier']
+    if modifiers and (modifiers != ['this'] or
+                      matches[0] != next((p for p in parameters.named_children if p.type == 'parameter'), None) or
+                      not any(c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children)):
         return None
     current, inside_using = invocation.parent, False
     while current and current != method:
