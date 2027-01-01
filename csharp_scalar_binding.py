@@ -3843,6 +3843,33 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     text(member, raw, codec).removeprefix('@') == 'ToString' and not node.has_error):
                 instance = function.child_by_field_name('expression')
                 arguments = node.child_by_field_name('arguments')
+                if instance and instance.type == 'member_access_expression' and arguments:
+                    # Exact CLR DateTime.ToString(string) result in an
+                    # ordinary source call argument. A source getter's
+                    # declared value type and full CLI overload inventory
+                    # prove the string result, not the ToString spelling.
+                    rows = [c for c in arguments.named_children if c.type != 'comment']
+                    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+                    if (len(operands) == 1 and operands[0].type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal') and
+                            not text(operands[0], raw, codec).lower().endswith('u8') and
+                            bindings.linq_source_member_value(instance, method, owner, raw, codec, aliases or {}) ==
+                            '@external::System.DateTime'):
+                        info = bindings.external_types.get('System.DateTime', ())
+                        value_type_info = bindings.external_types.get('System.ValueType', ())
+                        obj = bindings.external_types.get('System.Object', ())
+                        provider = '@external::System.IFormatProvider'
+                        proof = info[11].get('ToString') if len(info) > 11 and isinstance(info[11], dict) else None
+                        if (info and info[0] == 'struct' and info[1][:1] == ('System.ValueType',) and
+                                'ToString' in info[2] and value_type_info and value_type_info[0] == 'class' and
+                                value_type_info[1][:1] == ('System.Object',) and obj and obj[0] == 'class' and not obj[1] and
+                                bindings.external_types.get(provider[11:], (None,))[0] == 'interface' and
+                                not {'System.DateTime', 'System.ValueType', 'System.Object', provider[11:]} & bindings.types and
+                                isinstance(proof, (tuple, list)) and len(proof) == 2 and proof[0] == 'string' and
+                                isinstance(proof[1], (tuple, list)) and len(proof[1]) == 4 and
+                                all(isinstance(row, (tuple, list)) and all(type(v) is str for v in row) for row in proof[1]) and
+                                {tuple(row) for row in proof[1]} == {(), ('string',), (provider,), ('string', provider)} and
+                                bindings.external_scalar_method_result((owner, 'external::System.DateTime'), 'ToString', ['string']) == 'string'):
+                            return 'string'
                 if instance and arguments and not any(c.type != 'comment' for c in arguments.named_children):
                     # Preserve the exact Object/String instance overload in
                     # argument position as well as extension-receiver position.

@@ -18,6 +18,39 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_datetime_format_argument_requires_exact_source_getter_and_complete_cli_group(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_datetime_format_string_argument.cs.fixture'
+        source = original.read_text().replace('// call:text', '// read:viewer')
+        metadata = json.loads(original.with_name('source_datetime_format_string_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('public DateTime When', 'public DateTime? When'),
+                    source.replace('public DateTime When', 'public dynamic When'),
+                    source.replace('ToString("yyyyMMdd")', 'ToString("yyyyMMdd"u8)').replace(
+                        'ToString(@"hhmm")', 'ToString("hhmm"u8)'),
+                    source.replace('ToString("yyyyMMdd")', 'ToString(format: "yyyyMMdd")').replace(
+                        'ToString(@"hhmm")', 'ToString(format: @"hhmm")')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 3)
+            case.write_text(source)
+            for name, slot, changed in (
+                    ('System.DateTime', 11, {}),
+                    ('System.DateTime', 11, {'ToString': ['string', [[], ['string']]]}),
+                    ('System.DateTime', 11, {'ToString': ['string', [[], ['string'], ['string'], ['string', '@external::System.IFormatProvider']]]}),
+                    ('System.DateTime', 0, 'class'),
+                    ('System.ValueType', 1, ['Other']),
+                    ('System.IFormatProvider', 0, 'class')):
+                old = metadata[name][slot]
+                metadata[name][slot] = changed
+                case.with_name('negative.json').write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 3)
+                metadata[name][slot] = old
+
     def test_scoped_clr_ref_requires_exact_mutable_local_and_metadata(self):
         import runpy
         root = Path(__file__).resolve().parent

@@ -1,0 +1,24 @@
+using System;
+namespace Sample {
+    class Stamp {
+        public DateTime When { get; set; }
+        public string Key { get; set; }
+    }
+    class Viewer {
+        public void Open(string key) {} // target:text
+        public bool Open(object key) => false; // target:object
+    }
+    class Caller {
+        private Stamp info = new Stamp();
+        private Viewer view = new Viewer(); // target:viewer
+        void Run(Stamp part) {
+            if (info != null) {
+                view.Open( // call:text
+                    info.When.ToString("yyyyMMdd") + "-" + info.Key);
+            }
+            view.Open( // call:text
+                part.When.ToString(@"hhmm") + "/" + part.Key);
+            view.Open((object)part); // call:object
+        }
+    }
+}
