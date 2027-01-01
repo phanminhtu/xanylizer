@@ -223,6 +223,39 @@ def type_position_only_shadow(method, node, spelling, raw, codec, bindings, owne
     return seen_type
 
 
+def static_type_position_only_shadow(method, node, spelling, raw, codec, bindings, owner, aliases, reference):
+    """A source type mentioned in type roles cannot shadow its static qualifier."""
+    if (method.type != 'method_declaration' or method.has_error or node.has_error or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', spelling) or bindings.static_imports(method)):
+        return False
+    target = bindings.resolve(reference)
+    if not target or target not in bindings.classes or target in bindings.external_types:
+        return False
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+    if locals_ is None or scoped is None or spelling in locals_ or spelling in scoped:
+        return False
+    pending, seen_type = [method], False
+    while pending:
+        item = pending.pop()
+        pending.extend(item.named_children)
+        if item.type not in ('identifier', 'implicit_parameter') or raw[item.start_byte:item.end_byte].decode(codec).removeprefix('@') != spelling:
+            continue
+        parent = item.parent
+        if item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) != spelling:
+            return False
+        if parent.type == 'member_access_expression':
+            if parent.child_by_field_name('name') == item or parent.child_by_field_name('expression') == item:
+                continue
+        if (parent.type not in ('parameter', 'catch_declaration', 'object_creation_expression', 'variable_declaration') or
+                parent.child_by_field_name('type') != item):
+            return False
+        kind = bindings.reference(item, owner, method, raw, codec, aliases)
+        if bindings.resolve(kind) != target:
+            return False
+        seen_type = True
+    return seen_type
+
+
 @lru_cache(maxsize=4096)
 def local_scope_ranges(method, raw, codec):
     """Index possible local shadows once; simple block declarations have ranges.

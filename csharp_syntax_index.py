@@ -16,7 +16,7 @@ from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES
 from csharp_scalar_binding import (own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
-                                     disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, type_position_only_shadow)
+                                     disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_type_position_only_shadow, type_position_only_shadow)
 from csharp_syntax import TYPE_KINDS, FileSyntaxCache, analyze, parse_source, source_position
 from csharp_type_catalog import type_catalog
 from project_evidence import msbuild_evidence
@@ -1715,7 +1715,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         if (spelling not in shadows[key] or
                                                 access == 1 and spelling in bindings.simple_type_names and
                                                 disjoint_local_shadow(parent, receiver, spelling, projected, codec) and
-                                                bindings.static_source_member_value(node, parent, owner, projected, codec, aliases) is not None):
+                                                bindings.static_source_member_value(node, parent, owner, projected, codec, aliases) is not None) or (
+                                                not target and spelling in bindings.simple_type_names and
+                                                static_type_position_only_shadow(parent, receiver, spelling, projected, codec,
+                                                                                 bindings, owner, aliases, reference)):
                                             # Only the already-proved readable source static member
                                             # can bypass a whole-body shadow, and only when the
                                             # actual lexical local declaration is disjoint.

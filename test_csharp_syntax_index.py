@@ -41,6 +41,35 @@ class SyntaxIndexTests(unittest.TestCase):
             case.write_text(source.replace('// call:bytes', '// skip').replace('// call:all', '// skip'))
             self.assertEqual(run_case(case), 5)
 
+    def test_static_type_position_qualifier_rejects_value_and_opaque_type_roles(self):
+        from csharp_receiver_binding import static_type_position_only_shadow
+        cases = [
+            ('void Run() { Model.Flag = true; Model other = new Model(); }', True),
+            ('void Run() { Model.Flag = true; Model other = default; }', True),
+            ('void Run(Other Model) { Model.Flag = true; }', False),
+            ('void Run() { Model.Flag = true; var other = Model; }', False),
+            ('void Run() { Model.Flag = true; System.Action<Other> a = Model => Model.Flag = true; }', False),
+            ('void Run() { Model.Flag = true; var other = new Other(); }', False),
+        ]
+        bindings = ReceiverBindings(['N.Caller', 'N.Model', 'N.Other'])
+        bindings.classes.update(('N.Caller', 'N.Model', 'N.Other'))
+        for body, expected in cases:
+            with self.subTest(body=body):
+                raw = ('class Caller { ' + body + ' }').encode()
+                codec, tree = parse_source(raw)
+                method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+                stack = [method]
+                while stack:
+                    current = stack.pop()
+                    if current.type == 'member_access_expression':
+                        node = current.child_by_field_name('expression')
+                        break
+                    stack.extend(reversed(current.named_children))
+                self.assertEqual(static_type_position_only_shadow(method, node, 'Model', raw, codec, bindings,
+                                                                'N.Caller', {}, ('N.Caller', 'global::N.Model')), expected)
+                self.assertFalse(static_type_position_only_shadow(method, node, 'Model', raw, codec, bindings,
+                                                                'N.Caller', {}, ('N.Caller', 'global::N.Other')))
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
