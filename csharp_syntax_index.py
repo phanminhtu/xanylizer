@@ -2189,6 +2189,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'],
                                   None, receiver.type, None, 1))
                     continue
+            forwarded = bindings.proven_source_slot_callback_calls.get(node.id)
+            if forwarded and receiver and name and name.type == 'identifier' and arity is None and not field_initializer:
+                spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                at = source_position(raw, name, codec, file)
+                enclosing = source_position(raw, member, codec, file)
+                calls.append((('verified_source_slot_callback', forwarded), '.' + spelling, owner, file,
+                              at['line'], at['column'], enclosing['line'], enclosing['column'],
+                              None, receiver.type, None, argument_count(node)))
+                continue
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
                 selected = (extensions.source_this_external_zero_call(node, parent, owner, projected, codec, bindings,
                                                                       aliases, extension_scope(owner, node)) or
@@ -3319,6 +3328,29 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                     if selected is not None and list(candidate_group_signatures[selected]) == arguments and enclosing is not None:
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_source_slot_callback':
+                declaring, actual_reference, signature, bound, action_name = target_owner[1]
+                group = methods.get((declaring,target), ())
+                action = bindings.source_action_methods.get((declaring,action_name))
+                action_group = methods.get((declaring,'.' + action_name), ())
+                if (bindings.resolve(actual_reference) == declaring and len(group) == 1 and
+                        action and len(action_group) == 1 and bindings.substitute(actual_reference,(declaring,action[0])) == bound and
+                        bindings.method_owner(declaring,'.' + action_name,methods,nonmethods,'typed') == declaring and
+                        bindings.source_slot_callback_methods.get((declaring,target.removeprefix('.'))) == signature and
+                        bindings.substitute(actual_reference,(declaring,signature[0])) == bound and
+                        bindings.method_owner(declaring,target,methods,nonmethods,'typed') == declaring):
+                    candidate = group[0]
+                    row = rows_by_owner[declaring][candidate]
+                    info = method_info.get((declaring,*row[2:5]), {})
+                    action_row = rows_by_owner[declaring][action_group[0]]
+                    action_info = method_info.get((declaring,*action_row[2:5]), {})
+                    enclosing = ids.get((owner,file,enclosing_line,enclosing_column))
+                    if (enclosing is not None and info.get('public') and not info.get('static') and not info.get('arity') and
+                            info.get('parameter_range') == (1,len(signature)) and
+                            (owner == declaring or action_info.get('public')) and not action_info.get('static') and
+                            not action_info.get('arity') and action_info.get('parameter_range') == (1,1)):
+                        edges.append((declaring,candidate,owner,enclosing,file,line,column,0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_source_action':
                 declaring, actual_reference = target_owner[1]

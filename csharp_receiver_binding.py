@@ -570,6 +570,8 @@ class ReceiverBindings:
         self.source_extension_names = set()
         self.source_extension_inventory_complete = True
         self.source_action_methods = {}
+        self.source_slot_callback_methods = {}
+        self.proven_source_slot_callback_calls = {}
         self.source_out_methods = {}
         self.generic_source_methods = {}
         self.unconstrained_nested_types = set()
@@ -730,6 +732,7 @@ class ReceiverBindings:
         self.grouped_linq_cache = {}
         self.proven_nominal_arguments = {}
         self.proven_constrained_action_calls = {}
+        self.proven_source_slot_callback_calls = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
         self.contextual_event_parameters = {}
@@ -5165,6 +5168,22 @@ class ReceiverBindings:
                     info and info[0] == 'class' and info[1][:1] == ('System.MulticastDelegate',) and action not in self.types):
                 row = parts[1][0], accessible
         self.source_action_methods[key] = row if key not in self.source_action_methods else None
+        # A direct forwarding callback can apply a unique instance method
+        # with the same class slot and only omitted ordinary boolean tails.
+        # Record all duplicates as blockers, including unsupported overloads.
+        slots = self.type_parameters.get(owner, ())
+        forwarded = None
+        if (len(slots) == 1 and bounds and bounds[0] == 1 and 1 <= bounds[1] <= 4 and
+                'public' in modifiers and 'static' not in modifiers and not node.has_error and
+                not any(c.type in ('type_parameter_list','explicit_interface_specifier') for c in node.named_children)):
+            from csharp_scalar_binding import scalar_signature
+            sig = scalar_signature(node, raw, codec, bindings=self, owner=owner, aliases=aliases)
+            if (sig and not sig.generic_arity and not sig.params and not any(sig.modes) and
+                    sig[0] == '!' + slots[0] and all(t == 'bool' for t in sig[1:]) and
+                    not sig.optional[0] and all(sig.optional[1:])):
+                forwarded = tuple(sig)
+        if len(slots) == 1:
+            self.source_slot_callback_methods[key] = forwarded if key not in self.source_slot_callback_methods else None
 
     def bind_external_event_lambda(self, node, method, owner, raw, codec, aliases):
         """Use verified CLI Event/MethodSemantics and delegate Invoke parameter types."""
@@ -6036,6 +6055,53 @@ class ReceiverBindings:
             inputs, list(signatures), signatures, require_scalar=True, bindings=self))
         return outputs[chosen] if chosen is not None else None
 
+    def direct_closed_source_action_forward(self, expression, parameter, target, reference, bound,
+                                            action_name, method, owner, raw, codec, aliases):
+        """Exact single-statement forwarding to an own method on the same closed class."""
+        if not self.constructed_external_class_name_absent(self.bases.get(target), action_name):
+            return None
+        body = expression.child_by_field_name('body')
+        if body and body.type == 'block':
+            statements = [c for c in body.named_children if c.type != 'comment']
+            if len(statements) != 1 or statements[0].type != 'expression_statement':
+                return None
+            values = [c for c in statements[0].named_children if c.type != 'comment']
+            body = values[0] if len(values) == 1 else None
+        if not body or body.type != 'invocation_expression' or body.has_error:
+            return None
+        fn, args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        receiver = fn.child_by_field_name('expression') if fn and fn.type == 'member_access_expression' else None
+        name = fn.child_by_field_name('name') if receiver else None
+        if not receiver or not name or name.type != 'identifier' or not args:
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        if (len(values) != 1 or values[0].type != 'identifier' or
+                raw[values[0].start_byte:values[0].end_byte] != raw[parameter.start_byte:parameter.end_byte]):
+            return None
+        pending = [receiver]
+        while pending:
+            node = pending.pop()
+            if node.type == 'identifier' and raw[node.start_byte:node.end_byte] == raw[parameter.start_byte:parameter.end_byte]:
+                return None
+            pending.extend(node.named_children)
+        name_text = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        signature = self.source_slot_callback_methods.get((target,name_text))
+        if (not signature or (target,name_text) in self.nested_names or (target,name_text) in self.members or
+                not self.constructed_external_class_name_absent(self.bases.get(target), name_text)):
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        inner = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not inner or not self.resolve(inner):
+            nominal = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+            inner = (owner,nominal[1:]) if nominal and nominal.startswith('@global::') else None
+        if (not inner or inner[1] != reference[1] or self.resolve(inner) != target or
+                self.substitute(inner,(target,signature[0])) != bound):
+            return None
+        return body, (target,inner,signature,bound,action_name)
+
     def contextual_source_action(self, invocation, method, owner, raw, codec, aliases):
         """Bind one implicit callback parameter of a proved own source method."""
         from csharp_extension_binding import lambda_action_shape
@@ -6075,8 +6141,15 @@ class ReceiverBindings:
             return False
         element = '@' + bound[1]
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, self, aliases)
-        if not shape or shape[0] != 1 or not shape[2]:
+        if not shape or shape[0] != 1:
             return False
+        if not shape[2]:
+            forwarded = self.direct_closed_source_action_forward(values[0], parameter, target, reference, bound,
+                                                                 spelling, method, owner, raw, codec, aliases)
+            if not forwarded:
+                return False
+            call, proof = forwarded
+            self.proven_source_slot_callback_calls[call.id] = proof
         spelling = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
         self.contextual_parameters[values[0].id] = spelling, bound
         return target, reference
