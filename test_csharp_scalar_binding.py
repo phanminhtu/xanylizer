@@ -8,6 +8,42 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_byte_pair_excludes_only_exact_open_dictionary_receiver(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/external_byte_vector_pair_dictionary_competitor.cs.fixture'
+        meta = json.loads(fixture.with_name('external_byte_vector_pair_dictionary_competitor.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('external_byte_vector_pair_dictionary_competitor.json')
+            source = fixture.read_text().replace('// call:vector','// skip')
+            path.write_text(source)
+            for index, value in ((0,'interface'), (1,[]), (14,None), (14,True)):
+                changed = copy.deepcopy(meta)
+                changed[dictionary][index] = value
+                data.write_text(json.dumps(changed))
+                self.assertEqual(run_case(path),1)
+            changed = copy.deepcopy(meta)
+            del changed[dictionary]
+            data.write_text(json.dumps(changed))
+            self.assertEqual(run_case(path),1)
+            data.write_text(json.dumps(meta))
+            for replacement in ('K[] first, K[] second', 'K first, V second',
+                                'Dictionary<K,V> first, Dictionary<V,K> second',
+                                'Dictionary<K,V> first, Dictionary<K,V> second = null'):
+                path.write_text(source.replace('Dictionary<K,V> first, Dictionary<K,V> second',replacement))
+                self.assertEqual(run_case(path),1)
+            path.write_text(source.replace('namespace E {','namespace E { class Dictionary<K,V> {}'))
+            self.assertEqual(run_case(path),1)
+            path.write_text('using Dictionary = System.Collections.Generic.Dictionary<string,string>;\n'+source)
+            self.assertEqual(run_case(path),1)
+            path.write_text(source.replace('Dictionary<K,V> second) => false;',
+                                           'Dictionary<K,V> second) where K : class => false;'))
+            self.assertEqual(run_case(path),1)
+
     def test_external_list_array_argument_requires_exact_instance_vector_and_source_access(self):
         import copy
         import json

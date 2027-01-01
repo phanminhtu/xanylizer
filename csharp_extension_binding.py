@@ -266,6 +266,7 @@ class ExtensionBindings:
         self.hashset_actions = set()
         self.dictionary_projection_actions = {}
         self.closed_dictionary_signatures = {}
+        self.open_dictionary_pair_receivers = set()
         self.concurrent_bag_sequence_shapes = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
@@ -375,6 +376,43 @@ class ExtensionBindings:
                                                              aliases or {}, names)
                     selector_shape = open_external_parameter(rows[1].child_by_field_name('type'), raw, codec,
                                                              bindings, owner, method, aliases or {}, names)
+                    # A closed Dictionary<K,V> receiver can never be
+                    # the implicit reference/boxing conversion of a byte
+                    # vector. Preserve this exact open two-slot declaration
+                    # solely for excluding an otherwise opaque overload.
+                    dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+                    dictionary_shape = '@external::' + dictionary + '<#~0,#~1>'
+                    if receiver_shape == selector_shape == dictionary_shape:
+                        info = bindings.external_types.get(dictionary)
+                        obj = bindings.external_types.get('System.Object')
+                        kinds = [row.child_by_field_name('type') for row in rows]
+                        def unaliased_dictionary(kind):
+                            generic_name = kind if kind and kind.type == 'generic_name' else (
+                                kind.child_by_field_name('name') if kind else None)
+                            identifier = next((c for c in generic_name.named_children if c.type == 'identifier'), None) if (
+                                generic_name and generic_name.type == 'generic_name') else None
+                            if not identifier:
+                                return False
+                            prefix = raw[kind.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+                            if prefix == 'global::System.Collections.Generic.Dictionary':
+                                return True
+                            root = prefix.split('.')[0]
+                            return (prefix in ('Dictionary', 'System.Collections.Generic.Dictionary') and
+                                    root not in bindings.global_aliases and
+                                    not any(root in scope for scope in (aliases or {}).values()))
+                        declaring_node = method.parent.parent if method.parent else None
+                        if (len(set(names)) == 2 and not any(c.type == '=' for c in rows[0].children) and
+                                not modifiers & {'private', 'protected'} and declaring_node and
+                                declaring_node.type == 'class_declaration' and any(
+                                    c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                                    for c in declaring_node.named_children) and
+                                info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                                len(info) > 14 and info[14] is False and obj and obj[0] == 'class' and
+                                not obj[1] and len(obj) > 14 and obj[14] is False and
+                                dictionary not in bindings.types and 'System.Object' not in bindings.types and
+                                'Dictionary' not in bindings.simple_type_names and
+                                all(unaliased_dictionary(kind) for kind in kinds)):
+                            self.open_dictionary_pair_receivers.add(location)
                     for item, result in ((0, 1), (1, 0)):
                         if (receiver_shape == '@external::' + list_type + '<#~' + str(item) + '>' and
                                 selector_shape == '@external::' + func_type + '<#~' + str(item) + ',#~' + str(result) + '>' and
@@ -787,6 +825,11 @@ class ExtensionBindings:
             return None
         candidates = [row for row in self.methods.get(name, ()) if row[0] in namespaces and not (
             row[8] and (row[9] > 1 or row[3] < 1 and not (row[10] and row[10].params)))]
+        # The complete declaration prepass can exclude an exact open
+        # Dictionary<K,V> pair: even before inferring K/V, an array cannot
+        # convert to any constructed instance of that unrelated CLR class.
+        # Every other unsupported or generic signature remains a blocker.
+        candidates = [row for row in candidates if row[1] not in self.open_dictionary_pair_receivers]
         if (not candidates or any(
                 not row[10] or row[10].generic_arity or row[10].params or any(row[10].modes) or
                 any(row[10].optional) for row in candidates)):
