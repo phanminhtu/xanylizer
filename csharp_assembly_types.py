@@ -225,6 +225,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
     # C# extension lookup, including internal types and duplicate type names.
     # Scan independently from the public type catalog.
     exact_extension_rows = []
+    # The complete TypeDef attribute inventory can disprove the special
+    # interpolation-handler conversion for an exact non-generic struct.
+    # An unresolved CA constructor is a blocker, not evidence of absence.
+    handler_metadata_complete = False
+    handler_blockers = set()
+    non_handler_structs = set()
     if extension_methods is not None:
         legacy_attribute = 'System.Runtime.CompilerServices.ExtensionAttribute'
         block_attribute = 'System.Runtime.CompilerServices.ExtensionMarkerAttribute'
@@ -240,6 +246,20 @@ def assembly_types(data, member_names=(), extension_methods=None):
                               (not rows[6] or method_starts and method_starts[0] == 1) and
                               all(1 <= start <= rows[6] + 1 for start in method_starts) and
                               method_starts == sorted(method_starts))
+        handler_metadata_complete = method_lists_valid and 'op_Implicit' in member_names
+        if handler_metadata_complete:
+            # Generic metadata names normally carry a backtick, but the
+            # actual GenericParam owner rows are the stronger absence proof.
+            owner_width = coded(1, (2, 6))
+            for i in range(rows[42]):
+                at = offsets[42] + i * sizes[42]
+                generic_owner = integer(at + 4, owner_width)
+                row, tag = generic_owner >> 1, generic_owner & 1
+                if not 1 <= row <= rows[6 if tag else 2]:
+                    handler_metadata_complete = False
+                    break
+                if not tag:
+                    handler_blockers.add(row)
         scoped_inventory = isinstance(extension_methods, ExtensionInventory)
         nested_owners, nested_parent, nested_children = set(), {}, {}
         nested_valid = True
@@ -433,6 +453,15 @@ def assembly_types(data, member_names=(), extension_methods=None):
             parent = integer(at, ca_parent_width)
             parent_tag, row = parent & 31, parent >> 5
             constructor = None
+            if handler_metadata_complete:
+                if parent_tag >= len(ca_parents) or not 1 <= row <= rows[ca_parents[parent_tag]]:
+                    handler_metadata_complete = False
+                elif parent_tag == 3 and type_name(details[row][1]) == 'System.ValueType':
+                    encoded = integer(at + ca_parent_width, ca_type_width)
+                    constructor = attribute_constructor(encoded)
+                    if (not constructor or constructor[1] != '.ctor' or constructor[0] ==
+                            'System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute'):
+                        handler_blockers.add(row)
             if check_local_marker:
                 if parent_tag >= len(ca_parents) or not 1 <= row <= rows[ca_parents[parent_tag]]:
                     extension_methods.add(None)
@@ -2154,6 +2183,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset())
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (generic_enumerators[0],)
+        if (kind == 'struct' and handler_metadata_complete and i not in handler_blockers and
+                not arity and chr(96) not in definitions[i] and type_name(details[i][1]) == 'System.ValueType' and
+                not implicit_operator):
+            # The special handler marker and conversion operators were
+            # scanned independently of requested method names.
+            non_handler_structs.add(definitions[i])
         if (kind == 'struct' and definitions[i] in ('System.Int32', 'System.Int64', 'System.Byte', 'System.StringComparison',
                 'System.Collections.Immutable.ImmutableArray' + chr(96) + '1') and
                 'op_Implicit' in member_names):
@@ -2431,6 +2466,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:39] + (proof,) + padded[40:]
+    # Slot 44 is independent of all existing signature proofs. Do not
+    # replace earlier metadata slots, including separately reserved 40–43.
+    if handler_metadata_complete:
+        for declaring in non_handler_structs:
+            entry = result.get(declaring)
+            if not entry or entry[0] != 'struct':
+                continue
+            defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                        None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                        {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            padded = entry + defaults[len(entry) - 4:]
+            padded += ({},) * max(0,44-len(padded))
+            result[declaring] = padded[:44] + ({'NonHandlerStruct': True},) + padded[45:]
     return result
 
 

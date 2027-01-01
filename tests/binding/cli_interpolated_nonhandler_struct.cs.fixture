@@ -1,0 +1,17 @@
+using System;
+namespace Sample {
+    public sealed class Result {}
+    public class Parent {
+        public Result Request(string path = "", string payload = "", string kind = "", bool flag = false) => new Result(); // target:parent
+    }
+    public class GuidDerived : Parent {
+        public Result Request(Guid identifier = default, Guid other = default) {
+            return Request($"path/{identifier}", $"other={other}"); // call:parent
+        }
+    }
+    public class Derived : Parent {
+        public Result Request(DateTime start = default, DateTime end = default, string id = "") {
+            return Request($"path/{id}", $"{{\"date\":\"{start.ToString("yyyy-MM-dd")}\"}}"); // call:parent
+        }
+    }
+}

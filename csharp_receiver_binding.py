@@ -1662,10 +1662,25 @@ class ReceiverBindings:
         # An interpolated string expression is not yet a static string
         # value: FormattableString and custom handler conversions need no
         # op_Implicit. The scalar binder carries that provenance using a
-        # string-shaped subtype, which must never establish this proof.
-        if type(source) is not str or source not in ('string', 'int', 'long') or not target.startswith('@external::'):
+        # string-shaped subtype; ordinary string-conversion evidence alone
+        # cannot establish the absence of those special conversions.
+        from csharp_scalar_binding import InterpolatedStringValue
+        interpolated = isinstance(source, InterpolatedStringValue)
+        if (type(source) is not str and not interpolated or source not in ('string', 'int', 'long') or
+                not target.startswith('@external::')):
             return False
         name = target[11:]
+        if interpolated:
+            # An interpolated expression may target FormattableString,
+            # IFormattable or a handler even without a conversion operator.
+            # Only a complete CLR non-handler, operator-free struct witness
+            # allows the ordinary String conversion proof below.
+            info = self.external_types.get(name)
+            if (name in self.types or not info or info[0] != 'struct' or len(info) <= 44 or
+                    info[44] != {'NonHandlerStruct': True} or info[14] is True or info[1][:1] != ('System.ValueType',) or
+                    chr(96) in name or any(c in name for c in ('<','!','~','?','['))):
+                return False
+            source = 'string'
         parts = generic_parts(name)
         definition = parts[0] if parts else name
         if (definition in ('System.String', 'System.Object', 'System.ValueType', 'System.Enum',
@@ -1708,7 +1723,9 @@ class ReceiverBindings:
             # Integral expressions may have built-in numeric conversions.
             # Only String is proved incompatible with a non-generic struct.
             return bool(source == 'string' and not parts and struct[1][:1] == ('System.ValueType',) and
-                        struct[14] is False and value_root)
+                        (struct[14] is False or interpolated and struct[44] == {'NonHandlerStruct': True}) and value_root)
+        if interpolated:
+            return False
         # Do not reject interfaces/boxing targets, generic inheritance
         # whose base is unproved, or an incompletely scanned target chain.
         seen = set()

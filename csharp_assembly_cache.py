@@ -14,6 +14,7 @@ SCHEMA = (
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -198,7 +199,10 @@ def _decode(payload, inventory_enabled):
         if (not name or not isinstance(row, list) or not 4 <= len(row) <= len(SCHEMA) or
                 any(type(value) not in SCHEMA[i] for i, value in enumerate(row)) or
                 row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
-                any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row)):
+                any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row) or
+                len(row) > 44 and row[44] and (row[0] != 'struct' or
+                    row[44] != {'NonHandlerStruct': True} or type(row[44].get('NonHandlerStruct')) is not bool or
+                    row[1][:1] != ['System.ValueType'] or chr(96) in name or row[14] is True)):
             raise ValueError('Invalid metadata type row')
         values = []
         for i, value in enumerate(row):
