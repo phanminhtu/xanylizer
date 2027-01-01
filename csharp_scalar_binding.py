@@ -3139,12 +3139,13 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                         current, spelling, raw, codec) is not False:
                     return None
                 current = current.parent
-            declared_kind = None
+            declared_kind, declared_local = None, None
             for block in blocks:
                 entry = bindings.local_declarations(block, raw, codec).get(spelling)
                 if entry:
                     statement = entry[0]
                     declared_kind = entry[1].child_by_field_name('type')
+                    declared_local = entry
                     if statement.end_byte > node.start_byte or any(c.type == 'modifier' for c in statement.named_children):
                         return None
                     if spelling in switch_names:
@@ -3202,6 +3203,21 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if declared_kind and declared_kind.type != 'implicit_type' and reference:
                 actual = value_type(declared_kind, raw, codec, bindings, owner, method, aliases)
                 target = bindings.resolve(reference)
+                # Ref identity also holds for an explicitly declared, mutable
+                # local of an exact nongeneric CLR class. The lexical scan
+                # above proves the declaration, not a field/iteration value;
+                # no class conversion is allowed for a ref operand.
+                if (actual and actual.startswith('@external::') and
+                        not any(c in actual for c in ('<', '!', '~', '?', '[', chr(96))) and
+                        reference[1] == actual[1:] and actual[11:] not in bindings.types and
+                        bindings.external_types.get(actual[11:], (None,))[0] == 'class' and
+                        declared_local):
+                    statement, declaration, variables, variable = declared_local
+                    name = variable.child_by_field_name('name')
+                    if (statement.parent in blocks and len(variables) == 1 and
+                            any(c != name and c.type != 'comment' for c in variable.named_children) and
+                            all(c.type in ('variable_declaration', ';', 'comment') for c in statement.children)):
+                        return actual
                 if (actual and actual.startswith('@global::') and not any(c in actual for c in ('<', '!', '~', '?', chr(96))) and
                         target in bindings.classes and not bindings.type_parameters.get(target) and
                         bindings.resolve((owner, actual[1:])) == target):

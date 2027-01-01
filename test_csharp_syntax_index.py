@@ -18,6 +18,33 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_scoped_clr_ref_requires_exact_mutable_local_and_metadata(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/scoped_clr_ref_extension.cs.fixture'
+        source = original.read_text().replace('// call:stream', '// skip').replace('// call:memory', '// skip')
+        metadata = json.loads(original.with_name('scoped_clr_ref_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('Stream stream = null;', 'var stream = new MemoryStream();')
+                          .replace('MemoryStream memory = null;', 'var memory = new MemoryStream();'),
+                    source.replace('Stream stream = null;', 'Stream stream;')
+                          .replace('MemoryStream memory = null;', 'MemoryStream memory;'),
+                    source.replace('Stream stream = null;', 'using Stream stream = null;')
+                          .replace('MemoryStream memory = null;', 'using MemoryStream memory = null;'),
+                    source.replace('Stream stream = null;', 'Stream stream = null, sibling = null;')
+                          .replace('MemoryStream memory = null;', 'MemoryStream memory = null, sibling2 = null;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            del metadata['System.IO.Stream']
+            del metadata['System.IO.MemoryStream']
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
         import runpy
         root = Path(__file__).resolve().parent
