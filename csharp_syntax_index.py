@@ -719,6 +719,30 @@ def qualified_static_field_context(node, types, raw, codec):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def static_tuple_initializer_member_context(node, types, raw, codec, bindings, aliases):
+    """An own static scalar value used as a positional tuple initializer leaf."""
+    argument = node.parent
+    tuple_ = argument.parent if argument and argument.type == 'argument' else None
+    if (not tuple_ or tuple_.type != 'tuple_expression' or tuple_.has_error or
+            argument.child_by_field_name('name') or
+            [c for c in argument.children if c.type != 'comment'] != [node] or
+            tuple_.parent.type != 'initializer_expression'):
+        return None
+    context = qualified_static_field_context(node, types, raw, codec)
+    if not context:
+        return None
+    parent, owner, member = context
+    spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+    if not static_scope(parent, raw, codec) or owner not in bindings.classes:
+        return None
+    # No type-name inference and no receiver guess: the complete source
+    # declaration prepass already proves this own readable static scalar.
+    row = bindings.scalar_members.get((owner, spelling))
+    if not row or not row[1] or not row[2] or row[0] not in PRIMITIVES:
+        return None
+    return parent, owner, member
+
+
 def enum_static_field_context(node, types, raw, codec):
     """A direct static value expression in a field initializer, not a captured lambda."""
     parent = node.parent
@@ -2371,6 +2395,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 if (target in bindings.classes and not bindings.type_parameters.get(target) and
                                         '<' not in value and target == bindings.resolve(reference)):
                                     context = candidate
+                    if not context and access == 1 and parent_node.type == 'argument':
+                        static_tuple = static_tuple_initializer_member_context(node, types, projected, codec,
+                                                                                bindings, aliases)
+                        if static_tuple:
+                            parent, owner, member = static_tuple
+                            at = source_position(raw, node, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            accesses.append((('static_field_constant', owner), spelling, owner, file, at['line'],
+                                             at['column'], enclosing['line'], enclosing['column'], 1))
+                            continue
                     nameof_operand = False
                     if not context and parent_node.type == 'argument':
                         argument_list = parent_node.parent
