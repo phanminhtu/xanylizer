@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_type_position_only_shadow, type_position_only_shadow)
@@ -71,6 +71,10 @@ def exact_closed_nonpublic_instance_access(arguments, signature, receiver, calle
                 value[11:] not in bindings.types)
 
     if not all(closed(value) for value in arguments):
+        return None
+    if (info.get('lexical_protected_virtual') and caller == declaring):
+        return 'protected'
+    if getattr(arguments, 'own_fixed_capture', False):
         return None
     if info.get('assembly_accessible'):
         return 'assembly'
@@ -2501,8 +2505,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] == 'type' and
                     bindings.resolve(target_owner[1]) == owner):
-                ordinary_arguments = own_params_capture_argument(
-                    node, parent, projected, codec, bindings, owner, aliases)
+                ordinary_arguments = (own_params_capture_argument(
+                    node, parent, projected, codec, bindings, owner, aliases) or
+                    own_fixed_capture_arguments(node, parent, projected, codec, bindings, owner, aliases))
             if (ordinary_arguments is None and isinstance(target_owner, tuple) and
                     target_owner[0] == 'constrained_type' and parent.type == 'local_function_statement'):
                 ordinary_arguments = bindings.constrained_local_function_arguments(
@@ -3283,6 +3288,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             typed_internal_exact = False
             typed_private_exact = False
             typed_own_params_exact = False
+            accessibility = None
             if lookup_mode and targets:
                 def info_key(i):
                     row = rows_by_owner[target_owner][i]
@@ -3351,7 +3357,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             arguments, all_signatures.get(info_key(targets[0])), receiver_reference,
                             owner, target_owner, infos[0], bindings)
                         typed_internal_exact |= accessibility == 'assembly'
-                        typed_private_exact |= accessibility == 'private'
+                        typed_private_exact |= accessibility in ('private', 'protected')
+                if getattr(arguments, 'own_fixed_capture', False) and accessibility != 'protected':
+                    arguments = None
+                    typed_internal_exact = typed_private_exact = False
                 if getattr(arguments, 'own_params_capture', False):
                     typed_own_params_exact = bool(
                         lookup_mode == 'typed' and owner == target_owner and not is_base and arity is None and

@@ -36,6 +36,35 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_own_protected_capture_requires_closed_lexical_scope_and_unique_signature(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/own_protected_capture.cs.fixture'
+        source = original.read_text()
+        metadata = original.with_name('own_protected_capture.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            room_skipped = source.replace('// call:array,room', '// call:array').replace('// call:room', '// skip')
+            update_skipped = source.replace('// call:array,update', '// call:array').replace('// call:update', '// skip')
+            for variant in (
+                    room_skipped.replace('DateTime from = DateTime.Now;', 'var from = DateTime.Now;'),
+                    room_skipped.replace('protected virtual int Room(DateTime',
+                                         'protected virtual int Room(object a, object b, object c) => 0;\n        protected virtual int Room(DateTime'),
+                    update_skipped.replace('void Next(Arg input)', 'void Next(ref Arg input)'),
+                    update_skipped.replace('types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input))',
+                                           'types.Visit(static item => ((Parent)Activator.CreateInstance(item)).Update(input))').replace(
+                        'Parallel.ForEach(types, item => {', 'Parallel.ForEach(types, static item => {', 1),
+                    update_skipped.replace('Next(Arg input)', 'Next(Arg other)').replace(
+                        'types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input))',
+                        'types.Visit(input => ((Parent)Activator.CreateInstance(input)).Update(input))').replace(
+                        'Parallel.ForEach(types, item => {\n                var instance',
+                        'Parallel.ForEach(types, input => {\n                var instance', 1),
+                    update_skipped.replace('protected virtual int Update(Arg', 'protected virtual int Update(object')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 4)
+
     def test_captured_ref_arguments_reject_var_static_and_other_section(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -233,6 +262,10 @@ class SyntaxIndexTests(unittest.TestCase):
                                caller='N.Model+Nested'), 'private')
         self.assertIsNone(check(metadata={'supported': True, 'lexical_private': True}))
         self.assertIsNone(check(metadata={'supported': True}))  # protected/unknown
+        protected = {'supported': True, 'lexical_protected_virtual': True}
+        self.assertEqual(check(metadata=protected, caller='N.Model'), 'protected')
+        self.assertIsNone(check(metadata=protected, caller='N.Model+Nested'))
+        self.assertIsNone(check(metadata=protected, caller='N.Other'))
         self.assertIsNone(check(metadata=dict(info, override=True)))
         self.assertIsNone(check(metadata=dict(info, static=True)))
         self.assertIsNone(check(receiver=('N.Other', 'global::N.Other')))

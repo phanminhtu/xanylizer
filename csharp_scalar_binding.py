@@ -1270,6 +1270,86 @@ def own_class_slot_arguments(invocation, method, raw, codec, bindings, owner, al
     return result
 
 
+def own_fixed_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Identity types of ordinary captured locals/parameters in one lexical lambda."""
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    if (method.type != 'method_declaration' or method.has_error or invocation.has_error or
+            owner not in bindings.classes or bindings.type_parameters.get(owner)):
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    name = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if not receiver or not name or name.type != 'identifier' or not rows:
+        return None
+    operands = []
+    for row in rows:
+        children = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or len(children) != 1 or children[0].type != 'identifier':
+            return None
+        operands.append(children[0])
+    body = method.child_by_field_name('body')
+    if not body or body.type != 'block':
+        return None
+    current, lambda_ = invocation.parent, None
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                            'switch_statement', 'for_statement', 'foreach_statement', 'using_statement',
+                            'catch_clause', 'labeled_statement'):
+            return None
+        if current.type == 'lambda_expression':
+            if lambda_ is not None or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                         for c in current.named_children):
+                return None
+            lambda_ = current
+        elif lambda_ is not None and current.type == 'block' and current != body:
+            return None
+        current = current.parent
+    if current != method or lambda_ is None:
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not ref or bindings.resolve(ref) != owner:
+        return None
+    params = method.child_by_field_name('parameters')
+    parameter_rows = [c for c in params.named_children if c.type == 'parameter'] if params else []
+    locals_ = bindings.local_declarations(body, raw, codec)
+    names = local_names(body, raw, codec)
+    if names is None:
+        return None
+    values = []
+    for operand in operands:
+        spelling = text(operand, raw, codec).removeprefix('@')
+        scoped = anonymous_shadows(operand, method, raw, codec)
+        if scoped is None or spelling in scoped:
+            return None
+        if spelling in locals_:
+            statement, declaration, variables, variable = locals_[spelling]
+            kind = declaration.child_by_field_name('type')
+            var_name = variable.child_by_field_name('name')
+            if (statement.end_byte > lambda_.start_byte or len(variables) != 1 or
+                    not kind or kind.type == 'implicit_type' or
+                    len([c for c in variable.named_children if c != var_name and c.type != 'comment']) != 1 or
+                    any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children)):
+                return None
+        else:
+            if spelling in names:
+                return None
+            matching = [p for p in parameter_rows if (n := p.child_by_field_name('name')) and
+                        text(n, raw, codec).removeprefix('@') == spelling]
+            if len(matching) != 1 or any(c.type == 'modifier' for c in matching[0].named_children):
+                return None
+            kind = matching[0].child_by_field_name('type')
+        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+        if not value:
+            return None
+        values.append(value)
+    result = ScalarArguments(values, [None] * len(values))
+    result.own_fixed_capture = True
+    return result
+
+
 def captured_local_source_ref_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Two explicit captured locals in one ordinary lambda, one passed by ref."""
     args = invocation.child_by_field_name('arguments')
