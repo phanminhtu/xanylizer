@@ -4361,12 +4361,96 @@ def exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, b
     return result
 
 
+def exact_boxed_struct_optional_string_extension_result(call, method, owner, raw, codec, bindings, aliases,
+                                                         extensions, namespaces):
+    """Exact zero-supplied string result with standard struct boxing and one optional string."""
+    from csharp_extension_binding import cli_extension_absent
+    from csharp_assembly_types import valid_extension_namespace
+    if (call.type != 'invocation_expression' or call.has_error or not namespaces or '' not in namespaces or
+            extensions.static_import or not extensions.global_scope_complete or
+            not bindings.source_extension_inventory_complete or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports)):
+        return None
+    function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None,None)
+    if (not receiver or receiver.type != 'member_access_expression' or not member or member.type != 'identifier' or
+            not args or any(c.type != 'comment' for c in args.named_children)):
+        return None
+    name = text(member, raw, codec).removeprefix('@')
+    if name not in extensions.methods or not cli_extension_absent(name, bindings, namespaces):
+        return None
+    actual = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases or {})
+    if not actual or not actual.startswith('@external::') or actual[11:] in bindings.types:
+        return None
+    info = bindings.external_types.get(actual[11:])
+    if (not info or info[0] != 'struct' or info[1][:1] != ('System.ValueType',) or
+            not bindings.external_extension_safe((owner, actual[1:]), name)):
+        return None
+    location = extensions.resolve_external_struct(name, actual, 0, namespaces, [], bindings)
+    candidates = [row for row in extensions.methods[name] if row[1] == location and row[0] in namespaces]
+    if len(candidates) != 1:
+        return None
+    sig = candidates[0][10]
+    if (sig is None or sig.generic_arity or sig.params or sig.constraints or any(sig.modes) or
+            list(sig) != ['object', 'string'] or list(sig.optional) != [False, True] or
+            extensions.scalar_returns.get(location) != 'string'):
+        return None
+    return 'string'
+
+
+def extension_indexer_concat_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
+    """Exact two-key (int,string) vector with a boxed source extension string concatenation."""
+    if node.type != 'element_access_expression' or node.has_error:
+        return None
+    subscript = node.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    parts = [[c for c in row.children if c.type != 'comment'] if row.type == 'argument' else [] for row in rows]
+    if len(parts) != 2 or any(len(p) != 1 for p in parts):
+        return None
+    first, second = parts[0][0], parts[1][0]
+    if first.type != 'identifier' or second.type != 'binary_expression':
+        return None
+    root = bindings.receiver(first, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not ref or ref[1] != '#int':
+        return None
+    roles = []
+    pending = [second]
+    while pending:
+        part = pending.pop()
+        if part.type == 'binary_expression':
+            operator = part.child_by_field_name('operator')
+            left, right = part.child_by_field_name('left'), part.child_by_field_name('right')
+            if not operator or operator.type != '+' or not left or not right:
+                return None
+            pending.extend((right, left))
+        elif part.type == 'invocation_expression':
+            if exact_boxed_struct_optional_string_extension_result(part, method, owner, raw, codec,
+                    bindings, aliases, extensions, namespaces) != 'string':
+                return None
+            roles.append('extension')
+        elif part.type == 'member_access_expression':
+            if bindings.linq_source_member_value(part, method, owner, raw, codec, aliases or {}) != 'string':
+                return None
+            roles.append('getter')
+        elif part.type in ('string_literal','verbatim_string_literal','raw_string_literal') and not text(part, raw, codec).lower().endswith('u8'):
+            roles.append('literal')
+        else:
+            return None
+        if len(roles) + len(pending) > 3:
+            return None
+    return ['int', 'string'] if sorted(roles) == ['extension', 'getter', 'literal'] else None
+
+
 def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
     """One exact source extension result as a direct scalar indexer key."""
     if node.type != 'element_access_expression' or node.has_error:
         return None
     subscript = node.child_by_field_name('subscript')
     rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(rows) == 2:
+        return extension_indexer_concat_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces)
     if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
         return None
     parts = [c for c in rows[0].children if c.type != 'comment']

@@ -18,6 +18,36 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_indexer_concat_boxed_optional_extension_requires_exact_scope_and_string_operands(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_indexer_boxed_optional_extension_concat.cs.fixture'
+        source = original.read_text().replace('// call:mark', '// skip').replace('// read:grid,stringkey', '// read:grid')
+        metadata = json.loads(original.with_name('source_indexer_boxed_optional_extension_concat.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('string separator = null', 'string separator'),
+                    source.replace('public static string Stamp', 'public static object Stamp'),
+                    source.replace('public DateTime Date', 'public object Date'),
+                    source.replace('public string OTA', 'public int OTA'),
+                    source.replace('int row = 1', 'long row = 1'),
+                    source.replace('room.Date.Stamp()+room.OTA+"Set"', 'room.Date.Stamp()+room.OTA'),
+                    source.replace('public static string Stamp(this object value, string separator = null) => separator;', 'public static string Stamp(this object value, string separator = null) => separator;\n        public static string Stamp(this DateTime value) => "";')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            metadata['System.Object'][22] = ['Stamp']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Object'][22] = []
+            metadata['System.DateTime'][2] = ['Stamp']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_scoped_clr_ref_requires_exact_mutable_local_and_metadata(self):
         import runpy
         root = Path(__file__).resolve().parent

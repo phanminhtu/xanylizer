@@ -1,0 +1,39 @@
+using System;
+using System.IO;
+using E;
+namespace N {
+    enum Mode { Flag }
+    class Grid : MemoryStream {
+        public MemoryStream this[(int,int) key] => this;
+        public MemoryStream this[int row,int col] => this;
+        public MemoryStream this[int row,string col] => this; // target:stringkey
+        public MemoryStream this[int row,int col,int extra] => this;
+    }
+    class Room {
+        public DateTime Date {get;set;}
+        public string OTA {get;set;}
+    }
+    class Parent {
+        protected Grid Grid = new Grid(); // target:grid
+    }
+    class Reader : Parent {
+        void Run(Room[] rooms) {
+            foreach(Room room in rooms)
+                try {
+                    int row = 1;
+                    Grid // read:grid,stringkey
+                        [row,room.Date.Stamp()+room.OTA+"Set"]
+                        .Mark( // call:mark
+                            Mode.Flag);
+                } catch {}
+        }
+    }
+    static class Marker {
+        public static void Mark(this Stream item, Mode mode) {} // target:mark
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Stamp(this object value, string separator = null) => separator;
+    }
+}
