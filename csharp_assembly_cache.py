@@ -229,6 +229,8 @@ def _decode(payload, inventory_enabled):
                 any(type(value) not in SCHEMA[i] for i, value in enumerate(row)) or
                 row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
                 any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row) or
+                len(row) > 17 and row[0] == 'interface' and row[17] is not None and
+                    (name != 'System.Collections.Generic.IList' + chr(96) + '1' or row[17] != 0) or
                 len(row) > 40 and row[40] and (name != 'System.Text.Encoding' or row[0] != 'class' or
                                                'GetBytes' not in row[2]) or
                 len(row) > 44 and row[44] and (row[0] != 'struct' or

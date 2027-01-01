@@ -1698,7 +1698,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 for prop in range(start, end):
                     at = offsets[23] + (prop - 1) * sizes[23]
                     name = string(integer(at + 2, string_size))
-                    if name not in member_names:
+                    if name not in member_names and not (name == 'Item' and
+                            definitions[owner] == 'System.Collections.Generic.IList' + chr(96) + '1'):
                         continue
                     # Count all same-name properties, including unsupported signatures.
                     nominal = None
@@ -1959,6 +1960,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         image_from_stream_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
+        ilist_indexer_rows = []
         delegate_invokes = []
         subtraction_signatures = []
         checked_subtraction = False
@@ -2131,6 +2133,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         generic_indexers.append(signature)
                         generic_integer_indexers.append(generic_accessor_signature(
                             at, arity, 1, integer_index=True) if public_instance else None)
+                        if definitions[i] == 'System.Collections.Generic.IList' + chr(96) + '1':
+                            ilist_indexer_rows.append((row, generic_integer_indexers[-1]))
                     elif name == 'set_Item':
                         signature = generic_accessor_signature(at, arity, 2, setter=True) if public_instance else None
                         generic_setters.append(signature)
@@ -2620,6 +2624,24 @@ def assembly_types(data, member_names=(), extension_methods=None):
             counts = [required_instance_formals(row) for row in group]
             if counts.count(0) == 1 and all(count is not None for count in counts):
                 zero_overload_proofs.setdefault(definitions[i], {})[name] = tuple(sorted(counts))
+        if ilist_indexer_rows and kind == 'interface' and arity == 1:
+            properties = properties_by_owner.get(i, {}).get('Item', ())
+            if (len(ilist_indexer_rows) == 1 and ilist_indexer_rows[0][1] == 0 and
+                    len(properties) == 1 and 'Item' not in direct_names and
+                    'Item' not in nested_names.get(i, ()) and 'Item' not in events_by_owner.get(i, {})):
+                prop = properties[0][0]
+                accessors = property_accessors.get(prop, {})
+                if (set(accessors) <= {1, 2} and accessors.get(2) == [ilist_indexer_rows[0][0]] and
+                        len(accessors.get(1, ())) <= 1):
+                    at = offsets[23] + (prop - 1) * sizes[23]
+                    blob = integer(at + 2 + string_size, blob_size)
+                    length, cursor = compressed(blobs + blob, blobs + blobs_size) if blobs and 0 < blob < blobs_size else (0, 0)
+                    if (length == 5 and cursor + length <= blobs + blobs_size and
+                            bytes(data[cursor:cursor + length]) == b'\x28\x01\x13\x00\x08'):
+                        entry = result[definitions[i]]
+                        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                                    None, frozenset(), None)
+                        result[definitions[i]] = entry + defaults[len(entry) - 4:] + (0,)
         if grouping_key_rows and kind == 'interface':
             properties = properties_by_owner.get(i, {}).get('Key', ())
             if (len(grouping_key_rows) == 1 and grouping_key_rows[0][1] == (0,) and
