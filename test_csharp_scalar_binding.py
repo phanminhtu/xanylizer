@@ -8,6 +8,20 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_named_generic_predicate_does_not_publish_ambiguous_or_unproved_context(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/named_generic_predicate_guards.cs.fixture'), 6)
+
+    def test_inferred_source_alias_and_hidden_external_getter_guards(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/inferred_source_local_nominal_argument_guards.cs.fixture'), 3)
+
     def test_open_caller_forwarding_requires_exact_unambiguous_target_signature(self):
         owner, target, data = 'N.Parent', 'N.Service', 'N.Filter'
         values = ['object', 'string',

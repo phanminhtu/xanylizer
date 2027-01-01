@@ -1,0 +1,29 @@
+namespace N {
+    class Caller {
+        public string Run() {
+            Model.Text = "x"; // write:text
+            Model.Flag = true; // write:flag
+            return new Model().Read();
+        }
+        public string Show() {
+            var text = Model.Text; // read:text
+            var flag = Model.Flag; // read:flag
+            Model instance = new Model();
+            return flag ? text : instance.Read();
+        }
+        public string Local(Other Model) {
+            Other other = new Other();
+            return Model.Text; // read:other
+        }
+    }
+    class Other {
+        public string Text = ""; // target:other
+    }
+    partial class Model {
+        public string Read() => "";
+    }
+    partial class Model {
+        public static string Text { get; set; } = ""; // target:text
+        public static bool Flag; // target:flag
+    }
+}

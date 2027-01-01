@@ -223,6 +223,39 @@ def type_position_only_shadow(method, node, spelling, raw, codec, bindings, owne
     return seen_type
 
 
+def static_type_position_only_shadow(method, node, spelling, raw, codec, bindings, owner, aliases, reference):
+    """A source type mentioned in type roles cannot shadow its static qualifier."""
+    if (method.type != 'method_declaration' or method.has_error or node.has_error or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', spelling) or bindings.static_imports(method)):
+        return False
+    target = bindings.resolve(reference)
+    if not target or target not in bindings.classes or target in bindings.external_types:
+        return False
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+    if locals_ is None or scoped is None or spelling in locals_ or spelling in scoped:
+        return False
+    pending, seen_type = [method], False
+    while pending:
+        item = pending.pop()
+        pending.extend(item.named_children)
+        if item.type not in ('identifier', 'implicit_parameter') or raw[item.start_byte:item.end_byte].decode(codec).removeprefix('@') != spelling:
+            continue
+        parent = item.parent
+        if item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) != spelling:
+            return False
+        if parent.type == 'member_access_expression':
+            if parent.child_by_field_name('name') == item or parent.child_by_field_name('expression') == item:
+                continue
+        if (parent.type not in ('parameter', 'catch_declaration', 'object_creation_expression', 'variable_declaration') or
+                parent.child_by_field_name('type') != item):
+            return False
+        kind = bindings.reference(item, owner, method, raw, codec, aliases)
+        if bindings.resolve(kind) != target:
+            return False
+        seen_type = True
+    return seen_type
+
+
 @lru_cache(maxsize=4096)
 def local_scope_ranges(method, raw, codec):
     """Index possible local shadows once; simple block declarations have ranges.
@@ -1784,6 +1817,27 @@ class ReceiverBindings:
         if value.startswith('external::') and self.external_types.get(value[10:], (None,))[0] in ('class', 'interface', 'struct') and value[10:] not in self.types:
             return candidate
         return candidate if value.startswith('global::') and self.resolve(candidate) else None
+
+    def source_enum_dictionary_local_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact closed CLR dictionary value with a lexically typed source enum key."""
+        from csharp_extension_binding import indexer_key_expression
+
+        shape = indexer_key_expression(node)
+        if not shape or node.has_error:
+            return None
+        expression, key = shape
+        if key.type != 'identifier':
+            return None
+        root = self.receiver(key, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        enum = self.resolve(reference)
+        if enum not in self.enum_members:
+            return None
+        dictionary = self.declared_dictionary_reference(expression, method, owner, raw, codec, aliases)
+        if not dictionary or not dictionary[1].startswith('external::System.Collections.Generic.Dictionary' + chr(96) + '2<'):
+            return None
+        value = self.dictionary_indexer_reference(dictionary, 'global::' + enum)
+        return value if value and value[1].startswith('global::') and self.resolve(value) in self.classes else None
 
     def source_type_qualifier_reference(self, qualifier, method, owner, raw, codec, aliases):
         """Resolve a simple source type name only when value shadows are excluded."""
@@ -3367,6 +3421,27 @@ class ReceiverBindings:
         return (spelling not in self.types and
                 self.external_types.get(spelling, (None,))[0] == 'interface')
 
+    def constructed_cli_base_qualifier_safe(self, reference, name):
+        """A known closed CLI class directly based on Object has no qualifier shadow."""
+        if (not reference or not reference[1].startswith('external::') or
+                name not in self.simple_type_names or not self.exact_closed_nominal_slot(reference[0], reference[1])):
+            return False
+        parts = generic_parts(reference[1])
+        if not parts:
+            return False
+        definition = parts[0][10:]
+        info = self.external_types.get(definition)
+        obj = self.external_types.get('System.Object')
+        # The indexed simple source type names are requested from the CLI
+        # member inventory. Type substitutions cannot introduce new member
+        # names; both complete nested-name tables must also exclude this name.
+        return bool(info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                    definition not in self.types and len(info) > 15 and isinstance(info[15], (set, frozenset, list, tuple)) and
+                    name not in info[2] and name not in info[15] and
+                    obj and obj[0] == 'class' and not obj[1] and 'System.Object' not in self.types and
+                    len(obj) > 15 and isinstance(obj[15], (set, frozenset, list, tuple)) and
+                    name not in obj[2] and name not in obj[15])
+
     def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None, require_type_name=True):
         """Check inherited members, using the declaration prepass when needed."""
         pending, seen = [owner], set()
@@ -3393,6 +3468,9 @@ class ReceiverBindings:
                 parent = self.resolve(base, base=True)
                 if parent:
                     pending.append(parent)
+                elif (require_type_name and (current, name) not in self.nested_names and
+                      self.constructed_cli_base_qualifier_safe(base, name)):
+                    continue
                 elif (require_type_name and name not in self.simple_type_names) or not self.external_extension_safe(base, name):
                     return False
         return True
@@ -3585,6 +3663,42 @@ class ReceiverBindings:
             current = self.resolve(self.bases.get(current), base=True)
         return None
 
+    def constructed_external_class_name_absent(self, reference, name):
+        """A complete CLI generic class ancestry cannot hide a source group."""
+        parts = generic_parts(reference[1]) if reference else None
+        if not parts or not parts[0].startswith('external::'):
+            return False
+        current = parts[0][10:]
+        arity = len(parts[1])
+        seen = set()
+        while current and current not in seen:
+            if len(seen) >= 64:
+                return False
+            seen.add(current)
+            info = self.external_types.get(current)
+            match = re.search(r'`(\d+)$', current)
+            if (not info or info[0] != 'class' or current in self.types or
+                    (int(match.group(1)) if match else 0) != arity or
+                    self.external_invocation_member_blocks(info, name, None)):
+                return False
+            generic_base = info[7][0] if len(info) >= 8 else None
+            if current == 'System.Object':
+                return not info[1] and not generic_base
+            if not info[1]:
+                return False
+            if info[1][0] is None:
+                if (not isinstance(generic_base, (tuple, list)) or len(generic_base) != 2 or
+                        not isinstance(generic_base[0], str) or not isinstance(generic_base[1], (tuple, list)) or
+                        not generic_base[1] or
+                        not all(type(i) is int and 0 <= i < arity for i in generic_base[1])):
+                    return False
+                current, arity = generic_base[0], len(generic_base[1])
+            elif generic_base:
+                return False
+            else:
+                current, arity = info[1][0], 0
+        return False
+
     def method_owner(self, owner, name, methods, nonmethods, mode, nearest_known_group=False):
         """Find a source declaration when the remaining base cannot hide it."""
         chain, seen = [], set()
@@ -3603,6 +3717,14 @@ class ReceiverBindings:
             reference = self.bases.get(current)
             base = self.resolve(reference, base=True)
             if not base:
+                if (not nearest_known_group and mode in ('unqualified', 'this', 'typed') and
+                        any((item, name) in methods for item in chain) and
+                        not any(item in self.incomplete_type_bases for item in chain) and
+                        self.constructed_external_class_name_absent(reference, name.removeprefix('.'))):
+                    # New generic-base evidence permits lookup, not arity
+                    # guessing. Full source signature applicability is required.
+                    self.require_source_overload.update((item, name) for item in chain if (item, name) in methods)
+                    break
                 if reference and reference[1].startswith('external::') and self.external_extension_safe(reference, name.removeprefix('.')):
                     break
                 if (reference and reference[1].startswith('external::') and
@@ -5221,6 +5343,144 @@ class ReceiverBindings:
         self.generic_source_methods.setdefault((owner, name), []).append(
             (len(names), bounds, signature, template, public, static))
 
+    def contextual_generic_predicate_arguments(self, invocation, method, owner, raw, codec, aliases):
+        """Exact named expression-tree predicate on a created source receiver."""
+        from csharp_scalar_binding import ScalarArguments, constraints_satisfied, value_type, substitute_external_parameter, select_overload
+        from csharp_extension_binding import primitive_receiver, cli_extension_absent
+
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression' or invocation.has_error:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'object_creation_expression' or not name or name.type != 'generic_name':
+            return None
+        args = invocation.child_by_field_name('arguments')
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        row = rows[0] if len(rows) == 1 and rows[0].type == 'argument' else None
+        label = row.child_by_field_name('name') if row else None
+        operands = [c for c in row.named_children if c != label and c.type != 'comment'] if row else []
+        if not label or len(operands) != 1 or operands[0].type != 'lambda_expression':
+            return None
+        expression = operands[0]
+        parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
+        if (not parameter or parameter.type != 'implicit_parameter' or not body or body.type != 'binary_expression' or
+                expression.has_error or any(c.type == 'modifier' for c in expression.named_children) or
+                not (operator := body.child_by_field_name('operator')) or operator.type not in ('==', '!=')):
+            return None
+        def text(node):
+            return raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        identifier = next((c for c in name.named_children if c.type == 'identifier'), None)
+        items = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+        types = [c for c in items.named_children if c.type != 'comment'] if items else []
+        if not identifier or len(types) != 1 or self.static_imports(method):
+            return None
+        element = value_type(types[0], raw, codec, self, owner, method, aliases)
+        reference = self.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases)
+        actual = self.resolve(reference)
+        target = self.resolve((owner, element[1:])) if element and element.startswith('@global::') else None
+        if (not target or target != actual or target not in self.classes or
+                any(c in element for c in ('!', '~', '?', '<', '[', chr(96)))):
+            return None
+        spelling, label_name = text(identifier), text(label)
+        # An ordinary explicit generic instance call must have one complete
+        # source declaring group, including an interface-only external base.
+        current, seen, group, declaring = actual, set(), None, None
+        while current:
+            if current in seen or current not in self.classes or current in self.incomplete_type_bases:
+                return None
+            seen.add(current)
+            key = current, spelling
+            if key in self.method_returns:
+                if group is not None or key not in self.generic_source_methods:
+                    return None
+                group = self.generic_source_methods[key]
+                declaring = current
+            elif key in self.scalar_members or key in self.nested_names:
+                return None
+            if current not in self.base_types:
+                break
+            base = self.bases.get(current)
+            current = self.resolve(base, base=True)
+            if not current:
+                if base and base[1].startswith('external::') and self.external_extension_safe(base, spelling):
+                    break
+                return None
+        expected = '@external::System.Linq.Expressions.Expression' + chr(96) + '1<external::System.Func' + chr(96) + '2<#~0,#bool>>'
+        func_name = 'System.Func' + chr(96) + '2'
+        expr_name = 'System.Linq.Expressions.Expression' + chr(96) + '1'
+        if (not group or func_name in self.types or expr_name in self.types or
+                self.external_types.get(func_name, (None, ()))[0:2] != ('class', ('System.MulticastDelegate',)) or
+                self.external_types.get(expr_name, (None, ()))[0:2] != ('class', ('System.Linq.Expressions.LambdaExpression',))):
+            return None
+        candidates, signatures = [], {}
+        for index, (arity, bounds, signature, _, public, static) in enumerate(group):
+            if arity != 1 or bounds and not bounds[0] <= 1 <= bounds[1]:
+                continue
+            if signature is None:
+                return None
+            signatures[index] = signature
+            if label_name not in signature.names:
+                continue
+            position = signature.names.index(label_name)
+            if any(not omit for index, omit in enumerate(signature.optional) if index != position):
+                continue
+            if (not public or static or signature.params or any(signature.modes) or signature[position] != expected or
+                    not constraints_satisfied(signature, {0: element}, self)):
+                return None
+            candidates.append(index)
+        if len(candidates) != 1:
+            return None
+        closed = substitute_external_parameter(expected, {0: element})
+        values = ScalarArguments([closed], [label_name], (element,))
+        if select_overload(values, list(signatures), signatures, require_scalar=True,
+                           bindings=self, receiver=reference, declaring=declaring) != candidates[0]:
+            return None
+
+        left, right = body.child_by_field_name('left'), body.child_by_field_name('right')
+        parameter_name = text(parameter)
+        def member_kind(node):
+            if not node or node.type != 'member_access_expression':
+                return None
+            instance, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+            if not instance or instance.type != 'identifier' or text(instance) != parameter_name or not member or member.type != 'identifier':
+                return None
+            return self.scalar_member(target, text(member), owner, False, (owner, element[1:]))
+        kind = member_kind(left)
+        if not kind:
+            left, right = right, left
+            kind = member_kind(left)
+        if kind not in ('int', 'long', 'short', 'byte', 'uint', 'ulong', 'ushort', 'sbyte', 'bool', 'char', 'string') or not right:
+            return None
+        pending = [right]
+        while pending:
+            current = pending.pop()
+            if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression') or (
+                    current.type == 'identifier' and text(current) == parameter_name):
+                return None
+            pending.extend(current.named_children)
+        context = None
+        if right.type == 'invocation_expression':
+            member = right.child_by_field_name('function')
+            member = member.child_by_field_name('name') if member and member.type == 'member_access_expression' else None
+            namespaces = self.grouped_linq_namespaces(right, owner, raw, codec)
+            if (not member or member.type != 'identifier' or not namespaces or
+                    not cli_extension_absent(text(member), self, namespaces)):
+                return None
+            context = self.extension_bindings, namespaces
+        elif right.type not in ('member_access_expression', 'identifier', 'integer_literal', 'boolean_literal', 'character_literal', 'string_literal'):
+            return None
+        other = (self.linq_source_member_value(right, method, owner, raw, codec, aliases) or
+                 primitive_receiver(right, method, owner, raw, codec, self, aliases, context))
+        if other != kind:
+            return None
+        binding = parameter_name, (owner, element[1:])
+        previous = self.contextual_parameters.get(expression.id)
+        if previous and previous != binding:
+            return None
+        self.contextual_parameters[expression.id] = binding
+        return values
+
+
     def generic_source_result_reference(self, invocation, method, owner, raw, codec, aliases):
         if invocation.id not in self.generic_result_cache:
             self.generic_result_cache[invocation.id] = None
@@ -6642,7 +6902,8 @@ class ReceiverBindings:
                 if initializer and initializer.type == 'element_access_expression':
                     reference = (self.source_indexer_result_reference(initializer, method, owner, raw, codec, aliases) or
                                  self.generic_integer_indexer_reference(initializer, method, owner, raw, codec, aliases) or
-                                 self.external_expression_reference(initializer, method, owner, raw, codec, aliases))
+                                 self.external_expression_reference(initializer, method, owner, raw, codec, aliases) or
+                                 self.source_enum_dictionary_local_reference(initializer, method, owner, raw, codec, aliases))
                     return ('type', reference) if reference else None
                 if initializer and initializer.type == 'member_access_expression':
                     root = self.receiver(initializer, method, owner, raw, codec, aliases)
@@ -8806,6 +9067,16 @@ class ReceiverBindings:
         if (not value or not value.startswith('@external::') or value[11:] in self.types or
                 self.external_types.get(value[11:], (None,))[0] not in ('class', 'struct', 'interface')):
             return None
+        return value
+
+    def static_external_argument_value(self, node, method, owner, raw, codec, aliases):
+        """Use a verified static nominal getter as its intrinsic scalar argument."""
+        value = self.static_external_member_value(node, method, owner, raw, codec, aliases)
+        if value == '@external::System.String':
+            info = self.external_types.get('System.String')
+            if (info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                    'System.String' not in self.types):
+                return 'string'
         return value
 
     def static_source_member_value(self, node, method, owner, raw, codec, aliases):

@@ -18,6 +18,61 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_exact_base_override_chain_rejects_opaque_or_nonoverride_groups(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/exact_base_override_chain.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('exact_base_override_chain.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            # A different (nonidentity) overload on a nearer base may
+            # leave a deeper exact signature applicable; do not guess.
+            case.write_text(source.replace('protected override void Click(string value) {}',
+                'protected override void Click(string value) {}\n        protected void Click(object value) {}').replace(
+                    '// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(source.replace('protected override void Click(string value) {}',
+                'protected new virtual void Click(string value) {}').replace('// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Exception'][2] = ['Click']
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+    def test_constructed_cli_qualifier_requires_complete_member_and_nested_inventory(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_qualifier_constructed_cli_base.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('static_qualifier_constructed_cli_base.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:image', '// skip').replace('// call:bytes', '// skip'))
+            definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+            for typename, slot, value in (
+                    (definition, 2, ['Images']), (definition, 15, ['Images']),
+                    ('System.Object', 2, ['Images']), ('System.Object', 15, ['Images']),
+                    (definition, 15, None), (definition, 1, ['Opaque.Base'])):
+                variant = json.loads(json.dumps(metadata))
+                variant[typename][slot] = value
+                companion.write_text(json.dumps(variant))
+                # A malformed metadata nested-name table is a direct helper
+                # test; fixture loader requires iterable slots.
+                if value is None:
+                    continue
+                self.assertEqual(run_case(case), 2)
+            bindings = ReceiverBindings(['N.Layout', 'N.Images'], external_types={
+                definition: ('class', ('System.Object',), frozenset(), '', {}, {}, (),
+                             (None, ()), {}, None, None, {}, frozenset(), None, False, None),
+                'System.Object': ('class', (), frozenset(), '')})
+            ref = ('N.Layout', 'external::' + definition + '<#string,global::N.Layout>')
+            self.assertFalse(bindings.constructed_cli_base_qualifier_safe(ref, 'Images'))
+
     def test_constructor_initializer_intrinsics_require_metadata_and_unambiguous_null(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -40,6 +95,56 @@ class SyntaxIndexTests(unittest.TestCase):
             companion.write_text(json.dumps(metadata))
             case.write_text(source.replace('// call:bytes', '// skip').replace('// call:all', '// skip'))
             self.assertEqual(run_case(case), 5)
+
+    def test_static_type_position_qualifier_rejects_value_and_opaque_type_roles(self):
+        from csharp_receiver_binding import static_type_position_only_shadow
+        cases = [
+            ('void Run() { Model.Flag = true; Model other = new Model(); }', True),
+            ('void Run() { Model.Flag = true; Model other = default; }', True),
+            ('void Run(Other Model) { Model.Flag = true; }', False),
+            ('void Run() { Model.Flag = true; var other = Model; }', False),
+            ('void Run() { Model.Flag = true; System.Action<Other> a = Model => Model.Flag = true; }', False),
+            ('void Run() { Model.Flag = true; var other = new Other(); }', False),
+        ]
+        bindings = ReceiverBindings(['N.Caller', 'N.Model', 'N.Other'])
+        bindings.classes.update(('N.Caller', 'N.Model', 'N.Other'))
+        for body, expected in cases:
+            with self.subTest(body=body):
+                raw = ('class Caller { ' + body + ' }').encode()
+                codec, tree = parse_source(raw)
+                method = tree.root_node.named_children[0].child_by_field_name('body').named_children[0]
+                stack = [method]
+                while stack:
+                    current = stack.pop()
+                    if current.type == 'member_access_expression':
+                        node = current.child_by_field_name('expression')
+                        break
+                    stack.extend(reversed(current.named_children))
+                self.assertEqual(static_type_position_only_shadow(method, node, 'Model', raw, codec, bindings,
+                                                                'N.Caller', {}, ('N.Caller', 'global::N.Model')), expected)
+                self.assertFalse(static_type_position_only_shadow(method, node, 'Model', raw, codec, bindings,
+                                                                'N.Caller', {}, ('N.Caller', 'global::N.Other')))
+    def test_enum_dictionary_local_indexer_requires_exact_key_and_cli_slot(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/enum_dictionary_local_indexer.cs.fixture'
+        metadata_path = fixture.with_name('enum_dictionary_local_indexer.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        source = fixture.read_text(encoding='utf-8')
+        skipped = source.replace('// read:name', '// skip').replace('// read:label', '// skip').replace('// read:other', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(skipped.replace('Code code', 'Mode code'), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
+            case.write_text(skipped.replace('Code code', 'object code'), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
+            case.write_text(skipped, encoding='utf-8')
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            self.assertEqual(run_case(case), 3)
 
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature

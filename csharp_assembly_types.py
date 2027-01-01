@@ -1441,6 +1441,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                 number('B', cursor) in (0x08, 0x28)):
                             convention = number('B', cursor)
                             count, cursor = compressed(cursor + 1, end_blob)
+                            # An intrinsic string property is encoded with
+                            # ELEMENT_TYPE_STRING, not a nominal TypeDefOrRef.
+                            # Preserve the exact static signature for its
+                            # associated getter proof below.
+                            if (convention == 0x08 and count == 0 and cursor + 1 == end_blob and
+                                    number('B', cursor) == 0x0e):
+                                static_property_types[prop] = 'string'
                             if count == 0 and cursor < end_blob and number('B', cursor) in (0x11, 0x12):
                                 encoded, cursor = compressed(cursor + 1, end_blob)
                                 if cursor == end_blob:
@@ -1797,8 +1804,18 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if not arity and kind == 'class':
                         signature = (method_signature(at, zero_only=True, static=True)
                                      if method_flags & 7 == 6 and method_flags & 0x810 == 0x810 else None)
-                        static_values.setdefault(name[4:], []).append(
-                            signature[0] if signature and signature[0].startswith('@external::') else None)
+                        nominal = signature[0] if signature and signature[0].startswith('@external::') else None
+                        if signature == ('string', ()):
+                            # Require Property/MethodSemantics identity, not
+                            # an arbitrary method named get_X or an instance getter.
+                            entries = properties_by_owner.get(i, {}).get(name[4:], ())
+                            if len(entries) == 1:
+                                prop = entries[0][0]
+                                accessors = property_accessors.get(prop, {})
+                                if (static_property_types.get(prop) == 'string' and
+                                        set(accessors) == {2} and accessors[2] == [row]):
+                                    nominal = '@external::System.String'
+                        static_values.setdefault(name[4:], []).append(nominal)
                 if arity and name == 'Item':
                     direct_names.add(name)
                 if arity and (name.startswith('get_') or name == 'set_Item'):
@@ -1927,7 +1944,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if valid:
                         string_setter_proofs.setdefault(definitions[i], {})[name] = 'string'
             static_nominal = static_property_types.get(prop)
-            if (kind == 'struct' and not arity and static_nominal and set(accessors) == {2} and
+            if (kind == 'struct' and not arity and static_nominal and static_nominal.startswith('@external::') and
+                    set(accessors) == {2} and
                     len(getter_rows) == 1 and methods <= getter_rows[0] < end_methods):
                 # A struct's static nominal property (e.g. Color.Black)
                 # requires the actual property signature and associated

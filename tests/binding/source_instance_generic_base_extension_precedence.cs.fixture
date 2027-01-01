@@ -1,0 +1,17 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Map : Dictionary<string,string> {
+        public string Render() => ""; // target:instance
+    }
+    class Reader {
+        void Run(Map local) {
+            local.Render(); // call:instance
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static string Render(this Dictionary<string,string> local) => ""; // target:extension
+    }
+}
