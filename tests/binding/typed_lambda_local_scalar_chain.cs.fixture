@@ -1,0 +1,15 @@
+using System;
+namespace Sample {
+ public static class Ext {
+  public static int ToInt(this object value) => 1; // target:toInt
+  public static string FormatValue(this object value, string pattern) => ""; // target:format
+  public static void Run(Action<int> next) {
+   Action callback = () => {
+    decimal result = 1;
+    if (result > 0) next(result.ToInt()); // call:toInt
+    if (result > 0) Console.WriteLine(result.ToInt().FormatValue("#,##0")); // call:toInt,format
+   };
+   callback();
+  }
+ }
+}

@@ -1,0 +1,13 @@
+namespace Sample {
+ public class Custom {
+  public long Length = 0; // target:length
+  public string Decode() => "";
+ }
+ public static class Utils {
+  public static string Decode(this string value) => value; // target:decode
+  public static Custom Substring(this string input, int begin, long length) => new Custom(); // target:custom
+  public static string Run(string input, Custom c) {
+   return input.Substring(0,c.Length-6).Decode(); // read:length
+  }
+ }
+}

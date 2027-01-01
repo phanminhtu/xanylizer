@@ -143,6 +143,92 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_captured_for_tuple_key_requires_lexical_int_and_native_string_result(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/captured_loop_tuple_indexer_write.cs.fixture'
+        source = original.read_text().replace(
+            'locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value)); // write:writekey',
+            'locations[(row["ID"] + i.ToString(),column.Key)] = (total,column.Value)); // skip')
+        metadata = json.loads(original.with_name('captured_loop_tuple_indexer_write.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('for (int i =', 'for (var i ='),
+                    source.replace('for (int i =', 'for (long i ='),
+                    source.replace('i.ToString()', 'i.ToString("X")'),
+                    source.replace('Columns.Visit(column => // call:visit\n                        locations',
+                                   'Columns.Visit(static column => // call:visit\n                        locations')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 4)
+            metadata['System.Int32'][11] = {}
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source)
+            self.assertEqual(run_case(case), 4)
+
+    def test_indexer_extension_result_requires_exact_signature_and_cli_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_source_indexer_extension_result.cs.fixture'
+        source = original.read_text().replace('// read:long,tables', '// read:tables').replace('// call:unpack', '')
+        metadata = json.loads(original.with_name('static_source_indexer_extension_result.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('public static long Unpack(this long value)', 'public static object Unpack(this long value)'),
+                    source.replace('public static long Unpack(this long value)', 'public static long Unpack(this long value, int x = 0)'),
+                    source.replace('public static long Unpack(this long value)', 'public static long Unpack(this object value)'),
+                    source.replace('public static long Unpack(this long value) => value;',
+                        'public static long Unpack(this long value) => value; public static long Unpack<T>(this T x) => 0;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata['System.Object'][22] = ['Unpack']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][22] = []
+            metadata['System.Int64'][2].append('Unpack')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
+    def test_constructor_initializer_nominal_null_and_type_require_exact_conversion(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/constructor_initializer_nominal_null_type.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('constructor_initializer_nominal_null_type.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            engine_skip = source.replace('// call:engine', '// skip')
+            type_skip = source.replace('// call:type', '// skip')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    engine_skip.replace('private Engine(Table table, object value, string name, DataRow row) {}',
+                        'private Engine(Table table, object value, string name, DataRow row) {} private Engine(Table table, object value, string name, object row) {}'),
+                    engine_skip.replace('private Engine(Table table, object value, string name, DataRow row)',
+                        'private Engine(object table, object value, string name, DataRow row)'),
+                    type_skip.replace('class Item {}', 'class Item : MissingBase {}'),
+                    type_skip.replace('item.GetType()', 'item.GetType(1)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(engine_skip)
+            metadata['System.Data.DataRow'][0] = 'struct'
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Data.DataRow'][0] = 'class'
+            metadata['System.Object'][11] = {}
+            case.write_text(type_skip)
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -533,6 +619,90 @@ class SyntaxIndexTests(unittest.TestCase):
                         source.replace('value, edit);', 'value: value, edit: edit);')):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
+
+    def test_own_fieldlike_event_delegate_invoke_declines_unproved_values(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        fixture = base / 'tests/binding/own_fieldlike_event_delegate_invoke.json'
+        metadata = json.loads(fixture.read_text(encoding='utf-8'))
+        source = """using System.Drawing;
+        namespace N {
+            class C {
+                public delegate void Callback(object sender, Rectangle rect); // target:invoke
+                public event Callback Changed;
+                void Run(Rectangle rect) {
+                    Changed?.Invoke(this, rect); // call:invoke
+                }
+            }
+        }"""
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'event_guards.cs.fixture'
+            info = case.with_name('event_guards.json')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source, encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+            for rejected in (
+                source.replace('this, rect', 'this, 1'),
+                source.replace('this, rect', 'sender: this, rect: rect'),
+                source.replace('public event Callback Changed;', 'public event Callback Changed { add {} remove {} }'),
+                source.replace('void Run(Rectangle rect)', 'void Run(Rectangle rect, object Changed)'),
+                source.replace('void Run(Rectangle rect)', 'static void Run(Rectangle rect)'),
+                source.replace('void Run(Rectangle rect)', '} class Derived : C { void Run(Rectangle rect)'),
+                source.replace('public event Callback Changed;', 'public event Callback Changed; public event Callback Changed;'),
+            ):
+                with self.subTest(rejected=rejected):
+                    case.write_text(rejected.replace('// call:invoke', '// skip'), encoding='utf-8')
+                    self.assertEqual(run_case(case), 1)
+            ordinary = source.replace('public event Callback Changed;', 'public Callback Changed; // target:field')
+            case.write_text(ordinary.replace('// call:invoke', '// read:field'), encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+            # A missing CLR declaration must not create a guessed signature.
+            metadata.pop('System.Drawing.Rectangle')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source.replace('// call:invoke', '// skip'), encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+
+    def test_same_name_datetime_reads_require_exact_instance_signature_or_selected_extension(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/same_name_external_nonzero_call_reads.cs.fixture'
+        source = fixture.read_text(encoding='utf-8')
+        metadata_path = fixture.with_name('same_name_external_nonzero_call_reads.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            bad = source.replace('ToString("yyyyMMdd"); // read:date', 'ToString(3); // skip')
+            case.write_text(bad, encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+            metadata['System.DateTime'][11].pop('ToString')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source.replace('ToString("yyyyMMdd"); // read:date', 'ToString("yyyyMMdd"); // skip'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+            info.write_text(metadata_path.read_text(encoding='utf-8'), encoding='utf-8')
+            case.write_text(source.replace('return DateTime // read:date', 'return DateTime // skip').replace(
+                '.Encode(1); // call:encode', '.Encode(1); // skip').replace('this object value', 'object value'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+
+    def test_same_name_enum_property_attribute_requires_exact_type_and_direct_argument(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/same_name_enum_property_attribute.cs.fixture'
+        source = fixture.read_text(encoding='utf-8')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            skipped = source.replace('// read:wide', '// skip').replace('// read:warm', '// skip')
+            for bad in (skipped.replace('public Format Format', 'public string Format').replace('public Tone Tone', 'public string Tone'),
+                        skipped.replace('Format.Wide', 'Format.Missing').replace('Tone.Warm', 'Tone.Missing'),
+                        skipped.replace('DefaultValue(Format.Wide)', 'DefaultValue((Format.Wide))').replace('Flag(Tone.Warm)', 'Flag((Tone.Warm))'),
+                        skipped.replace('using External;', 'using External; using Other;') +
+                        '\nnamespace Other { enum Format { Wide } enum Tone { Warm } }'):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 2)
 
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature

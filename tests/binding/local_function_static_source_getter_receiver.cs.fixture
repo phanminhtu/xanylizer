@@ -1,0 +1,18 @@
+using System;
+namespace Demo {
+    class Item {}
+    class Store {
+        public static Store Instance => new Store(); // target:instance
+        public void Add(Item item, bool dirty=true) {} // target:add
+    }
+    class Worker {
+        public void Run(string token) {
+            void Put(string value) {
+                Item item = new Item();
+                Store.Instance // read:instance
+                    .Add(item); // call:add
+            }
+            Put(token);
+        }
+    }
+}

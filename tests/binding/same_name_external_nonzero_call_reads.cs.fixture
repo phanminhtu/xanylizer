@@ -1,0 +1,15 @@
+using System;
+namespace N {
+    class Reader {
+        public DateTime DateTime { get; set; } // target:date
+        public string Format => DateTime.ToString("yyyyMMdd"); // read:date
+        public string Export() {
+            return DateTime // read:date
+                .Encode(1); // call:encode
+        }
+        public DateTime Convert(string value) => DateTime.Parse(value); // skip
+    }
+    static class Extensions {
+        public static string Encode(this object value, int mode) => ""; // target:encode
+    }
+}

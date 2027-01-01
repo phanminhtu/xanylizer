@@ -1,0 +1,31 @@
+namespace Demo {
+    class Item {}
+    class Store {
+        public static Store Instance => new Store();
+        public void Add(Item item, bool dirty=true) {} // target:add
+    }
+    class Wrapper {
+        public Store Instance => new Store();
+    }
+    class Worker {
+        public void ParameterShadow(Wrapper Store) {
+            void Put(Item item) {
+                Store.Instance
+                    .Add(item); // skip
+            }
+        }
+        public void LocalShadow() {
+            Wrapper Store = new Wrapper();
+            void Put(Item item) {
+                Store.Instance
+                    .Add(item); // skip
+            }
+        }
+        public void InstanceChain(Wrapper wrapper) {
+            void Put(Item item) {
+                wrapper.Instance
+                    .Add(item); // skip
+            }
+        }
+    }
+}

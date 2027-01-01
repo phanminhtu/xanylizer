@@ -1,0 +1,12 @@
+using System;
+namespace Demo {
+    internal static class Errors {
+        internal static ArgumentOutOfRangeException Greater<T>(string name, T value) where T : struct { return new ArgumentOutOfRangeException(name); } // target:greater
+    }
+    class Buffer {
+        internal Buffer(byte[] bytes, int offset, int count) {
+            if (offset > bytes.Length) throw Errors.Greater("offset", bytes.Length); // call:greater
+            if (count > bytes.Length - offset) throw Errors.Greater("count", bytes.Length-offset); // call:greater
+        }
+    }
+}

@@ -1,0 +1,1 @@
+{"System.Drawing.Rectangle": ["struct", ["System.ValueType", null], [], ""], "System.Exception": ["class", ["System.Object", "System.Runtime.Serialization.ISerializable"], [], ""], "System.Object": ["class", [], [], ""], "System.ValueType": ["class", ["System.Object"], [], ""]}

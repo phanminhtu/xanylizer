@@ -1,0 +1,23 @@
+using System;
+using System.Drawing;
+namespace N
+{
+    class C
+    {
+        public delegate void PointChanged(object sender, Rectangle rect); // target:rect
+        public delegate void Error(string text, string query, Exception[] values); // target:array
+        public event PointChanged Changed;
+        public event Error ErrorEvent;
+        private Rectangle rectangle;
+        public delegate void Other(decimal value); // target:other
+        void Shadow(Other Changed, decimal value)
+        {
+            Changed?.Invoke(value); // call:other
+        }
+        void Run(string text, string query, Exception[] values)
+        {
+            Changed?.Invoke(this, rectangle); // call:rect
+            ErrorEvent?.Invoke(text, query, values); // call:array
+        }
+    }
+}
