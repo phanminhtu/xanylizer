@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from csharp_external_usage import (COVERAGE, MEMBER, OWNER, _hash, _identifier,
-                                   _mvid, _token, _validate_sidecar)
+                                   _mvid, _token, _query_owner, _validate_sidecar)
 
 
 def _unique_object(pairs):
@@ -58,7 +58,7 @@ class ExternalUsageSession:
 
     def usage(self, sha256, mvid, token, kind, owner):
         if (not _hash(sha256) or not _mvid(mvid) or kind not in ('Method','Property') or
-                not _token(token,0x06 if kind=='Method' else 0x17) or not _identifier(owner,OWNER)):
+                not _token(token,0x06 if kind=='Method' else 0x17) or not _query_owner(owner,kind)):
             raise ValueError('Full valid exact member identity required.')
         target = self._collector._ids.get((sha256,mvid,token,kind,owner))
         if target is None:
@@ -69,7 +69,7 @@ class ExternalUsageSession:
                 'Positions':copy.deepcopy(positions)}
 
     def group(self, owner, name):
-        if not _identifier(owner,OWNER) or not _identifier(name,MEMBER):
+        if not _query_owner(owner) or not _identifier(name,MEMBER):
             raise ValueError('Exact requested owner/member group required.')
         rows = self._collector.members(owner,name)
         if rows:

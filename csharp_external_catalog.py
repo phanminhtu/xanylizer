@@ -14,6 +14,7 @@ from project_evidence import pe_info
 
 
 OWNER = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\Z', re.ASCII)
+GENERIC_OWNER = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*' + chr(96) + r'[1-8]\Z', re.ASCII)
 MEMBER = re.compile(r'(?:[A-Za-z_]\w*|\.ctor)\Z', re.ASCII)
 
 
@@ -87,12 +88,14 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
     A forwarded or multiply defined owner is not attributed to any assembly.
     """
+    if type(generic_properties) is not bool:
+        raise ValueError("Generic property mode must be explicit.")
     if type(indexers) is not bool:
         raise ValueError("Indexer mode must be explicit.")
     if type(nominal_properties) is not bool:
@@ -103,16 +106,22 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         raise ValueError('Explicit owner/member requests are required.')
     requested = {}
     for owner, members in requests.items():
-        if not isinstance(owner, str) or not OWNER.fullmatch(owner) or not isinstance(members, (list, tuple, set, frozenset)):
+        if not isinstance(owner, str) or not (OWNER.fullmatch(owner) or generic_properties and GENERIC_OWNER.fullmatch(owner)) or not isinstance(members, (list, tuple, set, frozenset)):
             raise ValueError('Unsupported owner/member request.')
         if not members or any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in members):
             raise ValueError('Unsupported owner/member request.')
+        if GENERIC_OWNER.fullmatch(owner) and not set(members) <= {'Count', 'Capacity'}:
+            raise ValueError('Only bounded generic Count/Capacity property groups are supported.')
         requested[owner] = set(members)
     if (not isinstance(inheritance_names, (list, tuple, set, frozenset)) or
             any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in inheritance_names) or
             not set(inheritance_names) <= set().union(*requested.values())):
         raise ValueError('Inherited name proofs require explicit requested names.')
+    if type(qualifier_ancestry) is not bool:
+        raise ValueError('Static qualifier ancestry mode must be explicit.')
     hierarchy_names = frozenset(inheritance_names)
+    qualifier_names = frozenset(owner.rsplit('.',1)[-1] for owner in requested if OWNER.fullmatch(owner)) if qualifier_ancestry else frozenset()
+    inventory_names = hierarchy_names | qualifier_names
     parsed, references, seen = [], [], {}
     alias_only = False
     for item in items:
@@ -138,8 +147,9 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             data = path.read_bytes()
             if pe_info(data)['format'] != 'managed_pe':
                 raise ValueError('Expected managed CLI reference.')
-            payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=hierarchy_names,
-                                     identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers)
+            payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=inventory_names,
+                                     identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers,
+                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties)
         except (OSError, UnicodeError, struct.error, OverflowError, ValueError) as error:
             raise ValueError(f'Cannot decode reference {path.name}: {error}') from error
         identity = payload['assembly']
@@ -201,6 +211,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 if kind == 'Property':
                     row.update(GetterMetadataToken=member['getter_token'], SetterMetadataToken=member['setter_token'],
                                SetterIsPublic=member['setter_public'])
+                    if 'generic_owner_arity' in member:
+                        row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'])
                     if member.get('indexer'):
                         row.update(Indexer=True, RequiredParameters=True, NominalParameters=member['nominal_parameters'])
                     if 'nominal_return' in member:
@@ -219,7 +231,13 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         result['NominalProperties'] = True
     if indexers:
         result['Indexers'] = True
+    if generic_properties:
+        result['GenericProperties'] = True
     if hierarchy_names:
         from csharp_external_inherited import make_hierarchy
         result['Hierarchy'] = make_hierarchy(parsed, hierarchy_names)
+    if qualifier_names:
+        from csharp_external_inherited import make_qualifier_hierarchy
+        result['QualifierHierarchy'] = make_qualifier_hierarchy(parsed, qualifier_names,
+                                      resolve_forwarders=resolve_forwarders, alias_only=alias_only)
     return result

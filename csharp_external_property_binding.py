@@ -146,13 +146,13 @@ def external_property_operation(node, method, raw, codec):
             left = current.child_by_field_name('left')
             if left and left != node and left.start_byte <= node.start_byte < left.end_byte:
                 # A property used solely as the receiver of an ordinary
-                # member chain on the left is a getter read, not a write.
-                # Do not extend this to casts, argument/index expressions,
+                # member/indexer receiver chain on the left is a getter read.
+                # Do not extend this to casts, argument/index keys,
                 # tuple assignments, or unproved lvalue transformations.
                 receiver_path = node
                 while receiver_path != left:
                     outer = receiver_path.parent
-                    if (not outer or outer.type != 'member_access_expression' or
+                    if (not outer or outer.type not in ('member_access_expression', 'element_access_expression') or
                             outer.child_by_field_name('expression') != receiver_path):
                         return None
                     receiver_path = outer
@@ -203,6 +203,31 @@ def exact_catalog_return_type(row, bindings, catalog):
                for reference in payload.get('References', ()))
 
 
+def selected_external_receiver(node, method, owner, raw, codec, bindings, aliases, catalog, depth):
+    """An exact nominal TypeDef from a proved ordinary getter or indexer read."""
+    if depth >= 16 or not node:
+        return None
+    if node.type == 'member_access_expression':
+        previous = bind_external_property(node, method, owner, raw, codec, bindings, aliases, catalog, depth)
+    elif node.type == 'element_access_expression':
+        from csharp_external_indexer_binding import bind_external_indexer
+        previous = bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, catalog, depth)
+    else:
+        return None
+    if not previous or previous[1] != 'Read':
+        return None
+    identity = previous[0].get('ReturnTypeIdentity')
+    if isinstance(identity, dict) and identity.get('TypeKind') in ('class', 'struct', 'interface'):
+        return identity
+    return None
+
+
+def exact_receiver_reference(row, identity):
+    """A direct selected property/indexer belongs to the preceding exact TypeDef."""
+    return all(row.get(key) == identity.get(key) for key in
+               ('AssemblyIdentity', 'ModuleMvid', 'DefiningReference', 'MetadataOwner'))
+
+
 def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
     """Return (exact catalog row, Read/Write/ReadWrite) or abstain."""
     if _depth >= 16 or not access_node or access_node.type != 'member_access_expression' or access_node.has_error:
@@ -217,17 +242,11 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
         from csharp_external_source_property import source_external_property_owner
         actual = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name)
     receiver_identity = None
-    if not actual and receiver.type == 'member_access_expression':
-        previous = bind_external_property(receiver, method, owner, raw, codec, bindings, aliases, catalog, _depth+1)
-        if previous and previous[1] == 'Read':
-            result = previous[0].get('ReturnTypeIdentity')
-            # Only an exact nominal TypeDef (not a name or primitive
-            # intrinsic spelling) can feed an independently cataloged
-            # ordinary instance member. The preceding getter is itself
-            # proved by the same lexical and accessibility checks.
-            if isinstance(result, dict) and result.get('TypeKind') in ('class', 'struct', 'interface'):
-                actual = result['MetadataOwner']
-                receiver_identity = result
+    if not actual:
+        receiver_identity = selected_external_receiver(receiver, method, owner, raw, codec,
+                                                       bindings, aliases, catalog, _depth+1)
+        if receiver_identity:
+            actual = receiver_identity['MetadataOwner']
     if not actual or not name:
         return None
     candidates = catalog.members(actual, name)
@@ -262,8 +281,7 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
                     root.get('ModuleMvid') != receiver_identity['ModuleMvid'] or
                     root.get('ReferenceSha256') != receiver_identity['DefiningReference']['Sha256']):
                 return None
-        elif any(row.get(key) != receiver_identity.get(key) for key in
-                 ('AssemblyIdentity', 'ModuleMvid', 'DefiningReference')):
+        elif not exact_receiver_reference(row, receiver_identity):
             return None
     operation = external_property_operation(access_node, method, raw, codec)
     if not operation:

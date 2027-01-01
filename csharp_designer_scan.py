@@ -183,12 +183,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
-    parser.add_argument('--index', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--index', type=Path)
+    mode.add_argument('--python-ancestry', action='store_true', help='Read-only explicit-new source/CLR ancestry inventory')
     parser.add_argument('--root', type=Path)
     parser.add_argument('--file', type=Path)
     args = parser.parse_args()
     try:
-        result = designer_scan(args.project, args.evaluated, Index(args.index), args.root, args.file)
+        if args.python_ancestry:
+            if args.root is not None and args.root.resolve() != args.project.resolve().parent:
+                raise ValueError('Python ancestry requires the evaluated project root.')
+            from csharp_designer_inventory import python_designer_inventory
+            result = python_designer_inventory(args.project,args.evaluated,args.file)
+        else:
+            result = designer_scan(args.project, args.evaluated, Index(args.index), args.root, args.file)
     except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Designer scan failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

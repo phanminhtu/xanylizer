@@ -141,6 +141,66 @@ def validate_indexer(row, catalog):
             "Invalid exact indexer accessor tokens")
 
 
+GENERIC_PROPERTY_OWNER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*" + chr(96) + r"([1-8])\Z", re.ASCII)
+
+
+def validate_generic_property(row, catalog):
+    """Only explicit closed-definition scalar property catalog proof."""
+    owner = string(row, "MetadataOwner")
+    arity = GENERIC_PROPERTY_OWNER.fullmatch(owner)
+    marked = "GenericOwnerArity" in row or "DeclaringTypeToken" in row
+    if not arity and not marked and chr(96) not in owner:
+        return
+    require(arity is not None and catalog.get("GenericProperties") is True and marked and
+            type(row.get("GenericOwnerArity")) is int and row["GenericOwnerArity"] == int(arity[1]) and
+            row.get("Kind") == "Property" and row.get("MetadataName") in ("Count", "Capacity") and
+            row.get("IsStatic") is False and row.get("ParameterTypes") == [] and
+            row.get("ReturnType") in INDEXER_INTRINSICS and "ReturnTypeIdentity" not in row and
+            row.get("Indexer") is not True and row.get("Constructor") is not True,
+            "Invalid exact generic scalar property proof")
+    token = row.get("DeclaringTypeToken")
+    require(type(token) is int and token >> 24 == 2 and bool(token & 0xffffff),
+            "Invalid generic declaring TypeDef token")
+    require(row.get("DocumentationId") == "P:" + owner + "." + row["MetadataName"],
+            "Generic definition property documentation identity mismatch")
+    getter, setter = row.get("GetterMetadataToken"), row.get("SetterMetadataToken")
+    def accessor(value):
+        return type(value) is int and value >> 24 == 6 and bool(value & 0xffffff)
+    require(accessor(getter) and (setter is None or accessor(setter) and setter != getter) and
+            (row.get("SetterIsPublic") is None if setter is None else type(row.get("SetterIsPublic")) is bool),
+            "Invalid generic property accessor tokens")
+
+
+def validate_coanchor_proof(usage, targets):
+    """Use the shared strict sidecar validator only for coanchor evidence.
+
+    Ordinary comparator behavior is unchanged. A multiple-edge anchor
+    involving an indexer cannot avoid validation by dropping its evidence.
+    The producer verifies actual AST nesting; offline comparison revalidates
+    the exact serialized span/edge proof, never reads source or trusts names.
+    """
+    if "IndexerCoanchors" not in usage and usage.get("Catalog", {}).get("Indexers") is not True:
+        return
+    coordinates = set()
+    indexer_coordinates = set()
+    needs_validation = "IndexerCoanchors" in usage
+    for row in rows(usage, "Positions"):
+        key, target_id = position(row, len(targets))
+        coordinate = key[:3]
+        indexer = targets[target_id].get("Indexer") is True
+        if coordinate in coordinates and (indexer or coordinate in indexer_coordinates):
+            needs_validation = True
+        coordinates.add(coordinate)
+        if indexer:
+            indexer_coordinates.add(coordinate)
+    if needs_validation:
+        # The tool is standalone and the legacy comparator does not import
+        # the binder. Load the shared validator only for the explicit proof.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from csharp_external_usage import validate_sidecar
+        validate_sidecar(usage)
+
+
 def valid_operation(row, operation, *, oracle=False):
     if constructor_row(row):
         # Roslyn records explicit object creation as constructor Read at
@@ -242,15 +302,25 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
     targets = rows(usage, "Targets")
     require(targets == members, "Usage target universe differs from complete catalog members")
     catalog_ids, target_ids, seen_tokens = {}, [], set()
+    generic_owner_tokens = {}
+    generic_token_owners = {}
     catalog_names = set()
     for row in members:
         require(row.get("Attribution") == "exact", "Catalog target is not exact")
         validate_constructor(row)
         validate_indexer(row, catalog)
+        validate_generic_property(row, catalog)
         key, ref = identity(row)
         require(ref in catalog_refs and not ref[-1] and "global" in ref[-2], "Catalog target lacks eligible reference evidence")
         require(key not in catalog_ids and key[:4] not in seen_tokens, "Duplicate or ambiguous catalog identity")
         seen_tokens.add(key[:4])
+        if "GenericOwnerArity" in row:
+            owner_key = (key[0], key[1], key[4])
+            prior = generic_owner_tokens.setdefault(owner_key, row["DeclaringTypeToken"])
+            require(prior == row["DeclaringTypeToken"], "Conflicting generic declaring TypeDef evidence")
+            type_key = (key[0], key[1], row["DeclaringTypeToken"])
+            prior_owner = generic_token_owners.setdefault(type_key, key[4])
+            require(prior_owner == key[4], "Generic declaring TypeDef attributed to multiple owners")
         catalog_ids[key] = row
         catalog_names.add((string(row, "MetadataOwner"), string(row, "MetadataName")))
         target_ids.append(key)
@@ -320,6 +390,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         if detailed is not None:
             detailed.append((pos, target, key, classification, info))
 
+    validate_coanchor_proof(usage, targets)
     emitted = set()
     raw_usage = rows(usage, "Positions")
     for row in raw_usage:

@@ -146,6 +146,44 @@ class ExternalInheritedPropertyTests(unittest.TestCase):
         group=ExternalUsageCollector(value).inherited_method_group('Vendor.RemoteLeaf','Visit')
         self.assertEqual([row['MetadataOwner'] for row in group],['Vendor.RemoteLeaf'])
 
+    def test_static_qualifier_exact_ancestor_absence(self):
+        from csharp_external_inherited import qualifier_ancestry_absent
+        from csharp_external_method_binding import complete_static_qualifier_ancestry
+        from csharp_external_source_property import record_source_class_inventory
+        from csharp_receiver_binding import ReceiverBindings
+        from csharp_syntax import parse_source
+        class Catalog:
+            pass
+        obj={'AssemblyIdentity':'Core','ModuleMvid':'obj','ReferenceSha256':'core',
+             'DeclaredNames':[],'Base':None,'ForwardedVia':['Facade']}
+        base={'AssemblyIdentity':'Lib','ModuleMvid':'base','ReferenceSha256':'lib',
+              'DeclaredNames':[],'Base':{'MetadataOwner':'System.Object','AssemblyIdentity':'Facade','SameModule':False}}
+        graph={'Format':'ExternalClassHierarchy/v1','Names':['Color'],'Owners':{'Vendor.Widget':base,'System.Object':obj},
+               'BlockedOwners':[],'ForwardedOwners':[]}
+        self.assertTrue(qualifier_ancestry_absent(graph,'Vendor.Widget','Color'))
+        catalog=Catalog(); catalog.catalog={'QualifierHierarchy':graph}
+        bindings=ReceiverBindings(['Child','Parent'],external_types={'Vendor.Widget':('class',(),frozenset())})
+        bindings.add_type('Child','class',True,('Child','global::Parent'))
+        bindings.add_type('Parent','class',True,('Parent','external::Vendor.Widget'))
+        for owner,raw in [('Child',b'class Child:Parent{}'),('Parent',b'class Parent:Widget{}')]:
+            codec,tree=parse_source(raw)
+            record_source_class_inventory(bindings,owner,tree.root_node.named_children[0],raw,codec)
+        self.assertTrue(complete_static_qualifier_ancestry(bindings,'Child','Color',catalog))
+        for defect in ('member','nested','wrong_base','same_module','blocked','unresolved','missing_terminal'):
+            bad=copy.deepcopy(graph)
+            if defect in ('member','nested'): bad['Owners']['Vendor.Widget']['DeclaredNames']=['Color']
+            elif defect=='wrong_base': bad['Owners']['Vendor.Widget']['Base']['AssemblyIdentity']='Other'
+            elif defect=='same_module': bad['Owners']['Vendor.Widget']['Base']['SameModule']=True
+            elif defect=='blocked': bad['BlockedOwners']=['System.Object']
+            elif defect=='unresolved': bad['ForwardedOwners']=['System.Object']
+            else: bad['Owners'].pop('System.Object')
+            with self.subTest(defect=defect):
+                self.assertFalse(qualifier_ancestry_absent(bad,'Vendor.Widget','Color'))
+        bindings.external_source_class_names['Parent']=frozenset({'Color'})
+        self.assertFalse(complete_static_qualifier_ancestry(bindings,'Child','Color',catalog))
+        bindings.external_source_class_names['Parent']=None
+        self.assertFalse(complete_static_qualifier_ancestry(bindings,'Child','Color',catalog))
+
     def test_wrong_assembly_ref_or_forwarded_duplicate_owner_abstains(self):
         for defect in ('wrong_version','retargetable'):
             with self.subTest(defect=defect):

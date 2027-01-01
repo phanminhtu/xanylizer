@@ -65,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -318,6 +318,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 any(not 1 <= f <= rows[4] + 1 for f in fields_start)):
             raise ValueError('Invalid member list.')
         generic_types, generic_methods = set(), set()
+        generic_type_slots = {}
         for j in range(rows[42]):
             at = offsets[42] + j * sizes[42]
             owner = integer(at + 4, coded(1, (2, 6)))
@@ -325,6 +326,16 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             if not 1 <= row <= rows[6 if tag else 2]:
                 raise ValueError('Invalid generic owner.')
             (generic_methods if tag else generic_types).add(row)
+            if identity_generic_properties and not tag:
+                generic_type_slots.setdefault(row, []).append((number('H', at), number('H', at + 2), j + 1))
+        constrained_generic_parameters = set()
+        if identity_generic_properties:
+            for j in range(rows[44]):
+                at = offsets[44] + j * sizes[44]
+                parameter = integer(at, index(42))
+                if not 1 <= parameter <= rows[42]:
+                    raise ValueError('Invalid generic parameter constraint owner.')
+                constrained_generic_parameters.add(parameter)
         nested, nested_children = {}, set()
         for j in range(rows[41]):
             at = offsets[41] + j * sizes[41]
@@ -670,7 +681,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             for j in range(rows[39]):
                 at = offsets[39] + j * sizes[39]
                 owner = qualified(at, 8)
-                if owner not in identity_requests and not identity_nominal_properties:
+                if owner not in identity_requests and not identity_nominal_properties and not identity_qualifier_forwarders:
                     continue
                 flags = number('I', at)
                 type_def_id = number('I', at + 4)
@@ -702,7 +713,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     continue
                 flags, base, field_start, method_start = details[o]
                 if (owner in hierarchy or owner in blocked or flags & 0x27 != 1 or o in generic_types or
-                        type_name(base) in ('System.ValueType', 'System.Enum')):
+                        type_name(base) in ('System.ValueType', 'System.Enum') or
+                        owner == 'System.Object' and base):
                     blocked.add(owner)
                     hierarchy.pop(owner, None)
                     continue
@@ -725,12 +737,33 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             output['hierarchy'] = hierarchy
             output['hierarchy_blocked'] = sorted(blocked)
             output['hierarchy_forwarded'] = sorted(forwarded)
+        def exact_generic_property_owner(o, owner):
+            # Scope: ordinary public top-level closed generic definition
+            # with complete invariant, unconstrained formal slots. No
+            # method/return VAR substitution or generic inheritance proof.
+            if not identity_generic_properties or o in nested_children:
+                return None
+            match = re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*' + chr(96) + r'([1-9][0-9]*)', owner, re.ASCII)
+            if not match or details[o][0] & 7 != 1:
+                return None
+            arity = int(match[1])
+            if not 1 <= arity <= 8:
+                return None
+            slots = generic_type_slots.get(o, ())
+            if (len(slots) != arity or sorted(number for number, _, _ in slots) != list(range(arity)) or
+                    any(flags or parameter in constrained_generic_parameters for _, flags, parameter in slots)):
+                return None
+            return arity
+
         for owner, requested in identity_requests.items():
             owners = [j for j in range(1, len(definitions)) if definitions[j] == owner]
             if not owners:
                 continue
             groups = output['defined'][owner] = {}
-            if len(owners) != 1 or details[owners[0]][0] & 7 != 1 or owners[0] in generic_types:
+            arity = exact_generic_property_owner(owners[0], owner) if len(owners) == 1 else None
+            if (len(owners) != 1 or details[owners[0]][0] & 7 != 1 or
+                    owners[0] in generic_types and arity is None or
+                    chr(96) in owner and arity is None):
                 groups.update({name: None for name in requested})
                 continue
             o = owners[0]
@@ -755,11 +788,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                             method_rows.append(row)
                         else:
                             complete_group = False
-                    if (identity_hierarchy_names or identity_nominal_properties or identity_indexers) and method_name in ('get_' + name, 'set_' + name):
+                    if (identity_hierarchy_names or identity_nominal_properties or identity_indexers or arity) and method_name in ('get_' + name, 'set_' + name):
                         accessor_names.append(row)
                 props = [r for r in range(*maps[23].get(o, (0, 0)))
                          if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
-                if identity_indexers and props and not all_named_methods:
+                if arity and (name not in ('Count', 'Capacity') or len(props) != 1 or all_named_methods):
+                    continue
+                if not arity and identity_indexers and props and not all_named_methods:
                     # Attempt only genuinely indexed default-member rows.
                     # Ordinary non-indexed properties retain the old path.
                     indexed = []
@@ -822,7 +857,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     prop = props[0]
                     at = offsets[23] + (prop - 1) * sizes[23]
                     sig = signature(integer(at + 2 + string_size, blob_size), {0x08, 0x28},
-                                    allow_nominal=identity_nominal_properties)
+                                    allow_nominal=identity_nominal_properties and not arity)
                     accessors = semantics.get(prop, {})
                     if (not sig or sig[1] == 'System.Void' or sig[2] or
                             set(accessors) not in ({2}, {1, 2}) or any(len(v) != 1 for v in accessors.values()) or
@@ -834,7 +869,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     if (not gi or gi[0] != 'get_' + name or gi[1] & 7 != 6 or gi[2:] != (static, result, ())):
                         continue
                     setter = accessors.get(1, [None])[0]
-                    if (identity_hierarchy_names or identity_nominal_properties) and set(accessor_names) != {r for r in (getter, setter) if r is not None}:
+                    if (identity_hierarchy_names or identity_nominal_properties or arity) and set(accessor_names) != {r for r in (getter, setter) if r is not None}:
                         continue
                     setter_public = None
                     if setter is not None:
@@ -848,6 +883,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                            'getter_token': 0x06000000 | getter,
                            'setter_token': (0x06000000 | setter) if setter is not None else None,
                            'setter_public': setter_public}
+                    if arity:
+                        if static or result not in primitive.values() or result == 'System.Void':
+                            continue
+                        row.update(generic_owner_arity=arity, declaring_type_token=0x02000000 | o)
                     if isinstance(result, dict):
                         row['nominal_return'] = result
                     groups[name] = [row]

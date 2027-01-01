@@ -160,13 +160,25 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=Path)
     parser.add_argument('--evaluated', type=Path, required=True)
-    parser.add_argument('--index', type=Path, required=True)
+    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence.add_argument('--index', type=Path, help='Fresh Roslyn semantic index (default workflow)')
+    evidence.add_argument('--external-usage', type=Path, help='Opt-in pinned Python external usage sidecar; read-only preview')
+    parser.add_argument('--sidecar-sha256', help='Trusted exact sidecar snapshot hash; required in external mode')
     parser.add_argument('--root', type=Path)
     parser.add_argument('--file', type=Path, required=True)
     parser.add_argument('--diff', action='store_true')
     args = parser.parse_args()
     try:
-        result = safe_cast_preview(args.project, args.evaluated, Index(args.index), args.file, args.root, args.diff)
+        if args.external_usage:
+            if not args.sidecar_sha256:
+                raise ValueError('Provide --sidecar-sha256 for the exact external usage snapshot.')
+            from csharp_safe_cast_external_preview import external_safe_cast_preview
+            result = external_safe_cast_preview(args.project,args.evaluated,args.external_usage,args.sidecar_sha256,
+                                                args.file,args.root,args.diff)
+        else:
+            if args.sidecar_sha256:
+                raise ValueError('--sidecar-sha256 requires --external-usage.')
+            result = safe_cast_preview(args.project, args.evaluated, Index(args.index), args.file, args.root, args.diff)
     except (ImportError, OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, 'Safe cast preview failed: ' + str(error) + '\n')
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

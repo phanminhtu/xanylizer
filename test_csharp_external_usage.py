@@ -154,6 +154,92 @@ class ExternalUsageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_sidecar(changed)
 
+    def test_nested_indexer_coanchors_require_real_ast_chain_and_exact_serialized_edges(self):
+        from csharp_syntax import parse_source
+        catalog=copy.deepcopy(self.collector.catalog)
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        row.update(MetadataName='Item',MetadataToken=0x1700abc3,
+                   DocumentationId='P:Example.Thing.Item(System.Int32)',
+                   ParameterTypes=['System.Int32'],Indexer=True,RequiredParameters=True,NominalParameters=[])
+        other=copy.deepcopy(row)
+        other.update(MetadataToken=0x1700abc4,DocumentationId='P:Example.Thing.Item(System.String)',
+                     ParameterTypes=['System.String'])
+        catalog['Members'] += [row,other]
+        catalog['Indexers']=True
+        raw=b'class C { void M() { var x = grid[0].Child["a"]; } }'
+        codec,tree=parse_source(raw)
+        nodes=[]
+        pending=[tree.root_node]
+        while pending:
+            node=pending.pop()
+            if node.type=='element_access_expression':
+                nodes.append(node)
+            pending.extend(node.named_children)
+        outer,inner=sorted(nodes,key=lambda node:-node.end_byte)
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector._add_indexer(other,'Case.cs','Read',outer,raw,codec)
+        collector._add_indexer(row,'Case.cs','Read',inner,raw,codec)
+        report=self.finish(collector)
+        self.assertEqual(len(report['Positions']),2)
+        self.assertEqual(len(report['IndexerCoanchors']),1)
+        spans=report['IndexerCoanchors'][0]['Spans']
+        self.assertLess(spans[0]['EndColumn'],spans[1]['EndColumn'])
+        validate_sidecar(report)
+        for mutation in ('missing','duplicate','single','reverse','wrong_target','wrong_operation','extra'):
+            changed=copy.deepcopy(report)
+            spans=changed['IndexerCoanchors'][0]['Spans']
+            if mutation=='missing': changed.pop('IndexerCoanchors')
+            elif mutation=='duplicate': changed['IndexerCoanchors'].append(copy.deepcopy(changed['IndexerCoanchors'][0]))
+            elif mutation=='single': spans.pop()
+            elif mutation=='reverse': spans.reverse()
+            elif mutation=='wrong_target': spans[0]['TargetId']=spans[1]['TargetId']
+            elif mutation=='wrong_operation': spans[0]['Operation']='Write'
+            else: changed['Positions'].pop()
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(ValueError): validate_sidecar(changed)
+        # Two distinct exact targets on the SAME node are not nested.
+        rejected=ExternalUsageCollector(catalog,self.collector._evidence)
+        rejected._add_indexer(row,'Case.cs','Read',inner,raw,codec)
+        with self.assertRaises(ValueError):
+            rejected._add_indexer(other,'Case.cs','Read',inner,raw,codec)
+        at=report['Positions'][0]
+        with self.assertRaises(ValueError):
+            rejected.add(other,at['File'],at['Line'],at['Column'],'Read')
+
+    def test_generic_scalar_property_requires_exact_definition_and_query_mode(self):
+        from csharp_external_query import ExternalUsageSession
+        catalog=copy.deepcopy(self.collector.catalog)
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        row.update(MetadataOwner='Example.Box'+chr(96)+'1',MetadataName='Count',
+                   MetadataToken=0x1700abc5,DocumentationId='P:Example.Box'+chr(96)+'1.Count',
+                   GenericOwnerArity=1,DeclaringTypeToken=0x0200abc5)
+        catalog['Members'].append(row)
+        with self.assertRaises(ValueError): ExternalUsageCollector(catalog)
+        catalog['GenericProperties']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(row,'Case.cs',1,1,'Read')
+        report=self.finish(collector)
+        session=ExternalUsageSession(json.dumps(report).encode())
+        args=(row['DefiningReference']['Sha256'],row['ModuleMvid'],row['MetadataToken'],
+              row['Kind'],row['MetadataOwner'])
+        self.assertEqual(session.usage(*args),query_usage(report,*args))
+        self.assertEqual(session.usage(*args)['Status'],'observed_matches')
+        self.assertEqual(session.group(row['MetadataOwner'],'Count'),query_group(report,row['MetadataOwner'],'Count'))
+        self.assertEqual(session.group(row['MetadataOwner'],'Capacity')['Status'],'not_cataloged')
+        for key,value in (('GenericOwnerArity',True),('GenericOwnerArity',2),('DeclaringTypeToken',0x06000111),
+                          ('IsStatic',True),('ReturnType','System.Void'),('Indexer',True),
+                          ('MetadataOwner','Example.Box'),('ParameterTypes',['System.Int32'])):
+            changed=copy.deepcopy(catalog)
+            changed['Members'][-1][key]=value
+            with self.subTest(key=key,value=value):
+                with self.assertRaises(ValueError): ExternalUsageCollector(changed)
+        other=copy.deepcopy(row)
+        other.update(MetadataName='Capacity',DocumentationId='P:Example.Box'+chr(96)+'1.Capacity',
+                     MetadataToken=0x1700abc6,DeclaringTypeToken=0x0200abc6)
+        changed=copy.deepcopy(catalog)
+        changed['Members'].append(other)
+        with self.assertRaises(ValueError): ExternalUsageCollector(changed)
+
     def test_forwarder_and_nominal_type_proofs_require_exact_physical_chain(self):
         catalog=copy.deepcopy(self.collector.catalog)
         prop=next(row for row in catalog['Members'] if row['Kind']=='Property')

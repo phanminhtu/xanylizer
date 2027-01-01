@@ -1,6 +1,7 @@
 """Opt-in exact direct non-generic CLI indexer usage; no default edge edits."""
 from csharp_external_method_binding import SCALARS, CLR_TO_SCALAR
-from csharp_external_property_binding import declared_external_receiver, external_property_operation, exact_catalog_return_type
+from csharp_external_property_binding import (declared_external_receiver, external_property_operation,
+    exact_catalog_return_type, selected_external_receiver, exact_receiver_reference)
 from csharp_scalar_binding import positional_literal_arguments
 
 
@@ -32,15 +33,21 @@ def bind_external_scalar_indexer(catalog, reference, argument_types, operation):
     return row
 
 
-def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, catalog):
+def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
     """Return (exact PropertyDef, Roslyn-equivalent operation, anchor) or abstain."""
-    if not node or node.type != 'element_access_expression' or node.has_error:
+    if _depth >= 16 or not node or node.type != 'element_access_expression' or node.has_error:
         return None
     receiver = node.child_by_field_name('expression')
     subscript = node.child_by_field_name('subscript')
-    if not receiver or receiver.type != 'identifier' or not subscript:
+    if not receiver or not subscript:
         return None
-    reference = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
+    receiver_identity = None
+    reference = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases) if receiver.type == 'identifier' else None
+    if not reference:
+        receiver_identity = selected_external_receiver(receiver, method, owner, raw, codec,
+                                                       bindings, aliases, catalog, _depth+1)
+        if receiver_identity:
+            reference = receiver_identity['MetadataOwner']
     if not reference:
         return None
 
@@ -55,6 +62,10 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
     operation = external_property_operation(node, method, raw, codec)
     row = bind_external_scalar_indexer(catalog, reference, tuple(SCALARS[v] for v in args), operation)
     if row is None or not exact_catalog_return_type(row, bindings, catalog):
+        return None
+    if receiver_identity is not None and (
+            not exact_receiver_reference(row, receiver_identity) or
+            operation != 'Read' and receiver_identity['TypeKind'] not in ('class', 'interface')):
         return None
     # A getter on the left through a member chain is a Read only
     # when its own returned reference type is independently proved.

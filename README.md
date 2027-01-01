@@ -249,6 +249,7 @@ Lệnh cần index Roslyn còn mới. Nó chỉ xem trước phép ép sang `str
 
 ```powershell
 python xanylizer.py designer-scan Demo.csproj --evaluated msbuild.json --index analysis-out/index.json --file Form.cs
+python xanylizer.py designer-scan Demo.csproj --evaluated msbuild.json --python-ancestry --file Form.cs
 ```
 
 Lệnh đối chiếu constructor và cây kế thừa trong index Roslyn. Hãy tạo lại index

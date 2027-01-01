@@ -57,7 +57,38 @@ def bind_external_scalar_method(catalog, reference, name, argument_types, static
     return matches[0] if len(matches) == 1 and matches[0].get('IsStatic') is static else None
 
 
-def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases):
+def complete_static_qualifier_ancestry(bindings, owner, name, catalog):
+    """Prove source class and exact CLR ancestor member/type-name absence."""
+    from csharp_external_inherited import qualifier_ancestry_absent
+    inventory=getattr(bindings,'external_source_class_names',None)
+    graph=getattr(catalog,'catalog',{}).get('QualifierHierarchy') if catalog else None
+    if not inventory or not graph:
+        return False
+    current,seen=owner,set()
+    while current not in seen and len(seen)<64:
+        if (current not in bindings.classes or current not in inventory or inventory[current] is None or
+                current in bindings.external_types or current in bindings.incomplete_type_bases or
+                bindings.type_parameters.get(current) or current.startswith('file:') or
+                any(c in current for c in ('+','<','!','~','?',chr(96))) or
+                name in inventory[current] or (current,name) in bindings.nested_names or
+                (current,name) in bindings.scalar_members or (current,name) in bindings.method_returns or
+                (current,name) in bindings.members):
+            return False
+        seen.add(current)
+        if current not in bindings.base_types:
+            return qualifier_ancestry_absent(graph,'System.Object',name,bindings.types)
+        reference=bindings.bases.get(current)
+        if not reference or any(c in reference[1] for c in ('<','!','~','?','[',chr(96))):
+            return False
+        if reference[1].startswith('external::'):
+            external=reference[1][10:]
+            return (external not in bindings.types and bindings.external_types.get(external,(None,))[0]=='class' and
+                    qualifier_ancestry_absent(graph,external,name,bindings.types))
+        current=bindings.resolve(reference,base=True)
+    return False
+
+
+def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases, catalog=None):
     """Exact keyword/global:: qualifier, or an unshadowed simple CLI type."""
     if not node or node.has_error or not method or method.has_error:
         return None
@@ -73,7 +104,7 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
         # inventories all ordinary fields/properties/events/method groups.
         if (not re.fullmatch(r'[A-Za-z_]\w*', text, flags=re.ASCII) or
                 method.type not in ('method_declaration', 'constructor_declaration') or
-                owner not in bindings.classes or owner in bindings.base_types or
+                owner not in bindings.classes or
                 owner in bindings.incomplete_type_bases or '+' in owner or '`' in owner or
                 text in bindings.simple_type_names or text in bindings.global_aliases or
                 bindings.static_imports(method) or bindings.global_static_import):
@@ -86,10 +117,14 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
             if text in aliases.get(current.id, {}):
                 return None
             current = current.parent
-        if (bindings.receiver(node, method, owner, raw, codec, aliases) or
-                not bindings.unshadowed_qualifier(owner, text, require_type_name=False) or
-                not bindings.external_extension_safe((owner, 'external::System.Object'), text) or
-                not bindings.external_nested_type_absent((owner, 'external::System.Object'), text)):
+        if bindings.receiver(node, method, owner, raw, codec, aliases):
+            return None
+        if owner in bindings.base_types:
+            if not complete_static_qualifier_ancestry(bindings,owner,text,catalog):
+                return None
+        elif (not bindings.unshadowed_qualifier(owner,text,require_type_name=False) or
+              not bindings.external_extension_safe((owner,'external::System.Object'),text) or
+              not bindings.external_nested_type_absent((owner,'external::System.Object'),text)):
             return None
         found = bindings.reference(node, owner, method, raw, codec, aliases)
         if not found or not found[1].startswith('external::'):
@@ -133,7 +168,7 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         reference = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases,
                                                     spelling, implicit_this=implicit_this)
     if not reference and not implicit_this:
-        reference = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases)
+        reference = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases, catalog)
         static = True
     if not reference:
         return None

@@ -1,0 +1,141 @@
+"""Opt-in exact closed generic receiver scalar property; never changes V2 edges."""
+from csharp_external_method_binding import SCALARS
+from csharp_external_property_binding import (METHOD_KINDS, SCOPE_BLOCKERS, spelling,
+                                              external_property_operation, CATALOG_SCALAR)
+from csharp_receiver_binding import generic_parts, local_names, local_scope_ranges
+
+
+def closed_generic_owner(value, bindings):
+    """Prove a closed external generic definition and simple exact type arguments.
+
+    No open slot, dynamic/unknown argument, nested generic substitution,
+    inferred collection element, array or nullable argument is admitted.
+    """
+    parts = generic_parts(value) if isinstance(value, str) else None
+    if not parts or not parts[0].startswith('@external::'):
+        return None
+    definition = parts[0][11:]
+    stem, sep, arity = definition.rpartition(chr(96))
+    if not sep or not stem or not arity.isdigit() or int(arity) != len(parts[1]) or not 1 <= len(parts[1]) <= 8:
+        return None
+    if definition in bindings.types or not bindings.external_types.get(definition) or bindings.external_types[definition][0] not in ('class','struct','interface'):
+        return None
+    for argument in parts[1]:
+        if argument.startswith('#') and argument[1:] in SCALARS:
+            continue
+        if argument.startswith('global::') and not any(c in argument for c in '<>!~?[+' + chr(96)):
+            resolved = bindings.resolve(('', argument))
+            if resolved and resolved in bindings.types and not bindings.type_parameters.get(resolved):
+                continue
+        if argument.startswith('external::'):
+            nominal = argument[10:]
+            if (nominal not in bindings.types and nominal in bindings.external_types and
+                    bindings.external_types[nominal][0] in ('class','struct','interface','enum') and
+                    not any(c in nominal for c in '<>!~?[+' + chr(96))):
+                continue
+        return None
+    return definition, len(parts[1])
+
+
+def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, aliases):
+    """Exact direct lexical declaration or existing source value type evidence."""
+    if not node or node.has_error or not method or method.has_error or method.type not in METHOD_KINDS:
+        return None
+    current, blocks = node.parent, []
+    while current and current != method:
+        if current.type in SCOPE_BLOCKERS:
+            return None
+        if current.type == 'block':
+            blocks.append(current)
+        current = current.parent
+    if current != method:
+        return None
+    if node.type == 'member_access_expression':
+        expression, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not expression or expression.type != 'this' or not name or name.type != 'identifier':
+            return None
+        return closed_generic_owner(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases),bindings)
+    if node.type != 'identifier':
+        return None
+    name = spelling(node,raw,codec)
+    if method.type in ('property_declaration','indexer_declaration') and name == 'value':
+        return None
+
+    def explicit_type(kind):
+        if not kind or kind.type not in ('generic_name','qualified_name','alias_qualified_name'):
+            return None
+        text=raw[kind.start_byte:kind.end_byte].decode(codec)
+        if ("::" in text and not text.startswith("global::") or
+                not text.startswith("global::") and bindings.static_imports(method)):
+            return None
+        return closed_generic_owner(bindings.value_type(kind,raw,codec,owner,method,aliases),bindings)
+
+    for block in blocks:
+        entry=bindings.local_declarations(block,raw,codec).get(name)
+        if not entry:
+            continue
+        statement,declaration,variables,variable=entry
+        ranges=local_scope_ranges(method,raw,codec)
+        visible=[r for r in (ranges or {}).get(name) or () if r[0]<=node.start_byte<r[1]]
+        if (statement.has_error or statement.end_byte>node.start_byte or len(variables)!=1 or
+                any(c.type not in ('variable_declaration',';','comment') for c in statement.children) or
+                visible!=[(block.start_byte,block.end_byte)]):
+            return None
+        kind=declaration.child_by_field_name('type')
+        if kind and kind.type=='implicit_type':
+            # Only explicit closed new T<...>(...) initializer; never guess
+            # the return type of a call or the element of an arbitrary var.
+            from csharp_external_var_receiver import inferred_local_initializer
+            initializer=inferred_local_initializer(node,method,statement,declaration,variable,raw,codec,bindings,aliases)
+            return explicit_type(initializer.child_by_field_name("type")) if initializer and initializer.type == "object_creation_expression" else None
+        return explicit_type(kind)
+    parameters=method.child_by_field_name('parameters')
+    matches=[p for p in parameters.named_children if p.type=='parameter' and
+             spelling(p.child_by_field_name('name'),raw,codec)==name] if parameters else []
+    if matches:
+        if len(matches)!=1:
+            return None
+        parameter=matches[0]
+        body=method.child_by_field_name('body')
+        body_names=local_names(body,raw,codec) if body else set()
+        if (body_names is None or name in body_names or
+                any(c.type=='modifier' or c.type in ('ref','out','in','params','this','scoped') for c in parameter.children)):
+            return None
+        return explicit_type(parameter.child_by_field_name('type'))
+    names=local_names(method,raw,codec)
+    if names is None or name in names:
+        return None
+    return closed_generic_owner(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases),bindings)
+
+
+def bind_external_generic_property(access_node,method,owner,raw,codec,bindings,aliases,catalog):
+    """Return (exact generic definition PropertyDef row, operation), or abstain."""
+    if not access_node or access_node.type!='member_access_expression' or access_node.has_error:
+        return None
+    payload=getattr(catalog,'catalog',None)
+    if not isinstance(payload,dict) or payload.get('GenericProperties') is not True:
+        return None
+    receiver,name=access_node.child_by_field_name('expression'),access_node.child_by_field_name('name')
+    if not receiver or not name or name.type!='identifier':
+        return None
+    member=spelling(name,raw,codec)
+    if member not in ('Count','Capacity'):
+        return None
+    proved=declared_closed_generic_receiver(receiver,method,owner,raw,codec,bindings,aliases)
+    if not proved:
+        return None
+    definition,arity=proved
+    rows=catalog.members(definition,member)
+    if len(rows)!=1:
+        return None
+    row=rows[0]
+    if (row.get('Kind')!='Property' or row.get('Attribution')!='exact' or row.get('IsStatic') is not False or
+            row.get('MetadataOwner')!=definition or row.get('MetadataName')!=member or
+            row.get('GenericOwnerArity')!=arity or row.get('ParameterTypes')!=[] or
+            row.get('ReturnType') not in CATALOG_SCALAR or 'ReturnTypeIdentity' in row or
+            type(row.get('DeclaringTypeToken')) is not int or row['DeclaringTypeToken']>>24!=2 or not row['DeclaringTypeToken'] & 0xffffff):
+        return None
+    operation=external_property_operation(access_node,method,raw,codec)
+    if operation is None or operation!='Read' and row.get('SetterIsPublic') is not True:
+        return None
+    return row,operation

@@ -1024,7 +1024,11 @@ def validate_previous(output, project, root):
         raise ValueError('Previous index contains unrecognized files.')
 
 
-def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None):
+def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None, designer_inventory=None):
+    if designer_inventory is not None:
+        if replace or model_cache is not None or external_usage is not None:
+            raise ValueError('Designer inventory is a separate read-only pass.')
+        return _build_index(project, evaluated, designer_inventory=designer_inventory)
     if external_usage is not None:
         if replace or model_cache is not None:
             raise ValueError('External usage collection does not replace or cache the source index.')
@@ -1036,11 +1040,11 @@ def build_index(project, evaluated, replace=False, model_cache=None, external_us
         return _build_index(project, evaluated, replace, persistent)
 
 
-def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None):
+def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None, designer_inventory=None):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
-    if external_usage is None:
+    if external_usage is None and designer_inventory is None:
         if output.parent.is_symlink() or output.is_symlink() or (output.exists() and not replace):
             raise ValueError('Output must be a new directory: ' + str(output))
         if output.exists():
@@ -1294,7 +1298,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                     kind = 'struct'
                 bindings.add_type(owner, kind, base_list, base, modifiers,
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
-                if kind == 'class' and external_usage is not None and external_usage.catalog.get('Hierarchy') is not None:
+                if kind == 'class' and external_usage is not None and (external_usage.catalog.get('Hierarchy') is not None or
+                        external_usage.catalog.get('QualifierHierarchy') is not None):
                     from csharp_external_source_property import record_source_class_inventory
                     record_source_class_inventory(bindings, owner, node, projected, codec)
                 if kind == 'class' and ('abstract' in modifiers or any(
@@ -1687,6 +1692,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                             scalar, 'public' in modifiers, assembly_accessible(modifiers), 'protected' in modifiers)
 
     bindings.finalize_class_bases()
+    if designer_inventory is not None:
+        return designer_inventory(project, evaluated, catalog, declarations, bindings,
+                                  projections, parsed_model, reference_hashes, commit, dirty)
     extension_tree = None
     for owner, spelling, location, node, projected, codec, tree in extension_declarations:
         if tree is not extension_tree:

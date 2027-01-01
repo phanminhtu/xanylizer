@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--resolve-forwarders', action='store_true',
                         help='Opt in to exact assembly-scoped top-level forwarding chain resolution')
     parser.add_argument('--inherit-property', action='append', default=[], help='Requested property name for exact inheritance lookup; repeat')
+    parser.add_argument('--generic-properties', action='store_true', help='Opt in to exact generic Count/Capacity declarations')
     args = parser.parse_args()
     requests = {}
     for item in args.member:
@@ -39,7 +40,7 @@ def main():
                 raise ValueError('MSBuild evidence has no ReferencePath items.')
         else:
             items = [{'FullPath': path} for path in args.reference]
-        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders)
+        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders, generic_properties=args.generic_properties)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, sort_keys=True, indent=2))

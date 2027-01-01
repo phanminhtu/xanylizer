@@ -86,3 +86,5 @@ broken/cyclic chains, ambiguous definitions and unknown exports abstain.
 No zero-version wildcard or name-only resolution is used.
 
 B44 opt-in groups: `OWNER::.ctor` catalogs complete ordinary explicit constructors. Exact metadata nominal parameter rows are retained as competitors; the binder accepts only fixed positional scalar identity arguments. `--resolve-forwarders` follows exact AssemblyRef chains from every observed facade to a unique physical defining assembly, without zero-version fallback or alias guessing. Hierarchy proof is separately opt-in: nearest external direct declaration wins, and any unsupported hide/override blocks a base binding.
+
+B46 closed generic property mode records a public nongeneric accessor group on an exact generic type definition with complete arity metadata, and validates a fully closed receiver separately. It is intentionally not general generic method, generic indexer or arbitrary constraint substitution coverage.

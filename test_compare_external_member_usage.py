@@ -175,6 +175,61 @@ class ExternalComparisonTest(unittest.TestCase):
         bad=copy.deepcopy(usage);bad["Catalog"]["Indexers"]=False
         with self.assertRaises(ValueError):compare(oracle,bad)
 
+    def test_generic_definition_property_requires_exact_opt_in_and_type_token(self):
+        oracle,usage,pos=fixture()
+        owner="System.Collections.Generic.List"+chr(96)+"1"
+        base=usage["Catalog"]["Members"][2]
+        row=dict(base,MetadataOwner=owner,MetadataName="Count",MetadataToken=0x17000009,
+                 DocumentationId="P:"+owner+".Count",ParameterTypes=[],ReturnType="System.Int32",
+                 GenericOwnerArity=1,DeclaringTypeToken=0x02000001,GetterMetadataToken=0x06000010,
+                 SetterMetadataToken=None,SetterIsPublic=None)
+        oracle["Targets"].append(dict(row,DefiningReference=oracle["Targets"][0]["DefiningReference"],
+                                      Attribution="exact_definition_reference"))
+        oracle["Positions"].append(pos(9,len(oracle["Targets"])-1,"Read"))
+        usage["Catalog"]["GenericProperties"]=True
+        usage["Catalog"]["Members"].append(row)
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-1,"Read"))
+        self.assertEqual(compare(oracle,usage)["matched"],3)
+        for field,value in (("GenericOwnerArity",2),("DeclaringTypeToken",0x06000001),("ReturnType","!0"),
+                             ("ParameterTypes",["System.Int32"]),("MetadataName","Other"),("IsStatic",True)):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-1][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["GenericProperties"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
+    def test_coanchor_proof_validated_without_ordinary_behavior_change(self):
+        oracle,usage,pos=fixture()
+        base=usage["Catalog"]["Members"][2]
+        first=dict(base,MetadataOwner="Example.Inner",MetadataName="Item",MetadataToken=0x17000009,
+                   DocumentationId="P:Example.Inner.Item(System.Int32)",ParameterTypes=["System.Int32"],
+                   ReturnType="System.Int32",Indexer=True,RequiredParameters=True,NominalParameters=[],
+                   GetterMetadataToken=0x06000010,SetterMetadataToken=0x06000011)
+        second=dict(first,MetadataOwner="Example.Outer",MetadataToken=0x1700000a,
+                    DocumentationId="P:Example.Outer.Item(System.Int32)",GetterMetadataToken=0x06000012,
+                    SetterMetadataToken=0x06000013)
+        oracle_ref=oracle["Targets"][0]["DefiningReference"]
+        oracle["Targets"]=[dict(row,DefiningReference=oracle_ref,Attribution="exact_definition_reference")
+                           for row in (first,second)]
+        oracle["Positions"]=[pos(9,0,"Read"),pos(9,1,"Write")]
+        usage["Catalog"]["Members"]=[first,second];usage["Catalog"]["Unresolved"]=[]
+        usage["Catalog"]["Indexers"]=True;usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"]=[pos(9,0,"Read"),pos(9,1,"Write")]
+        usage["IndexerCoanchors"]=[{"File":"Case.cs","Line":9,"Column":3,"Spans":[
+            {"TargetId":0,"Operation":"Read","EndLine":9,"EndColumn":7},
+            {"TargetId":1,"Operation":"Write","EndLine":9,"EndColumn":12}]}]
+        self.assertEqual(compare(oracle,usage)["matched"],2)
+        for mutation in ("missing","duplicate","span","inner_write","wrong_target","extra"):
+            bad=copy.deepcopy(usage)
+            if mutation=="missing":bad.pop("IndexerCoanchors")
+            elif mutation=="duplicate":bad["IndexerCoanchors"].append(copy.deepcopy(bad["IndexerCoanchors"][0]))
+            elif mutation=="span":bad["IndexerCoanchors"][0]["Spans"][1]["EndColumn"]=7
+            elif mutation=="inner_write":bad["IndexerCoanchors"][0]["Spans"][0]["Operation"]="Write"
+            elif mutation=="wrong_target":bad["IndexerCoanchors"][0]["Spans"][1]["TargetId"]=0
+            else:bad["Positions"].pop()
+            with self.subTest(mutation=mutation),self.assertRaises(ValueError):compare(oracle,bad)
+
     def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
         oracle,usage,_=fixture()
         usage["Positions"]=[]

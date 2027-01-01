@@ -30,7 +30,7 @@ def make_hierarchy(parsed, names):
             owners[owner] = {'AssemblyIdentity': reference['AssemblyIdentity'],
                              'ModuleMvid': reference['ModuleMvid'],
                              'ReferenceSha256': reference['DefiningReference']['Sha256'],
-                             'DeclaredNames': info['declared'],
+                             'DeclaredNames': sorted(set(info['declared']) & set(names)),
                              'Base': {'MetadataOwner': base['owner'],
                                       'AssemblyIdentity': _assembly_display(base['assembly']),
                                       'SameModule': base['same_module']} if base else None}
@@ -38,6 +38,86 @@ def make_hierarchy(parsed, names):
         owners.pop(owner, None)
     return {'Format': 'ExternalClassHierarchy/v1', 'Names': sorted(names),
             'Owners': owners, 'BlockedOwners': sorted(blocked), 'ForwardedOwners': sorted(forwarded)}
+
+
+def make_qualifier_hierarchy(parsed, names, resolve_forwarders=False, alias_only=False):
+    """Exact absence graph, including only independently converged facades."""
+    graph = make_hierarchy(parsed, names)
+    excluded={reference['DefiningReference']['Sha256'] for reference,_ in parsed
+              if reference['DefiningReference']['EmbedInteropTypes'] or 'global' not in reference['DefiningReference']['Aliases']}
+    for owner,row in list(graph['Owners'].items()):
+        if row['ReferenceSha256'] in excluded:
+            graph['Owners'].pop(owner)
+            graph['BlockedOwners'].append(owner)
+    graph['BlockedOwners']=sorted(set(graph['BlockedOwners']))
+    if not resolve_forwarders or alias_only:
+        return graph
+    from csharp_external_forwarders import resolve_forwarded_owner
+    remaining = set(graph['ForwardedOwners'])
+    blocked = set(graph['BlockedOwners'])
+    # Avoid quadratic copying of complete declaration catalogs. Project
+    # only the per-owner identity/forwarder evidence required by resolver.
+    candidates = {}
+    exports = {ref['DefiningReference']['Sha256']: frozenset(payload['hierarchy_forwarded']) for ref,payload in parsed}
+    for reference, payload in parsed:
+        for owner, info in payload['hierarchy'].items():
+            if owner in remaining and owner not in blocked:
+                candidates.setdefault(owner, []).append((reference, info))
+    for owner, definitions in candidates.items():
+        if len(definitions) != 1:
+            continue
+        reference, info = definitions[0]
+        projected = [(ref, {'assembly': payload['assembly'],
+                            'defined': {owner:info} if ref == reference else {},
+                            'forwarded': [owner] if owner in exports[ref['DefiningReference']['Sha256']] else [],
+                            'forwarded_targets': payload.get('forwarded_targets', {})})
+                     for ref, payload in parsed]
+        resolved, _ = resolve_forwarded_owner(projected,owner,alias_only=alias_only)
+        if not resolved or resolved[0] != reference:
+            continue
+        base = info.get('base')
+        graph['Owners'][owner] = {'AssemblyIdentity': reference['AssemblyIdentity'],
+                                  'ModuleMvid': reference['ModuleMvid'],
+                                  'ReferenceSha256': reference['DefiningReference']['Sha256'],
+                                  'DeclaredNames': sorted(set(info['declared']) & set(names)),
+                                  'Base': {'MetadataOwner': base['owner'],
+                                           'AssemblyIdentity': _assembly_display(base['assembly']),
+                                           'SameModule': base['same_module']} if base else None,
+                                  **resolved[2]}
+        remaining.remove(owner)
+    graph['ForwardedOwners'] = sorted(remaining)
+    return graph
+
+
+def qualifier_ancestry_absent(graph, actual, name, source_types=()):
+    """Absence along a complete assembly-scoped class path to Object."""
+    if (not isinstance(graph,dict) or graph.get('Format')!='ExternalClassHierarchy/v1' or
+            name not in graph.get('Names',()) or not isinstance(graph.get('Owners'),dict)):
+        return False
+    current, seen, previous = actual, set(), None
+    while current not in seen and len(seen)<64:
+        if current in source_types or current in graph.get('BlockedOwners',()) or current in graph.get('ForwardedOwners',()):
+            return False
+        row=graph['Owners'].get(current)
+        if not isinstance(row,dict) or not isinstance(row.get('DeclaredNames'), list) or name in row['DeclaredNames']:
+            return False
+        identity=(row.get('AssemblyIdentity'),row.get('ModuleMvid'),row.get('ReferenceSha256'))
+        if previous:
+            base, prior=previous
+            expected=base.get('AssemblyIdentity')
+            if (base.get('SameModule') is True and identity!=prior or
+                    expected!=identity[0] and (base.get('SameModule') is True or
+                                               expected not in row.get('ForwardedVia',()))):
+                return False
+        if current=='System.Object':
+            return row.get('Base') is None
+        base=row.get('Base')
+        if not isinstance(base,dict):
+            return False
+        seen.add(current)
+        previous=base,identity
+        current=base.get('MetadataOwner')
+    return False
 
 
 class ExternalPropertyHierarchy:

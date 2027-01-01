@@ -14,7 +14,7 @@ import subprocess
 import time
 import uuid
 
-from csharp_external_catalog import OWNER, MEMBER, external_member_catalog
+from csharp_external_catalog import OWNER, MEMBER, GENERIC_OWNER, external_member_catalog
 from project_evidence import msbuild_evidence
 
 FORMAT = 'ExternalMemberUsage/v1'
@@ -31,6 +31,10 @@ def _hash(value):
 
 def _identifier(value, pattern):
     return isinstance(value,str) and bool(pattern.fullmatch(value))
+
+
+def _query_owner(value,kind=None):
+    return _identifier(value,OWNER) or (kind in (None,'Property') and _identifier(value,GENERIC_OWNER))
 
 
 def _mvid(value):
@@ -82,7 +86,7 @@ def identity(row):
     kind=row.get('Kind')
     if (kind not in ('Method','Property') or row.get('Attribution')!='exact' or
             not _mvid(row.get('ModuleMvid')) or not _token(row.get('MetadataToken'), 0x06 if kind=='Method' else 0x17) or
-            not _identifier(row.get('MetadataOwner'),OWNER) or not _identifier(row.get('MetadataName'),MEMBER) or
+            not _query_owner(row.get('MetadataOwner'),kind) or not _identifier(row.get('MetadataName'),MEMBER) or
             not isinstance(row.get('AssemblyIdentity'),str) or not row['AssemblyIdentity'] or
             ref['EmbedInteropTypes'] or 'global' not in ref['Aliases']):
         raise ValueError('Invalid exact external member identity.')
@@ -155,6 +159,16 @@ def _member(row):
     if (not isinstance(types,list) or any(not isinstance(t,str) or t=='System.Void' for t in types) or
             not isinstance(result,str) or type(row.get('IsStatic')) is not bool):
         raise ValueError('Unsupported catalog signature.')
+    generic=_identifier(row['MetadataOwner'],GENERIC_OWNER)
+    if generic or 'GenericOwnerArity' in row or 'DeclaringTypeToken' in row:
+        if (not generic or method or constructor or indexer or row['IsStatic'] or types or
+                row['MetadataName'] not in ('Count','Capacity') or result not in INTRINSICS or
+                result=='System.Void' or type(row.get('GenericOwnerArity')) is not int or
+                row['GenericOwnerArity']!=int(row['MetadataOwner'].rsplit(chr(96),1)[1]) or
+                not _token(row.get('DeclaringTypeToken'),0x02) or
+                any(k in row for k in ('Constructor','Indexer','NominalParameters','ReturnTypeIdentity',
+                                        'RequiredParameters','SelfTypeToken','SelfTypeKind'))):
+            raise ValueError('Invalid exact generic scalar property declaration.')
     if constructor:
         nominal=row.get('NominalParameters')
         if ('Indexer' in row or not method or row.get('Constructor') is not True or row['IsStatic'] or result!='System.Void' or
@@ -202,6 +216,8 @@ def validate_catalog(catalog):
         raise ValueError('Expected ExternalMemberCatalog/v1.')
     if 'Indexers' in catalog and catalog['Indexers'] is not True:
         raise ValueError('Indexer catalog mode must be explicitly true.')
+    if 'GenericProperties' in catalog and catalog['GenericProperties'] is not True:
+        raise ValueError('Generic property catalog mode must be explicitly true.')
     refs=set()
     for row in catalog['References']:
         if (not isinstance(row,dict) or not _mvid(row.get('ModuleMvid')) or
@@ -219,8 +235,15 @@ def validate_catalog(catalog):
     keys=set()
     tokens=set()
     groups={}
+    generic_definitions={}
     for row in catalog['Members']:
         key=_member(row)
+        if _identifier(row['MetadataOwner'],GENERIC_OWNER):
+            if catalog.get('GenericProperties') is not True:
+                raise ValueError('Generic property declaration requires opt-in catalog mode.')
+            definition=(_catalog_reference_key(row),row['DeclaringTypeToken'],row['GenericOwnerArity'])
+            if generic_definitions.setdefault(row['MetadataOwner'],definition)!=definition:
+                raise ValueError('Conflicting exact generic owner definition.')
         if row.get('Indexer') is True and catalog.get('Indexers') is not True:
             raise ValueError('Indexer declaration requires opt-in catalog mode.')
         if (_reference(row['DefiningReference']),row['ModuleMvid'],row['AssemblyIdentity']) not in refs:
@@ -235,7 +258,9 @@ def validate_catalog(catalog):
         groups.setdefault(group,[]).append(row)
     unresolved={}
     for row in catalog['Unresolved']:
-        if (not isinstance(row,dict) or not _identifier(row.get('MetadataOwner'),OWNER) or
+        if (not isinstance(row,dict) or not _query_owner(row.get('MetadataOwner')) or
+                _identifier(row.get('MetadataOwner'),GENERIC_OWNER) and (
+                    catalog.get('GenericProperties') is not True or row.get('MetadataName') not in ('Count','Capacity')) or
                 not _identifier(row.get('MetadataName'),MEMBER) or
                 not isinstance(row.get('Reason'),str) or not row['Reason']):
             raise ValueError('Invalid unresolved group.')
@@ -244,15 +269,18 @@ def validate_catalog(catalog):
         if g or group in unresolved:
             raise ValueError('Conflicting resolved/unresolved group.')
         unresolved[group]=row['Reason']
-    if 'Hierarchy' in catalog:
-        h=catalog['Hierarchy']
+    for graph_key in ('Hierarchy','QualifierHierarchy'):
+        if graph_key not in catalog:
+            continue
+        h=catalog[graph_key]
         if (not isinstance(h,dict) or h.get('Format')!='ExternalClassHierarchy/v1' or
                 any(not isinstance(h.get(k),list) or any(not isinstance(x,str) or not x for x in h[k]) or
                     h[k]!=sorted(set(h[k])) for k in ('Names','BlockedOwners','ForwardedOwners')) or
                 any(not _identifier(name,MEMBER) or name=='.ctor' for name in h['Names']) or
                 not isinstance(h.get('Owners'),dict)):
             raise ValueError('Invalid exact class hierarchy inventory.')
-        ref_keys={(key[2],key[1],key[0][1]) for key in refs}
+        ref_keys={(key[2],key[1],key[0][1]) for key in refs
+                  if graph_key!='QualifierHierarchy' or 'global' in key[0][2] and not key[0][3]}
         blocked=set(h['BlockedOwners']) | set(h['ForwardedOwners'])
         for owner,value in h['Owners'].items():
             if (not _identifier(owner,OWNER) or owner in blocked or not isinstance(value,dict) or
@@ -261,6 +289,16 @@ def validate_catalog(catalog):
                     any(not isinstance(name,str) or name not in h['Names'] for name in value['DeclaredNames']) or
                     value['DeclaredNames']!=sorted(set(value['DeclaredNames']))):
                 raise ValueError('Hierarchy owner is not a proved reference declaration.')
+            if 'ForwardedVia' in value or 'ForwardingChains' in value:
+                if graph_key!='QualifierHierarchy':
+                    raise ValueError('Only qualifier ancestry may use forwarded class proof.')
+                definition=next((reference for reference in catalog['References']
+                                 if (reference['AssemblyIdentity'],reference['ModuleMvid'],
+                                     reference['DefiningReference']['Sha256'])==
+                                    (value['AssemblyIdentity'],value['ModuleMvid'],value['ReferenceSha256'])),None)
+                if not definition:
+                    raise ValueError('Missing qualifier class defining reference.')
+                _validate_forwarding({**definition,**value},refs)
             base=value.get('Base')
             if base is not None and (not isinstance(base,dict) or not _identifier(base.get('MetadataOwner'),OWNER) or
                                      not isinstance(base.get('AssemblyIdentity'),str) or not base['AssemblyIdentity'] or
@@ -292,6 +330,7 @@ class ExternalUsageCollector:
         self._ids={identity(row):i for i,row in enumerate(self._targets)}
         self._edges=set()
         self._coordinates={}
+        self._indexer_ast={}
         self._evidence=evidence
         self.timings={}
         self._clock=time.monotonic()
@@ -323,7 +362,7 @@ class ExternalUsageCollector:
         _file(file)
         self._record_target(target,file,line,column,operation)
 
-    def _record_target(self,target,file,line,column,operation):
+    def _record_target(self,target,file,line,column,operation,*,_allowed=None):
         # Internal path only: exact target index and normalized file are
         # already validated by the caller. Operation and coordinates are
         # still checked identically to catalog-row insertion.
@@ -342,10 +381,64 @@ class ExternalUsageCollector:
             raise ValueError('Incompatible usage operation.')
         coordinate=(file,line,column)
         record=(operation,target)
-        if coordinate in self._coordinates and self._coordinates[coordinate]!=record:
+        prior=self._coordinates.setdefault(coordinate,set())
+        if prior and record not in prior and (_allowed is None or not (prior | {record}) <= _allowed):
             raise ValueError('Conflicting external bindings at one source anchor.')
-        self._coordinates[coordinate]=record
+        prior.add(record)
         self._edges.add((file,line,column,operation,target))
+
+    def _add_indexer(self,row,file,operation,node,raw,codec):
+        # Keep only byte offsets and exact source endpoints, not AST trees.
+        # A shared start is admissible only for element access ancestors
+        # along the ordinary receiver chain.
+        target=self._ids.get(identity(row))
+        if target is None or row!=self._targets[target] or row.get('Indexer') is not True:
+            raise ValueError('Usage is not an exact indexer catalog row.')
+        _file(file)
+        if node.type!='element_access_expression' or node.has_error:
+            raise ValueError('Invalid nested indexer AST anchor.')
+        nested=set()
+        cur=node
+        while cur.type in ('element_access_expression','member_access_expression'):
+            child=cur.child_by_field_name('expression')
+            if child is None or child.start_byte!=node.start_byte or child.end_byte>=cur.end_byte:
+                break
+            if child.type=='element_access_expression':
+                nested.add(child.end_byte)
+            cur=child
+        from csharp_syntax import source_position
+        at=source_position(raw,node,codec,file)
+        line,column=at['line'],at['column']
+        point=node.end_point
+        prefix=raw[node.end_byte-point.column:node.end_byte].decode(codec)
+        if point.row==0:
+            prefix=prefix.removeprefix('\ufeff')
+        end=(point.row+1,len(prefix.encode('utf-16-le'))//2+1)
+        coordinate=(file,line,column)
+        record=(operation,target)
+        anchors=self._indexer_ast.setdefault(coordinate,{})
+        prior=self._coordinates.get(coordinate,set())
+        if record in prior:
+            return
+        for other in prior:
+            proof=anchors.get(other)
+            if (proof is None or other[1]==target or
+                    not (proof[0] in nested and other[0]=='Read' or
+                         node.end_byte in proof[1] and operation=='Read')):
+                raise ValueError('Conflicting external bindings at one source anchor.')
+        allowed=set(anchors) | {record}
+        self._record_target(target,file,line,column,operation,_allowed=allowed)
+        anchors[record]=(node.end_byte,nested,end)
+
+    def _indexer_coanchors(self):
+        result=[]
+        for (file,line,column),anchors in sorted(self._indexer_ast.items()):
+            if len(anchors)<2:
+                continue
+            spans=[{'TargetId':target,'Operation':operation,'EndLine':end[0],'EndColumn':end[1]}
+                   for (operation,target),(_,_,end) in sorted(anchors.items(),key=lambda item:item[1][0])]
+            result.append({'File':file,'Line':line,'Column':column,'Spans':spans})
+        return result
 
     def observe(self,node,method,owner,raw,projected,codec,bindings,aliases,file,name,kind):
         from csharp_syntax import source_position
@@ -369,10 +462,16 @@ class ExternalUsageCollector:
         else:
             from csharp_external_property_binding import bind_external_property
             selected=bind_external_property(node,method,owner,projected,codec,bindings,aliases,self)
+            if selected is None and self.catalog.get('GenericProperties') is True:
+                from csharp_external_generic_property_binding import bind_external_generic_property
+                selected=bind_external_generic_property(node,method,owner,projected,codec,bindings,aliases,self)
             row,operation=selected if selected else (None,None)
         if row is not None:
-            at=source_position(raw,name,codec,file)
-            self.add(row,file,at['line'],at['column'],operation)
+            if kind=='Indexer':
+                self._add_indexer(row,file,operation,node,raw,codec)
+            else:
+                at=source_position(raw,name,codec,file)
+                self.add(row,file,at['line'],at['column'],operation)
 
     def finish(self,project,evaluated,sources,reference_hashes,commit,fingerprint,dirty,symbols):
         if self._evidence is None:
@@ -391,6 +490,9 @@ class ExternalUsageCollector:
                       Targets=copy.deepcopy(list(self._targets)),
                       Positions=[{'File':f,'Line':l,'Column':c,'Operation':op,'TargetId':target}
                                  for f,l,c,op,target in sorted(self._edges)])
+        coanchors=self._indexer_coanchors()
+        if coanchors:
+            report['IndexerCoanchors']=coanchors
         validate_sidecar(report)
         self.stage('final_input_recheck')
         return report
@@ -461,14 +563,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders,indexers=indexers)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:
@@ -476,6 +578,49 @@ def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nomi
     collector=ExternalUsageCollector(catalog,e)
     collector.timings.update(input_pin=round(pinned-started,3),catalog=round(time.monotonic()-pinned,3))
     return collector
+
+
+def _validate_indexer_coanchors(data,collector,files):
+    """Validate serialized exact edge/span evidence; no source reparse here.
+
+    The producer verifies actual AST nesting. A consumer can pin the trusted
+    produced sidecar bytes, but cannot prove arbitrary untrusted source claims.
+    """
+    if 'IndexerCoanchors' not in data:
+        return {}
+    entries=data['IndexerCoanchors']
+    if collector.catalog.get('Indexers') is not True or not isinstance(entries,list) or not entries:
+        raise ValueError('Invalid explicit indexer coanchor inventory.')
+    result={}
+    for entry in entries:
+        if (not isinstance(entry,dict) or set(entry)!={'File','Line','Column','Spans'} or
+                entry['File'] not in files or type(entry['Line']) is not int or type(entry['Column']) is not int or
+                min(entry['Line'],entry['Column'])<1 or not isinstance(entry['Spans'],list) or len(entry['Spans'])<2):
+            raise ValueError('Invalid nested indexer anchor evidence.')
+        coordinate=(entry['File'],entry['Line'],entry['Column'])
+        if coordinate in result:
+            raise ValueError('Duplicate indexer coanchor evidence.')
+        records=set()
+        targets=set()
+        previous=coordinate[1:]
+        for span_index,span in enumerate(entry['Spans']):
+            if (not isinstance(span,dict) or set(span)!={'TargetId','Operation','EndLine','EndColumn'} or
+                    type(span['TargetId']) is not int or not 0<=span['TargetId']<len(collector._targets) or
+                    type(span['EndLine']) is not int or type(span['EndColumn']) is not int or
+                    min(span['EndLine'],span['EndColumn'])<1 or (span['EndLine'],span['EndColumn'])<=previous or
+                    span['Operation'] not in ('Read','Write','ReadWrite') or
+                    span_index<len(entry['Spans'])-1 and span['Operation']!='Read'):
+                raise ValueError('Invalid nested indexer span.')
+            target=span['TargetId']
+            row=collector._targets[target]
+            if (target in targets or row.get('Indexer') is not True or row.get('MetadataName')!='Item' or
+                    row.get('NominalParameters')!=[]):
+                raise ValueError('Coanchor evidence must identify distinct exact scalar indexers.')
+            targets.add(target)
+            records.add((span['Operation'],target))
+            previous=(span['EndLine'],span['EndColumn'])
+        result[coordinate]=records
+    return result
 
 
 def validate_sidecar(data):
@@ -507,13 +652,17 @@ def _validate_sidecar(data,*,_owned_catalog=False):
     files={_file(f) for f in data['SourceFiles']}
     if len(files)!=len(data['SourceFiles']) or list(sorted(files))!=data['SourceFiles']:
         raise ValueError('Invalid source file inventory.')
+    coanchors=_validate_indexer_coanchors(data,collector,files)
     for row in data['Positions']:
         if not isinstance(row,dict) or set(row)!= {'File','Line','Column','Operation','TargetId'}:
             raise ValueError('Invalid usage row shape.')
         target=row['TargetId']
         if type(target) is not int or not 0<=target<len(collector._targets) or row['File'] not in files:
             raise ValueError('Unknown usage target or source file.')
-        collector._record_target(target,row['File'],row['Line'],row['Column'],row['Operation'])
+        coordinate=(row['File'],row['Line'],row['Column'])
+        collector._record_target(target,*coordinate,row['Operation'],_allowed=coanchors.get(coordinate))
+    if any(collector._coordinates.get(key)!=records for key,records in coanchors.items()):
+        raise ValueError('Indexer coanchor proof does not cover exactly its emitted edges.')
     if len(collector._edges)!=len(data['Positions']):
         raise ValueError('Duplicate external usage.')
     return collector
@@ -522,7 +671,7 @@ def _validate_sidecar(data,*,_owned_catalog=False):
 def query_usage(data,sha256,mvid,token,kind,owner):
     collector=validate_sidecar(data)
     if (not _hash(sha256) or not _mvid(mvid) or kind not in ('Method','Property') or
-            not _token(token,0x06 if kind=='Method' else 0x17) or not _identifier(owner,OWNER)):
+            not _token(token,0x06 if kind=='Method' else 0x17) or not _query_owner(owner,kind)):
         raise ValueError('Full valid exact member identity required.')
     target=collector._ids.get((sha256,mvid,token,kind,owner))
     if target is None:
@@ -534,7 +683,7 @@ def query_usage(data,sha256,mvid,token,kind,owner):
 
 def query_group(data,owner,name):
     collector=validate_sidecar(data)
-    if not _identifier(owner,OWNER) or not _identifier(name,MEMBER):
+    if not _query_owner(owner) or not _identifier(name,MEMBER):
         raise ValueError('Exact requested owner/member group required.')
     rows=collector.members(owner,name)
     if rows:
