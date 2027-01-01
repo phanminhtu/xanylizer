@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Data;
+namespace Sample {
+    public class Params {}
+    public class Model {
+        public List<T> GetList<T>(object value = null, string columnName = null, // target:getlist
+            Expression<Func<T,bool>> predicate = null, Params parameters = null) where T : class => new List<T>();
+    }
+    public class Item : Model {
+        public string Name { get; set; } // target:name
+    }
+    public class Login {
+        public long Id { get; set; } // target:id
+    }
+    public static class Extensions {
+        public static Dictionary<string,object> ToDictionary(this DataTable value, Func<DataRow,string> key) => null;
+        public static Dictionary<string,object> ToDictionary(this DataView value, Func<DataRowView,string> key) => null;
+    }
+    public static class Store {
+        public static Login Current { get; set; } // target:current
+        public static Dictionary<string,Item> Items =>
+            new Item().GetList<Item>(Store.Current.Id,"Account") // call:getlist
+                .ToDictionary(x =>
+                    x.Name); // read:name
+    }
+}

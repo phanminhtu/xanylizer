@@ -7959,7 +7959,7 @@ class ReceiverBindings:
         return True
 
     def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
-                                       grouped_count_reference=None):
+                                       grouped_count_reference=None, source_dictionary_reference=None):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
@@ -7969,7 +7969,9 @@ class ReceiverBindings:
             return None
         if name in self.source_extension_names and not (
                 name == 'Count' and grouped_count_reference is not None and
-                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces)):
+                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces) or
+                name == 'ToDictionary' and source_dictionary_reference is not None and
+                self.source_list_dictionary_extensions_absent(source_dictionary_reference,namespaces)):
             return None
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
@@ -10361,6 +10363,113 @@ class ReceiverBindings:
                                                          namespaces, require_enumerable_result=True,
                                                          keyed_base=keyed_base) if namespaces else None
 
+    def source_list_dictionary_extensions_absent(self, reference, namespaces):
+        """Exclude only exact visible unrelated DataTable/DataView receiver groups."""
+        from csharp_assembly_types import valid_extension_namespace
+        list_name='System.Collections.Generic.List'+chr(96)+'1'
+        parts=generic_parts(reference[1]) if reference else None
+        ancestry=self.framework_receiver_definitions(reference,'ToDictionary')
+        extensions=self.extension_bindings
+        if (not parts or parts[0]!='external::'+list_name or len(parts[1])!=1 or
+                self.nominal_sequence_element('@'+reference[1],'ToDictionary')!=parts[1][0] or
+                not ancestry or not self.source_extension_inventory_complete or not namespaces or
+                not extensions or not extensions.global_scope_complete or extensions.static_import):
+            return False
+        rows=extensions.methods.get('ToDictionary',())
+        if 'ToDictionary' in self.source_extension_names and not rows:
+            return False
+        unrelated={'@external::System.Data.DataTable','@external::System.Data.DataView'}
+        for row in rows:
+            if not valid_extension_namespace(row[0]):
+                return False
+            if row[0] not in namespaces:
+                continue
+            receiver=row[7]
+            if (receiver not in unrelated or receiver[11:] in self.types or receiver[11:] in ancestry or
+                    self.external_types.get(receiver[11:],(None,))[0]!='class'):
+                return False
+        return True
+
+    def source_generic_list_one_key_dictionary_parameter(self, invocation, expression, collection, method, owner, raw, codec, aliases):
+        """One-key ToDictionary after an independently proved source generic List result."""
+        call=self.grouped_linq_call(invocation,'ToDictionary',1,raw,codec)
+        if not call or call[1][0]!=expression or collection.type!='invocation_expression':
+            return None
+        reference=self.generic_source_result_reference(collection,method,owner,raw,codec,aliases)
+        parts=generic_parts(reference[1]) if reference else None
+        tick=chr(96)
+        list_name='System.Collections.Generic.List'+tick+'1'
+        enumerable='System.Collections.Generic.IEnumerable'+tick+'1'
+        if (not parts or parts[0]!='external::'+list_name or len(parts[1])!=1 or
+                self.nominal_sequence_element('@'+reference[1],'ToDictionary')!=parts[1][0]):
+            return None
+        element=owner,parts[1][0]
+        target=self.resolve(element)
+        shape=self.grouped_linq_lambda(expression)
+        if (not element[1].startswith('global::') or target not in self.classes or
+                not self.exact_closed_nominal_slot(owner,element[1]) or not shape or
+                not self.grouped_linq_string_member(shape[1],shape[0],element,owner,raw,codec)):
+            return None
+        ancestry=self.framework_receiver_definitions(reference,'ToDictionary')
+        namespaces=self.grouped_linq_namespaces(invocation,owner,raw,codec)
+        parallel='System.Linq.ParallelQuery'+tick+'1'
+        immutable='System.Collections.Immutable.ImmutableArray'+tick+'1'
+        if (not ancestry or enumerable not in ancestry or any(n in ancestry for n in (parallel,immutable)) or
+                not self.source_list_dictionary_extensions_absent(reference,namespaces)):
+            return None
+        def operator_free(names):
+            return all(n not in self.types and (self.external_types[n][0]=='interface' or
+                       self.external_types[n][0] in ('class','struct') and len(self.external_types[n])>14 and
+                       self.external_types[n][14] is False) for n in names)
+        if not operator_free(ancestry):
+            return None
+        dictionary='System.Collections.Generic.Dictionary'+tick+'2'
+        comparer='System.Collections.Generic.IEqualityComparer'+tick+'1'
+        func='System.Func'+tick+'2'
+        def standard(receiver):
+            return (
+                (2,dictionary+'<$1,$0>',(receiver+'<$0>',func+'<$0,$1>')),
+                (2,dictionary+'<$1,$0>',(receiver+'<$0>',func+'<$0,$1>',comparer+'<$1>')),
+                (3,dictionary+'<$1,$2>',(receiver+'<$0>',func+'<$0,$1>',func+'<$0,$2>')),
+                (3,dictionary+'<$1,$2>',(receiver+'<$0>',func+'<$0,$1>',func+'<$0,$2>',comparer+'<$1>')))
+        expected={
+            'System.Linq.Enumerable':standard(enumerable),
+            'System.Linq.ParallelEnumerable':standard(parallel),
+            'System.Linq.ImmutableArrayExtensions':(
+                (2,dictionary+'<$0,$1>',(immutable+'<$1>',func+'<$1,$0>')),
+                (2,dictionary+'<$0,$1>',(immutable+'<$1>',func+'<$1,$0>',comparer+'<$0>')),
+                (3,dictionary+'<$0,$1>',(immutable+'<$2>',func+'<$2,$0>',func+'<$2,$1>')),
+                (3,dictionary+'<$0,$1>',(immutable+'<$2>',func+'<$2,$0>',func+'<$2,$1>',comparer+'<$0>'))),
+        }
+        # Modern Enumerable additionally has exact tuple/KeyValuePair
+        # sequence overloads. A List of a source reference class cannot
+        # implement IEnumerable of either distinct value-type construction.
+        obj=self.external_types.get('System.Object',())
+        inventory=obj[29].get('ToDictionary') if len(obj)>29 and isinstance(obj[29],dict) else None
+        count=inventory.count('System.Linq|System.Linq.Enumerable') if isinstance(inventory,(list,tuple)) else 0
+        if count==8:
+            pair='System.Collections.Generic.KeyValuePair'+tick+'2'
+            tuple_type='System.ValueTuple'+tick+'2'
+            if any(n in self.types or self.external_types.get(n,(None,))[0]!='struct' for n in (pair,tuple_type)):
+                return None
+            for struct in (pair,tuple_type):
+                receiver=enumerable+'<'+struct+'<$0,$1>>'
+                expected['System.Linq.Enumerable']+=(
+                    (2,dictionary+'<$0,$1>',(receiver,)),
+                    (2,dictionary+'<$0,$1>',(receiver,comparer+'<$0>')),)
+        elif count!=4:
+            return None
+        candidates=self.framework_extension_candidates('ToDictionary',invocation,method,namespaces,expected,
+                                                          metadata_slot=32,source_dictionary_reference=reference)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        for declaring,receiver in (('System.Linq.ParallelEnumerable',parallel),('System.Linq.ImmutableArrayExtensions',immutable)):
+            if declaring in candidates:
+                other=self.grouped_linq_ancestry(receiver)
+                if not other or list_name in other or not operator_free(other):
+                    return None
+        return element
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -10374,6 +10483,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'ToDictionary':
+            direct = self.source_generic_list_one_key_dictionary_parameter(invocation,expression,collection,method,owner,raw,codec,aliases)
+            if direct:
+                return 'type',direct
         if operation == 'ForEach':
             action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
             if action and action[0] == expression:
