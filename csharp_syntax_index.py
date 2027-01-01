@@ -2547,6 +2547,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     point_argument = (bindings.point_to_client_argument(parent_node.parent, parent, owner, projected, codec, aliases)
                                                       if called and call_count == 1 and qualifier_name == 'PointToClient' else None)
                                     scalar_call_arguments = None
+                                    if called and call_count == 8 and qualifier_name == 'Show':
+                                        scalar_call_arguments = bindings.rectangle_show_arguments(
+                                            parent_node.parent, parent, owner, projected, codec, aliases)
                                     if called and call_count == 1 and qualifier_name == 'ToString':
                                         scalar_call_arguments = (scalar_arguments(parent_node.parent, parent, projected, codec,
                                                                                   bindings, owner, aliases) or

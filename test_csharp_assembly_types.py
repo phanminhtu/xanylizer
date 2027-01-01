@@ -709,6 +709,23 @@ class AssemblyTypeTests(unittest.TestCase):
             cache.put('hash', names, {definition: info}, set())
             self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
 
+    def test_rectangle_vector_metadata_cache_retains_exact_required_groups(self):
+        import json
+        import sqlite3
+        from pathlib import Path
+        from csharp_assembly_cache import AssemblyMetadataCache, _immutable
+        raw = json.loads((Path(__file__).parent / 'tests/python-binding/rectangle_show_receiver.json').read_text())
+        names = {'ExternalDisplay.ToolTip', 'System.Windows.Forms.Control', 'System.Drawing.Rectangle'}
+        rows = {name: tuple(frozenset(value) if i in (2, 12, 15) else _immutable(value)
+                           for i, value in enumerate(raw[name])) for name in names}
+        self.assertEqual(len(rows['ExternalDisplay.ToolTip'][48]['Show']), 3)
+        self.assertEqual(rows['System.Drawing.Rectangle'][21]['Empty'], '@external::System.Drawing.Rectangle')
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            names = {'Show', 'RectangleToScreen', 'Empty'}
+            cache.put('hash', names, rows, set())
+            self.assertEqual(cache.get('hash', names), (rows, set()))
+
     def test_reflection_attribute_signature_cache_preserves_constraint_and_multiplicity(self):
         import json
         import sqlite3

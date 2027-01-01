@@ -1,0 +1,9 @@
+using System.Drawing;
+using System.Windows.Forms;
+using ToolTip = ExternalDisplay.ToolTip;
+class Consumer : Control {
+    private ToolTip ToolTip {get;set;} // target:tip
+    void Run(ExternalDisplay.Args e) {
+        ToolTip.Show(RectangleToScreen(e.Element.Rect),0,true,true,true,Rectangle.Empty,false,false); // read:tip
+    }
+}

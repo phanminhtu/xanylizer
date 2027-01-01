@@ -1851,6 +1851,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
+    nominal_rectangle_call_proofs = {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1905,11 +1906,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     names.add(name)
                     direct_names.add(name)
                     non_method_names.add(name)
-                    if not arity and kind == 'class':
+                    rectangle_empty = kind == 'struct' and definitions[i] == 'System.Drawing.Rectangle' and name == 'Empty'
+                    if not arity and (kind == 'class' or rectangle_empty):
                         field_flags = number('H', at)
                         static_values.setdefault(name, []).append(static_field_value(at,
                             definitions[i] == 'System.String' and name == 'Empty')
-                            if field_flags & 7 == 6 and field_flags & 0x10 else None)
+                            if field_flags & 7 == 6 and field_flags & 0x10 and
+                            (not rectangle_empty or field_flags & 0x20) else None)
             for row in range(methods, end_methods):
                 at = offsets[6] + (row - 1) * sizes[6]
                 name = string(integer(at + 8, string_size))
@@ -2491,6 +2494,30 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if (all(count is not None for count in counts) and counts.count(0) <= 1 and
                         all(count > 0 or flags == 6 for count, flags in zip(counts, visibility))):
                     protected_required_proofs.setdefault(definitions[i], {})[name] = tuple(sorted(counts))
+        # Complete required instance groups for the exact nominal Rectangle
+        # invocation vector. No name-only or arity-only receiver inference.
+        rectangle = '@external::System.Drawing.Rectangle'
+        rectangle_vector = (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
+        if kind == 'class' and not arity:
+            for name in ('RectangleToScreen', 'Show'):
+                group = overload_rows.get(name, ())
+                if (not group or name in non_method_names or name in nested_names.get(i, ()) or
+                        name in events_by_owner.get(i, {}) or
+                        name == 'RectangleToScreen' and definitions[i] != 'System.Windows.Forms.Control'):
+                    continue
+                signatures = [method_signature(offsets[6] + (row - 1) * sizes[6], allow_void=True)
+                              for row in group]
+                if not all(signatures):
+                    continue
+                if name == 'RectangleToScreen' and signatures != [(rectangle, (rectangle,))]:
+                    continue
+                if name == 'Show' and signatures.count(('void', rectangle_vector)) != 1:
+                    continue
+                # Decode parameter/attribute tables only for the few exact
+                # nominal vector families, not unrelated UI Show methods.
+                if any(required_instance_formals(row) != len(signature[1]) for row, signature in zip(group, signatures)):
+                    continue
+                nominal_rectangle_call_proofs.setdefault(definitions[i], {})[name] = tuple(signatures)
         for name in zero_candidates - non_method_names - nested_names.get(i, set()):
             group = overload_rows[name]
             if len(group) < 2:
@@ -2641,6 +2668,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
             padded = entry + defaults[len(entry) - 4:]
             padded += ({},) * max(0,44-len(padded))
             result[declaring] = padded[:44] + ({'NonHandlerStruct': True},) + padded[45:]
+    for declaring, proof in nominal_rectangle_call_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 49 - len(padded))
+        result[declaring] = padded[:48] + (proof,) + padded[49:]
     return result
 
 
