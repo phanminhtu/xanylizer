@@ -3993,6 +3993,89 @@ def scoped_string_replace_callback(name, values, bindings, namespaces):
                (row[0] not in namespaces or row[2] == 'string') for row in sources)
 
 
+def nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings, aliases=None):
+    """An exact external element's void method accepts one captured nominal class."""
+    if (not element.startswith('@external::') or element[11:] in bindings.types or
+            bindings.external_types.get(element[11:], (None,))[0] != 'class'):
+        return False
+    function, arguments = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    receiver = function.child_by_field_name('expression') if member else None
+    if (not member or member.type != 'identifier' or not receiver or receiver.type != 'identifier' or
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') != parameter or not arguments):
+        return False
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    if (not no_extension_alternative(spelling, bindings) or
+            not bindings.external_extension_safe((owner,'external::System.Object'), spelling)):
+        return False
+    rows = [c for c in arguments.named_children if c.type != 'comment']
+    values = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' and not rows[0].child_by_field_name('name') else []
+    if len(values) != 1 or values[0].type != 'identifier' or raw[values[0].start_byte:values[0].end_byte].decode(codec).removeprefix('@') == parameter:
+        return False
+    from csharp_receiver_binding import local_names
+    selector = node.parent
+    while selector and selector != method and selector.type != 'lambda_expression':
+        selector = selector.parent
+    body = selector.child_by_field_name('body') if selector and selector != method else None
+    locals_ = local_names(body, raw, codec) if body else None
+    if locals_ is None or parameter in locals_:
+        return False
+    root = bindings.receiver(values[0], method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference:
+        return False
+    if not reference[1].startswith(('global::','external::')):
+        target = bindings.resolve(reference)
+        if target not in bindings.classes or bindings.type_parameters.get(target):
+            return False
+        reference = owner, 'global::' + target.replace('+','.')
+    if not bindings.exact_closed_nominal_slot(owner, reference[1]):
+        return False
+    actual = '@' + reference[1]
+    if any(c in actual for c in ('<','!',chr(96))):
+        return False
+    if reference[1].startswith('global::'):
+        # A private nested captured source type is accessible in this
+        # lexical owner, not from the empty-owner conversion lookup.
+        source, visited = bindings.resolve(reference), set()
+        while source in bindings.classes and source not in visited:
+            visited.add(source)
+            if source in bindings.incomplete_type_bases or bindings.type_parameters.get(source):
+                return False
+            base = bindings.bases.get(source)
+            if not base:
+                return False
+            if base[1].startswith('external::'):
+                actual = '@' + base[1]
+                break
+            source = bindings.resolve(base, base=True)
+        else:
+            return False
+    if (not actual.startswith('@external::') or
+            bindings.external_types.get(actual[11:], (None,))[0] != 'class' or actual[11:] in bindings.types):
+        return False
+    name, seen, found = element[11:], set(), False
+    while name and name not in seen:
+        seen.add(name)
+        info = bindings.external_types.get(name)
+        if not info or name in bindings.types or info[0] != 'class':
+            return False
+        if spelling in info[2]:
+            group = info[11].get(spelling) if len(info)>11 and isinstance(info[11],dict) else None
+            if (found or not group or group[0] != 'void' or len(group[1]) != 1 or len(group[1][0]) != 1):
+                return False
+            formal = group[1][0][0]
+            if (not isinstance(formal,str) or not formal.startswith('@external::') or formal[11:] in bindings.types or
+                    bindings.external_types.get(formal[11:], (None,))[0] != 'class' or
+                    not bindings.implicit_conversion(actual, formal)):
+                return False
+            found = True
+        if name == 'System.Object':
+            return found and not info[1]
+        name = info[1][0] if info[1] else None
+    return False
+
+
 def element_method_requires_element(node, parameter, element, method, owner, raw, codec, bindings, namespaces=None):
     """A proved instance method on the element excludes the object alternative."""
     if node.type != 'invocation_expression' or node.has_error or element == 'object':
@@ -4007,7 +4090,9 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
     from csharp_scalar_binding import positional_literal_arguments
     values = positional_literal_arguments(node, raw, codec)
-    if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+    if values is None:
+        return nominal_callback_argument_requires_element(node, parameter, element, method, owner, raw, codec, bindings)
+    if any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
         return False
     if not no_extension_alternative(spelling, bindings) and not (
             element == 'string' and scoped_string_replace_callback(spelling, values, bindings, namespaces)):

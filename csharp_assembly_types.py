@@ -2066,6 +2066,29 @@ def assembly_types(data, member_names=(), extension_methods=None):
                           (name not in ('Substring', 'Replace') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
+        # An ordinary void method with one exact nominal class formal is
+        # useful for a contextual Action<T> argument. Only decode singleton
+        # groups with this cheap signature prefix; do not expand the general
+        # scalar-method inventory or parse unrelated overload families.
+        if kind == 'class' and not arity and blobs:
+            for name, group in overload_rows.items():
+                if (len(group) != 1 or name in scalar_methods or name in non_method_names or
+                        name in nested_names.get(i, ()) or name in events_by_owner.get(i, {})):
+                    continue
+                row = group[0]
+                at = offsets[6] + (row - 1) * sizes[6]
+                flags = number('H', at + 6)
+                value = integer(at + 8 + string_size, blob_size)
+                if flags & 7 != 6 or flags & (0x10 | 0x800) or not 0 < value < blobs_size:
+                    continue
+                length, cursor = compressed(blobs + value, blobs + blobs_size)
+                if (length < 5 or cursor + length > blobs + blobs_size or
+                        bytes(data[cursor:cursor+4]) != b'\x20\x01\x01\x12'):
+                    continue
+                signature = method_signature(at, allow_void=True)
+                if (signature and signature[0] == 'void' and len(signature[1]) == 1 and
+                        signature[1][0].startswith('@external::') and required_instance_formals(row) == 1):
+                    scalar_methods[name] = ('void', (signature[1],))
         # The ordinary zero-parameter member wins over a one-parameter
         # member with an omitted optional argument or an expanded params
         # char[]; a required char/char[] overload is simply inapplicable.
