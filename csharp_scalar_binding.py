@@ -114,6 +114,23 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
     return '@external::' + definition + '<' + ','.join(values) + '>' if has_parameter else None
 
 
+def open_class_pair_type(node, raw, codec, bindings, owner, context, aliases):
+    """The exact CLR KeyValuePair of the caller's two class slots."""
+    from csharp_receiver_binding import generic_parts
+    if (not node or node.type not in ('generic_name', 'qualified_name') or not bindings or not owner):
+        return None
+    slots = bindings.type_parameters.get(owner, ())
+    if len(slots) != 2 or owner not in bindings.classes:
+        return None
+    value = bindings.external_value_type(node, raw, codec, owner, context, aliases or {}, allow_open=True)
+    pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
+    parts = generic_parts(value) if value else None
+    if (not parts or parts[0] != '@external::' + pair or tuple(parts[1]) != tuple('!' + slot for slot in slots) or
+            pair in bindings.types or bindings.external_types.get(pair, (None,))[0] != 'struct'):
+        return None
+    return value
+
+
 def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False, bindings=None, owner=None, aliases=None,
                      extension=False, allow_constraints=False):
     if any(c.type == 'explicit_interface_specifier' or
@@ -181,6 +198,8 @@ def scalar_signature(method, raw, codec, allow_static=False, allow_generic=False
             kind, raw, codec, bindings, owner, method, aliases)
         if not value and generic_names and bindings and owner:
             value = open_external_parameter(kind, raw, codec, bindings, owner, method, aliases, generic_names)
+        if not value and not generic_names and bindings and owner:
+            value = open_class_pair_type(kind, raw, codec, bindings, owner, method, aliases)
         if not value and has_params and kind.type == 'array_type' and kind.child_by_field_name('rank') and (
                 text(kind.child_by_field_name('rank'), raw, codec) == '[]'):
             value = '?[]'
@@ -1446,6 +1465,61 @@ def own_params_capture_argument(invocation, method, raw, codec, bindings, owner,
     return values
 
 
+def own_open_pair_slot_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact open CLI pair getter on a declared parameter in an own overload group."""
+    from csharp_receiver_binding import local_names, static_scope, generic_parts
+    function = invocation.child_by_field_name('function')
+    body = method.child_by_field_name('body')
+    if (not function or function.type != 'identifier' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or not body or body.type != 'arrow_expression_clause' or
+            owner not in bindings.classes or static_scope(method, raw, codec) or
+            any(c.type == 'type_parameter_list' for c in method.named_children)):
+        return None
+    name = text(function, raw, codec).removeprefix('@')
+    shadows = local_names(method, raw, codec)
+    if shadows is None or name in shadows or bindings.static_imports(method):
+        return None
+    current = invocation.parent
+    while current and current != body:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+            return None
+        current = current.parent
+    if current != body:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(operands) != 1 or operands[0].type != 'member_access_expression':
+        return None
+    root, member = operands[0].child_by_field_name('expression'), operands[0].child_by_field_name('name')
+    if not root or root.type != 'identifier' or not member or member.type != 'identifier':
+        return None
+    spelling = text(root, raw, codec).removeprefix('@')
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and (n := p.child_by_field_name('name')) and
+               text(n, raw, codec).removeprefix('@') == spelling] if parameters else []
+    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+        return None
+    pair = open_class_pair_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+    parts = generic_parts(pair) if pair else None
+    if not parts:
+        return None
+    member_name = text(member, raw, codec).removeprefix('@')
+    info = bindings.external_types.get(parts[0][11:])
+    position = info[8].get(member_name) if info and len(info) > 8 and member_name in info[2] else None
+    if member_name not in ('Key', 'Value') or type(position) is not int or position not in (0, 1):
+        return None
+    value = parts[1][position]
+    group = bindings.callback_parameter_groups.get((owner, name), ())
+    if (len(group) != 2 or any(bounds != (1, 1) or not signature or signature[1]
+                               for bounds, signature in group) or
+            {signature[0] for _, signature in group} != {(value,), (pair,)}):
+        return None
+    result = ScalarArguments([value], [None])
+    result.own_open_pair_slot_identity = owner, pair
+    return result
+
+
 def own_class_slot_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """One direct caller class slot or its exact constrained interface getter."""
     from csharp_receiver_binding import local_names, static_scope
@@ -1917,6 +1991,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or own_open_pair_slot_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or own_class_slot_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases))) is not None):
         return open_values
@@ -3640,6 +3715,25 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         return targets[0] if (isinstance(sig, ScalarSignature) and not sig.generic_arity and not sig.params and
                               not sig.constraints and not any(sig.optional) and list(sig) == list(arguments) and
                               tuple(sig.modes) == tuple(arguments.modes)) else None
+    if hasattr(arguments, 'own_open_pair_slot_identity'):
+        owner, pair = arguments.own_open_pair_slot_identity
+        if (not bindings or declaring != owner or len(targets) != 2 or len(arguments) != 1 or
+                any(arguments.names) or any(arguments.modes) or arguments.type_arguments):
+            return None
+        value = arguments[0]
+        exact, other = [], []
+        for target in targets:
+            signature = signatures.get(target)
+            if (not isinstance(signature, ScalarSignature) or signature.generic_arity or signature.params or
+                    signature.constraints or any(signature.modes) or any(signature.optional)):
+                return None
+            if list(signature) == [value]:
+                exact.append(target)
+            elif list(signature) == [pair]:
+                other.append(target)
+            else:
+                return None
+        return exact[0] if len(exact) == len(other) == 1 else None
     if hasattr(arguments, 'own_class_slot_identity'):
         if (not bindings or declaring != arguments.own_class_slot_identity or len(targets) != 1 or
                 len(arguments) != 1 or any(arguments.names) or any(arguments.modes) or arguments.type_arguments):

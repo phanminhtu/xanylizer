@@ -1,0 +1,7 @@
+using System.Collections.Generic;
+namespace N {
+public class Map<K,V> {
+    public bool Remove(K key) => true; // target:key
+    public bool Remove(KeyValuePair<K,V> pair) => pair.Value != null && Remove(pair.Key); // call:key
+}
+}
