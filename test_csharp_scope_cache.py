@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from csharp_extension_binding import primitive_receiver
-from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
+from csharp_receiver_binding import (ReceiverBindings, anonymous_shadows, anonymous_parent_shadows, static_scope, clear_scope_caches, enclosing_shadows,
                                      local_names, possible_shadows)
 from csharp_scalar_binding import scalar_arguments
 from csharp_syntax import analyze, parse_source
@@ -40,6 +40,31 @@ class ScopeCacheTests(unittest.TestCase):
                 result.add('modified')
                 self.assertEqual(function(scope, raw, 'utf-8'), expected)
             self.assertEqual(analyze(raw), analyze(raw, ('utf-8', tree)))
+        finally:
+            clear_scope_caches()
+
+    def test_anonymous_parent_scope_cache_copies_and_resets(self):
+        raw = b'class A { static void M() { Call(p => p + p); } }'
+        codec, tree = parse_source(raw)
+        method = next(nodes(tree.root_node, 'method_declaration'))
+        binary = next(nodes(tree.root_node, 'binary_expression'))
+        left, right = binary.child_by_field_name('left'), binary.child_by_field_name('right')
+        try:
+            clear_scope_caches()
+            with patch('csharp_receiver_binding.local_names', wraps=local_names) as lookup:
+                first = anonymous_shadows(left, method, raw, codec)
+                self.assertEqual(first, {'p'})
+                first.add('mutated')
+                self.assertEqual(anonymous_shadows(right, method, raw, codec), {'p'})
+                self.assertEqual(lookup.call_count, 1)
+            self.assertTrue(static_scope(method, raw, codec))
+            self.assertTrue(static_scope(method, raw, codec))
+            self.assertGreater(static_scope.cache_info().hits, 0)
+            clear_scope_caches()
+            self.assertEqual(static_scope.cache_info().currsize, 0)
+            with patch('csharp_receiver_binding.local_names', wraps=local_names) as lookup:
+                self.assertEqual(anonymous_shadows(left, method, raw, codec), {'p'})
+                self.assertEqual(lookup.call_count, 1)
         finally:
             clear_scope_caches()
 

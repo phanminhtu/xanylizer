@@ -413,9 +413,10 @@ def disjoint_local_shadow(method, node, spelling, raw, codec):
     return bool(ranges and all(not (begin <= node.start_byte < end) for begin, end in ranges))
 
 
-def anonymous_shadows(node, method, raw, codec):
-    """Collect declarations in the anonymous functions enclosing this expression."""
-    names, current = set(), node.parent
+@scope_cache
+def anonymous_parent_shadows(current, method, raw, codec):
+    """Cache identical parent paths without sharing mutable shadow sets."""
+    names = set()
     while current and current != method:
         if current.type in ('lambda_expression', 'anonymous_method_expression'):
             scoped = local_names(current, raw, codec)
@@ -424,6 +425,11 @@ def anonymous_shadows(node, method, raw, codec):
             names.update(scoped)
         current = current.parent
     return names
+
+
+def anonymous_shadows(node, method, raw, codec):
+    """Collect declarations in the anonymous functions enclosing this expression."""
+    return anonymous_parent_shadows(node.parent, method, raw, codec)
 
 
 @scope_cache
@@ -469,6 +475,7 @@ def enclosing_shadows(method, raw, codec):
     return names
 
 
+@lru_cache(maxsize=4096)
 def static_scope(method, raw, codec):
     # Instance field and auto-property initializers cannot reference this or
     # other instance members either; only their static context is supported.
@@ -510,7 +517,7 @@ def scope_shadows(scope, name, raw, codec):
 
 
 def clear_scope_caches():
-    for function in (possible_shadows, local_names, local_scope_ranges, enclosing_shadows):
+    for function in (possible_shadows, local_names, local_scope_ranges, enclosing_shadows, anonymous_parent_shadows, static_scope):
         function.cache_clear()
 
 
