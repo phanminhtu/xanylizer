@@ -1996,6 +1996,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                   extension_scope(owner, node)) or
                                 extensions.func_selector_call(node, parent, owner, projected, codec, bindings, aliases,
                                                               extension_scope(owner, node)) or
+                                extensions.closed_dictionary_identity_call(node, parent, owner, projected, codec, bindings, aliases,
+                                                                           extension_scope(owner, node)) or
                                 extensions.dictionary_action_call(node, parent, owner, projected, codec, bindings, aliases,
                                                                   extension_scope(owner, node)) or
                                 extensions.enumerable_action_call(node, parent, owner, projected, codec, bindings, aliases,

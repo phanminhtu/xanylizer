@@ -1,0 +1,39 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    class Reader {
+        void Run(Dictionary<string,string> local, Dictionary<string,int> wrong) {
+            local.Render(); // call:render
+            local.Combine(wrong); // skip
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static string Render(this Dictionary<string,string> main) => ""; // target:render
+        public static void Combine(this Dictionary<string,string> main, Dictionary<string,string> target) {} // target:combine
+    }
+    static class Other {
+        public static void Combine(this Dictionary<string,string> main, object target) {}
+    }
+}
+namespace Shadow {
+    class Reader {
+        void Run(Dictionary<string,string> local) {
+            local.Render(); // skip
+        }
+    }
+    static class Near {
+        public static string Render(this object main) => "";
+    }
+}
+namespace Derived {
+    class Map : Dictionary<string,string> {
+        public string Render() => ""; // target:instance
+    }
+    class Reader {
+        void Run(Map local) {
+            local.Render(); // skip
+        }
+    }
+}
