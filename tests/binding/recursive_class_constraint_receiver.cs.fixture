@@ -1,0 +1,19 @@
+namespace N {
+    abstract class Root<T> where T : Root<T>, new() {
+        protected static T Make(bool flag) {
+            bool loadedFromFile;
+            T instance;
+            if (flag) {
+                instance = new T();
+                loadedFromFile = true;
+            }
+            else {
+                instance = new T();
+                loadedFromFile = false;
+            }
+            instance.After(loadedFromFile); // call:after
+            return instance;
+        }
+        public virtual void After(bool loadedFromFile) {} // target:after
+    }
+}

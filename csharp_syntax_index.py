@@ -2537,6 +2537,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 target_owner = ('static_type', reference)
             elif receiver.type != 'this':
                 target_owner = generic_receiver or bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                if (arity is None and receiver.type == 'identifier' and parent.type == 'method_declaration' and
+                        not any(c.type == 'type_parameter_list' for c in parent.named_children) and
+                        target_owner and target_owner[0] == 'type' and target_owner[1][0] == owner and
+                        target_owner[1][1].startswith('!')):
+                    slot = target_owner[1][1][1:]
+                    bound = bindings.recursive_class_constraints.get((owner, slot))
+                    member_spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    if (bound and (owner, member_spelling) in bindings.method_returns and
+                            owner not in bindings.base_types and owner not in bindings.incomplete_type_bases):
+                        target_owner = 'recursive_class_constraint', bound
+
                 if not target_owner and arity is None and receiver.type == 'member_access_expression':
                     reference = bindings.nominal_source_tuple_item_receiver(receiver, parent, owner, projected, codec, aliases)
                     if reference:
@@ -3318,6 +3329,29 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             exact_source_out = isinstance(target_owner, tuple) and target_owner[0] == 'source_out_type'
             constrained_type = isinstance(target_owner, tuple) and target_owner[0] == 'constrained_type'
             if isinstance(target_owner, tuple):
+                if target_owner[0] == 'recursive_class_constraint':
+                    reference = target_owner[1]
+                    declaring = bindings.resolve(reference)
+                    group = methods.get((declaring, target), ())
+                    enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                    if (declaring != owner or len(group) != 1 or enclosing is None or
+                            (declaring, target) in nonmethods or
+                            (declaring, target.removeprefix('.')) in bindings.nested_names or
+                            arity is not None or arguments is None or len(arguments) != count or
+                            any(type(value) is not str or value not in PRIMITIVES for value in arguments) or
+                            any(getattr(arguments, 'names', ())) or any(getattr(arguments, 'modes', ())) or
+                            getattr(arguments, 'type_arguments', ())):
+                        continue
+                    row = rows_by_owner[declaring][group[0]]
+                    key = declaring, *row[2:5]
+                    info, signature = method_info.get(key, {}), all_signatures.get(key)
+                    if (not info.get('public') or info.get('static') or info.get('override') or
+                            not info.get('supported') or signature is None or signature.generic_arity or
+                            signature.params or signature.constraints or any(signature.optional) or
+                            any(signature.modes) or list(signature) != list(arguments)):
+                        continue
+                    edges.append((declaring, group[0], owner, enclosing, file, line, column, 0))
+                    continue
                 if constrained_type:
                     receiver_reference = target_owner[1]
                     lookup_mode = 'typed'

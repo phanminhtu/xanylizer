@@ -601,6 +601,7 @@ class ReceiverBindings:
         self.scoped_types = {}
         self.type_parameters = {}
         self.class_interface_constraints = {}
+        self.recursive_class_constraints = {}
         self.type_bases = {}
         self.incomplete_type_bases = set()
         self.user_conversions = set()
@@ -3788,6 +3789,23 @@ class ReceiverBindings:
             name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
             if name not in self.type_parameters.get(owner, ()):
                 continue
+            # C<T> where T : C<T>, new() has a single effective class
+            # bound. A constructor constraint introduces no member group.
+            if (not clause.has_error and self.type_parameters.get(owner, ()) == (name,) and
+                    len(constraints) in (1, 2) and
+                    (len(constraints) == 1 or [c.type for c in constraints[1].named_children
+                                               if c.type != 'comment'] == ['constructor_constraint'])):
+                candidate = self.reference(constraints[0].child_by_field_name('type'), owner, node, raw, codec, aliases)
+                expected = 'global::' + owner + '<!' + name + '>'
+                key = owner, name
+                if candidate and candidate[1] == expected and self.resolve(candidate) == owner:
+                    self.recursive_class_constraints[key] = (
+                        candidate if key not in self.recursive_class_constraints or
+                        self.recursive_class_constraints[key] == candidate else None)
+                else:
+                    self.recursive_class_constraints[key] = None
+            else:
+                self.recursive_class_constraints[owner, name] = None
             kind = constraints[0].child_by_field_name('type') if len(constraints) == 1 and not clause.has_error else None
             reference = self.reference(kind, owner, node, raw, codec, aliases)
             target = self.resolve(reference)

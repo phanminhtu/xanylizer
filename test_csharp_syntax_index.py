@@ -120,6 +120,26 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_recursive_class_slot_requires_single_effective_self_bound_and_exact_public_signature(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/recursive_class_constraint_receiver.cs.fixture'
+        source = original.read_text().replace('// call:after', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    source.replace('where T : Root<T>, new()', 'where T : class, new()'),
+                    source.replace('where T : Root<T>, new()', 'where T : Root<T>, IExtra, new()').replace('namespace N {', 'namespace N { interface IExtra {}'),
+                    source.replace('protected static T Make(bool flag)', 'protected static T Make<T>(bool flag)'),
+                    source.replace('public virtual void After(bool', 'protected virtual void After(bool'),
+                    source.replace('void After(bool', 'void After(object'),
+                    source.replace('public virtual void After(bool loadedFromFile) {}',
+                        'public virtual void After(bool loadedFromFile) {} public void After(object value) {}'),
+                    source.replace('abstract class Root<T>', 'abstract class Root<T> : MissingBase')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_closed_generic_source_own_method_requires_complete_fixed_identity(self):
         import runpy
         root = Path(__file__).resolve().parent
