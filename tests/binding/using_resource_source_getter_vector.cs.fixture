@@ -1,0 +1,31 @@
+using System;
+namespace N {
+    class Room {
+        public string ID { get; set; }
+        public decimal Price { get; set; }
+        public string Currency { get; set; }
+    }
+    class Dialog : IDisposable {
+        public void Open(string id, decimal price, string currency) {} // target:open
+        public void Open(string id, int price, string currency) {}
+        public void Dispose() {}
+    }
+    class Host {
+        void Run(Room room, int status) {
+            switch(status) {
+                case 1:
+                    using(Dialog f = new Dialog()) {
+                        f.Open( // call:open
+                            room.ID,room.Price,room.Currency);
+                    }
+                    break;
+                case 2:
+                    using(Dialog f = new Dialog()) {
+                        f.Open( // call:open
+                            room.ID,room.Price,room.Currency);
+                    }
+                    break;
+            }
+        }
+    }
+}

@@ -497,10 +497,10 @@ def captured_tuple_argument_type(spelling, method, owner, raw, codec, bindings, 
 
 
 def scoped_using_object_arguments(invocation, method, raw, codec, bindings, owner, aliases, receiver_reference):
-    """Prove only plain object method parameters on an exact using-resource receiver.
+    """Prove object parameters or exact direct source parameter getters on a using-resource receiver.
 
-    This vector is reserved for the deferred nearest typed source-group
-    proof; it is not a general scalar fallback for loops or using bodies.
+    Object vectors retain the deferred nearest typed source-group proof.
+    Getter vectors retain exact positional argument types for overload selection.
     """
     if method.type != 'method_declaration' or method.has_error or invocation.has_error:
         return None
@@ -542,31 +542,66 @@ def scoped_using_object_arguments(invocation, method, raw, codec, bindings, owne
             '<' in receiver_reference[1]):
         return None
     parameters = method.child_by_field_name('parameters')
+    explicit_parameters = {}
     object_parameters = set()
     for parameter in parameters.named_children if parameters else ():
         if parameter.type != 'parameter' or any(c.type == 'modifier' for c in parameter.named_children):
             continue
         pname, pkind = parameter.child_by_field_name('name'), parameter.child_by_field_name('type')
-        if pname and pkind and pkind.type == 'predefined_type' and text(pkind, raw, codec) == 'object':
-            object_parameters.add(text(pname, raw, codec).removeprefix('@'))
+        if pname and pkind:
+            spelling = text(pname, raw, codec).removeprefix('@')
+            if spelling in explicit_parameters:
+                return None
+            explicit_parameters[spelling] = bindings.reference(pkind, owner, method, raw, codec, aliases or {})
+            if pkind.type == 'predefined_type' and text(pkind, raw, codec) == 'object':
+                object_parameters.add(spelling)
     args = invocation.child_by_field_name('arguments')
     rows = [c for c in args.named_children if c.type != 'comment'] if args else []
-    if not 1 <= len(rows) <= 2 or any(row.type != 'argument' for row in rows):
+    if not rows or any(row.type != 'argument' for row in rows):
         return None
+    operands = []
     for row in rows:
         named = row.child_by_field_name('name')
-        operands = [c for c in row.children if c != named and c.type not in ('comment', ':')]
-        if (len(operands) != 1 or operands[0].type != 'identifier' or
-                text(operands[0], raw, codec).removeprefix('@') not in object_parameters):
+        parts = [c for c in row.children if c != named and c.type not in ('comment', ':')]
+        if len(parts) != 1:
             return None
+        operands.append(parts[0])
+    object_vector = len(rows) <= 2 and all(operand.type == 'identifier' for operand in operands)
+    getter_vector = all(operand.type == 'member_access_expression' and not row.child_by_field_name('name')
+                        for row, operand in zip(rows, operands))
+    if not object_vector and not getter_vector:
+        return None
 
     def operand_value(node):
-        root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+        root_node = node if object_vector else node.child_by_field_name('expression')
+        if not root_node or root_node.type != 'identifier':
+            return None
+        spelling = text(root_node, raw, codec).removeprefix('@')
+        declared = explicit_parameters.get(spelling)
+        root = bindings.receiver(root_node, method, owner, raw, codec, aliases or {})
         reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
-        return 'object' if reference and reference[1] == '#object' else None
+        if not declared or not reference:
+            return None
+        if object_vector:
+            return 'object' if spelling in object_parameters and declared[1] == reference[1] == '#object' else None
+        target = bindings.resolve(declared)
+        member = node.child_by_field_name('name')
+        if (not member or member.type != 'identifier' or target not in bindings.classes or
+                bindings.type_parameters.get(target) or bindings.resolve(reference) != target or
+                any(c in declared[1] + reference[1] for c in '<!~?[')):
+            return None
+        member_name = text(member, raw, codec).removeprefix('@')
+        value = bindings.scalar_member(target, member_name, owner, False, reference)
+        return value if type(value) is str and value in SCALAR_TYPES else None
 
     values = positional_literal_arguments(invocation, raw, codec, scoped_value=operand_value, allow_named=True)
-    return values if values and all(value == 'object' for value in values) else None
+    if values is None or not all(value in SCALAR_TYPES | {'object'} for value in values):
+        return None
+    if getter_vector:
+        result = ScalarArguments(values, [None] * len(values))
+        result.using_resource_getters = True
+        return result
+    return values
 
 
 def typed_nearest_object_arguments_match(signature, arguments):

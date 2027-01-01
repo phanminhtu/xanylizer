@@ -3233,6 +3233,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     node, parent, projected, codec, bindings, owner, aliases, target_owner[1])
                 if resource_arguments is not None:
                     nearest_using_arguments[(file, at['line'], at['column'], owner)] = resource_arguments
+                    if getattr(resource_arguments, 'using_resource_getters', False):
+                        ordinary_arguments = resource_arguments
             if (ordinary_arguments is None and arity is None and receiver is None and
                     isinstance(target_owner,tuple) and target_owner[0] == 'lookup' and not node.has_error):
                 # Interpolated strings retain their target-typed provenance.
