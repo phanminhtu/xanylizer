@@ -8,6 +8,33 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_exact_source_ref_identity_requires_complete_ordinary_and_ref_slots(self):
+        from csharp_scalar_binding import exact_source_ref_identity_winner
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        bindings = ReceiverBindings(['N.Result', 'N.Other'], external_types={
+            definition: ('class', ('System.Object',), frozenset(), ''),
+            'System.Object': ('class', (), frozenset(), '')})
+        bindings.classes.update(('N.Result', 'N.Other'))
+        ref = '@global::N.Result'
+        seq = '@external::' + definition + '<#string>'
+        args = ScalarArguments(['string', ref], [None, None], [], ['', 'ref'])
+        def sig(value, result=ref, modes=('', 'ref'), **kwargs):
+            return ScalarSignature([value, result], ['value', 'result'], [False, False],
+                                   modes=modes, **kwargs)
+        def choose(rows, arguments=args):
+            return exact_source_ref_identity_winner(arguments, list(rows), rows, bindings)
+        self.assertEqual(choose({1: sig('string'), 2: sig(seq)}), 1)
+        self.assertEqual(choose({1: sig('string'), 2: sig(seq)},
+                                ScalarArguments([seq, ref], [None, None], [], ['', 'ref'])), 2)
+        self.assertIsNone(choose({1: sig('string'), 2: None}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig('string')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, '@global::N.Other')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, modes=('', 'out'))}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq, generic_arity=1)}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig('@external::Missing.Type')}))
+        self.assertIsNone(choose({1: sig('string'), 2: sig(seq)},
+                                 ScalarArguments(['string', ref], [None, None], [], ['', 'in'])))
+
     def test_named_generic_predicate_does_not_publish_ambiguous_or_unproved_context(self):
         import runpy
         from pathlib import Path

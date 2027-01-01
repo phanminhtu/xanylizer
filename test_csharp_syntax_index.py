@@ -18,6 +18,26 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_captured_ref_arguments_reject_var_static_and_other_section(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/scoped_source_ref_loop_calls.cs.fixture'
+        source = original.read_text().replace('// call:list', '// skip')
+        metadata = original.with_name('scoped_source_ref_loop_calls.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            for variant in (
+                    source.replace('Result Result = new Result();', 'var Result = new Result();'),
+                    source.replace('Task.Run(() =>', 'Task.Run(static () =>'),
+                    source.replace('Task.Run(() =>', 'break; case 2: Task.Run(() =>'),
+                    source.replace('void Run(int kind)', 'void Run(int kind, ref Result Result)').replace(
+                                   '                    Result Result = new Result();', ''),
+                    source.replace('List<string> texts = new List<string>();', 'var texts = new List<string>();')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 3)
+
     def test_exact_base_override_chain_rejects_opaque_or_nonoverride_groups(self):
         import runpy
         root = Path(__file__).resolve().parent
