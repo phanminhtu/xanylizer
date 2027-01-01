@@ -1529,6 +1529,37 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return count if seen - {0} == set(range(1, count + 1)) else None
 
+    def regex_match_form(at, row):
+        # Keep the full public static and instance overload family; an
+        # exact one-string instance call is applicable only when every
+        # remaining declaration has a distinct required parameter count.
+        static = bool(number('H', at + 6) & 0x10)
+        signature = framework_static_signature(at, row, instance=not static)
+        if not signature or signature[:2] != (0, 'System.Text.RegularExpressions.Match'):
+            return None
+        formals = signature[2]
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        parameters = {}
+        for param in range(start, limit):
+            entry = offsets[8] + (param - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            if sequence and number('H', entry) & (1 | 2 | 0x10 | 0x1000 | 0x2000):
+                return None
+            parameters[param] = sequence
+        for index_ in range(rows[12]):
+            ca = offsets[12] + index_ * sizes[12]
+            parent = integer(ca, ca_parent_width)
+            param = parent >> 5
+            if parent & 31 != 4 or param not in parameters or not parameters[param]:
+                continue
+            if (not static or parameters[param] != 2 or
+                    attribute_constructor(integer(ca + ca_parent_width, ca_type_width)) != (
+                        'System.Diagnostics.CodeAnalysis.StringSyntaxAttribute', '.ctor')):
+                return None
+        return static, formals
+
     def encoding_getbytes_form(at, row):
         """Classify every Encoding.GetBytes declaration by exact one-argument applicability."""
         if not blobs or rows[5] or rows[7]:
@@ -1948,6 +1979,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
     parallel_for_proofs = {}
     string_split_vector_proofs = {}
     nominal_rectangle_call_proofs = {}
+    regex_match_proofs = {}
+    static_array_foreach_proofs = {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1989,6 +2022,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         string_implicit_operators = []
         string_trim_overloads = []
         string_split_overloads = []
+        regex_match_overloads = []
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -2046,6 +2080,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                not method_flags & (0x10 | 0x800) else None)
                     append_format_methods.append(formals if formals and
                         required_instance_formals(row, append_format=formals) == len(formals) else None)
+                if name == 'Match' and name in member_names and definitions[i] == 'System.Text.RegularExpressions.Regex' and method_flags & 7 == 6:
+                    regex_match_overloads.append(regex_match_form(at, row))
                 if name == 'Split' and name in member_names and definitions[i] == 'System.String' and method_flags & 7 == 6:
                     string_split_overloads.append(string_split_char_form(at, row) if not method_flags & (0x10 | 0x800) else None)
                 if name == 'Trim' and name in member_names and definitions[i] == 'System.String':
@@ -2525,6 +2561,18 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None)
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (verified_dictionary_projections,)
         legacy_formals = {'@external::System.AppDomain', '@external::System.ActivationContext'}
+        if regex_match_overloads:
+            expected_matches = {
+                (False, ('#string',)), (False, ('#string', '#int')),
+                (False, ('#string', '#int', '#int')),
+                (True, ('#string', '#string')),
+                (True, ('#string', '#string', 'System.Text.RegularExpressions.RegexOptions')),
+                (True, ('#string', '#string', 'System.Text.RegularExpressions.RegexOptions', 'System.TimeSpan'))}
+            if (kind == 'class' and not arity and parent == 'System.Object' and
+                    len(regex_match_overloads) == len(expected_matches) and set(regex_match_overloads) == expected_matches and
+                    'Match' not in non_method_names and 'Match' not in nested_names.get(i, ()) and
+                    'Match' not in events_by_owner.get(i, {})):
+                regex_match_proofs[definitions[i]] = {'MatchString': True}
         if append_format_methods:
             ordinary = {('string', 'object'), ('string', 'object', 'object'),
                         ('string', 'object', 'object', 'object'), ('string', 'object[]')}
@@ -2581,6 +2629,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if (list_array_methods == [0] and 'ToArray' not in non_method_names and
                 'ToArray' not in nested_names.get(i, ()) and 'ToArray' not in events_by_owner.get(i, {})):
             list_array_proofs[definitions[i]] = {'ToArray': 0}
+        # Array.ForEach<T>(T[], Action<T>) is static, not an instance
+        # candidate for an array extension. Record only the complete exact
+        # CLI declaration group, never infer absence from its spelling.
+        if (definitions[i] == 'System.Array' and kind == 'class' and not arity and
+                parent == 'System.Object' and 'ForEach' in member_names and
+                not rows[19] and not rows[22] and 'ForEach' not in non_method_names and
+                'ForEach' not in nested_names.get(i, ()) and 'ForEach' not in events_by_owner.get(i, {}) and
+                'ForEach' not in properties_by_owner.get(i, {})):
+            group = overload_rows.get('ForEach', ())
+            if len(group) == 1 and framework_static_signature(
+                    offsets[6] + (group[0] - 1) * sizes[6], group[0]) == (
+                    1, '#void', ('$0[]', 'System.Action' + chr(96) + '1<$0>')):
+                static_array_foreach_proofs[definitions[i]] = {'ForEach': True}
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
@@ -2616,17 +2677,20 @@ def assembly_types(data, member_names=(), extension_methods=None):
         rectangle = '@external::System.Drawing.Rectangle'
         rectangle_vector = (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
         if kind == 'class' and not arity:
-            for name in ('RectangleToScreen', 'Show'):
+            for name in ('RectangleToScreen', 'PointToScreen', 'Show'):
                 group = overload_rows.get(name, ())
                 if (not group or name in non_method_names or name in nested_names.get(i, ()) or
                         name in events_by_owner.get(i, {}) or
-                        name == 'RectangleToScreen' and definitions[i] != 'System.Windows.Forms.Control'):
+                        name in ('RectangleToScreen', 'PointToScreen') and definitions[i] != 'System.Windows.Forms.Control'):
                     continue
                 signatures = [method_signature(offsets[6] + (row - 1) * sizes[6], allow_void=True)
                               for row in group]
                 if not all(signatures):
                     continue
                 if name == 'RectangleToScreen' and signatures != [(rectangle, (rectangle,))]:
+                    continue
+                point = '@external::System.Drawing.Point'
+                if name == 'PointToScreen' and signatures != [(point, (point,))]:
                     continue
                 if name == 'Show' and signatures.count(('void', rectangle_vector)) != 1:
                     continue
@@ -2817,6 +2881,24 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 50 - len(padded))
         result[declaring] = padded[:49] + (proof,) + padded[50:]
+    for declaring, proof in regex_match_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:47]
+        padded += ({},) * max(0, 51 - len(padded))
+        result[declaring] = padded[:50] + (proof,) + padded[51:]
+    # Slot 52: exact static-only Array.ForEach declaration. Preserve the
+    # independent slots 49–51 and their empty placeholders.
+    for declaring, proof in static_array_foreach_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 53 - len(padded))
+        result[declaring] = padded[:52] + (proof,) + padded[53:]
     return result
 
 

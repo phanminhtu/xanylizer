@@ -15,8 +15,8 @@ SCHEMA = (
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,), (dict,),
-    (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -183,13 +183,17 @@ def _valid_slots(row):
             return False
         if i == 47 and any(name != 'SplitCharVector' or item is not True for name, item in value.items()):
             return False
-        if i == 48 and any(name not in ('Show', 'RectangleToScreen') or not _array(rows_, lambda signature:
+        if i == 48 and any(name not in ('Show', 'RectangleToScreen', 'PointToScreen') or not _array(rows_, lambda signature:
                            isinstance(signature, list) and len(signature) == 2 and
                            isinstance(signature[0], str) and _strings(signature[1]))
                            for name, rows_ in value.items()):
             return False
         if i == 49 and any(name != 'ToArray' or type(item) is not int or item != 0
                            for name, item in value.items()):
+            return False
+        if i == 50 and any(name != "MatchString" or item is not True for name, item in value.items()):
+            return False
+        if i == 52 and any(name != 'ForEach' or item is not True for name, item in value.items()):
             return False
     return True
 
@@ -238,8 +242,13 @@ def _decode(payload, inventory_enabled):
                 len(row) > 44 and row[44] and (row[0] != 'struct' or
                     row[44] != {'NonHandlerStruct': True} or type(row[44].get('NonHandlerStruct')) is not bool or
                     row[1][:1] != ['System.ValueType'] or chr(96) in name or row[14] is True) or
+                len(row) > 52 and row[52] and (name != 'System.Array' or row[0] != 'class' or
+                    row[1][:1] != ['System.Object'] or 'ForEach' not in row[2] or 'ForEach' in row[15]) or
                 len(row) > 43 and row[43] and (name != 'System.Drawing.Image' or row[0] != 'class' or
-                                               'FromStream' not in row[2])):
+                                               'FromStream' not in row[2]) or
+                len(row) > 50 and row[50] and (name != 'System.Text.RegularExpressions.Regex' or
+                                               row[0] != 'class' or row[1][:1] != ['System.Object'] or
+                                               'Match' not in row[2])):
             raise ValueError('Invalid metadata type row')
         values = []
         for i, value in enumerate(row):

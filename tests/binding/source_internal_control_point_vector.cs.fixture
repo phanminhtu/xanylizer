@@ -1,0 +1,15 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+namespace N {
+    class Lookup {
+        internal bool Open(Control grid, Control cell, Point point) => true; // target:open
+    }
+    class Grid : Panel {
+        void Run(MouseEventArgs arg, object item, object value) {
+            Control cell = item as Control;
+            if(cell != null && value is Lookup lookup &&
+               lookup.Open(this, cell, PointToScreen(arg.Location))) return; // call:open
+        }
+    }
+}

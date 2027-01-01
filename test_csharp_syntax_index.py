@@ -18,6 +18,97 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_scoped_clr_ref_requires_exact_mutable_local_and_metadata(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/scoped_clr_ref_extension.cs.fixture'
+        source = original.read_text().replace('// call:stream', '// skip').replace('// call:memory', '// skip')
+        metadata = json.loads(original.with_name('scoped_clr_ref_extension.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('Stream stream = null;', 'var stream = new MemoryStream();')
+                          .replace('MemoryStream memory = null;', 'var memory = new MemoryStream();'),
+                    source.replace('Stream stream = null;', 'Stream stream;')
+                          .replace('MemoryStream memory = null;', 'MemoryStream memory;'),
+                    source.replace('Stream stream = null;', 'using Stream stream = null;')
+                          .replace('MemoryStream memory = null;', 'using MemoryStream memory = null;'),
+                    source.replace('Stream stream = null;', 'Stream stream = null, sibling = null;')
+                          .replace('MemoryStream memory = null;', 'MemoryStream memory = null, sibling2 = null;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            del metadata['System.IO.Stream']
+            del metadata['System.IO.MemoryStream']
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
+    def test_using_source_factory_result_requires_exact_dictionary_and_list_metadata(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/using_source_factory_nested_argument.cs.fixture'
+        source = original.read_text().replace('// call:open', '// skip')
+        metadata = json.loads(original.with_name('using_source_factory_nested_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('public List<object> Values', 'private List<object> Values'),
+                    source.replace('Values[0]', 'Values["unknown"]'),
+                    source.replace('combos["hotel"]', 'combos[10]'),
+                    source.replace('public Record Create(object value = null, string name = null) => new Record();', 'public Record Create(object value = null, string name = null) => new Record();\n        public Record Create<T>(T value, string name) => new Record();').replace('// call:create','// skip')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            saved = metadata['System.Collections.Generic.List' + chr(96) + '1'][17]
+            metadata['System.Collections.Generic.List' + chr(96) + '1'][17] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Collections.Generic.List' + chr(96) + '1'][17] = saved
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
+    def test_source_internal_control_point_vector_requires_cli_signature_and_ancestry(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_internal_control_point_vector.cs.fixture'
+        source = original.read_text().replace('// call:open', '// skip')
+        metadata = json.loads(original.with_name('source_internal_control_point_vector.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('internal bool Open', 'private bool Open'),
+                    source.replace('Open(Control grid', 'Open(MouseEventArgs grid'),
+                    source.replace('PointToScreen(arg.Location)', 'PointToScreen(arg.X)'),
+                    source.replace('Control cell = item as Control', 'object cell = item'),
+                    source.replace('class Grid : Panel {', 'class Grid : Panel { private Point PointToScreen(Point point) => point;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            for key, slot, value in (
+                    ('System.Windows.Forms.Control', 48, {}),
+                    ('System.Windows.Forms.Control', 48, {'PointToScreen': [['@external::System.Drawing.Point',['@external::System.Drawing.Point']],['@external::System.Drawing.Point',['object']]]}),
+                    ('System.Windows.Forms.MouseEventArgs', 24, {}),
+                    ('System.Windows.Forms.Panel', 15, ['PointToScreen'])):
+                saved = metadata[key][slot]
+                metadata[key][slot] = value
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+                metadata[key][slot] = saved
+            # The new internal-only vector must not regress an already
+            # supported public source signature with an exact source formal.
+            companion.write_text(json.dumps(metadata))
+            case.write_text(original.read_text().replace('internal bool Open(Control grid', 'public bool Open(Grid grid'))
+            self.assertEqual(run_case(case), 1)
+
     def test_implicit_interface_callback_requires_exact_source_parameter_indexer_and_key(self):
         import runpy
         root = Path(__file__).resolve().parent

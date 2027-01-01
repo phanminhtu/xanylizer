@@ -573,6 +573,7 @@ class ReceiverBindings:
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
+        self.same_owner_static_external_methods = {}
         self.nominal_result_names = set()
         self.static_scalar_result_methods = {}
         self.callback_parameters = {}
@@ -3333,6 +3334,14 @@ class ReceiverBindings:
                 value = self.linq_source_member_value(operand, method, owner, raw, codec, aliases)
                 if value in SCALAR_TYPES | {'object'}:
                     return value
+                # A nested Dictionary<K,V>[key].List<T>[index] result
+                # has a separate exact CLI getter proof. Preserve its
+                # primitive slot here; the ordinary external chain helper
+                # intentionally does not infer arbitrary generic indexers.
+                if operand.type == 'element_access_expression':
+                    ref = self.generic_integer_indexer_reference(operand, method, owner, raw, codec, aliases)
+                    if ref and ref[1].startswith('#') and ref[1][1:] in SCALAR_TYPES | {'object'}:
+                        return ref[1][1:]
                 ref = self.external_expression_reference(operand, method, owner, raw, codec, aliases)
                 if ref and ref[1].startswith('#') and ref[1][1:] in SCALAR_TYPES | {'object'}:
                     return ref[1][1:]
@@ -3370,6 +3379,54 @@ class ReceiverBindings:
                 return value
             return None
         return value
+
+    def own_static_external_result(self, node, method, owner, raw, codec, aliases):
+        """Exact unique same-owner ordinary static source call returning a CLR class."""
+        from csharp_scalar_binding import scalar_arguments
+        function = node.child_by_field_name('function')
+        if (not function or function.type != 'identifier' or node.has_error or
+                owner not in self.classes or owner in self.base_types or owner in self.incomplete_type_bases or
+                self.type_parameters.get(owner) or self.static_imports(method)):
+            return None
+        name = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        key = owner, name
+        row = self.same_owner_static_external_methods.get(key)
+        if not row or len(self.nominal_result_methods.get(key, ())) != 1 or key in self.members or key in self.nested_names:
+            return None
+        shadows, scoped = possible_shadows(method, raw, codec), anonymous_shadows(function, method, raw, codec)
+        if shadows is None or scoped is None or name in shadows or name in scoped:
+            return None
+        signature, value = row
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or tuple(values) != tuple(signature)):
+            return None
+        return owner, value[1:]
+
+    def regex_match_reference(self, node, method, owner, raw, codec, aliases):
+        """One exact string operand on the complete CLR Regex.Match overload family."""
+        from csharp_scalar_binding import scalar_arguments
+        function = node.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if receiver else None
+        if (not receiver or not member or member.type != 'identifier' or node.has_error or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'Match'):
+            return None
+        name, result = 'System.Text.RegularExpressions.Regex', 'System.Text.RegularExpressions.Match'
+        info, obj = self.external_types.get(name, ()), self.external_types.get('System.Object', ())
+        if (name in self.types or result in self.types or len(info) <= 50 or info[50].get('MatchString') is not True or
+                info[0] != 'class' or info[1][:1] != ('System.Object',) or 'Match' not in info[2] or
+                not obj or obj[0] != 'class' or 'Match' in obj[2] or 'System.Object' in self.types or
+                self.external_types.get(result, (None,))[0] != 'class'):
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        if not root or root[0] != 'type' or root[1][1] != 'external::' + name:
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or tuple(values) != ('string',) or any(getattr(values, 'names', ())) or
+                any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ())):
+            return None
+        return owner, 'external::' + result
 
     def static_source_scalar_result(self, node, method, owner, raw, codec, aliases):
         """Resolve a source static scalar return on an unshadowed exact type."""
@@ -4770,6 +4827,83 @@ class ReceiverBindings:
                 self.external_types.get('System.Drawing.Rectangle', (None,))[0] != 'struct'):
             return None
         return (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
+
+    def exact_source_cli_class_upcast(self, source, formal):
+        """Prove a direct source/CLR class ancestry conversion, not an operator."""
+        prefix = '@external::'
+        if (not source.startswith('@global::') or not formal.startswith(prefix) or
+                any(c in source + formal for c in '<!~?[\x60')):
+            return False
+        target = formal[len(prefix):]
+        if target in self.types or self.external_types.get(target, (None,))[0] != 'class':
+            return False
+        current, seen = self.resolve(('', source[1:])), set()
+        while current in self.classes and current not in seen:
+            if current in self.incomplete_type_bases or self.type_parameters.get(current) or current.startswith('file:'):
+                return False
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return False
+            if base[1].startswith('external::'):
+                current = base[1][10:]
+                break
+            current = self.resolve(base, base=True)
+        while current and current not in seen:
+            info = self.external_types.get(current)
+            if not info or current in self.types or info[0] != 'class':
+                return False
+            if current == target:
+                return True
+            seen.add(current)
+            current = info[1][0] if info[1] else None
+        return False
+
+    def source_control_point_screen_result(self, invocation, method, owner, raw, codec, aliases):
+        """Exact inherited Control.PointToScreen(Point) result with getter operand."""
+        point = '@external::System.Drawing.Point'
+        name = invocation.child_by_field_name('function') if invocation.type == 'invocation_expression' else None
+        args = invocation.child_by_field_name('arguments') if name else None
+        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+        parts = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if (not name or name.type != 'identifier' or raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'PointToScreen' or
+                len(parts) != 1 or parts[0].type != 'member_access_expression' or
+                static_scope(method, raw, codec) or invocation.has_error or
+                'System.Drawing.Point' in self.types or self.external_types.get('System.Drawing.Point', (None,))[0] != 'struct'):
+            return None
+        names, scoped = local_names(method, raw, codec), anonymous_shadows(name, method, raw, codec)
+        if names is None or scoped is None or 'PointToScreen' in names or 'PointToScreen' in scoped:
+            return None
+        argument = self.exact_external_getter_chain(parts[0], method, owner, raw, codec, aliases)
+        if not argument or '@' + argument[1] != point:
+            return None
+        found = self.source_class_external_member_info(owner, 'PointToScreen')
+        if not found or found[0] != 'System.Windows.Forms.Control':
+            return None
+        # Prove nested name absence on every external class through Control.
+        current, seen = owner, set()
+        while current in self.classes and current not in seen:
+            seen.add(current)
+            base = self.bases.get(current)
+            if not base:
+                return None
+            if base[1].startswith('external::'):
+                current = base[1][10:]
+                break
+            current = self.resolve(base, base=True)
+        while current and current not in seen:
+            seen.add(current)
+            row = self.external_types.get(current)
+            if (not row or row[0] != 'class' or current in self.types or len(row) <= 15 or 'PointToScreen' in row[15]):
+                return None
+            if current == 'System.Windows.Forms.Control':
+                break
+            current = row[1][0] if row[1] else None
+        if current != 'System.Windows.Forms.Control':
+            return None
+        info = found[1]
+        group = info[48].get('PointToScreen') if len(info) > 48 and info[48] else None
+        return point if group and len(group) == 1 and group[0][0] == point and tuple(group[0][1]) == (point,) else None
 
     def point_to_client_argument(self, invocation, method, owner, raw, codec, aliases):
         """One exact Cursor.Position point, including a same-name inherited Cursor getter."""
@@ -8136,6 +8270,11 @@ class ReceiverBindings:
                          self.framework_attribute_result_reference(node, method, owner, raw, codec, aliases) or
                          self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
+            if not reference and function:
+                if function.type == 'identifier' and (owner, text(function)) in self.same_owner_static_external_methods:
+                    reference = self.own_static_external_result(node, method, owner, raw, codec, aliases)
+                elif function.type == 'member_access_expression' and text(function.child_by_field_name('name')) == 'Match':
+                    reference = self.regex_match_reference(node, method, owner, raw, codec, aliases)
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) in ('AddDays', 'AddHours', 'AddYears', 'GetOrAdd'):
                 reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)

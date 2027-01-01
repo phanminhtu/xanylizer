@@ -1,0 +1,37 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    class Record {}
+    class Table {
+        public Record Create(object value = null, string name = null) => new Record(); // target:create
+    }
+    class Catalog {
+        public static Catalog Tables {get;} = new Catalog();
+        public Table this[string name] => new Table();
+    }
+    class Combo {
+        public List<object> Values {get;} = new List<object>();
+    }
+    class Base {
+        public Dictionary<string,Combo> combos = new Dictionary<string,Combo>();
+    }
+    class DialogBase : Exception, IDisposable { public virtual void Open() {} public void Dispose() {} }
+    class Dialog : DialogBase {
+        public object Open(Record record) => null; // target:open
+        public new object Open() => null;
+    }
+    class Caller : Base {
+        void Run(string click) {
+            switch(click) {
+                case "setting":
+                    using(Dialog dialog = new Dialog()) {
+                        dialog.Open( // call:open
+                            Catalog.Tables["sale"].
+                            Create( // call:create
+                                combos["hotel"].Values[0], "hotel"));
+                    }
+                    break;
+            }
+        }
+    }
+}

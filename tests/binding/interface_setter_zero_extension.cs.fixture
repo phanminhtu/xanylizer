@@ -1,0 +1,22 @@
+using System;
+using System.Collections;
+using E;
+namespace N {
+    class Caller {
+        object DataSource;
+        void Invoke(Action action) { action(); }
+        public object Value {
+            set {
+                Invoke(() => {
+                    IList list = value as IList;
+                    DataSource = list.AsData(); // call:zero
+                });
+            }
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static object AsData(this IList values) => null; // target:zero
+    }
+}

@@ -1,0 +1,20 @@
+using System.IO;
+namespace Example {
+    static class Loader {
+        public static bool Load(this string name, ref Stream value) => true; // target:stream
+        public static bool Load(this string name, ref MemoryStream value) => true; // target:memory
+        public static bool Load(this string name, Stream value) => true; // target:ordinary
+    }
+    class Reader {
+        void Run(int[] ids) {
+            foreach (int id in ids) {
+                if (id != 0) {
+                    Stream stream = null;
+                    if (("prefix" + id + ".bin").Load(ref stream)) { } // call:stream
+                    MemoryStream memory = null;
+                    if (("prefix" + id + ".bin").Load(ref memory)) { } // call:memory
+                }
+            }
+        }
+    }
+}

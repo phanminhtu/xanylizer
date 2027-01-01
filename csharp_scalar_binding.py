@@ -2539,9 +2539,17 @@ def labelled_loop_list_arguments(invocation, method, raw, codec, bindings, owner
                             'local_function_statement', 'query_expression', 'using_statement', 'catch_clause'):
             return None
         if current.type == 'labeled_statement':
-            if not any(c.type == 'block' for c in current.named_children):
+            statements = [c for c in current.named_children if c.type not in ('identifier', 'comment')]
+            if len(statements) != 1:
                 return None
-            label = True
+            if statements[0].type == 'block':
+                label = True
+            elif not (label and loop and statements[0].type == 'for_statement' and statements[0] in scopes):
+                # An outer restart label may directly label the already
+                # examined for loop. The inner labeled block and lexical
+                # local proof are still mandatory; no other labeled
+                # statement or unproved loop can extend the route.
+                return None
         if current.type in ('for_statement', 'foreach_statement'):
             loop = True
             scopes.append(current)
@@ -2896,6 +2904,46 @@ def interface_callback_nominal_arguments(invocation, method, raw, codec, binding
     return result
 
 
+def source_control_point_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact this, external class local, inherited Control transform vector."""
+    from csharp_receiver_binding import static_scope
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error or static_scope(method, raw, codec):
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [[c for c in row.children if c.type != 'comment'] if row.type == 'argument' else [] for row in rows]
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            len(parts) != 3 or any(len(p) != 1 for p in parts) or parts[0][0].type != 'this' or
+            parts[1][0].type != 'identifier' or parts[2][0].type != 'invocation_expression' or
+            owner not in bindings.classes or bindings.type_parameters.get(owner)):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression','anonymous_method_expression','local_function_statement','query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(ref)
+    if target not in bindings.classes or bindings.type_parameters.get(target) or any(c in ref[1] for c in '<!~?['):
+        return None
+    second = bindings.external_expression_reference(parts[1][0], method, owner, raw, codec, aliases or {})
+    if (not second or not second[1].startswith('external::') or second[1][10:] in bindings.types or
+            bindings.external_types.get(second[1][10:], (None,))[0] != 'class'):
+        return None
+    point = bindings.source_control_point_screen_result(parts[2][0], method, owner, raw, codec, aliases or {})
+    if not point:
+        return None
+    result = ScalarArguments(['@global::' + owner.replace('+','.'), '@' + second[1], point], [None]*3)
+    result.source_control_point_vector = target
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         nullable = nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases)
@@ -2996,6 +3044,43 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+            # A selected source Action<T> callback fixes its implicit
+            # parameter independently of this inner call. A readable own
+            # source member's direct scalar getter is also independent of
+            # the callback, after ordinary lexical shadow checks.
+            binding = bindings.contextual_parameters.get(current.id)
+            receiver = function.child_by_field_name('expression') if member else None
+            parameter = current.child_by_field_name('parameters')
+            rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+            if (binding and receiver and receiver.type == 'identifier' and parameter and parameter.type == 'implicit_parameter' and
+                    member.type == 'identifier' and len(operands) == 1 and operands[0].type == 'member_access_expression' and
+                    text(receiver, raw, codec).removeprefix('@') == binding[0] and
+                    text(parameter, raw, codec).removeprefix('@') == binding[0] and
+                    bindings.resolve(binding[1]) in bindings.classes and not invocation.has_error and not method.has_error and
+                    not static_scope(method, raw, codec)):
+                scope = current
+                while scope and scope != method:
+                    if (scope.type in ('anonymous_method_expression','local_function_statement','query_expression') or
+                            scope.type == 'lambda_expression' and (scope != current or any(
+                                c.type == 'modifier' and text(c, raw, codec) == 'static' for c in scope.named_children))):
+                        break
+                    scope = scope.parent
+                operand = operands[0]
+                root, getter = operand.child_by_field_name('expression'), operand.child_by_field_name('name')
+                if (scope == method and root and root.type == 'identifier' and getter and getter.type == 'identifier' and
+                        text(root, raw, codec).removeprefix('@') != binding[0]):
+                    capture = text(root, raw, codec).removeprefix('@')
+                    names = local_names(method, raw, codec)
+                    if (names is not None and (owner,capture) in bindings.scalar_members and
+                            bindings.implicit_member(root, method, owner, raw, codec, names)):
+                        nominal = bindings.scalar_member(owner, capture, owner, False)
+                        target = bindings.resolve((owner, nominal[1:])) if nominal and nominal.startswith('@global::') else None
+                        if target in bindings.classes:
+                            from csharp_extension_binding import captured_index_type
+                            value = captured_index_type(operand, method, owner, raw, codec, bindings, aliases or {})
+                            if value in ('int','string'):
+                                return ScalarArguments([value], [None])
         if (current and current.type == 'lambda_expression' and bindings and owner and
                 not contextual_pair and inferred_out is None and extension_context is None):
             # A source static scalar member is independent of callback
@@ -3242,12 +3327,13 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                         current, spelling, raw, codec) is not False:
                     return None
                 current = current.parent
-            declared_kind = None
+            declared_kind, declared_local = None, None
             for block in blocks:
                 entry = bindings.local_declarations(block, raw, codec).get(spelling)
                 if entry:
                     statement = entry[0]
                     declared_kind = entry[1].child_by_field_name('type')
+                    declared_local = entry
                     if statement.end_byte > node.start_byte or any(c.type == 'modifier' for c in statement.named_children):
                         return None
                     if spelling in switch_names:
@@ -3305,6 +3391,21 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if declared_kind and declared_kind.type != 'implicit_type' and reference:
                 actual = value_type(declared_kind, raw, codec, bindings, owner, method, aliases)
                 target = bindings.resolve(reference)
+                # Ref identity also holds for an explicitly declared, mutable
+                # local of an exact nongeneric CLR class. The lexical scan
+                # above proves the declaration, not a field/iteration value;
+                # no class conversion is allowed for a ref operand.
+                if (actual and actual.startswith('@external::') and
+                        not any(c in actual for c in ('<', '!', '~', '?', '[', chr(96))) and
+                        reference[1] == actual[1:] and actual[11:] not in bindings.types and
+                        bindings.external_types.get(actual[11:], (None,))[0] == 'class' and
+                        declared_local):
+                    statement, declaration, variables, variable = declared_local
+                    name = variable.child_by_field_name('name')
+                    if (statement.parent in blocks and len(variables) == 1 and
+                            any(c != name and c.type != 'comment' for c in variable.named_children) and
+                            all(c.type in ('variable_declaration', ';', 'comment') for c in statement.children)):
+                        return actual
                 if (actual and actual.startswith('@global::') and not any(c in actual for c in ('<', '!', '~', '?', chr(96))) and
                         target in bindings.classes and not bindings.type_parameters.get(target) and
                         bindings.resolve((owner, actual[1:])) == target):

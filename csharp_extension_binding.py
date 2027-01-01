@@ -649,7 +649,11 @@ class ExtensionBindings:
                     not any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports) and
                     name not in ARRAY_MEMBERS | OBJECT_MEMBERS and
                     'System.Array' not in bindings.types and 'System.Object' not in bindings.types and
-                    bindings.external_extension_safe((owner,'external::System.Array'), name) and
+                    (bindings.external_extension_safe((owner,'external::System.Array'), name) or
+                     name == 'ForEach' and len(array) > 52 and isinstance(array[52], dict) and
+                     array[52].get(name) is True and
+                     name in array[2] and name not in array[15] and
+                     bindings.external_extension_safe((owner,'external::System.Object'), name)) and
                     cli_extension_absent(name, bindings, namespaces))
 
     def resolve_exact_array_zero(self, name, element, owner, namespaces, bindings):
@@ -5992,6 +5996,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     # metadata signature for the actual key.
                     return (bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
                             if not n.has_error and indexer_key_expression(n) else None)
+            if (n.type == 'element_access_expression' and base and
+                    base[1] == 'external::System.Text.RegularExpressions.GroupCollection'):
+                return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             if exact_indexers and n.type == 'element_access_expression':
                 return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))

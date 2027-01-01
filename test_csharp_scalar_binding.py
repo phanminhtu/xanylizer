@@ -91,6 +91,25 @@ class ScalarBindingTests(unittest.TestCase):
             candidate.write_text(text.replace('),0,true', '),0L,true'))
             self.assertEqual(run_case(candidate), 1)
 
+    def test_selected_array_static_foreach_requires_exact_metadata(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/extension_selected_source_static_array_foreach.cs.fixture'
+        meta = json.loads(fixture.with_name('extension_selected_source_static_array_foreach.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('extension_selected_source_static_array_foreach.json')
+            path.write_text(fixture.read_text().replace('// call:each', '// skip'))
+            for key, slot, value in (('System.Array',52,{}), ('System.Array',52,{'ForEach':False}),
+                                      ('System.Array',52,None), ('System.Array',15,['ForEach']),
+                                      ('System.Object',2,['ForEach'])):
+                changed = copy.deepcopy(meta)
+                changed[key][slot] = value
+                data.write_text(json.dumps(changed))
+                self.assertEqual(run_case(path),5)
+
     def test_source_override_zero_callback_requires_complete_inherited_chain(self):
         import copy, json, runpy, tempfile
         from pathlib import Path

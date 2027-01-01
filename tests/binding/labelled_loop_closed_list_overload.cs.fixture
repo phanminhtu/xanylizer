@@ -3,7 +3,7 @@ using System.Data;
 using System.Collections.Generic;
 namespace N {
  class Form {
-   class Target {}
+   struct Target {}
    bool Add(List<DataRow> list, int status) => true; // target:external
    bool Add(List<Target> list, int status) => true; // target:nested
    void A(List<DataRow> input) {
@@ -19,7 +19,9 @@ namespace N {
      }
    }
    void B(int total) {
-     for(int i=0;i<total;i++) {
+   Start:
+     for(int i=0;i<total;i++)
+     try {
         if (i==0) goto Submit;
         continue;
      Submit:
@@ -28,7 +30,8 @@ namespace N {
            int status = total<2?1:2;
            if (!Add(rows,status)) return; // call:nested
         }
-     }
+     } catch (System.Exception) {}
+     if(total<0) goto Start;
    }
  }
 }
