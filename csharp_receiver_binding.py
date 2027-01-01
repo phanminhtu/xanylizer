@@ -1275,10 +1275,17 @@ class ReceiverBindings:
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
 
+    def declared_source_delegate_value(self, value, caller):
+        """A non-generic source delegate declaration with verified lexical visibility."""
+        if not value or not value.startswith('@global::') or any(c in value for c in ('!', '~', '<', '?')):
+            return False
+        target = self.resolve((caller, value[1:]))
+        return bool(target and self.kinds.get(target) == 'delegate' and not self.type_parameters.get(target))
+
     def source_delegate_value_read(self, owner, name, static_context):
-        """A readable source value whose exact CLR type derives from MulticastDelegate."""
+        """A readable source value of an exact declared source or CLR delegate type."""
         value = self.scalar_member(owner, name, owner, True if static_context else None)
-        return self.external_delegate_value(value)
+        return self.external_delegate_value(value) or self.declared_source_delegate_value(value, owner)
 
     def qualified_source_delegate_value_receiver(self, receiver, name, method, caller, raw, codec, aliases):
         """Prove a readable instance delegate value on a statically known source receiver."""
@@ -1295,7 +1302,8 @@ class ReceiverBindings:
         if not target:
             return None
         value = self.scalar_member(target, name, caller, False, reference)
-        return root if self.external_delegate_value(value) else None
+        return root if (self.external_delegate_value(value) or
+                        self.declared_source_delegate_value(value, caller)) else None
 
     def external_delegate_value(self, value):
         if not value or not value.startswith('@external::'):

@@ -1,0 +1,24 @@
+namespace N {
+    class Reader {
+        public Factory.Refresh Refresh; // target:field
+        public void Run(object value, bool edit) {
+            if (Refresh != null) // read:field
+                Refresh(value, edit); // read:field
+        }
+        public void Explicit(Reader reader, object value) {
+            reader.Refresh(value, false); // read:field
+        }
+        public void Shadow(Factory.Refresh Refresh) {
+            Refresh(null, true); // skip
+        }
+    }
+    class Other {
+        public void Refresh(object value, bool edit) {} // target:method
+        public void Run() {
+            Refresh(null, true); // call:method
+        }
+    }
+    static class Factory {
+        public delegate void Refresh(object value, bool edit, bool option = false);
+    }
+}

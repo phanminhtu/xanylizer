@@ -769,6 +769,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         for declaration in row['declarations']:
             declarations[(declaration['file'], declaration['start_byte'])] = key
 
+    # Source delegates are declaration types, not CLR MulticastDelegate
+    # metadata. Seed their exact nested visibility before any field/property
+    # signature is evaluated, regardless of Compile order.
+    for row in catalog['types']:
+        declaration = row['declarations'][0]
+        key = row['key']
+        if (declaration['kind'] != 'delegate' or chr(96) in key or key.startswith('file:') or
+                row['conflict'] or len(row['declarations']) != 1):
+            continue
+        projected = projections[declaration['file']]
+        codec, tree = parsed_model(declaration['file'], projected)
+        name = tree.root_node.descendant_for_byte_range(declaration['start_byte'], declaration['start_byte'] + 1)
+        node = name.parent if name.type == 'identifier' else None
+        if (not node or node.type != 'delegate_declaration' or node.has_error or
+                node.child_by_field_name('name') != name):
+            continue
+        modifiers = {projected[c.start_byte:c.end_byte].decode(codec)
+                     for c in node.named_children if c.type == 'modifier'}
+        bindings.add_type(key, 'delegate', None, None, modifiers)
+
     # Collect source type and scalar member declarations before binding any calls.
     # Compile item order must not change the result.
     extension_declarations = []
@@ -1115,8 +1135,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     extension_declarations.clear()
     bindings.extension_bindings = extensions
     declared_value_names = {name for _, name in bindings.scalar_members}
-    delegate_value_names = {name for (_, name), row in bindings.scalar_members.items()
-                            if row and bindings.external_delegate_value(row[0])}
+    delegate_value_names = {name for (owner, name), row in bindings.scalar_members.items()
+                            if row and (bindings.external_delegate_value(row[0]) or
+                                        bindings.declared_source_delegate_value(row[0], owner))}
     enum_value_names = {name for members in (*bindings.enum_members.values(),
                                               *bindings.nested_enum_members.values()) for name in members}
     # The declaration prepass includes unsupported method signatures as names.

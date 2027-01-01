@@ -287,6 +287,18 @@ class SyntaxIndexTests(unittest.TestCase):
         types[child] = original[:7] + (((parent, (1,)), ()),) + original[8:]
         self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
 
+    def test_source_delegate_value_read_requires_exact_declared_type_and_scope(self):
+        bindings = ReceiverBindings(['N.Factory', 'N.Factory+Refresh', 'N.Factory+Private', 'N.Other'])
+        bindings.add_type('N.Factory+Refresh', 'delegate', None, None, {'public'})
+        bindings.add_type('N.Factory+Private', 'delegate', None, None, {'private'})
+        bindings.add_type('N.Other', 'class', None, None)
+        self.assertTrue(bindings.declared_source_delegate_value('@global::N.Factory.Refresh', 'N.Other'))
+        self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Private', 'N.Other'))
+        self.assertTrue(bindings.declared_source_delegate_value('@global::N.Factory.Private', 'N.Factory'))
+        self.assertFalse(bindings.declared_source_delegate_value('@global::N.Other', 'N.Factory'))
+        self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Absent', 'N.Factory'))
+        self.assertFalse(bindings.declared_source_delegate_value('@global::N.Factory.Refresh[]', 'N.Factory'))
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
