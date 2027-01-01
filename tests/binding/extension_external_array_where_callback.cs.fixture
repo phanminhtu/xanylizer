@@ -1,0 +1,28 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        System.ComponentModel.IComponent component;
+        void Run(Type type, DataRow[] rows) {
+            var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                            .Where(p => Attribute.IsDefined(p, typeof(ObsoleteAttribute)));
+            props.Visit(p => Console.WriteLine(p.Name)); // call:sequence
+            var fields = component.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                                  .Where(p => Attribute.IsDefined(p, typeof(ObsoleteAttribute)));
+            fields.Visit(p => Console.WriteLine(p.Name)); // call:sequence
+            rows.Where(row => row.HasErrors).Visit(row => Console.WriteLine(row.Table)); // call:sequence
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {}
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {} // target:sequence
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

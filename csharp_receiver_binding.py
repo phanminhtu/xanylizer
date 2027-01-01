@@ -7121,6 +7121,139 @@ class ReceiverBindings:
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
 
+    def exact_attribute_predicate(self, body, parameter, element, method, owner, raw, codec, aliases):
+        """A static Attribute.IsDefined(MemberInfo, Type) Boolean predicate."""
+        if not body or body.type != 'invocation_expression' or body.has_error:
+            return False
+        function, args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return False
+        qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if (not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'IsDefined'):
+            return False
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 2 or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return False
+        values = [[c for c in row.children if c.type != 'comment'] for row in rows]
+        if (any(len(row) != 1 for row in values) or values[0][0].type != 'identifier' or
+                raw[values[0][0].start_byte:values[0][0].end_byte] != raw[parameter.start_byte:parameter.end_byte] or
+                values[1][0].type != 'typeof_expression' or not values[1][0].child_by_field_name('type')):
+            return False
+        name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+        if (lexical is None or scoped is None or name in lexical or name in scoped or
+                self.receiver(qualifier, method, owner, raw, codec, aliases) or
+                not self.unshadowed_qualifier(owner, name, require_type_name=False) or
+                self.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Attribute'):
+            return False
+        info = self.external_types.get('System.Attribute', ())
+        if (len(info) <= 37 or info[0] != 'class' or info[1][:1] != ('System.Object',) or
+                'System.Attribute' in self.types or not isinstance(info[37], dict)):
+            return False
+        group = info[37].get('IsDefined')
+        owners = ('System.Reflection.Assembly', 'System.Reflection.MemberInfo',
+                  'System.Reflection.Module', 'System.Reflection.ParameterInfo')
+        expected = {(0, '#bool', (kind, 'System.Type') + suffix)
+                    for kind in owners for suffix in ((), ('#bool',))}
+        if (not isinstance(group, (tuple, list)) or len(group) != len(expected) or
+                any(not isinstance(row, (tuple, list)) or len(row) != 3 or type(row[0]) is not int or
+                    not isinstance(row[1], str) or not isinstance(row[2], (tuple, list)) or
+                    any(not isinstance(part, str) for part in row[2]) for row in group) or
+                {(arity, result, tuple(formals)) for arity, result, formals in group} != expected):
+            return False
+        if not element.startswith('@external::'):
+            return False
+        current, chain = element[11:], set()
+        while current and current not in chain:
+            item = self.external_types.get(current)
+            if not item or current in self.types or item[0] != 'class':
+                return False
+            chain.add(current)
+            if current == 'System.Object':
+                break
+            current = item[1][0] if item[1] else None
+        return ('System.Object' in chain and 'System.Reflection.MemberInfo' in chain and
+                chain.intersection(owners) == {'System.Reflection.MemberInfo'} and
+                all(self.impossible_external_class_conversion(element, '@external::' + other)
+                    for other in owners if other != 'System.Reflection.MemberInfo') and
+                self.external_types.get('System.Type', (None,))[0] == 'class' and 'System.Type' not in self.types)
+
+    def framework_external_array_where_reference(self, node, method, owner, raw, codec, aliases, namespaces):
+        """Exact array -> ordinary framework Where -> closed IEnumerable element."""
+        from csharp_extension_binding import declared_array_element, array_lambda_member
+        if not node or node.has_error or method.type not in ('method_declaration', 'constructor_declaration'):
+            return None
+        if node.type == 'identifier':
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            current = node.parent
+            while current and current != method:
+                if current.type in SCOPED_EXPRESSIONS or current.type in ('switch_section', 'labeled_statement'):
+                    return None
+                if current.type == 'block':
+                    entry = self.local_declarations(current, raw, codec).get(spelling)
+                    if entry:
+                        statement, declaration, variables, variable = entry
+                        kind = declaration.child_by_field_name('type')
+                        if (not kind or kind.type != 'implicit_type' or len(variables) != 1 or
+                                statement.end_byte > node.start_byte or self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values()) or
+                                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                            return None
+                        scopes = local_scope_ranges(method, raw, codec)
+                        ranges = scopes.get(spelling) if scopes else None
+                        if sum(begin <= node.start_byte < end for begin, end in ranges or ()) != 1:
+                            return None
+                        initializer = next((c for c in variable.named_children if c.type not in ('identifier','comment')), None)
+                        node = initializer
+                        break
+                current = current.parent
+            else:
+                return None
+        call = self.grouped_linq_call(node, 'Where', 1, raw, codec)
+        if not call:
+            return None
+        source, (selector,) = call
+        shape = self.grouped_linq_lambda(selector)
+        element = declared_array_element(source, method, owner, raw, codec, self, aliases)
+        if (not shape or not element or not element.startswith('@external::') or
+                not self.exact_pair_slot(owner, element[1:]) or
+                self.external_types.get(element[11:], (None,))[0] != 'class'):
+            return None
+        parameter, body = shape
+        label = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        if not (body.type == 'boolean_literal' or
+                array_lambda_member(body, label, element, owner, raw, codec, self) == 'bool' or
+                self.exact_attribute_predicate(body, parameter, element, method, owner, raw, codec, aliases)):
+            return None
+        if ('System.Array' in self.types or not self.external_extension_safe((owner, 'external::System.Array'), 'Where')):
+            return None
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        row_collection = 'System.Data.EnumerableRowCollection' + tick + '1'
+        typed = 'System.Data.TypedTableBase' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+        fn2 = 'System.Func' + tick + '2<$0,#bool>'
+        fn3 = 'System.Func' + tick + '3<$0,#int,#bool>'
+        expr = 'System.Linq.Expressions.Expression' + tick + '1'
+        def sig(source_type, result, fn):
+            return 1, result + '<$0>', (source_type + '<$0>', fn)
+        expected = {
+            'System.Data.EnumerableRowCollectionExtensions': (sig(row_collection, row_collection, fn2),),
+            'System.Data.TypedTableBaseExtensions': (sig(typed, row_collection, fn2),),
+            'System.Linq.Enumerable': (sig(enumerable, enumerable, fn2), sig(enumerable, enumerable, fn3)),
+            'System.Linq.ParallelEnumerable': (sig(parallel, parallel, fn2), sig(parallel, parallel, fn3)),
+            'System.Linq.Queryable': (sig(queryable, queryable, expr + '<' + fn2 + '>'),
+                                      sig(queryable, queryable, expr + '<' + fn3 + '>')),
+            'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
+        }
+        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        return owner, 'external::' + enumerable + '<' + element[1:] + '>'
+
     def framework_data_row_where_parameter(self, node, method, owner, raw, codec, aliases, namespaces):
         """One implicit DataRow predicate parameter after exact DataTable.AsEnumerable."""
         call = self.grouped_linq_call(node, 'Where', 1, raw, codec)

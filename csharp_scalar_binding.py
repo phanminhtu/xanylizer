@@ -2205,9 +2205,20 @@ def type_indexer_operand(node, method, owner, raw, codec, bindings, aliases):
     root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
     reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
     if not reference:
+        nominal = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
+        if nominal and nominal.startswith('@external::'):
+            reference = owner, nominal[1:]
+    if not reference:
         return None
     if reference[1] == '#object' or reference[1] == 'external::System.Object':
         return type_value
+    if reference[1].startswith('external::'):
+        name = reference[1][10:]
+        if (name not in bindings.types and bindings.external_types.get(name, (None,))[0] == 'interface' and
+                bindings.external_extension_safe(reference, 'GetType')):
+            # An ordinary interface instance can use Object.GetType; the
+            # complete interface member inventory excludes a hiding member.
+            return type_value
     current, seen = bindings.resolve(reference), set()
     while current in bindings.classes:
         if (current in seen or current in bindings.incomplete_type_bases or

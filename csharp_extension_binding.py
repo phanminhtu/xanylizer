@@ -870,6 +870,8 @@ class ExtensionBindings:
                      bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases))
         if not reference and receiver.type == 'invocation_expression':
             reference = bindings.linq_cast_sequence_reference(receiver, method, owner, raw, codec, aliases, namespaces)
+        if not reference:
+            reference = bindings.framework_external_array_where_reference(receiver, method, owner, raw, codec, aliases, namespaces)
         if not reference and receiver.type in ('identifier', 'member_access_expression'):
             value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
             value_parts = generic_parts(value) if value else None
@@ -3013,7 +3015,7 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
     if not function or function.type != 'member_access_expression':
         return None
     receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-    if not receiver or receiver.type not in ('identifier', 'typeof_expression', 'member_access_expression') or not name or name.type != 'identifier':
+    if not receiver or receiver.type not in ('identifier', 'typeof_expression', 'member_access_expression', 'invocation_expression') or not name or name.type != 'identifier':
         return None
     if receiver.type == 'typeof_expression':
         # typeof(T), including open/generic operands, has exact System.Type
@@ -3025,6 +3027,11 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
         reference = owner, 'external::System.Type'
     elif receiver.type == 'member_access_expression':
         reference = bindings.external_expression_reference(receiver, method, owner, raw, codec, aliases or {})
+    elif receiver.type == 'invocation_expression':
+        from csharp_scalar_binding import type_indexer_operand
+        if type_indexer_operand(receiver, method, owner, raw, codec, bindings, aliases or {}) != '@external::System.Type':
+            return None
+        reference = owner, 'external::System.Type'
     else:
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
         if not root or root[0] != 'type':

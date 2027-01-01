@@ -1660,7 +1660,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return proofs
 
     result = {}
-    zero_overload_proofs, string_setter_proofs, append_format_proofs = {}, {}, {}
+    zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1688,7 +1688,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
         path_root_signatures, base64_signatures = [], []
-        static_callback_methods, append_format_methods = [], []
+        static_callback_methods, append_format_methods, static_predicate_methods = [], [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
@@ -1766,6 +1766,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     exact = (method_signature(at, static=True)
                              if first and first[0] == 1 and method_flags & 7 == 6 else None)
                     static_callback_methods.append((first, exact))
+                if name == 'IsDefined' and definitions[i] == 'System.Attribute' and name in member_names and method_flags & 7 == 6:
+                    static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
@@ -2181,6 +2183,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
             if competing:
                 proof['CreateInstanceOtherFormals'] = competing
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (proof,)
+        if (static_predicate_methods and all(static_predicate_methods) and
+                kind == 'class' and not arity and parent == 'System.Object' and
+                'IsDefined' not in non_method_names and 'IsDefined' not in nested_names.get(i, ())):
+            static_predicate_proofs[definitions[i]] = {'IsDefined': tuple(static_predicate_methods)}
         static_sequence_methods = {name: methods[0] for name, methods in (
             ('Cast', static_cast_methods), ('OfType', static_oftype_methods)) if len(methods) == 1 and methods[0] and
             name not in non_method_names and name not in nested_names.get(i, ())}
@@ -2265,6 +2271,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:36] + (proof,) + padded[37:]
+    for declaring, proof in static_predicate_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:37] + (proof,) + padded[38:]
     return result
 
 
