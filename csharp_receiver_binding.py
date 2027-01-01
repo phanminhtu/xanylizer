@@ -3367,6 +3367,27 @@ class ReceiverBindings:
         return (spelling not in self.types and
                 self.external_types.get(spelling, (None,))[0] == 'interface')
 
+    def constructed_cli_base_qualifier_safe(self, reference, name):
+        """A known closed CLI class directly based on Object has no qualifier shadow."""
+        if (not reference or not reference[1].startswith('external::') or
+                name not in self.simple_type_names or not self.exact_closed_nominal_slot(reference[0], reference[1])):
+            return False
+        parts = generic_parts(reference[1])
+        if not parts:
+            return False
+        definition = parts[0][10:]
+        info = self.external_types.get(definition)
+        obj = self.external_types.get('System.Object')
+        # The indexed simple source type names are requested from the CLI
+        # member inventory. Type substitutions cannot introduce new member
+        # names; both complete nested-name tables must also exclude this name.
+        return bool(info and info[0] == 'class' and info[1][:1] == ('System.Object',) and
+                    definition not in self.types and len(info) > 15 and isinstance(info[15], (set, frozenset, list, tuple)) and
+                    name not in info[2] and name not in info[15] and
+                    obj and obj[0] == 'class' and not obj[1] and 'System.Object' not in self.types and
+                    len(obj) > 15 and isinstance(obj[15], (set, frozenset, list, tuple)) and
+                    name not in obj[2] and name not in obj[15])
+
     def unshadowed_qualifier(self, owner, name, methods=None, nonmethods=None, require_type_name=True):
         """Check inherited members, using the declaration prepass when needed."""
         pending, seen = [owner], set()
@@ -3393,6 +3414,9 @@ class ReceiverBindings:
                 parent = self.resolve(base, base=True)
                 if parent:
                     pending.append(parent)
+                elif (require_type_name and (current, name) not in self.nested_names and
+                      self.constructed_cli_base_qualifier_safe(base, name)):
+                    continue
                 elif (require_type_name and name not in self.simple_type_names) or not self.external_extension_safe(base, name):
                     return False
         return True

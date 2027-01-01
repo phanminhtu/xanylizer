@@ -18,6 +18,37 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_constructed_cli_qualifier_requires_complete_member_and_nested_inventory(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_qualifier_constructed_cli_base.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('static_qualifier_constructed_cli_base.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            case.write_text(source.replace('// call:image', '// skip').replace('// call:bytes', '// skip'))
+            definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
+            for typename, slot, value in (
+                    (definition, 2, ['Images']), (definition, 15, ['Images']),
+                    ('System.Object', 2, ['Images']), ('System.Object', 15, ['Images']),
+                    (definition, 15, None), (definition, 1, ['Opaque.Base'])):
+                variant = json.loads(json.dumps(metadata))
+                variant[typename][slot] = value
+                companion.write_text(json.dumps(variant))
+                # A malformed metadata nested-name table is a direct helper
+                # test; fixture loader requires iterable slots.
+                if value is None:
+                    continue
+                self.assertEqual(run_case(case), 2)
+            bindings = ReceiverBindings(['N.Layout', 'N.Images'], external_types={
+                definition: ('class', ('System.Object',), frozenset(), '', {}, {}, (),
+                             (None, ()), {}, None, None, {}, frozenset(), None, False, None),
+                'System.Object': ('class', (), frozenset(), '')})
+            ref = ('N.Layout', 'external::' + definition + '<#string,global::N.Layout>')
+            self.assertFalse(bindings.constructed_cli_base_qualifier_safe(ref, 'Images'))
+
     def test_constructor_initializer_intrinsics_require_metadata_and_unambiguous_null(self):
         import runpy
         root = Path(__file__).resolve().parent

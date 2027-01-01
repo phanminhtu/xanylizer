@@ -1,0 +1,16 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+    static class Images {
+        public static void Add(string key, Exception image) {} // target:image
+        public static void Add(string key, byte[] bytes) {} // target:bytes
+    }
+    sealed class Layout : Dictionary<string, Layout> {
+        public Layout(string key, Exception image) {
+            if (image != null) Images.Add(key, image); // call:image
+        }
+        public void Run(string key, byte[] data) {
+            Images.Add(key, data); // call:bytes
+        }
+    }
+}
