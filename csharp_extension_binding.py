@@ -1479,15 +1479,32 @@ class ExtensionBindings:
             return None
         title, slot = projection
         element = slot[1:] if slot.startswith('#') else '@' + slot
-        if not slot.startswith('global::') or not bindings.resolve((owner, slot)):
-            return None
+        source_element = slot.startswith('global::') and bindings.resolve((owner, slot))
+        struct_assignment = False
+        if not source_element:
+            # A concrete struct key can participate only in an exact
+            # assignment to a captured writable source property/field.
+            args = invocation.child_by_field_name('arguments')
+            arg_rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            values = [c for c in arg_rows[0].children if c.type != 'comment'] if len(arg_rows) == 1 and arg_rows[0].type == 'argument' and not arg_rows[0].child_by_field_name('name') else []
+            selector = values[0] if len(values) == 1 and values[0].type == 'lambda_expression' else None
+            parameter, body = (selector.child_by_field_name('parameters'), selector.child_by_field_name('body')) if selector else (None,None)
+            if (slot.startswith('external::') and parameter and parameter.type == 'implicit_parameter' and body and
+                    body.type == 'assignment_expression' and not selector.has_error):
+                lhs, rhs = body.child_by_field_name('left'), body.child_by_field_name('right')
+                struct_assignment = bool(lhs and rhs and rhs.type == 'identifier' and
+                    any(c.type == '=' for c in body.children) and
+                    raw[rhs.start_byte:rhs.end_byte] == raw[parameter.start_byte:parameter.end_byte] and
+                    bindings.exact_source_struct_assignment_target(lhs, method, owner, raw, codec, aliases, element))
+            if not struct_assignment:
+                return None
         # Direct source getters/writes or a proved source copy constructor
         # exclude Action<object>. External element methods remain separate.
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
         if not shape or shape[0] != 1:
             return None
         copy_arguments = source_copy_callback_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
-        if not shape[2] and copy_arguments is None:
+        if not shape[2] and copy_arguments is None and not struct_assignment:
             return None
         exact, visible = [], set()
         for row in rows:

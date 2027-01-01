@@ -8,6 +8,27 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_dictionary_struct_key_assignment_requires_exact_writable_slot_and_projection(self):
+        import runpy, tempfile, json
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        fixture = root / 'tests/binding/dictionary_struct_key_assignment_callback.cs.fixture'
+        meta = json.loads(fixture.with_name('dictionary_struct_key_assignment_callback.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('dictionary_struct_key_assignment_callback.json')
+            source = fixture.read_text().replace('// call:visit', '// skip').replace('// write:id','')
+            data.write_text(json.dumps(meta))
+            for replacement in ('public object Id {get;set;}','public Guid Id {get;private set;}',
+                                'public Guid Id {get;}'):
+                path.write_text(source.replace('public Guid Id {get;set;}',replacement))
+                self.assertEqual(run_case(path),1)
+            path.write_text(source)
+            meta['System.Collections.Generic.Dictionary' + chr(96) + '2'][27].pop('DictionaryKeys')
+            data.write_text(json.dumps(meta))
+            self.assertEqual(run_case(path),1)
+
     def test_reflection_filter_requires_exact_extension_and_member_metadata(self):
         import runpy, tempfile, json
         from pathlib import Path

@@ -590,6 +590,7 @@ class ReceiverBindings:
         self.instance_members = set()
         self.writable_members = set()
         self.mutable_instance_fields = {}
+        self.writable_nominal_struct_members = {}
         self.public_writable_members = set()
         self.assembly_instance_readable = set()
         self.assembly_instance_writable = set()
@@ -1373,6 +1374,37 @@ class ReceiverBindings:
                 return None
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
+
+    def exact_source_struct_assignment_target(self, node, method, caller, raw, codec, aliases, element):
+        """A direct readable receiver and exact accessible mutable struct slot."""
+        if (not node or node.type != 'member_access_expression' or not element.startswith('@external::') or
+                self.external_types.get(element[11:], (None,))[0] != 'struct' or element[11:] in self.types):
+            return False
+        receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            return False
+        root = self.receiver(receiver, method, caller, raw, codec, aliases)
+        reference = self.receiver_reference(root, caller) if root and root[0] == 'type' else None
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, caller, raw, codec, aliases)
+            reference = (caller, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        if (target not in self.classes or self.type_parameters.get(target) or
+                not self.conversion_safe([element])):
+            return False
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        current, seen = target, set()
+        while current in self.classes and current not in seen:
+            seen.add(current)
+            key = current, spelling
+            if key in self.scalar_members:
+                row = self.writable_nominal_struct_members.get(key)
+                return bool(self.scalar_members[key] is not None and row and row[0] == element and
+                            self.instance_visibility(current, caller, target, *row[1:]))
+            if current in self.incomplete_type_bases or key in self.nested_names:
+                return False
+            current = self.resolve(self.bases.get(current), base=True)
+        return False
 
     def declared_source_delegate_value(self, value, caller):
         """A non-generic source delegate declaration with verified lexical visibility."""
@@ -2562,11 +2594,11 @@ class ReceiverBindings:
                 return None
         return target
 
-    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False):
+    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                                 DICTIONARY_INDEXER_TYPES,
-                                                                foreach_collection=foreach_collection)
+                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation)
         if reference:
             return reference
         # A source field/property may preserve its closed external Dictionary
@@ -3284,7 +3316,7 @@ class ReceiverBindings:
         value = '@' + reference[1] if reference else None
         return value if self.string_collection_enumerable(value) else None
 
-    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False):
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False):
         """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
@@ -3350,12 +3382,19 @@ class ReceiverBindings:
                     if not kind:
                         return None
                     if kind.type == 'implicit_type':
-                        if (definitions != STRING_COLLECTION_TYPES or len(entry[2]) != 1 or
-                                self.global_var_alias or 'var' in self.simple_type_names or
+                        if (len(entry[2]) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
                                 any('var' in scope for scope in aliases.values())):
                             return None
                         initializer = next((c for c in entry[3].named_children if c.type not in ('identifier', 'comment')), None)
-                        return self.static_string_sequence_result(initializer, method, owner, raw, codec, aliases)
+                        if definitions == STRING_COLLECTION_TYPES:
+                            return self.static_string_sequence_result(initializer, method, owner, raw, codec, aliases)
+                        if (definitions != DICTIONARY_INDEXER_TYPES or not allow_dictionary_creation or
+                                not initializer or initializer.type != 'object_creation_expression' or initializer.has_error):
+                            return None
+                        # The projection path may preserve the exact declared
+                        # CLR generic constructor type, never an arbitrary
+                        # inferred return or target-typed new expression.
+                        kind = initializer.child_by_field_name('type')
                     break
             current = current.parent
         if kind is None:
@@ -3690,7 +3729,7 @@ class ReceiverBindings:
                 reference = bases[0]
                 target = self.resolve(reference)
         else:
-            reference = self.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+            reference = self.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases, allow_dictionary_creation=True)
         definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
         parts = generic_parts(reference[1]) if reference else None
         info = self.external_types.get(definition)

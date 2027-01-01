@@ -1473,6 +1473,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                       readable and not modifiers & {'static', 'const', 'fixed'}):
                     bindings.scalar_element_members[key] = reference
                 if key in bindings.scalar_members:
+                    bindings.writable_nominal_struct_members.pop(key, None)
+                elif (scalar and scalar.startswith('@external::') and
+                      bindings.external_types.get(scalar[11:], (None,))[0] == 'struct' and
+                      not modifiers & {'static', 'const', 'readonly', 'fixed'}):
+                    # Preserve exact setter access before contextual lambda
+                    # collection, independently of the later access pass.
+                    setter = next((c for c in accessors.named_children if c.type == 'accessor_declaration' and
+                                   any(a.type == 'set' for a in c.children)), None) if accessors else None
+                    if node.type == 'field_declaration' or (node.type == 'property_declaration' and setter):
+                        setter_public = 'public' in modifiers and (not setter or not any(
+                            c.type == 'modifier' for c in setter.named_children))
+                        setter_assembly = assembly_accessible(modifiers)
+                        setter_protected = 'protected' in modifiers
+                        if setter:
+                            setter_assembly = accessor_assembly_accessible(setter,setter_assembly,projected,codec)
+                            setter_protected = accessor_protected(setter,setter_protected,projected,codec)
+                        bindings.writable_nominal_struct_members[key] = (
+                            scalar, setter_public, setter_assembly, setter_protected)
+                if key in bindings.scalar_members:
                     bindings.mutable_instance_fields.pop(key, None)
                 elif (node.type == 'field_declaration' and scalar and
                         not modifiers & {'static', 'readonly', 'const', 'fixed'}):
