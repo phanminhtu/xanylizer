@@ -1,0 +1,7 @@
+{
+  "System.Object": ["class", [], [], "", null, null, null, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null, null, null, null],
+  "System.Linq.Expressions.Expression": ["class", ["System.Object"], [], "", null, null, null, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null, null, null, null],
+  "System.Linq.Expressions.LambdaExpression": ["class", ["System.Linq.Expressions.Expression"], ["Body"], "", {"Body": "@external::System.Linq.Expressions.Expression"}, null, null, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null, null, null, {"Body": "@external::System.Linq.Expressions.Expression"}],
+  "System.Linq.Expressions.Expression`1": ["class", ["System.Linq.Expressions.LambdaExpression"], [], "", null, null, null, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null, null, null, null],
+  "System.Func`2": ["class", ["System.MulticastDelegate"], [], "", null, null, null, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null, null, null, null]
+}

@@ -741,6 +741,58 @@ def open_caller_nominal_result(node, method, raw, codec, bindings, owner, aliase
     return None
 
 
+def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """Infer a callee slot from an exactly declared open constructed parameter."""
+    function = invocation.child_by_field_name('function')
+    if (not function or method.type != 'method_declaration' or invocation.has_error or method.has_error):
+        return None
+    target = owner
+    if function.type == 'member_access_expression':
+        receiver = function.child_by_field_name('expression')
+        member = function.child_by_field_name('name')
+        if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not member:
+            return None
+        ref = bindings.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases or {})
+        target = bindings.resolve(ref)
+        function = member
+    if (function.type != 'identifier' or target not in bindings.classes or bindings.type_parameters.get(target)):
+        return None
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    if len(slots) != 1 or not slots[0] or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', text(slots[0], raw, codec)):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if caller is None or len(caller.constraints) != 1:
+        return None
+    index, base, constructor = caller.constraints[0]
+    if (index != 0 or constructor or not base or base != 'class' and not (
+            base.startswith('@global::') and not any(c in base for c in ('!', '~', '?', '<', chr(96))) and
+            bindings.resolve(('', base[1:])) in bindings.classes)):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(parts) != 1 or parts[0].type != 'identifier':
+        return None
+    value = open_caller_parameter(parts[0], method, raw, codec, bindings, owner, aliases, text(slots[0], raw, codec))
+    if not value or value.count('#~0') != 1 or not open_caller_external_class_chain(value, bindings):
+        return None
+    result = ScalarArguments([value], [None])
+    result.implicit_open_caller = True
+    result.caller_generic_constraint = caller.constraints[0]
+    result.caller_generic_target = target
+    return result
+
+
 def exact_open_caller_single_argument(invocation, method, raw, codec, bindings, owner, aliases):
     """Prove one explicit caller-class slot and a closed/open nominal operand."""
     f = invocation.child_by_field_name('function')
@@ -1090,6 +1142,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
                 invocation, method, raw, codec, bindings, owner, aliases))) is not None):
         return open_values
@@ -2258,6 +2311,56 @@ def exact_tuple_identity_winner(arguments, targets, signatures, bindings):
     return exact[0] if len(exact) == 1 else None
 
 
+def select_implicit_open_caller(arguments, targets, signatures, declaring, bindings, receiver):
+    """Exactly one inferred generic identity; account for every other signature."""
+    if (not bindings or not declaring or len(arguments) != 1 or any(arguments.names) or any(arguments.modes) or
+            arguments.type_arguments):
+        return None
+    target = arguments.caller_generic_target
+    if declaring != target:
+        hierarchy = bindings.source_hierarchy(target)
+        if (not receiver or bindings.resolve(receiver) != target or
+                any(c in receiver[1] for c in ('!', '~', '?', '<', '[', chr(96))) or
+                not hierarchy or declaring not in hierarchy or
+                any(t not in bindings.classes or t in bindings.incomplete_type_bases or
+                    bindings.type_parameters.get(t) for t in hierarchy)):
+            return None
+    value = arguments[0]
+    if (not open_caller_external_class_chain(value, bindings) or
+            not bindings.conversion_safe([value, *(t for sig in signatures.values() for t in sig or ())])):
+        return None
+    exact = []
+    for candidate in targets:
+        sig = signatures.get(candidate)
+        if not isinstance(sig, ScalarSignature) or sig.params or any(sig.modes) or not sig:
+            return None
+        if not all(sig.optional[1:]):
+            continue
+        if sig.generic_arity:
+            # A complete signature without method slots in its input formals
+            # cannot infer its own method type arguments from this call.
+            if not any('~' in t for t in sig):
+                continue
+            if (sig.generic_arity != 1 or sig[0] != value or len(sig.constraints) > 1 or
+                    any(c not in (arguments.caller_generic_constraint, (0, 'class', False)) for c in sig.constraints)):
+                return None
+            exact.append((candidate, len(sig) - 1))
+            continue
+        if sig[0] == 'object':
+            continue  # The exact constructed reference identity wins.
+        if sig[0].startswith('@global::') and not any(c in sig[0] for c in ('!', '~', '?', '<', '[', chr(96))):
+            other = bindings.resolve(('', sig[0][1:]))
+            hierarchy = bindings.source_hierarchy(other)
+            if (hierarchy and all(t in bindings.classes and t not in bindings.incomplete_type_bases and
+                                  not bindings.type_parameters.get(t) for t in hierarchy)):
+                continue  # Complete unrelated source vs external classes.
+        return None
+    if len(exact) == 1:
+        return exact[0][0]
+    full = [candidate for candidate, omitted in exact if omitted == 0]
+    return full[0] if len(full) == 1 else None
+
+
 def select_open_caller_single_argument(arguments, targets, signatures, declaring, bindings, receiver=None):
     """Exact source/open argument identity; exclude only unrelated proved classes."""
     if len(arguments) != 1 or any(arguments.names) or any(arguments.modes):
@@ -2360,6 +2463,8 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if getattr(arguments, 'implicit_open_caller', False):
+        return select_implicit_open_caller(arguments, targets, signatures, declaring, bindings, receiver)
     if hasattr(arguments, 'inferred_class_slot_owner'):
         # Method type inference maps the exact caller class slot to a
         # distinct method slot. Only one unconstrained own generic method

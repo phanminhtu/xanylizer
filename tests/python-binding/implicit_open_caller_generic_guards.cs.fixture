@@ -1,0 +1,19 @@
+using System;
+using System.Linq.Expressions;
+namespace N {
+    class Root {
+        public object Read<T>(Expression<Func<T,bool>> predicate) where T : class => null; // target:read
+        public object Read<T>(T anything) => null; // target:competing
+        public object Capture<T>(Expression<Func<T,bool>> predicate) where T : class => null; // target:capture
+        public object Named<T>(Expression<Func<T,bool>> predicate) where T : class => null; // target:named
+        public object Changed<T>(Expression<Func<T,bool>> predicate) where T : Root => null; // target:changed
+        public object Changed(object value) => null;
+        public object Run<T>(Expression<Func<T,bool>> predicate) where T : class {
+            Read(predicate); // skip
+            System.Action cb = () => Capture(predicate); // skip
+            Named(predicate: predicate); // skip
+            Changed(predicate); // skip
+            return null;
+        }
+    }
+}

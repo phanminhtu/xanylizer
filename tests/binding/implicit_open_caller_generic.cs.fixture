@@ -1,0 +1,29 @@
+using System;
+using System.Linq.Expressions;
+namespace N {
+    class Filter {}
+    class Resource : IDisposable { public void Dispose() {} }
+    class Root {
+        public Resource Read<T>(Expression<Func<T,bool>> predicate) where T : class => null; // target:root
+        public Resource Read(Filter filter) => null;
+        public Resource Read(object value = null, string column = null) => null;
+        public object Forward<T>(Expression<Func<T,bool>> predicate) where T : Root {
+            using (Resource item = Read(predicate)) { return null; } // call:root
+        }
+        public object ForwardAgain<T>(Expression<Func<T,bool>> predicate) where T : Root {
+            using (Resource item = Read(predicate)) { return null; } // call:root
+        }
+    }
+    class Source {
+        public T Read<T>(Expression<Func<T,bool>> predicate) where T : class => default; // target:source
+        public T Read<T>(Filter filter) where T : class => default;
+        public T Read<T>(object value = null, string column = null) where T : class => default;
+    }
+    class Derived : Source {}
+    class Wrapper {
+        Derived Data { get; }
+        public T Forward<T>(Expression<Func<T,bool>> predicate) where T : class {
+            return Data.Read(predicate); // call:source
+        }
+    }
+}
