@@ -8006,21 +8006,26 @@ class ReceiverBindings:
 
     def source_grouped_count_extensions_absent(self, reference, namespaces):
         """Exclude the exact visible scalar/DataTable Count receivers on IGrouping."""
-        from csharp_assembly_types import valid_extension_namespace
         tick = chr(96)
         grouping = 'System.Linq.IGrouping' + tick + '2'
         expected = 'external::' + grouping + '<#string,external::System.Data.DataRow>'
-        extensions = self.extension_bindings
         if (not reference or reference[1] != expected or
                 not self.framework_receiver_definitions(reference, 'Count') or
-                self.external_types.get(grouping, (None,))[0] != 'interface' or
-                grouping in self.types or not namespaces or not self.source_extension_inventory_complete or
+                self.external_types.get(grouping, (None,))[0] != 'interface' or grouping in self.types):
+            return False
+        return self.source_count_disjoint_scalar_receivers(namespaces)
+
+    def source_count_disjoint_scalar_receivers(self, namespaces):
+        """Known source Count receivers disjoint from a proved array/interface."""
+        from csharp_assembly_types import valid_extension_namespace
+        extensions = self.extension_bindings
+        if (not namespaces or not self.source_extension_inventory_complete or
                 not extensions or not extensions.global_scope_complete or extensions.static_import):
             return False
         rows = extensions.methods.get('Count', ())
         if 'Count' in self.source_extension_names and not rows:
             return False
-        # The receiver is an exact interface. It cannot implicitly
+        # The proved receiver is a disjoint array or interface. It cannot
         # reference/box-convert to String or DataTable, and extension
         # receiver conversions never use user-defined conversions.
         for row in rows:
@@ -8040,7 +8045,7 @@ class ReceiverBindings:
         return True
 
     def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
-                                       grouped_count_reference=None):
+                                       grouped_count_reference=None, string_vector_count=False):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
@@ -8049,8 +8054,10 @@ class ReceiverBindings:
                 not self.source_extension_inventory_complete):
             return None
         if name in self.source_extension_names and not (
-                name == 'Count' and grouped_count_reference is not None and
-                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces)):
+                name == 'Count' and (grouped_count_reference is not None and
+                self.source_grouped_count_extensions_absent(grouped_count_reference, namespaces) or
+                string_vector_count and self.string_vector_sequence_conversion() and
+                self.source_count_disjoint_scalar_receivers(namespaces))):
             return None
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
@@ -8707,6 +8714,14 @@ class ReceiverBindings:
                 self.external_types.get(queryable, (None,))[0] != 'interface' or queryable in self.types or
                 self.external_types.get(parallel, (None,))[0] != 'class' or parallel in self.types):
             return False
+        candidates = self.framework_count_candidates(node, method, namespaces, grouped_count_reference=reference)
+        return bool(candidates and 'System.Linq.Enumerable' in candidates)
+
+    def framework_count_candidates(self, node, method, namespaces, grouped_count_reference=None, string_vector_count=False):
+        tick = chr(96)
+        enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+        queryable = 'System.Linq.IQueryable' + tick + '1'
+        parallel = 'System.Linq.ParallelQuery' + tick + '1'
         fn = 'System.Func' + tick + '2<$0,#bool>'
         def signatures(collection, predicate):
             return ((1, '#int', (collection + '<$0>',)), (1, '#int', (collection + '<$0>', predicate)))
@@ -8719,9 +8734,9 @@ class ReceiverBindings:
             'System.MemoryExtensions': tuple((1, '#int', (source, value)) for source in (span, readonly_span)
                                              for value in ('$0', readonly_span)),
         }
-        candidates = self.framework_extension_candidates('Count', node, method, namespaces, expected,
-                                                         metadata_slot=34, grouped_count_reference=reference)
-        return bool(candidates and 'System.Linq.Enumerable' in candidates)
+        return self.framework_extension_candidates('Count', node, method, namespaces, expected,
+                                                   metadata_slot=34, grouped_count_reference=grouped_count_reference,
+                                                   string_vector_count=string_vector_count)
 
     def framework_grouped_anonymous_values(self, node, method, owner, raw, codec, aliases, namespaces):
         """Infer only direct Key/Count projections of a fully proven group."""
@@ -10527,6 +10542,47 @@ class ReceiverBindings:
                                                          namespaces, require_enumerable_result=True,
                                                          keyed_base=keyed_base) if namespaces else None
 
+    def string_split_count_parameter(self, invocation, collection, expression, method, owner, raw, codec, aliases):
+        """Exact one-char CLR String.Split vector and a framework Count predicate."""
+        from csharp_extension_binding import positional_primitive_arguments, primitive_receiver
+
+        call = self.grouped_linq_call(invocation, 'Count', 1, raw, codec)
+        split = self.grouped_linq_call(collection, 'Split', 1, raw, codec)
+        shape = self.grouped_linq_lambda(expression)
+        if not call or call[1] != (expression,) or not split or not shape or not self.string_vector_sequence_conversion():
+            return None
+        info = self.external_types.get('System.String', ())
+        obj = self.external_types.get('System.Object', ())
+        if (len(info) <= 47 or not info[47] or info[47].get('SplitCharVector') is not True or
+                'Split' not in info[2] or not obj or 'Split' in obj[2] or
+                not self.external_extension_safe((owner, 'external::System.Array'), 'Count')):
+            return None
+        def infer(node):
+            return primitive_receiver(node, method, owner, raw, codec, self, aliases)
+        if infer(split[0]) != 'string' or positional_primitive_arguments(collection, infer) != ['char']:
+            return None
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        candidates = self.framework_count_candidates(invocation, method, namespaces, string_vector_count=True)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        # A string[] only reference-converts to its array interfaces, not
+        # IQueryable/ParallelQuery. The exact span Count competitors take
+        # a string value or another span, not an implicitly typed lambda.
+        # Such a lambda has no natural delegate type without a target.
+        if ('System.Linq.Queryable' in candidates and
+                (self.external_types.get('System.Linq.IQueryable' + chr(96) + '1', (None,))[0] != 'interface' or
+                 'System.Linq.IQueryable' + chr(96) + '1' in self.types)):
+            return None
+        if ('System.Linq.ParallelEnumerable' in candidates and
+                (self.external_types.get('System.Linq.ParallelQuery' + chr(96) + '1', (None,))[0] != 'class' or
+                 'System.Linq.ParallelQuery' + chr(96) + '1' in self.types)):
+            return None
+        if 'System.MemoryExtensions' in candidates and any(
+                self.external_types.get(name, (None,))[0] != 'struct' or name in self.types
+                for name in ('System.Span' + chr(96) + '1', 'System.ReadOnlySpan' + chr(96) + '1')):
+            return None
+        return owner, '#string'
+
     def linq_parameter(self, expression, method, owner, raw, codec, aliases):
         """Infer a single selector parameter for a known array or list."""
         argument = expression.parent
@@ -10540,6 +10596,10 @@ class ReceiverBindings:
         if not name or name.type != 'identifier' or not collection:
             return None
         operation = raw[name.start_byte:name.end_byte].decode(codec)
+        if operation == 'Count' and collection.type == 'invocation_expression':
+            split_element = self.string_split_count_parameter(invocation, collection, expression, method, owner, raw, codec, aliases)
+            if split_element:
+                return 'type', split_element
         if operation == 'ForEach':
             action = self.concrete_list_property_action_parameter(invocation, method, owner, raw, codec, aliases)
             if action and action[0] == expression:

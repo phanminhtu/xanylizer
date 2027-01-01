@@ -15,6 +15,7 @@ SCHEMA = (
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,),
 )
 
 
@@ -172,6 +173,8 @@ def _valid_slots(row):
                            type(signature[0]) is int and 0 <= signature[0] <= 16 and
                            isinstance(signature[1], str) and _strings(signature[2])))
                            for name, rows_ in value.items()):
+            return False
+        if i == 47 and any(name != 'SplitCharVector' or item is not True for name, item in value.items()):
             return False
     return True
 

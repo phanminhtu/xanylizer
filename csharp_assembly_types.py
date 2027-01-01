@@ -1327,6 +1327,86 @@ def assembly_types(data, member_names=(), extension_methods=None):
         # formal. Their return cannot change the exact byte[] call's shape.
         return count if cursor < end else None
 
+    split_param_array_attributes = None
+
+    def string_split_char_form(at, row):
+        """Decode every public String.Split vector overload; prove one-char applicability."""
+        if not blobs or rows[7] or extension_methods is None:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if not 1 <= count <= 3 or cursor + 2 > end or bytes(data[cursor:cursor + 2]) != b'\x1d\x0e':
+            return None
+        cursor += 2
+        formals = []
+        for _ in range(count):
+            if cursor >= end:
+                return None
+            kind = number('B', cursor)
+            cursor += 1
+            if kind == 0x1d:
+                if cursor >= end or number('B', cursor) not in (0x03, 0x0e):
+                    return None
+                formals.append('char[]' if number('B', cursor) == 0x03 else 'string[]')
+                cursor += 1
+            elif kind in (0x03, 0x08, 0x0e):
+                formals.append({0x03: 'char', 0x08: 'int', 0x0e: 'string'}[kind])
+            elif kind == 0x15:
+                if cursor >= end or number('B', cursor) != 0x11:
+                    return None
+                encoded, cursor = compressed(cursor + 1, end)
+                slots, cursor = compressed(cursor, end)
+                if (type_name(encoded) != 'System.ReadOnlySpan' + chr(96) + '1' or slots != 1 or
+                        cursor >= end or number('B', cursor) != 0x03):
+                    return None
+                cursor += 1
+                formals.append('readonly_span_char')
+            elif kind == 0x11:
+                encoded, cursor = compressed(cursor, end)
+                if type_name(encoded) != 'System.StringSplitOptions':
+                    return None
+                formals.append('options')
+            else:
+                return None
+        if cursor != end or formals[0] not in ('char', 'char[]', 'string', 'string[]', 'readonly_span_char') or any(
+                value not in ('int', 'options') for value in formals[1:]):
+            return None
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        if not 1 <= start <= limit <= rows[8] + 1:
+            return None
+        parameters = {}
+        for param in range(start, limit):
+            entry = offsets[8] + (param - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            flags = number('H', entry)
+            if sequence > count or sequence in parameters or sequence and flags & (1 | 2):
+                return None
+            parameters[sequence] = (param, flags)
+        if set(parameters) - {0} != set(range(1, count + 1)):
+            return None
+        applicable = formals[0] == 'char' and all(
+            parameters[i][1] & 0x1010 == 0x1010 for i in range(2, count + 1))
+        if formals == ['char[]']:
+            nonlocal split_param_array_attributes
+            if split_param_array_attributes is None:
+                split_param_array_attributes = set()
+                for index_ in range(rows[12]):
+                    ca = offsets[12] + index_ * sizes[12]
+                    parent = integer(ca, ca_parent_width)
+                    if parent & 31 == 4 and attribute_constructor(integer(ca + ca_parent_width, ca_type_width)) == (
+                            'System.ParamArrayAttribute', '.ctor'):
+                        split_param_array_attributes.add(parent >> 5)
+            applicable = parameters[1][0] in split_param_array_attributes
+        return tuple(formals), applicable
+
     def string_trim_signature(at):
         """Exact ordinary String.Trim result and its only supported CLR formals."""
         if not blobs:
@@ -1851,6 +1931,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
+    string_split_vector_proofs = {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1889,6 +1970,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         implicit_operator = False
         string_implicit_operators = []
         string_trim_overloads = []
+        string_split_overloads = []
         _, separator, suffix = definitions[i].rpartition(chr(96))
         arity = int(suffix) if separator and suffix.isascii() and suffix.isdecimal() and len(suffix) <= 2 else 0
         if member_names:
@@ -1940,6 +2022,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                                not method_flags & (0x10 | 0x800) else None)
                     append_format_methods.append(formals if formals and
                         required_instance_formals(row, append_format=formals) == len(formals) else None)
+                if name == 'Split' and name in member_names and definitions[i] == 'System.String' and method_flags & 7 == 6:
+                    string_split_overloads.append(string_split_char_form(at, row) if not method_flags & (0x10 | 0x800) else None)
                 if name == 'Trim' and name in member_names and definitions[i] == 'System.String':
                     # Include every same-name declaration, even malformed,
                     # inaccessible, static or otherwise unsupported overloads.
@@ -2461,6 +2545,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_sequence_methods,)
+        if (string_split_overloads and all(string_split_overloads) and any(proof[1] for proof in string_split_overloads) and
+                len({proof[0] for proof in string_split_overloads}) == len(string_split_overloads) and
+                'Split' not in non_method_names and 'Split' not in nested_names.get(i, ()) and 'Split' not in events_by_owner.get(i, {})):
+            string_split_vector_proofs[definitions[i]] = {'SplitCharVector': True}
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
@@ -2641,6 +2729,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
             padded = entry + defaults[len(entry) - 4:]
             padded += ({},) * max(0,44-len(padded))
             result[declaring] = padded[:44] + ({'NonHandlerStruct': True},) + padded[45:]
+    for declaring, proof in string_split_vector_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 48 - len(padded))
+        result[declaring] = padded[:47] + (proof,) + padded[48:]
     return result
 
 
