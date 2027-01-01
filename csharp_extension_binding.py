@@ -4097,11 +4097,11 @@ def array_lambda_key_requires_element(node, parameter, element, method, owner, r
     return False
 
 
-def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases, allow_using=False):
+def declared_array_element(receiver, method, owner, raw, codec, bindings, aliases, allow_using=False, allow_property=False):
     """Prove a nominal one-dimensional array; List encoding is not evidence."""
     from csharp_receiver_binding import SCOPED_EXPRESSIONS, anonymous_shadows, scope_shadows
 
-    if method.type not in ('method_declaration', 'constructor_declaration'):
+    if method.type not in ('method_declaration', 'constructor_declaration') and not (allow_property and method.type == 'property_declaration'):
         return None
     if receiver.type in ('array_creation_expression', 'implicit_array_creation_expression', 'parenthesized_expression'):
         return inline_array_element(receiver, method, owner, raw, codec, bindings, aliases)

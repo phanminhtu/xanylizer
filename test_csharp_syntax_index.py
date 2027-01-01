@@ -18,6 +18,33 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_mixed_static_instance_external_identity_and_loop_typeof_require_proof(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_external_identity_overload.cs.fixture'
+        source = original.read_text()
+        metadata = original.with_name('static_external_identity_overload.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            # The static method is not selected merely by excluding a
+            # competing instance declaration. Its exact identity must win.
+            blocked = source.split('        public object Run<T>')[0] + '    } }\n'
+            blocked = blocked.replace('public static object Convert(Type type,', 'public static object Convert(object type,')
+            blocked = blocked.replace('private void Convert(DataRow row, object obj, DataSet data)', 'private void Convert(Type row, DataRow obj, DataSet data)')
+            case.write_text(blocked.replace('// call:convert', '// skip'))
+            self.assertEqual(run_case(case), 1)
+            # For loop operands, only the actual caller type slot and
+            # dominated explicitly typed external values are accepted.
+            for variant in (
+                    source.replace('typeof(T)', 'typeof(Unknown)'),
+                    source.replace('foreach(DataRow row', 'foreach(object row'),
+                    source.replace('if(source is DataSet ds)', 'if(source is object ds)'),
+                    source.replace('typeof(T),row,ds', 'typeof(T),row,Unknown')):
+                case.write_text(variant.replace('); // call:convert\n                    }', '); // skip\n                    }'))
+                self.assertEqual(run_case(case), 2)
+
     def test_using_resource_getter_vector_requires_direct_typed_parameter_and_readable_member(self):
         import runpy
         root = Path(__file__).resolve().parent

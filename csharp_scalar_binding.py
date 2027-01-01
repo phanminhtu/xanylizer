@@ -2926,6 +2926,42 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
         first = rows[0] if rows else None
         operands = [c for c in first.children if c.type != 'comment'] if first else []
         operand = operands[0] if len(operands) == 1 and operands[0].is_named else None
+        # typeof(T) has the exact CLR System.Type result independently
+        # of the generic operand. In a loop, recover only a positional
+        # vector of explicitly proved external nominal identifiers after it.
+        if operand and operand.type == 'typeof_expression':
+            kind = operand.child_by_field_name('type')
+            parameters = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+            slots = {text(name, raw, codec).removeprefix('@') for p in parameters.named_children
+                     if (name := p.child_by_field_name('name'))} if parameters else set()
+            if not kind or kind.type != 'identifier' or text(kind, raw, codec).removeprefix('@') not in slots:
+                return None
+            nominal = type_indexer_operand(operand, method, owner, raw, codec, bindings, aliases or {})
+            if not nominal:
+                return None
+            values = [nominal]
+            for row in rows[1:]:
+                parts = [c for c in row.children if c.type != 'comment'] if row.type == 'argument' else []
+                if len(parts) != 1 or parts[0].type != 'identifier':
+                    return None
+                value = exact_external_nominal(parts[0])
+                if not value:
+                    # An enclosing positive pattern declaration and a typed
+                    # foreach variable each carry their lexical type proof.
+                    kind = bindings.positive_pattern_kind(parts[0], method, raw, codec)
+                    if kind:
+                        value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+                    else:
+                        root = bindings.receiver(parts[0], method, owner, raw, codec, aliases or {})
+                        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                        if reference and reference[1].startswith('external::'):
+                            value = '@' + reference[1]
+                if (not value or not value.startswith('@external::') or
+                        value[11:] in bindings.types or
+                        bindings.external_types.get(value[11:], (None,))[0] != 'class'):
+                    return None
+                values.append(value)
+            return ScalarArguments(values, [None] * len(values)) if len(values) > 1 else None
         nominal = exact_external_nominal(operand)
         if not nominal:
             return None
@@ -3625,6 +3661,20 @@ def exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, b
         return None
     signature = candidates[0][10]
     result = extensions.scalar_returns.get(location)
+    if result is None:
+        # A declared CLR intrinsic return alias such as Int64 is the same
+        # static type as the keyword long. Retain this only for an exact
+        # selected extension whose nominal return and intrinsic value-type
+        # identity are independently present in the complete CLR catalog.
+        declared = extensions.nominal_returns.get(location)
+        primitive = EXTERNAL_PRIMITIVES.get(declared)
+        if primitive in SCALAR_TYPES - {'string'} and declared.startswith('@external::'):
+            nominal, base = declared[11:], bindings.external_types.get('System.ValueType')
+            info = bindings.external_types.get(nominal)
+            if (nominal not in bindings.types and 'System.ValueType' not in bindings.types and
+                    info and info[0] == 'struct' and info[1][:1] == ('System.ValueType',) and
+                    base and base[0] == 'class' and base[1][:1] == ('System.Object',)):
+                result = primitive
     if (signature is None or signature.generic_arity or signature.params or signature.constraints or
             any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
         return None
