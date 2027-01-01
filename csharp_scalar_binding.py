@@ -2200,8 +2200,66 @@ def foreach_source_string_vector_arguments(invocation, method, raw, codec, bindi
     return ScalarArguments(values, [None, None]) if values == ['string', 'byte[]'] else None
 
 
+def exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """A single exact external byte-vector producer, not an arbitrary invocation."""
+    from csharp_extension_binding import exact_external_byte_producer
+    args = invocation.child_by_field_name('arguments')
+    rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+    if (invocation.type != 'invocation_expression' or len(rows) != 1 or rows[0].type != 'argument' or
+            rows[0].child_by_field_name('name')):
+        return None
+    operands = [child for child in rows[0].children if child.type != 'comment']
+    return (ScalarArguments(['byte[]'], [None]) if len(operands) == 1 and
+            exact_external_byte_producer(operands[0], method, owner, raw, codec, bindings, aliases) else None)
+
+
+def using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """A direct declared byte[] parameter in an ordinary using body."""
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (invocation.type != 'invocation_expression' or method.type != 'method_declaration' or
+            not function or function.type != 'identifier' or not args):
+        return None
+    rows = [row for row in args.named_children if row.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    operands = [child for child in rows[0].children if child.type != 'comment']
+    operand = operands[0] if len(operands) == 1 else None
+    if not operand or operand.type != 'identifier':
+        return None
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and
+               (name := p.child_by_field_name('name')) and text(name, raw, codec) == text(operand, raw, codec)] if parameters else []
+    if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
+            value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'byte[]'):
+        return None
+    current, inside_using = invocation.parent, False
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'for_statement', 'foreach_statement', 'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'using_statement':
+            body = current.child_by_field_name('body')
+            if not body or not body.start_byte <= invocation.start_byte < body.end_byte:
+                return None
+            inside_using = True
+        current = current.parent
+    if not inside_using or current != method:
+        return None
+    root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference or reference[1] != '#byte[]':
+        return None
+    return ScalarArguments(['byte[]'], [None])
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        byte_argument = exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases)
+        if byte_argument is not None:
+            return byte_argument
+        vector_parameter = using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases)
+        if vector_parameter is not None:
+            return vector_parameter
         foreach_vector = foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if foreach_vector is not None:
             return foreach_vector

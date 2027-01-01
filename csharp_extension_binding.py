@@ -609,6 +609,38 @@ class ExtensionBindings:
         element = declared_array_element(receiver, method, owner, raw, codec, bindings, aliases)
         return self.resolve_exact_array_zero(name,element,owner,namespaces,bindings) if element else None
 
+    def exact_external_byte_pair_call(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Two proved external byte vectors and the exact complete source extension group."""
+        from csharp_scalar_binding import select_overload
+        if not receiver or receiver.type != 'invocation_expression' or node.has_error:
+            return None
+        fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+        member = fn.child_by_field_name('name') if fn and fn.type == 'member_access_expression' else None
+        rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+        if (not member or member.type != 'identifier' or len(rows) != 1 or
+                rows[0].type != 'argument' or rows[0].child_by_field_name('name')):
+            return None
+        name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        if name not in self.methods:
+            return None
+        candidates = [row for row in self.methods.get(name, ()) if row[0] in namespaces and not (
+            row[8] and (row[9] > 1 or row[3] < 1 and not (row[10] and row[10].params)))]
+        if (not candidates or len({row[0] for row in candidates}) != 1 or any(
+                not row[10] or row[10].generic_arity or row[10].params or any(row[10].modes) or
+                any(row[10].optional) for row in candidates) or not any(
+                list(row[10]) == ['byte[]', 'byte[]'] for row in candidates)):
+            return None
+        if not self.result_array_scope_safe(name, namespaces, owner, bindings):
+            return None
+        values = [child for child in rows[0].children if child.type != 'comment']
+        if len(values) != 1 or not all(exact_external_byte_producer(
+                value, method, owner, raw, codec, bindings, aliases) for value in (receiver, values[0])):
+            return None
+        signatures = {i: row[10] for i, row in enumerate(candidates)}
+        selected = select_overload(['byte[]', 'byte[]'], list(signatures), signatures,
+                                   require_scalar=True, bindings=bindings)
+        return candidates[selected][1] if selected is not None and list(signatures[selected]) == ['byte[]', 'byte[]'] else None
+
     def deferred_source_array_consumer(self, node, receiver, method, owner, raw, codec, bindings, aliases, namespaces):
         """Prepare a consumer, but never infer or rank the producer overload.
 
@@ -3727,13 +3759,38 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
             reference[1][10:] in bindings.types):
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
-    if not bindings.external_array_overloads(reference, spelling):
+    encoding = bindings.external_types.get('System.Text.Encoding')
+    encoding_string_vector = bool(reference[1] == 'external::System.Text.Encoding' and spelling == 'GetBytes' and
+                                  encoding and encoding[0] == 'class' and spelling in encoding[2] and
+                                  len(encoding) > 40 and encoding[40].get('GetBytes') == 'string_vector')
+    if not encoding_string_vector and not bindings.external_array_overloads(reference, spelling):
         return None
     values = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases)
     if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
             getattr(values, 'type_arguments', ())):
         return None
+    if encoding_string_vector:
+        return 'byte' if list(values) == ['string'] else None
     return bindings.external_array_result(reference, spelling, values)
+
+
+def exact_external_byte_producer(node, method, owner, raw, codec, bindings, aliases):
+    """The closed Encoding.GetBytes or MemoryStream.ToArray byte producer."""
+    if not node or node.type != 'invocation_expression' or node.has_error:
+        return False
+    function = node.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    name = function.child_by_field_name('name') if receiver else None
+    if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+        return False
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    expected = {'GetBytes': 'System.Text.Encoding', 'ToArray': 'System.IO.MemoryStream'}.get(spelling)
+    if not expected:
+        return False
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    return bool(reference and reference[1] == 'external::' + expected and
+                external_array_invocation(node, method, owner, raw, codec, bindings, aliases) == 'byte')
 
 
 def inline_array_element(node, method, owner, raw, codec, bindings, aliases):

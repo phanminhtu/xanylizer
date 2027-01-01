@@ -1376,6 +1376,61 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return count if seen - {0} == set(range(1, count + 1)) else None
 
+    def encoding_getbytes_form(at, row):
+        """Classify every Encoding.GetBytes declaration by exact one-argument applicability."""
+        if not blobs or rows[5] or rows[7]:
+            return None
+        flags = number('H', at + 6)
+        # No generic/vararg/static/special method or omitted parameter may
+        # participate in the one-string overload proof.
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size or flags & (0x10 | 0x800):
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if not 1 <= count <= 32 or cursor >= end or not unconstrained_method_slots(row, 0):
+            return None
+        # The explicit count excludes wider signatures only if every
+        # formal is required and no parameter attribute can encode params.
+        start = integer(at + 8 + string_size + blob_size, index(8))
+        limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                 if row < rows[6] else rows[8] + 1)
+        if not 1 <= start <= limit <= rows[8] + 1:
+            return None
+        nonlocal parameter_attributes
+        if parameter_attributes is None:
+            width = coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43))
+            parameter_attributes = set()
+            for index_ in range(rows[12]):
+                parent = integer(offsets[12] + index_ * sizes[12], width)
+                if parent & 31 == 4:
+                    parameter_attributes.add(parent >> 5)
+        seen = set()
+        for param in range(start, limit):
+            entry = offsets[8] + (param - 1) * sizes[8]
+            sequence = number('H', entry + 2)
+            if sequence > count or sequence in seen:
+                return None
+            seen.add(sequence)
+            if sequence and (number('H', entry) & (1 | 2 | 0x10 | 0x1000 | 0x2000) or
+                             param in parameter_attributes):
+                return None
+        if seen - {0} != set(range(1, count + 1)):
+            return None
+        if count > 1:
+            return 'wider'
+        if flags & 7 != 6:
+            return None
+        exact = bytes(data[cursor:end])
+        if exact == b'\x1d\x05\x0e':
+            return 'string'
+        if exact == b'\x1d\x05\x1d\x03':
+            return 'char_array'
+        return None
+
     def static_field_value(at, string_empty=False):
         """Decode the exact field type of a public static non-generic nominal field."""
         if not blobs:
@@ -1735,7 +1790,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
 
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
-    list_action_proofs = {}
+    list_action_proofs, encoding_vector_proofs = {}, {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -1755,6 +1810,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         generic_enumerators = []
         generic_linq_members = []
         list_action_methods = []
+        encoding_getbytes_methods = []
         constructor_signatures = []
         generic_integer_indexers = []
         delegate_invokes = []
@@ -1805,6 +1861,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 if name == 'ForEach' and name in member_names and definitions[i] == 'System.Collections.Generic.List' + chr(96) + '1':
                     list_action_methods.append(concrete_list_action_signature(at, arity)
                                                if method_flags & 7 == 6 and not method_flags & (0x10 | 0x800) else None)
+                if name == 'GetBytes' and definitions[i] == 'System.Text.Encoding' and name in member_names:
+                    encoding_getbytes_methods.append(encoding_getbytes_form(at, row))
                 implicit_operator |= name in ('op_Implicit', 'op_CheckedImplicit')
                 if (definitions[i] == 'System.String' and 'op_Implicit' in member_names and
                         name in ('op_Implicit', 'op_CheckedImplicit')):
@@ -2330,6 +2388,11 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
+        if (encoding_getbytes_methods and None not in encoding_getbytes_methods and
+                encoding_getbytes_methods.count('string') == encoding_getbytes_methods.count('char_array') == 1 and
+                'GetBytes' not in non_method_names and 'GetBytes' not in nested_names.get(i, ()) and
+                'GetBytes' not in events_by_owner.get(i, {})):
+            encoding_vector_proofs[definitions[i]] = {'GetBytes': 'string_vector'}
         for name in zero_candidates - non_method_names - nested_names.get(i, set()):
             group = overload_rows[name]
             if len(group) < 2:
@@ -2431,6 +2494,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:39] + (proof,) + padded[40:]
+    for declaring, proof in encoding_vector_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        result[declaring] = padded[:40] + (proof,) + padded[41:]
     return result
 
 
