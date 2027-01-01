@@ -1208,7 +1208,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 closed = bindings.closed_source_generic_indexer_reference(expression, receiver, parent, owner, projected, codec, aliases)
                 if closed:
                     return 'type', closed
-            vector = bindings.generic_integer_indexer_reference(receiver, parent, owner, projected, codec, aliases)
+            vector = (bindings.generic_integer_indexer_reference(receiver, parent, owner, projected, codec, aliases) or
+                      bindings.source_vector_index_reference(receiver, parent, owner, projected, codec, aliases))
             if vector:
                 return 'type', vector
             dictionary = dictionary_element_reference(receiver, parent, owner, projected, codec, bindings, aliases)

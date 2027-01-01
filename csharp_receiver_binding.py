@@ -2498,6 +2498,27 @@ class ReceiverBindings:
         return (definition.startswith('external::') and
                 self.external_types.get(definition[10:], (None,))[0] == 'class')
 
+    def source_vector_index_reference(self, node, method, owner, raw, codec, aliases):
+        """Exact source vector element from a proven rank-one array declaration."""
+        from csharp_extension_binding import declared_array_element, indexer_key_expression, primitive_receiver
+        shape = indexer_key_expression(node)
+        if not shape or node.has_error:
+            return None
+        expression, index = shape
+        if expression.type != 'identifier' or index.type not in ('identifier', 'integer_literal'):
+            return None
+        value = declared_array_element(expression, method, owner, raw, codec, self, aliases)
+        if not value or not value.startswith('@global::') or '!' in value or '~' in value:
+            return None
+        reference = owner, value[1:]
+        if self.resolve(reference) not in self.classes:
+            return None
+        if index.type == 'identifier':
+            exact = self.receiver(index, method, owner, raw, codec, aliases) == ('type', (owner, '#int'))
+        else:
+            exact = primitive_receiver(index, method, owner, raw, codec, self, aliases) == 'int'
+        return reference if exact else None
+
     def generic_integer_indexer_reference(self, node, method, owner, raw, codec, aliases):
         """Exact List<T> indexer from a constructed receiver and CLI VAR/int proof."""
         from csharp_scalar_binding import scalar_arguments

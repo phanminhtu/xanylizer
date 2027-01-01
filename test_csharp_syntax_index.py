@@ -146,6 +146,22 @@ class SyntaxIndexTests(unittest.TestCase):
             info.write_text(json.dumps(metadata), encoding='utf-8')
             self.assertEqual(run_case(case), 3)
 
+    def test_source_explicit_vector_local_rejects_rank_and_noninteger_key(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/source_explicit_array_local_read.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace('// read:name', '// skip').replace('// read:other', '// skip')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            for bad in (source.replace('new Entry[size]', 'new Entry[size, size]').replace(
+                            'new Other[size]', 'new Other[size, size]'),
+                        source.replace('entries[i]', 'entries["x"]').replace('values[0]', 'values[1.5]'),
+                        source.replace('new Entry[size]', 'new Entry[size][]').replace(
+                            'new Other[size]', 'new Other[size][]')):
+                case.write_text(bad, encoding='utf-8')
+                self.assertEqual(run_case(case), 2)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
