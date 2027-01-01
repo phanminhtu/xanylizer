@@ -5749,7 +5749,7 @@ class ReceiverBindings:
             return False
         spelling = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
         self.contextual_parameters[values[0].id] = spelling, bound
-        return True
+        return target, reference
 
     def delegate_parameter_types(self, value, owner):
         """Read the positional input slots of nominal framework Action/Func."""

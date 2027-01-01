@@ -1973,6 +1973,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 continue
             source_action = (receiver is not None and arity is None and not field_initializer and
                              bindings.contextual_source_action(node, parent, owner, projected, codec, aliases))
+            if source_action:
+                declaring, actual_reference = source_action
+                action_name = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                if bindings.constructed_external_class_name_absent(bindings.bases.get(declaring), action_name):
+                    enclosing = source_position(raw, member, codec, file)
+                    at = source_position(raw, name, codec, file)
+                    calls.append((('verified_source_action', (declaring, actual_reference)), '.' + action_name, owner, file,
+                                  at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                  None, receiver.type, None, 1))
+                    continue
             if receiver and receiver.type == 'this' and arity is None and not field_initializer and not source_action:
                 selected = (extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
                                                                      aliases, extension_scope(owner, node)) or
@@ -2982,6 +2992,23 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                     if selected is not None and list(candidate_group_signatures[selected]) == arguments and enclosing is not None:
                         edges.append((declaring, selected, owner, enclosing, file, line, column, 0))
+                continue
+            if isinstance(target_owner, tuple) and target_owner[0] == 'verified_source_action':
+                declaring, actual_reference = target_owner[1]
+                # The collector proved exact closed receiver and contextual
+                # Action<T> applicability. Confirm its unique source group
+                # after the complete constructed CLI base lookup.
+                group = methods.get((declaring, target), ())
+                action = bindings.source_action_methods.get((declaring, target.removeprefix('.')))
+                if (bindings.resolve(actual_reference) == declaring and action and len(group) == 1 and
+                        bindings.method_owner(declaring, target, methods, nonmethods, 'typed') == declaring):
+                    candidate = group[0]
+                    row = rows_by_owner[declaring][candidate]
+                    info = method_info.get((declaring, *row[2:5]), {})
+                    enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
+                    if (enclosing is not None and not info.get('static') and not info.get('arity') and
+                            info.get('parameter_range') == (1, 1) and (owner == declaring or info.get('public'))):
+                        edges.append((declaring, candidate, owner, enclosing, file, line, column, 0))
                 continue
             if isinstance(target_owner, tuple) and target_owner[0] == 'verified_array_callback':
                 # The containing array overload selected this exact argument
