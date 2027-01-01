@@ -1,0 +1,31 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Dynamic;
+using E;
+namespace N {
+    public class Column { public string Name {get;} = ""; } // target:name
+    public class Model : DynamicObject { internal bool IsAssigned(string name) => true; // target:consume
+        public Store Table {get;} // target:table
+    }
+    public class Store {
+        public Column Key {get;} = new Column(); // target:key
+        public void Run(IEnumerable<Model> records) {
+            records.ForEach(record => { // call:callback
+                if (record.Table != this) return; // read:table
+                try {
+                    if (!record.IsAssigned( // call:consume
+                        Key.Name)) return; // read:key,name
+                } catch {}
+            });
+        }
+    }
+}
+namespace E {
+    public static class Ext {
+        public static void ForEach<T>(this IEnumerable<T> records, Action<T> action) {} // target:callback
+        public static void ForEach<T>(this T[] records, Action<T> action) {}
+        public static void ForEach<T>(this List<T> records, Action<T> action) {}
+        public static void ForEach(this IEnumerable records, Action<object> action) {}
+    }
+}

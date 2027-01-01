@@ -2893,6 +2893,43 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
             if member and member.type == 'identifier' and args and not any(c.type != 'comment' for c in args.named_children):
                 return []
+            # A selected source Action<T> callback fixes its implicit
+            # parameter independently of this inner call. A readable own
+            # source member's direct scalar getter is also independent of
+            # the callback, after ordinary lexical shadow checks.
+            binding = bindings.contextual_parameters.get(current.id)
+            receiver = function.child_by_field_name('expression') if member else None
+            parameter = current.child_by_field_name('parameters')
+            rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+            if (binding and receiver and receiver.type == 'identifier' and parameter and parameter.type == 'implicit_parameter' and
+                    member.type == 'identifier' and len(operands) == 1 and operands[0].type == 'member_access_expression' and
+                    text(receiver, raw, codec).removeprefix('@') == binding[0] and
+                    text(parameter, raw, codec).removeprefix('@') == binding[0] and
+                    bindings.resolve(binding[1]) in bindings.classes and not invocation.has_error and not method.has_error and
+                    not static_scope(method, raw, codec)):
+                scope = current
+                while scope and scope != method:
+                    if (scope.type in ('anonymous_method_expression','local_function_statement','query_expression') or
+                            scope.type == 'lambda_expression' and (scope != current or any(
+                                c.type == 'modifier' and text(c, raw, codec) == 'static' for c in scope.named_children))):
+                        break
+                    scope = scope.parent
+                operand = operands[0]
+                root, getter = operand.child_by_field_name('expression'), operand.child_by_field_name('name')
+                if (scope == method and root and root.type == 'identifier' and getter and getter.type == 'identifier' and
+                        text(root, raw, codec).removeprefix('@') != binding[0]):
+                    capture = text(root, raw, codec).removeprefix('@')
+                    names = local_names(method, raw, codec)
+                    if (names is not None and (owner,capture) in bindings.scalar_members and
+                            bindings.implicit_member(root, method, owner, raw, codec, names)):
+                        nominal = bindings.scalar_member(owner, capture, owner, False)
+                        target = bindings.resolve((owner, nominal[1:])) if nominal and nominal.startswith('@global::') else None
+                        if target in bindings.classes:
+                            from csharp_extension_binding import captured_index_type
+                            value = captured_index_type(operand, method, owner, raw, codec, bindings, aliases or {})
+                            if value in ('int','string'):
+                                return ScalarArguments([value], [None])
         if (current and current.type == 'lambda_expression' and bindings and owner and
                 not contextual_pair and inferred_out is None and extension_context is None):
             # A source static scalar member is independent of callback
