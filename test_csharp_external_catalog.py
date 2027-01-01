@@ -11,7 +11,7 @@ from csharp_external_catalog import external_member_catalog
 
 
 def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
-            optional=False, private_overload=False):
+            optional=False, private_overload=False, static=False, self_nominal=False, wrong_self_ref=False):
     strings, blobs = bytearray(b'\0'), bytearray(b'\0')
     def string(value):
         offset = len(strings)
@@ -23,8 +23,14 @@ def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
         return offset
     module, owner, ns, method, getter, prop, asm, arg = map(
         string, ('Tiny.dll', 'Thing', 'Example', 'Read', 'get_Size', 'Size', assembly, 'arg'))
-    sig0 = blob(b'\x20\x00\x08')
-    sig1 = blob(b'\x20\x01\x08\x13\x00' if unknown else b'\x20\x01\x08\x08')
+    getter_sig = blob(b'\x20\x00\x08')
+    convention = b'\x00' if static else b'\x20'
+    sig0 = blob(convention + b'\x00\x08')
+    sig1 = blob(convention + (b'\x01\x08\x13\x00' if unknown else b'\x01\x08\x08'))
+    if self_nominal:
+        self_sig = b'\x11\x08'  # TypeDef row 2, VALUETYPE
+        sig0 = blob(convention + b'\x00' + self_sig)
+        sig1 = blob(convention + b'\x01' + self_sig + (b'\x11\x09' if wrong_self_ref else self_sig))
     psig = blob(b'\x28\x00\x08')
     rows = {
         0: [struct.pack('<HHHHH', 0, module, 1, 0, 0)],
@@ -36,10 +42,17 @@ def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
         # concrete definition appears in another exact reference.
         rows[39] = [struct.pack('<IIHHH', 0x00200001, 0, owner, ns, 0)]
     else:
-        rows[2].append(struct.pack('<IHHHHH', 1, owner, ns, 0, 1, 1))
+        if self_nominal:
+            # Real top-level TypeRef with AssemblyRef scope. A same-name
+            # TypeRef in a signature must not be treated as the own TypeDef.
+            rows[1] = [struct.pack('<HHH', 6, string('ValueType'), string('System')),
+                       struct.pack('<HHH', 6, owner, ns)]
+            rows[35] = [struct.pack('<HHHHIHHHH', 4, 0, 0, 0, 0, 0, string('Core'), 0, 0)]
+        rows[2].append(struct.pack('<IHHHHH', 1, owner, ns, 5 if self_nominal else 0, 1, 1))
         rows[6] = [struct.pack('<IHHHHH', 0, 0, flags, name, sig, start)
-                   for flags, name, sig, start in ((6, method, sig0, 1), (1 if private_overload else 6, method, sig1, 1),
-                                                  (0x806, getter, sig0, 2))]
+                   for flags, name, sig, start in ((6 | (0x10 if static else 0), method, sig0, 1),
+                                                  ((1 if private_overload else 6) | (0x10 if static else 0), method, sig1, 1),
+                                                  (0x806, getter, getter_sig, 2))]
         rows[8] = [struct.pack('<HHH', 0x10 if optional else 0, 1, arg)]
         rows[21] = [struct.pack('<HH', 2, 1)]
         rows[23] = [struct.pack('<HHH', 0, prop, psig)]

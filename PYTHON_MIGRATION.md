@@ -1578,3 +1578,5 @@ inventory. An inferred out var, prior or outside-block use, duplicate
 declaration, local shadow and captured anonymous scope remain conservative.
 This supports ordinary receiver/member typing and scalar argument typing
 without assuming a particular return value of TryGet.
+
+Indexed named preview remains read-only and may prove unqualified ordinary own-source required primitive calls after exact declaration and local shadowing checks. Compiler validation remains mandatory before any application.

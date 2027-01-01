@@ -1,0 +1,126 @@
+"""Bounded metadata class ancestry proof; no .NET runtime required for guards."""
+import copy
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import uuid
+
+from csharp_external_catalog import external_member_catalog
+from csharp_external_inherited import ExternalPropertyHierarchy
+
+
+def fixture(assembly='Base', defect=None):
+    strings, blobs = bytearray(b'\0'), bytearray(b'\0')
+    def string(value):
+        if not value:return 0
+        pos=len(strings); strings.extend(value.encode()+b'\0'); return pos
+    def blob(value):
+        pos=len(blobs); blobs.extend(bytes([len(value)])+value); return pos
+    ns=string('Vendor')
+    def typ(name,flags,base,fields,methods):
+        return struct.pack('<IHHHHH',flags,string(name),ns,base,fields,methods)
+    def meth(name,flags,sig,start=1):
+        return struct.pack('<IHHHHH',0,0,flags,string(name),blob(sig),start)
+    rows={0:[struct.pack('<HHHHH',0,string(assembly+'.dll'),1,0,0)],
+          2:[struct.pack('<IHHHHH',0,string('<Module>'),0,0,1,1)],
+          32:[struct.pack('<IHHHHIHHH',0x8004,1,0,0,0,0,0,string(assembly),0)]}
+    if defect == 'forwarded':
+        rows[39]=[struct.pack('<IIHHH',0x00200001,0,string('Widget'),ns,0)]
+    elif assembly=='Base' or defect=='duplicate_base':
+        rows[2].extend((typ('Widget',1,0,1,1),typ('LocalLeaf',1,8,1,3)))
+        rows[6]=[meth('get_Name',0x806,b'\x20\x00\x0e'),meth('set_Name',0x806,b'\x20\x01\x01\x0e')]
+        rows[21]=[struct.pack('<HH',2,1)]
+        rows[23]=[struct.pack('<HHH',0,string('Name'),blob(b'\x28\x00\x0e'))]
+        rows[24]=[struct.pack('<HHH',2,1,3),struct.pack('<HHH',1,2,3)]
+    else:
+        rows[1]=[struct.pack('<HHH',6,string('Widget'),ns)] # AssemblyRef row1, TypeRef row1
+        rows[35]=[struct.pack('<HHHHIHHHH',2 if defect=='wrong_version' else 1,0,0,0,
+            0x100 if defect=='retargetable' else 0,0,string('Base'),0,0)]
+        rows[2].append(typ('RemoteLeaf',1,5,1,1))
+        if defect=='private_method':
+            rows[6]=[meth('Name',1,b'\x20\x00\x0e')]
+        elif defect=='field':
+            rows[4]=[struct.pack('<HHH',6,string('Name'),blob(b'\x06\x08'))]
+        elif defect=='orphan_accessor':
+            rows[6]=[meth('get_Name',0x806,b'\x20\x00\x0e')]
+        elif defect=='override':
+            rows[6]=[meth('get_Name',0x806,b'\x20\x00\x0e')]
+            rows[21]=[struct.pack('<HH',2,1)]
+            rows[23]=[struct.pack('<HHH',0,string('Name'),blob(b'\x28\x00\x0e'))]
+            rows[24]=[struct.pack('<HHH',2,1,3)]
+    tables=bytearray(struct.pack('<IBBBBQQ',0,2,0,0,1,sum(1<<tag for tag in rows),0))
+    for tag in sorted(rows):tables.extend(struct.pack('<I',len(rows[tag])))
+    for tag in sorted(rows):tables.extend(b''.join(rows[tag]))
+    mvid=uuid.uuid5(uuid.NAMESPACE_DNS,assembly+str(defect)).bytes_le
+    version=b'v4.0.30319\0\0'
+    header=bytearray(b'BSJB'+struct.pack('<HHII',1,1,0,len(version))+version)
+    streams=[(b'#~\0\0',tables),(b'#Strings\0\0\0\0',strings),(b'#Blob\0\0\0',blobs),(b'#GUID\0\0\0',mvid)]
+    header.extend(struct.pack('<HH',0,len(streams)))
+    start=len(header)+sum(8+len(name) for name,_ in streams)
+    for name,data in streams:
+        header.extend(struct.pack('<II',start,len(data))+name);start+=len(data)
+    metadata=header+b''.join(data for _,data in streams)
+    data=bytearray(0x400+len(metadata));data[:2]=b'MZ'
+    struct.pack_into('<I',data,0x3c,0x80);data[0x80:0x84]=b'PE\0\0'
+    struct.pack_into('<HH',data,0x84,0x14c,1);struct.pack_into('<H',data,0x94,224)
+    struct.pack_into('<I',data,0x98,0x10b);struct.pack_into('<I',data,0x98+92,16)
+    struct.pack_into('<II',data,0x98+96+14*8,0x2000,72)
+    struct.pack_into('<IIII',data,0x98+224+8,len(data)-0x200,0x2000,len(data)-0x200,0x200)
+    struct.pack_into('<II',data,0x208,0x2200,len(metadata));data[0x400:]=metadata
+    return bytes(data)
+
+
+class ExternalInheritedPropertyTests(unittest.TestCase):
+    def catalog(self,*fixtures,enabled=True,requests=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            items=[]
+            for i,data in enumerate(fixtures):
+                path=root/f'tiny{i}.dll';path.write_bytes(data)
+                items.append({'FullPath':str(path)})
+            return external_member_catalog(items,root/'Fixture.csproj',requests or {'Vendor.Widget':['Name']},
+                                            inheritance_names=['Name'] if enabled else ())
+
+    def test_local_and_exact_assembly_ref_base(self):
+        catalog=self.catalog(fixture(),fixture('Derived'))
+        expected=catalog['Members'][0]
+        resolver=ExternalPropertyHierarchy(catalog)
+        for current in ('Vendor.Widget','Vendor.LocalLeaf','Vendor.RemoteLeaf'):
+            self.assertEqual(resolver.property(current,'Name'),expected)
+        self.assertIsNone(resolver.property('Vendor.RemoteLeaf','Other'))
+        self.assertIsNone(resolver.property('Vendor.RemoteLeaf','Name',{'Vendor.Widget'}))
+        default=self.catalog(fixture(),fixture('Derived'),enabled=False)
+        self.assertNotIn('Hierarchy',default)
+        self.assertEqual(default['Members'],catalog['Members'])
+        self.assertIsNone(ExternalPropertyHierarchy(default).property('Vendor.RemoteLeaf','Name'))
+
+    def test_declared_name_blocks_fallback_even_if_unsupported_or_private(self):
+        for defect in ('private_method','field','orphan_accessor','override'):
+            with self.subTest(defect=defect):
+                catalog=self.catalog(fixture(),fixture('Derived',defect))
+                self.assertIn('Name',catalog['Hierarchy']['Owners']['Vendor.RemoteLeaf']['DeclaredNames'])
+                self.assertIsNone(ExternalPropertyHierarchy(catalog).property('Vendor.RemoteLeaf','Name'))
+        catalog=self.catalog(fixture(),fixture('Derived','override'),
+            requests={'Vendor.Widget':['Name'],'Vendor.RemoteLeaf':['Name']})
+        row=ExternalPropertyHierarchy(catalog).property('Vendor.RemoteLeaf','Name')
+        self.assertEqual(row['MetadataOwner'],'Vendor.RemoteLeaf')
+
+    def test_wrong_assembly_ref_or_forwarded_duplicate_owner_abstains(self):
+        for defect in ('wrong_version','retargetable'):
+            with self.subTest(defect=defect):
+                self.assertIsNone(ExternalPropertyHierarchy(self.catalog(fixture(),fixture('Derived',defect)))
+                                  .property('Vendor.RemoteLeaf','Name'))
+        for other in (fixture('Facade','forwarded'),fixture('Other','duplicate_base')):
+            self.assertIsNone(ExternalPropertyHierarchy(self.catalog(fixture(),fixture('Derived'),other))
+                              .property('Vendor.RemoteLeaf','Name'))
+        catalog=self.catalog(fixture(),fixture('Derived'))
+        malformed=copy.deepcopy(catalog)
+        malformed['Hierarchy']['Owners']['Vendor.RemoteLeaf']['ReferenceSha256']='wrong'
+        self.assertIsNone(ExternalPropertyHierarchy(malformed).property('Vendor.RemoteLeaf','Name'))
+        malformed=copy.deepcopy(catalog)
+        malformed['Hierarchy']['Owners']['Vendor.RemoteLeaf']['Base']['SameModule']=True
+        self.assertIsNone(ExternalPropertyHierarchy(malformed).property('Vendor.RemoteLeaf','Name'))
+
+
+if __name__=='__main__':unittest.main()

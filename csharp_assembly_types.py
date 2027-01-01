@@ -65,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -228,7 +228,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
         if rows[32] != 1 or rows[0] != 1 or any(rows[t] for t in (3, 5, 7, 19, 22)) or any(
                 not number('I', offsets[38] + r * sizes[38]) & 1 for r in range(rows[38])):
             raise ValueError('Unsupported assembly/member lists in external catalog.')
-        if rows[6] >= 1 << 24 or rows[23] >= 1 << 24:
+        if rows[6] >= 1 << 24 or rows[23] >= 1 << 24 or rows[2] >= 1 << 24:
             raise ValueError("Member token table overflow.")
         assembly_at = offsets[32]
         major, minor, build, revision = struct.unpack_from('<HHHH', data, assembly_at + 4)
@@ -268,7 +268,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                      13: 'System.Double', 14: 'System.String', 24: 'System.IntPtr', 25: 'System.UIntPtr',
                      28: 'System.Object'}
 
-        def signature(blob_index, conventions):
+        def signature(blob_index, conventions, allow_nominal=False, self_owner_row=None):
             if not blobs or not 0 < blob_index < blobs_size:
                 return None
             length, start = compressed(blobs + blob_index, blobs + blobs_size)
@@ -277,12 +277,38 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 return None
             convention = number('B', start)
             count, start = compressed(start + 1, end)
-            if not 0 <= count <= 32 or start + count + 1 != end:
+            if not 0 <= count <= 32:
                 return None
-            values = tuple(primitive.get(number('B', p)) for p in range(start, end))
-            if any(value is None for value in values) or 'System.Void' in values[1:]:
+            values = []
+            for _ in range(count + 1):
+                if start >= end:
+                    return None
+                tag = number('B', start)
+                start += 1
+                if tag in primitive:
+                    values.append(primitive[tag])
+                elif allow_nominal and tag in (0x11, 0x12):
+                    encoded, start = compressed(start, end)
+                    nominal = exact_type_identity(encoded)
+                    if not nominal:
+                        return None
+                    values.append({**nominal, 'value_type': tag == 0x11})
+                elif self_owner_row is not None and tag in (0x11, 0x12):
+                    encoded, start = compressed(start, end)
+                    # Only the declaring TypeDef itself, never an identically
+                    # spelled TypeRef, generic instance, array or other nominal
+                    # type. Reuse the exact CLI identity decoder.
+                    nominal = exact_type_identity(encoded)
+                    if (encoded != self_owner_row << 2 or not nominal or
+                            not nominal['same_module'] or nominal['owner'] in primitive.values() or
+                            self_owner_kind(self_owner_row) != ('struct' if tag == 0x11 else 'class')):
+                        return None
+                    values.append(nominal['owner'])
+                else:
+                    return None
+            if start != end or 'System.Void' in values[1:]:
                 return None
-            return convention, values[0], values[1:]
+            return convention, values[0], tuple(values[1:])
 
         methods_start = [d[3] for d in details[1:]]
         fields_start = [d[2] for d in details[1:]]
@@ -299,12 +325,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             if not 1 <= row <= rows[6 if tag else 2]:
                 raise ValueError('Invalid generic owner.')
             (generic_methods if tag else generic_types).add(row)
-        nested = {}
+        nested, nested_children = {}, set()
         for j in range(rows[41]):
             at = offsets[41] + j * sizes[41]
             child, parent = integer(at, index(2)), integer(at + index(2), index(2))
-            if not 1 <= child <= rows[2] or not 1 <= parent <= rows[2] or child == parent:
+            if not 1 <= child <= rows[2] or not 1 <= parent <= rows[2] or child == parent or child in nested_children:
                 raise ValueError('Invalid nested owner.')
+            nested_children.add(child)
             nested.setdefault(parent, set()).add(definition_names[child])
         # Keep exact forwarded names as blockers, not declarations.
         forwarded = {qualified(offsets[39] + j * sizes[39], 8) for j in range(rows[39])}
@@ -333,7 +360,17 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             if tag:
                 semantics.setdefault(prop, {}).setdefault(flag, []).append(method)
 
-        def method_row(row, accessor=False):
+        def self_owner_kind(o):
+            flags, base, _, _ = details[o]
+            if (flags & 7 != 1 or flags & 0x20 or o in generic_types or o in nested_children or
+                    not exact_type_identity(base)):
+                return None
+            base_name = type_name(base)
+            if base_name == 'System.Enum':
+                return None
+            return 'struct' if base_name == 'System.ValueType' else 'class'
+
+        def method_row(row, accessor=False, self_owner_row=None):
             at = offsets[6] + (row - 1) * sizes[6]
             flags = number('H', at + 6)
             name = string(integer(at + 8, string_size))
@@ -341,10 +378,72 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     associated_methods.get(row, 0) != (1 if accessor else 0)):
                 return None
             static = bool(flags & 0x10)
-            sig = signature(integer(at + 8 + string_size, blob_size), {0 if static else 0x20})
+            sig = signature(integer(at + 8 + string_size, blob_size), {0 if static else 0x20},
+                            allow_nominal=identity_nominal_properties and accessor,
+                            self_owner_row=self_owner_row if static and not accessor else None)
             if sig is None:
                 return None
             return name, flags, static, sig[1], sig[2]
+
+        def constructor_signature(row):
+            # Exact instance constructor MethodDef; only simple top-level
+            # nominal formals are retained as *non-scalar competitors*.
+            # No nominal conversion is ever inferred from this catalog.
+            at = offsets[6] + (row - 1) * sizes[6]
+            flags = number('H', at + 6)
+            if (flags & ~0x80 != 0x1806 or number('H', at + 4) != 0 or
+                    row in generic_methods or associated_methods.get(row, 0)):
+                return None
+            blob_index = integer(at + 8 + string_size, blob_size)
+            if not blobs or not 0 < blob_index < blobs_size:
+                return None
+            length, start = compressed(blobs + blob_index, blobs + blobs_size)
+            end = start + length
+            if end > blobs + blobs_size or start >= end or number('B', start) != 0x20:
+                return None
+            count, start = compressed(start + 1, end)
+            if not 0 <= count <= 32 or start >= end or number('B', start) != 1:
+                return None
+            start += 1
+            arguments, nominal = [], []
+            for i in range(count):
+                if start >= end:
+                    return None
+                element = number('B', start)
+                start += 1
+                value = primitive.get(element)
+                if value is not None and value != 'System.Void':
+                    arguments.append(value)
+                    continue
+                if element not in (0x11, 0x12):  # VALUETYPE or CLASS
+                    return None
+                encoded, start = compressed(start, end)
+                tag, type_row = encoded & 3, encoded >> 2
+                value = type_name(encoded)
+                if (not value or value in primitive.values() or
+                        not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', value, re.ASCII)):
+                    return None
+                if tag == 0:
+                    if (not 1 <= type_row <= rows[2] or details[type_row][0] & 7 != 1 or
+                            type_row in generic_types):
+                        return None
+                elif tag == 1:
+                    if not 1 <= type_row <= rows[1]:
+                        return None
+                    scope = integer(offsets[1] + (type_row - 1) * sizes[1], scope_size)
+                    # A top-level TypeRef must have a real module/assembly
+                    # scope, not a nested TypeRef or unsupported ModuleRef.
+                    scope_tag, scope_row = scope & 3, scope >> 2
+                    if not (scope_tag == 0 and scope_row == 1 or
+                            scope_tag == 2 and 1 <= scope_row <= rows[35]):
+                        return None
+                else:
+                    return None
+                arguments.append(value)
+                nominal.append(i)
+            if start != end:
+                return None
+            return tuple(arguments), tuple(nominal)
 
         def required_parameters(row, count):
             # Keep declaration identity even when invocation applicability
@@ -365,7 +464,141 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 seen.add(sequence)
             return seen - {0} == set(range(1, count + 1))
 
+        def assembly_reference(row):
+            if not 1 <= row <= rows[35]:
+                return None
+            at = offsets[35] + (row - 1) * sizes[35]
+            version = '.'.join(str(v) for v in struct.unpack_from('<HHHH', data, at))
+            flags = number('I', at + 8)
+            if flags & 0x300:  # retargetable / Windows Runtime: no exact binding proof
+                return None
+            key = integer(at + 12, blob_size)
+            name = string(integer(at + 12 + blob_size, string_size))
+            culture = string(integer(at + 12 + blob_size + string_size, string_size))
+            if not re.fullmatch(r'[A-Za-z0-9_.-]+', name) or culture and not re.fullmatch(r'[A-Za-z0-9_-]+', culture):
+                return None
+            token = None
+            if key:
+                if not blobs or not 0 < key < blobs_size:
+                    return None
+                length, start = compressed(blobs + key, blobs + blobs_size)
+                if not length or start + length > blobs + blobs_size:
+                    return None
+                value = bytes(data[start:start + length])
+                if flags & 1:
+                    token = hashlib.sha1(value).digest()[-8:][::-1].hex()
+                elif length == 8:
+                    token = value.hex()
+                else:
+                    return None
+            elif flags & 1:
+                return None
+            return {'name': name, 'version': version, 'culture': culture or 'neutral',
+                    'public_key_token': token, 'flags': flags}
+        def exact_type_identity(encoded):
+            tag, row = encoded & 3, encoded >> 2
+            name = type_name(encoded)
+            if not name or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', name):
+                return None
+            if tag == 0 and 1 <= row <= rows[2] and row not in nested_children:
+                return {'owner': name, 'assembly': identity, 'same_module': True}
+            if tag != 1 or not 1 <= row <= rows[1]:
+                return None
+            at = offsets[1] + (row - 1) * sizes[1]
+            scope = integer(at, scope_size)
+            if scope & 3 != 2: # only explicit AssemblyRef top-level TypeRef
+                return None
+            assembly = assembly_reference(scope >> 2)
+            return {'owner': name, 'assembly': assembly, 'same_module': False} if assembly else None
+
         output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
+        if identity_nominal_properties:
+            # Complete, public top-level nongeneric nominal TypeDef identities
+            # from these exact bytes. Never treat a TypeRef or forwarder as a
+            # declaration. The outer catalog must resolve each signature
+            # descriptor to exactly one matching defining reference.
+            type_rows, blocked_types = {}, set()
+            for o in range(1, len(definitions)):
+                name = definitions[o]
+                if (o in nested_children or not name or
+                        not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', name, re.ASCII)):
+                    continue
+                flags, base, _, _ = details[o]
+                if (name in type_rows or name in blocked_types or flags & 7 != 1 or o in generic_types):
+                    blocked_types.add(name)
+                    type_rows.pop(name, None)
+                    continue
+                base_name = type_name(base)
+                kind = ('interface' if flags & 0x20 else 'class' if name in ('System.ValueType', 'System.Enum')
+                        else 'enum' if base_name == 'System.Enum' else 'struct' if base_name == 'System.ValueType' else 'class')
+                type_rows[name] = {'token': 0x02000000 | o, 'kind': kind,
+                                   'base': exact_type_identity(base) if kind in ('enum', 'struct') else None}
+            output['nominal_types'] = type_rows
+            output['nominal_blocked'] = sorted(blocked_types)
+            output['nominal_forwarded'] = sorted(forwarded)
+        if identity_forwarders:
+            # A top-level ECMA ExportedType Forwarder points to precisely
+            # one AssemblyRef, not to a filename, nested ExportedType,
+            # File table, retargetable name or arbitrarily guessed owner.
+            forwards = {}
+            for j in range(rows[39]):
+                at = offsets[39] + j * sizes[39]
+                owner = qualified(at, 8)
+                if owner not in identity_requests and not identity_nominal_properties:
+                    continue
+                flags = number('I', at)
+                type_def_id = number('I', at + 4)
+                impl = integer(at + 8 + 2 * string_size, coded(2, (38, 35, 39)))
+                row, tag = impl >> 2, impl & 3
+                target = None
+                if (flags in (0x00200000, 0x00200001) and not type_def_id and
+                        tag == 1 and 1 <= row <= rows[35]):
+                    # A nonempty AssemblyRef.HashValue needs its own exact
+                    # hash algorithm proof; do not silently ignore it.
+                    ref_at = offsets[35] + (row - 1) * sizes[35]
+                    hash_index = integer(ref_at + 12 + blob_size + 2 * string_size, blob_size)
+                    if not hash_index:
+                        target = assembly_reference(row)
+                forwards[owner] = None if owner in forwards else target
+            output['forwarded_targets'] = forwards
+        if identity_hierarchy_names:
+            # Optional complete direct-name inventory and assembly-scoped
+            # class base edges. Existing declaration groups do not
+            # distinguish absent from unsupported, so they cannot prove
+            # inherited lookup without this independent metadata.
+            names = frozenset(identity_hierarchy_names)
+            hierarchy, blocked = {}, set()
+            for o in range(1, len(definitions)):
+                if o in nested_children:
+                    continue
+                owner = definitions[o]
+                if not owner or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', owner):
+                    continue
+                flags, base, field_start, method_start = details[o]
+                if (owner in hierarchy or owner in blocked or flags & 0x27 != 1 or o in generic_types or
+                        type_name(base) in ('System.ValueType', 'System.Enum')):
+                    blocked.add(owner)
+                    hierarchy.pop(owner, None)
+                    continue
+                end_fields, end_methods = details[o+1][2:] if o+1 < len(details) else (rows[4]+1, rows[6]+1)
+                direct = {string(integer(offsets[4] + (r-1)*sizes[4] + 2, string_size))
+                          for r in range(field_start,end_fields)}
+                direct.update(string(integer(offsets[20] + (r-1)*sizes[20] + 2, string_size))
+                              for r in range(*maps[20].get(o,(0,0))))
+                direct.update(string(integer(offsets[23] + (r-1)*sizes[23] + 2, string_size))
+                              for r in range(*maps[23].get(o,(0,0))))
+                direct.update(name.split(chr(96),1)[0] for name in nested.get(o,()))
+                # Include non-public and malformed members as hiding
+                # blockers, even if C# might otherwise skip them.
+                for r in range(method_start,end_methods):
+                    name = string(integer(offsets[6] + (r-1)*sizes[6] + 8, string_size))
+                    direct.add(name)
+                    if name.startswith(('get_','set_')):
+                        direct.add(name[4:])
+                hierarchy[owner] = {'base': exact_type_identity(base), 'declared': sorted(direct & names)}
+            output['hierarchy'] = hierarchy
+            output['hierarchy_blocked'] = sorted(blocked)
+            output['hierarchy_forwarded'] = sorted(forwarded)
         for owner, requested in identity_requests.items():
             owners = [j for j in range(1, len(definitions)) if definitions[j] == owner]
             if not owners:
@@ -385,23 +618,52 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 groups[name] = None
                 if name in fields or name in events or name in nested.get(o, ()):
                     continue
-                method_rows = []
+                method_rows, all_named_methods, accessor_names = [], [], []
                 complete_group = not any(n.split(chr(96))[0] == name for n in nested.get(o, ()))
                 for row in range(method_start, end_methods):
                     at = offsets[6] + (row - 1) * sizes[6]
-                    if string(integer(at + 8, string_size)) == name:
+                    method_name = string(integer(at + 8, string_size))
+                    if method_name == name:
+                        all_named_methods.append(row)
                         if number('H', at + 6) & 7 == 6:
                             method_rows.append(row)
                         else:
                             complete_group = False
+                    if (identity_hierarchy_names or identity_nominal_properties) and method_name in ('get_' + name, 'set_' + name):
+                        accessor_names.append(row)
                 props = [r for r in range(*maps[23].get(o, (0, 0)))
                          if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
-                if method_rows and props:
+                if name == '.ctor':
+                    # Public instance construction only. All declared
+                    # constructor candidates must be accounted for; do not
+                    # prove a scalar overload when any competing signature
+                    # is optional, malformed, non-public or otherwise opaque.
+                    if (not method_rows or props or not complete_group or
+                            details[o][0] & (0x20 | 0x80)):
+                        continue
+                    members, signatures = [], set()
+                    for row in method_rows:
+                        info = constructor_signature(row)
+                        if not info:
+                            break
+                        args, nominal = info
+                        if args in signatures or not required_parameters(row, len(args)):
+                            break
+                        signatures.add(args)
+                        members.append({'kind': 'method', 'name': name, 'static': False,
+                                        'return_type': 'System.Void', 'parameter_types': list(args),
+                                        'required_parameters': True, 'constructor': True,
+                                        'nominal_parameters': list(nominal),
+                                        'metadata_token': 0x06000000 | row})
+                    if len(members) == len(method_rows):
+                        groups[name] = members
+                    continue
+                if (method_rows or (identity_hierarchy_names or identity_nominal_properties) and all_named_methods) and props:
                     continue
                 if method_rows:
                     members, signatures = [], set()
                     for row in method_rows:
-                        info = method_row(row)
+                        info = method_row(row, self_owner_row=o)
                         if not info or name.startswith('.'):
                             break
                         _, _, static, result, args = info
@@ -409,16 +671,20 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         if key in signatures:
                             break
                         signatures.add(key)
-                        members.append({'kind': 'method', 'name': name, 'static': static,
-                                        'return_type': result, 'parameter_types': list(args),
-                                        'required_parameters': complete_group and required_parameters(row, len(args)),
-                                        'metadata_token': 0x06000000 | row})
+                        member = {'kind': 'method', 'name': name, 'static': static,
+                                  'return_type': result, 'parameter_types': list(args),
+                                  'required_parameters': complete_group and required_parameters(row, len(args)),
+                                  'metadata_token': 0x06000000 | row}
+                        if owner not in primitive.values() and owner in (result, *args):
+                            member.update(self_type_token=0x02000000 | o, self_type_kind=self_owner_kind(o))
+                        members.append(member)
                     if len(members) == len(method_rows):
                         groups[name] = members
                 elif len(props) == 1:
                     prop = props[0]
                     at = offsets[23] + (prop - 1) * sizes[23]
-                    sig = signature(integer(at + 2 + string_size, blob_size), {0x08, 0x28})
+                    sig = signature(integer(at + 2 + string_size, blob_size), {0x08, 0x28},
+                                    allow_nominal=identity_nominal_properties)
                     accessors = semantics.get(prop, {})
                     if (not sig or sig[1] == 'System.Void' or sig[2] or
                             set(accessors) not in ({2}, {1, 2}) or any(len(v) != 1 for v in accessors.values()) or
@@ -430,18 +696,23 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     if (not gi or gi[0] != 'get_' + name or gi[1] & 7 != 6 or gi[2:] != (static, result, ())):
                         continue
                     setter = accessors.get(1, [None])[0]
+                    if (identity_hierarchy_names or identity_nominal_properties) and set(accessor_names) != {r for r in (getter, setter) if r is not None}:
+                        continue
                     setter_public = None
                     if setter is not None:
                         si = method_row(setter, accessor=True)
                         if not si or si[0] != 'set_' + name or si[2:] != (static, 'System.Void', (result,)):
                             continue
                         setter_public = si[1] & 7 == 6
-                    groups[name] = [{'kind': 'property', 'name': name, 'static': static,
-                                     'return_type': result, 'parameter_types': [],
-                                     'metadata_token': 0x17000000 | prop,
-                                     'getter_token': 0x06000000 | getter,
-                                     'setter_token': (0x06000000 | setter) if setter is not None else None,
-                                     'setter_public': setter_public}]
+                    row = {'kind': 'property', 'name': name, 'static': static,
+                           'return_type': result['owner'] if isinstance(result, dict) else result, 'parameter_types': [],
+                           'metadata_token': 0x17000000 | prop,
+                           'getter_token': 0x06000000 | getter,
+                           'setter_token': (0x06000000 | setter) if setter is not None else None,
+                           'setter_public': setter_public}
+                    if isinstance(result, dict):
+                        row['nominal_return'] = result
+                    groups[name] = [row]
         return output
 
     # Method-level ExtensionAttribute is a complete collision inventory for

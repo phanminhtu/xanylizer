@@ -102,6 +102,91 @@ class ExternalMethodBindingTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(bind(body))
 
+    def test_static_group_and_qualifier_guards(self):
+        catalog = self.make_catalog(data=fixture(static=True))
+        self.assertIsNone(bind_external_scalar_method(catalog, 'Example.Thing', 'Read', []))
+        self.assertEqual(bind_external_scalar_method(catalog, 'Example.Thing', 'Read', [], static=True)
+                         ['MetadataToken'], 0x06000001)
+        def bind(body, params='', prefix='using Example;'):
+            raw = f'{prefix} class Owner {{ void Run({params}) {{ {body} }} }}'.encode()
+            codec, tree = parse_source(raw)
+            obj = ('class', (), frozenset()) + (None,) * 12 + (frozenset(),)
+            bindings = ReceiverBindings(['Owner'], external_types={
+                'Example.Thing': ('class', (), frozenset({'Read'})),
+                'System.Int32': ('struct', (), frozenset()),
+                'System.Object': obj,
+            })
+            bindings.classes.add('Owner')
+            aliases = bindings.aliases(tree, raw, codec)
+            pending, method, call = [tree.root_node], None, None
+            while pending:
+                node = pending.pop()
+                if node.type == 'method_declaration':
+                    method = node
+                if node.type == 'invocation_expression':
+                    function = node.child_by_field_name('function')
+                    if function and b'Read' in raw[function.start_byte:function.end_byte]:
+                        call = node
+                pending.extend(node.named_children)
+            return bind_external_invocation(call, method, 'Owner', raw, codec, bindings, aliases, catalog)
+        self.assertEqual(bind('global::Example.Thing.Read(1);')['MetadataToken'], 0x06000002)
+        self.assertEqual(bind('Thing.Read(1);')['MetadataToken'], 0x06000002)
+        for body, params, prefix in (
+            ('Thing.Read(1);', 'Example.Thing Thing', 'using Example;'),
+            ('Thing.Read(1);', '', 'using Thing = Example.Thing;'),
+            ('Thing.Read(1);', '', 'using Example; using static Example.Thing;'),
+            ('var Thing = new object(); Thing.Read(1);', '', 'using Example;'),
+            ('global::Example.Thing.Read(1L);', '', ''),
+            ('global::Example.Thing.Read(arg: 1);', '', ''),
+            ('Example.Thing.Read(1);', '', ''),
+        ):
+            with self.subTest(body=body, params=params, prefix=prefix):
+                self.assertIsNone(bind(body, params, prefix))
+
+    def test_same_owner_nominal_static_signature(self):
+        from csharp_external_usage import validate_catalog
+        catalog = self.make_catalog(data=fixture(static=True, self_nominal=True))
+        rows = catalog.members('Example.Thing', 'Read')
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['SelfTypeToken'] == 0x02000002 and row['SelfTypeKind'] == 'struct' and
+                            row['ReturnType'] == 'Example.Thing' for row in rows))
+        self.assertEqual(rows[1]['ParameterTypes'], ['Example.Thing'])
+        validate_catalog(catalog.value)
+        self.assertEqual(bind_external_scalar_method(catalog, 'Example.Thing', 'Read', [], static=True),
+                         rows[0])
+        self.assertIsNone(bind_external_scalar_method(catalog, 'Example.Thing', 'Read', ['Example.Thing'], static=True))
+        self.assertIsNone(bind_external_scalar_method(catalog, 'Example.Thing', 'Read', [], static=False))
+        for bad in (fixture(static=True, self_nominal=True, wrong_self_ref=True),
+                    fixture(static=False, self_nominal=True)):
+            self.assertFalse(self.make_catalog(data=bad).members('Example.Thing', 'Read'))
+        for key, value in (('SelfTypeToken', 0x06000001), ('SelfTypeKind', 'enum'),
+                           ('ReturnType', 'Example.Other'), ('IsStatic', False)):
+            tampered = deepcopy(catalog.value)
+            tampered['Members'][0][key] = value
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    validate_catalog(tampered)
+
+    def test_real_color_when_supplied(self):
+        drawing = os.environ.get('XANY_CATALOG_NET48_DRAWING')
+        if not drawing:
+            self.skipTest('Requires actual .NET Framework System.Drawing reference')
+        drawing = Path(drawing).resolve()
+        refs = [{'FullPath': str(p)} for p in (drawing, drawing.parent/'mscorlib.dll',
+                                             drawing.parent/'Facades/netstandard.dll')]
+        catalog = CatalogView(external_member_catalog(refs, Path('Fixture.csproj'),
+                      {'System.Drawing.Color': ['FromArgb']}, resolve_forwarders=True))
+        rows = catalog.members('System.Drawing.Color', 'FromArgb')
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row['SelfTypeKind'] == 'struct' and row['ReturnType'] == 'System.Drawing.Color'
+                            for row in rows))
+        self.assertTrue(any(row['ParameterTypes'] == ['System.Int32', 'System.Drawing.Color'] for row in rows))
+        for count in (1, 3, 4):
+            self.assertIsNotNone(bind_external_scalar_method(catalog, 'System.Drawing.Color', 'FromArgb',
+                                                            ['System.Int32'] * count, static=True))
+        self.assertIsNone(bind_external_scalar_method(catalog, 'System.Drawing.Color', 'FromArgb',
+                                                    ['System.Int32', 'System.Drawing.Color'], static=True))
+
     def test_real_reference_when_supplied(self):
         for variable in ('XANY_CATALOG_NET9_REFERENCE', 'XANY_CATALOG_NET48_REFERENCE'):
             reference = os.environ.get(variable)

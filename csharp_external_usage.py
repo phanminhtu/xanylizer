@@ -89,15 +89,83 @@ def identity(row):
     return ref['Sha256'],row['ModuleMvid'],row['MetadataToken'],kind,row['MetadataOwner']
 
 
+def _catalog_reference_key(row):
+    if (not isinstance(row,dict) or not _mvid(row.get('ModuleMvid')) or
+            not isinstance(row.get('AssemblyIdentity'),str) or not row['AssemblyIdentity']):
+        raise ValueError('Invalid catalog reference identity.')
+    return _reference(row.get('DefiningReference')),row['ModuleMvid'],row['AssemblyIdentity']
+
+
+def _validate_forwarding(row,refs):
+    if 'ForwardedVia' not in row and 'ForwardingChains' not in row:
+        return
+    via,chains=row.get('ForwardedVia'),row.get('ForwardingChains')
+    if (not isinstance(via,list) or not via or any(not isinstance(v,str) or not v for v in via) or
+            via!=sorted(set(via)) or not isinstance(chains,list) or not chains):
+        raise ValueError('Invalid exact forwarding proof.')
+    endpoint=_catalog_reference_key(row)
+    observed,origins=set(),set()
+    for chain in chains:
+        if not isinstance(chain,list) or not 2<=len(chain)<=64:
+            raise ValueError('Unsupported forwarding chain length.')
+        keys=[_catalog_reference_key(reference) for reference in chain]
+        # Each path has one concrete endpoint and unique ordinary global
+        # physical references; no interop, aliased scope or cyclic identity.
+        if (keys[-1]!=endpoint or len(set(keys))!=len(keys) or
+                len({key[2] for key in keys})!=len(keys) or any(key not in refs for key in keys) or
+                any(key[0][2]!=('global',) or key[0][3] for key in keys) or keys[0] in origins):
+            raise ValueError('Forwarding chain does not match exact catalog references.')
+        origins.add(keys[0])
+        observed.update(key[2] for key in keys[:-1])
+    if sorted(observed)!=via:
+        raise ValueError('Forwarded origin inventory differs from exact chains.')
+
+
+def _validate_type_identity(row,refs):
+    value=row.get('ReturnTypeIdentity')
+    if value is None:
+        return
+    if (row.get('Kind')!='Property' or row.get('ReturnType') in INTRINSICS or
+            not isinstance(value,dict) or value.get('Attribution')!='exact' or
+            not _identifier(value.get('MetadataOwner'),OWNER) or value['MetadataOwner']!=row['ReturnType'] or
+            not _token(value.get('MetadataToken'),0x02) or value.get('TypeKind') not in (
+                'class','interface','struct','enum') or
+            _catalog_reference_key(value) not in refs or value['DefiningReference']['EmbedInteropTypes'] or
+            'global' not in value['DefiningReference']['Aliases']):
+        raise ValueError('Invalid exact nominal return type identity.')
+    _validate_forwarding(value,refs)
+
+
 def _member(row):
     key=identity(row)
     types=row.get('ParameterTypes')
     result=row.get('ReturnType')
-    if (not isinstance(types,list) or any(not isinstance(t,str) or t not in INTRINSICS or t=='System.Void' for t in types) or
-            not isinstance(result,str) or result not in INTRINSICS or type(row.get('IsStatic')) is not bool):
-        raise ValueError('Unsupported catalog signature.')
+    supported = INTRINSICS
+    if 'SelfTypeToken' in row or 'SelfTypeKind' in row:
+        owner = row['MetadataOwner']
+        if (row['Kind'] != 'Method' or row['MetadataName']=='.ctor' or row.get('IsStatic') is not True or owner in INTRINSICS or
+                not _token(row.get('SelfTypeToken'), 0x02) or row.get('SelfTypeKind') not in ('class', 'struct') or
+                not isinstance(types, list) or owner not in [result, *types]):
+            raise ValueError('Invalid exact same-owner signature identity.')
+        supported = supported | {owner}
     method=row['Kind']=='Method'
-    doc=('M:' if method else 'P:')+row['MetadataOwner']+'.'+row['MetadataName']
+    constructor=row['MetadataName']=='.ctor'
+    if (not isinstance(types,list) or any(not isinstance(t,str) or t=='System.Void' for t in types) or
+            not isinstance(result,str) or type(row.get('IsStatic')) is not bool):
+        raise ValueError('Unsupported catalog signature.')
+    if constructor:
+        nominal=row.get('NominalParameters')
+        if (not method or row.get('Constructor') is not True or row['IsStatic'] or result!='System.Void' or
+                not isinstance(nominal,list) or any(type(i) is not int or not 0<=i<len(types) for i in nominal) or
+                nominal!=[i for i,t in enumerate(types) if t not in INTRINSICS] or
+                any(not _identifier(types[i],OWNER) for i in nominal) or
+                type(row.get('RequiredParameters')) is not bool or 'ReturnTypeIdentity' in row):
+            raise ValueError('Invalid exact constructor declaration.')
+    elif ('Constructor' in row or 'NominalParameters' in row or any(t not in supported for t in types) or
+            result not in supported and (method or not _identifier(result,OWNER) or
+                                          not isinstance(row.get('ReturnTypeIdentity'),dict))):
+        raise ValueError('Unsupported ordinary catalog signature.')
+    doc=('M:' if method else 'P:')+row['MetadataOwner']+('.#ctor' if constructor else '.'+row['MetadataName'])
     if types:
         doc+='('+','.join(types)+')'
     if row.get('DocumentationId')!=doc:
@@ -141,6 +209,8 @@ def validate_catalog(catalog):
         key=_member(row)
         if (_reference(row['DefiningReference']),row['ModuleMvid'],row['AssemblyIdentity']) not in refs:
             raise ValueError('Target does not match a catalog reference.')
+        _validate_forwarding(row,refs)
+        _validate_type_identity(row,refs)
         if key in keys or key[:4] in tokens:
             raise ValueError('Duplicate or ambiguous catalog target.')
         keys.add(key)
@@ -158,6 +228,28 @@ def validate_catalog(catalog):
         if g or group in unresolved:
             raise ValueError('Conflicting resolved/unresolved group.')
         unresolved[group]=row['Reason']
+    if 'Hierarchy' in catalog:
+        h=catalog['Hierarchy']
+        if (not isinstance(h,dict) or h.get('Format')!='ExternalClassHierarchy/v1' or
+                any(not isinstance(h.get(k),list) or any(not isinstance(x,str) or not x for x in h[k]) or
+                    h[k]!=sorted(set(h[k])) for k in ('Names','BlockedOwners','ForwardedOwners')) or
+                any(not _identifier(name,MEMBER) or name=='.ctor' for name in h['Names']) or
+                not isinstance(h.get('Owners'),dict)):
+            raise ValueError('Invalid exact class hierarchy inventory.')
+        ref_keys={(key[2],key[1],key[0][1]) for key in refs}
+        blocked=set(h['BlockedOwners']) | set(h['ForwardedOwners'])
+        for owner,value in h['Owners'].items():
+            if (not _identifier(owner,OWNER) or owner in blocked or not isinstance(value,dict) or
+                    (value.get('AssemblyIdentity'),value.get('ModuleMvid'),value.get('ReferenceSha256')) not in ref_keys or
+                    not isinstance(value.get('DeclaredNames'),list) or
+                    any(not isinstance(name,str) or name not in h['Names'] for name in value['DeclaredNames']) or
+                    value['DeclaredNames']!=sorted(set(value['DeclaredNames']))):
+                raise ValueError('Hierarchy owner is not a proved reference declaration.')
+            base=value.get('Base')
+            if base is not None and (not isinstance(base,dict) or not _identifier(base.get('MetadataOwner'),OWNER) or
+                                     not isinstance(base.get('AssemblyIdentity'),str) or not base['AssemblyIdentity'] or
+                                     type(base.get('SameModule')) is not bool):
+                raise ValueError('Invalid declared base identity.')
     if not groups and not unresolved:
         raise ValueError('Catalog has no requested groups.')
     return groups,unresolved
@@ -168,8 +260,14 @@ class ExternalUsageCollector:
         self.catalog=copy.deepcopy(catalog)
         groups,self.unresolved=validate_catalog(self.catalog)
         self._groups={k:tuple(v) for k,v in groups.items()}
-        self._names={kind:{row['MetadataName'] for row in self.catalog['Members'] if row['Kind']==kind}
-                     for kind in ('Method','Property')}
+        self._names={kind:{row['MetadataName'] for row in self.catalog['Members'] if row['Kind']==kind and
+                           row['MetadataName']!='.ctor'} for kind in ('Method','Property')}
+        self._names['Constructor']={row['MetadataName'] for row in self.catalog['Members']
+                                    if row.get('Constructor') is True}
+        self._hierarchy=None
+        if 'Hierarchy' in self.catalog:
+            from csharp_external_inherited import ExternalPropertyHierarchy
+            self._hierarchy=ExternalPropertyHierarchy(self.catalog)
         self._targets=tuple(self.catalog['Members'])
         self._ids={identity(row):i for i,row in enumerate(self._targets)}
         self._edges=set()
@@ -187,6 +285,10 @@ class ExternalUsageCollector:
         rows=self._groups.get((owner,name),())
         return tuple(copy.deepcopy(row) for row in rows if kind is None or row['Kind']==kind)
 
+    def inherited_property(self,owner,name,source_types=()):
+        row=self._hierarchy.property(owner,name,source_types) if self._hierarchy is not None else None
+        return copy.deepcopy(row) if row is not None else None
+
     def requested(self,name,kind):
         return name in self._names.get(kind,())
 
@@ -197,8 +299,11 @@ class ExternalUsageCollector:
         if type(line) is not int or type(column) is not int or min(line,column)<1:
             raise ValueError('Invalid usage coordinate.')
         _file(file)
-        if (operation not in OPS or
-                (row['Kind']=='Method') != (operation=='Invocation') or
+        constructor=row.get('Constructor') is True
+        expected=(operation=='Read' and row.get('RequiredParameters') is True and row.get('NominalParameters')==[]
+                  if constructor else operation=='Invocation' if row['Kind']=='Method'
+                  else operation in ('Read','Write','ReadWrite'))
+        if (operation not in OPS or not expected or
                 operation in ('Write','ReadWrite') and not row.get('SetterIsPublic')):
             raise ValueError('Incompatible usage operation.')
         coordinate=(file,line,column)
@@ -210,7 +315,14 @@ class ExternalUsageCollector:
 
     def observe(self,node,method,owner,raw,projected,codec,bindings,aliases,file,name,kind):
         from csharp_syntax import source_position
-        if kind=='Method':
+        if kind=='Constructor':
+            from csharp_external_constructor_binding import bind_external_constructor
+            selected=bind_external_constructor(node,method,owner,projected,codec,bindings,aliases,self)
+            row,anchor=selected if selected else (None,None)
+            operation='Read'
+            if row is not None and (anchor!=name or anchor.type!='new'):
+                raise ValueError('Constructor proof changed the exact new-keyword anchor.')
+        elif kind=='Method':
             from csharp_external_method_binding import bind_external_invocation
             row=bind_external_invocation(node,method,owner,projected,codec,bindings,aliases,self)
             operation='Invocation'
@@ -309,12 +421,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
-    catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests)
+    catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
+                                    inheritance_names=inheritance_names,nominal_properties=nominal_properties,
+                                    resolve_forwarders=resolve_forwarders)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:
@@ -342,6 +456,10 @@ def validate_sidecar(data):
     observed=sorted(_reference(r['DefiningReference']) for r in collector.catalog['References'])
     if expected!=observed:
         raise ValueError('Sidecar catalog/physical reference evidence differs.')
+    if any('global' not in r[2] for r in inputs) and any(
+            'ForwardingChains' in row or 'ForwardingChains' in (row.get('ReturnTypeIdentity') or {})
+            for row in collector.catalog['Members']):
+        raise ValueError('Forwarded proof cannot use an alias-only compiler reference universe.')
     files={_file(f) for f in data['SourceFiles']}
     if len(files)!=len(data['SourceFiles']) or list(sorted(files))!=data['SourceFiles']:
         raise ValueError('Invalid source file inventory.')

@@ -1,5 +1,8 @@
 """Opt-in ordinary direct CLI method selection; never changes V2 edges."""
+import re
+
 from csharp_scalar_binding import positional_literal_arguments
+from csharp_receiver_binding import local_names, anonymous_shadows
 
 # Intrinsic aliases only. Exclude native integers, dynamic, nullable, generic,
 # array and nominal-conversion arguments from this first exact binding mode.
@@ -15,11 +18,11 @@ SCALARS = {
 CLR_TO_SCALAR = {value: key for key, value in SCALARS.items()}
 
 
-def bind_external_scalar_method(catalog, reference, name, argument_types):
-    """Select one exact all-identity, fixed-arity public instance signature.
+def bind_external_scalar_method(catalog, reference, name, argument_types, static=False):
+    """Select one exact all-identity, fixed-arity public ordinary signature.
 
     A complete direct declared group proves no inherited or extension
-    candidate can win over an applicable ordinary instance method. No
+    candidate can win over an applicable ordinary direct method. No
     fallback to inherited groups or conversion-based overload selection.
     """
     if argument_types is None or any(value not in CLR_TO_SCALAR for value in argument_types):
@@ -30,10 +33,72 @@ def bind_external_scalar_method(catalog, reference, name, argument_types):
                        row.get('MetadataOwner') != reference or row.get('MetadataName') != name
                        for row in rows):
         return None
+    # Same-owner CLI TypeDef signatures are supported only as exact
+    # static method declarations. Arguments remain intrinsic-only; a
+    # nominal formal is retained as a competitor, never a conversion.
+    for row in rows:
+        nominal = {value for value in [row.get('ReturnType'), *row['ParameterTypes']]
+                   if value not in CLR_TO_SCALAR and value not in ('System.Void', 'System.IntPtr', 'System.UIntPtr')}
+        if nominal:
+            token = row.get('SelfTypeToken')
+            if (not static or nominal != {reference} or row.get('IsStatic') is not True or
+                    type(token) is not int or not 0x02000001 <= token <= 0x02ffffff or
+                    row.get('SelfTypeKind') not in ('class', 'struct')):
+                return None
+    self_identities = {(row.get('SelfTypeToken'), row.get('SelfTypeKind')) for row in rows
+                       if 'SelfTypeToken' in row}
+    if len(self_identities) > 1:
+        return None
     # The catalog rejects unsupported signatures. Block even a same-shape
     # static competitor rather than trying to prove language-specific hiding.
     matches = [row for row in rows if tuple(row['ParameterTypes']) == tuple(argument_types)]
-    return matches[0] if len(matches) == 1 and matches[0].get('IsStatic') is False else None
+    return matches[0] if len(matches) == 1 and matches[0].get('IsStatic') is static else None
+
+
+def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases):
+    """Exact keyword/global:: qualifier, or an unshadowed simple CLI type."""
+    if not node or node.has_error or not method or method.has_error:
+        return None
+    text = raw[node.start_byte:node.end_byte].decode(codec)
+    if node.type == 'predefined_type':
+        reference = SCALARS.get(text)
+    elif node.type in ('member_access_expression', 'alias_qualified_name') and re.fullmatch(
+            r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', text, flags=re.ASCII):
+        reference = text[8:]
+    elif node.type == 'identifier':
+        # Only ordinary top-level source classes, no partial/unknown external
+        # base search or nested source type lookup. The declaration prepass
+        # inventories all ordinary fields/properties/events/method groups.
+        if (not re.fullmatch(r'[A-Za-z_]\w*', text, flags=re.ASCII) or
+                method.type not in ('method_declaration', 'constructor_declaration') or
+                owner not in bindings.classes or owner in bindings.base_types or
+                owner in bindings.incomplete_type_bases or '+' in owner or '`' in owner or
+                text in bindings.simple_type_names or text in bindings.global_aliases or
+                bindings.static_imports(method) or bindings.global_static_import):
+            return None
+        local, anonymous = local_names(method, raw, codec), anonymous_shadows(node, method, raw, codec)
+        if local is None or anonymous is None or text in local or text in anonymous:
+            return None
+        current = node.parent
+        while current:
+            if text in aliases.get(current.id, {}):
+                return None
+            current = current.parent
+        if (bindings.receiver(node, method, owner, raw, codec, aliases) or
+                not bindings.unshadowed_qualifier(owner, text, require_type_name=False) or
+                not bindings.external_extension_safe((owner, 'external::System.Object'), text) or
+                not bindings.external_nested_type_absent((owner, 'external::System.Object'), text)):
+            return None
+        found = bindings.reference(node, owner, method, raw, codec, aliases)
+        if not found or not found[1].startswith('external::'):
+            return None
+        reference = found[1][10:]
+    else:
+        return None
+    if (reference and reference not in bindings.types and
+            bindings.external_types.get(reference, (None,))[0] in ('class', 'struct')):
+        return reference
+    return None
 
 
 def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases, catalog):
@@ -49,12 +114,14 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     name = function.child_by_field_name('name')
     if not receiver or not name or name.type != 'identifier':
         return None
-    # Keep the first supported scope strictly ordinary direct lexical values.
-    # No method group, type-name/static access, implicit receiver, conditional
-    # access, inferred var, casts, or generic type-slot substitution.
-    if receiver.type != 'identifier':
-        return None
-    reference = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
+    # Direct lexical receiver or exact unshadowed static type only. No method
+    # groups, conditional access, inferred var, casts or generic slots.
+    reference = (declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
+                 if receiver.type == 'identifier' else None)
+    static = False
+    if not reference:
+        reference = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases)
+        static = True
     if not reference:
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -71,4 +138,4 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if arguments is None or any(value not in SCALARS for value in arguments):
         return None
     return bind_external_scalar_method(catalog, reference, spelling,
-                                       tuple(SCALARS[value] for value in arguments))
+                                       tuple(SCALARS[value] for value in arguments), static=static)

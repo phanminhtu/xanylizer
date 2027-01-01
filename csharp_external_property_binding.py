@@ -153,6 +153,30 @@ def external_property_operation(node, method, raw, codec):
     return 'Read'
 
 
+def exact_catalog_return_type(row, bindings, catalog):
+    """Accept intrinsic results or explicitly opted-in exact nominal catalog types."""
+    value = row.get('ReturnType')
+    if not isinstance(value, str):
+        return False
+    if value in CATALOG_SCALAR:
+        return 'ReturnTypeIdentity' not in row
+    target = row.get('ReturnTypeIdentity')
+    payload = getattr(catalog, 'catalog', None)
+    if (not isinstance(target, dict) or not isinstance(payload, dict) or
+            payload.get('NominalProperties') is not True or target.get('MetadataOwner') != value or
+            target.get('Attribution') != 'exact' or type(target.get('MetadataToken')) is not int or
+            target['MetadataToken'] >> 24 != 2 or not target['MetadataToken'] & 0xffffff or
+            external_owner('@external::' + value, bindings) != value):
+        return False
+    if bindings.external_types[value][0] != target.get('TypeKind'):
+        return False
+    # The nested TypeDef assertion must refer to a cataloged exact binary,
+    # not merely a matching type spelling in reference_types().
+    return any(all(reference.get(key) == target.get(key) for key in
+                   ('DefiningReference', 'AssemblyIdentity', 'ModuleMvid'))
+               for reference in payload.get('References', ()))
+
+
 def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog):
     """Return (exact catalog row, Read/Write/ReadWrite) or abstain."""
     if not access_node or access_node.type != 'member_access_expression' or access_node.has_error:
@@ -162,16 +186,31 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
         return None
     actual = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
     name = spelling(member, raw, codec)
+    if (not actual and name and getattr(bindings, 'external_source_class_names', None) and
+            name in (getattr(catalog, 'catalog', {}).get('Hierarchy') or {}).get('Names', ())):
+        from csharp_external_source_property import source_external_property_owner
+        actual = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name)
     if not actual or not name:
         return None
     candidates = catalog.members(actual, name)
-    if len(candidates) != 1:
+    inherited = False
+    if not candidates:
+        # Only a separate opt-in exact assembly-scoped class hierarchy
+        # can prove the absence of a nearer declaration. An unknown
+        # direct group or unverified base path must never be guessed.
+        resolver = getattr(catalog, 'inherited_property', None)
+        row = resolver(actual, name, bindings.types) if resolver else None
+        if row is None:
+            return None
+        inherited = True
+    elif len(candidates) == 1:
+        row = candidates[0]
+    else:
         return None
-    row = candidates[0]
-    if (row.get('MetadataOwner') != actual or row.get('MetadataName') != name or
+    if (not inherited and row.get('MetadataOwner') != actual or row.get('MetadataName') != name or
             row.get('Kind') != 'Property' or row.get('Attribution') != 'exact' or
             row.get('IsStatic') is not False or row.get('ParameterTypes') != [] or
-            row.get('ReturnType') not in CATALOG_SCALAR or
+            not exact_catalog_return_type(row, bindings, catalog) or
             type(row.get('MetadataToken')) is not int or row['MetadataToken'] >> 24 != 0x17 or
             type(row.get('GetterMetadataToken')) is not int or row['GetterMetadataToken'] >> 24 != 6):
         return None

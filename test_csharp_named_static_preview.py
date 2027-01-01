@@ -71,12 +71,12 @@ class IndexedStaticNamedPreviewTests(unittest.TestCase):
 
     def test_regions_are_not_conditional_projection(self):
         target=TARGET.replace('public static class Notice {','public static class Notice {\n#region Messages').replace(
-            'public static bool YesNo(string message) => true;','public static bool YesNo(string message) => true;\n#endregion')
+            'public static bool YesNo(string message) => true;','public static bool YesNo(string message) => true;\n#endregion Messages')
         with tempfile.TemporaryDirectory() as d:
             project,export,index,_=self.fixture(d,target=target)
             result=indexed_named_preview(project,export,'Reader.cs',index)
             self.assertEqual(len(result['edits']),3,result)
-        target=target.replace('#region Messages','#if DEBUG').replace('#endregion','#endif')
+        target=target.replace('#region Messages','#if DEBUG').replace('#endregion Messages','#endif')
         with tempfile.TemporaryDirectory() as d:
             project,export,index,_=self.fixture(d,target=target)
             result=indexed_named_preview(project,export,'Reader.cs',index)
@@ -98,7 +98,9 @@ class IndexedStaticNamedPreviewTests(unittest.TestCase):
         from csharp_index_evidence import compiler_evidence
         from python_index import evaluate_project
         with tempfile.TemporaryDirectory() as d:
-            project,export,_,raw=self.fixture(d)
+            target=TARGET.replace('public static class Notice {','public static class Notice {\n#region Messages').replace(
+                'public static bool YesNo(string message) => true;','public static bool YesNo(string message) => true;\n#endregion Messages')
+            project,export,_,raw=self.fixture(d,target=target)
             root=project.parent
             dll=Path(os.environ['XANYLIZER_TEST_DLL']).resolve()
             env=dict(os.environ,XANYLIZER_UPDATE_AGENTS='0',XANYLIZER_CSHARP_CACHE='0')

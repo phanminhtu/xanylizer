@@ -96,6 +96,79 @@ class ExternalUsageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.finish()
 
+    def test_constructor_identity_read_only_and_nominal_competitor_abstention(self):
+        catalog=copy.deepcopy(self.collector.catalog)
+        row=copy.deepcopy(catalog['Members'][0])
+        row.update(MetadataName='.ctor',DocumentationId='M:Example.Thing.#ctor(System.Int32)',
+                   MetadataToken=0x0600abcd,ReturnType='System.Void',ParameterTypes=['System.Int32'],
+                   RequiredParameters=True,Constructor=True,NominalParameters=[])
+        nominal=copy.deepcopy(row)
+        nominal.update(MetadataToken=0x0600abce,ParameterTypes=['Example.Other'],
+                       DocumentationId='M:Example.Thing.#ctor(Example.Other)',NominalParameters=[0])
+        catalog['Members'] += [row,nominal]
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(row,'Case.cs',1,1,'Read')
+        for target,op in ((row,'Invocation'),(row,'Write'),(nominal,'Read')):
+            with self.assertRaises(ValueError):
+                collector.add(target,'Case.cs',1,1,op)
+        for key,value in (('Constructor',False),('IsStatic',True),('ReturnType','System.Int32'),
+                          ('NominalParameters',[0]),('DocumentationId','M:Example.Thing..ctor(System.Int32)')):
+            changed=copy.deepcopy(catalog)
+            changed['Members'][-2][key]=value
+            with self.assertRaises(ValueError):
+                ExternalUsageCollector(changed)
+
+    def test_forwarder_and_nominal_type_proofs_require_exact_physical_chain(self):
+        catalog=copy.deepcopy(self.collector.catalog)
+        prop=next(row for row in catalog['Members'] if row['Kind']=='Property')
+        real=copy.deepcopy(catalog['References'][0])
+        facade=copy.deepcopy(real)
+        facade['DefiningReference']['FileName']='Facade.dll'
+        facade['DefiningReference']['Sha256']='f'*64
+        facade['ModuleMvid']='98765432-1234-4321-1234-123456789abc'
+        facade['AssemblyIdentity']='Facade, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'
+        catalog['References'].append(facade)
+        proof={'ForwardedVia':[facade['AssemblyIdentity']],'ForwardingChains':[[facade,real]]}
+        prop.update(proof)
+        prop['ReturnType']='Example.Struct'
+        prop['ReturnTypeIdentity']={**real,'MetadataOwner':'Example.Struct','MetadataToken':0x02001234,
+                                    'TypeKind':'struct','Attribution':'exact',**copy.deepcopy(proof)}
+        ExternalUsageCollector(catalog)
+        for mutation in ('unknown_origin','wrong_endpoint','cycle','wrong_via','wrong_type_token','wrong_type_owner',
+                         'wrong_type_reference','wrong_nested_chain'):
+            changed=copy.deepcopy(catalog)
+            target=next(row for row in changed['Members'] if row['Kind']=='Property')
+            if mutation=='unknown_origin': target['ForwardingChains'][0][0]['ModuleMvid']='aaaaaaaa-1234-4321-1234-123456789abc'
+            elif mutation=='wrong_endpoint': target['ForwardingChains'][0][-1]=copy.deepcopy(facade)
+            elif mutation=='cycle': target['ForwardingChains'][0].insert(1,copy.deepcopy(facade))
+            elif mutation=='wrong_via': target['ForwardedVia']=['Other']
+            elif mutation=='wrong_type_token': target['ReturnTypeIdentity']['MetadataToken']=0x06001234
+            elif mutation=='wrong_type_owner': target['ReturnTypeIdentity']['MetadataOwner']='Example.Other'
+            elif mutation=='wrong_type_reference': target['ReturnTypeIdentity']['DefiningReference']['Sha256']='0'*64
+            else: target['ReturnTypeIdentity']['ForwardingChains'][0][-1]=copy.deepcopy(facade)
+            with self.assertRaises(ValueError):
+                ExternalUsageCollector(changed)
+
+    def test_exact_hierarchy_sidecar_fallback_never_guesses_hidden_group(self):
+        catalog=copy.deepcopy(self.collector.catalog)
+        real=catalog['References'][0]
+        info={'AssemblyIdentity':real['AssemblyIdentity'],'ModuleMvid':real['ModuleMvid'],
+              'ReferenceSha256':real['DefiningReference']['Sha256']}
+        catalog['Hierarchy']={'Format':'ExternalClassHierarchy/v1','Names':['Size'],
+            'Owners':{'Example.Thing':{**info,'DeclaredNames':['Size'],'Base':None},
+                      'Example.Derived':{**info,'DeclaredNames':[],'Base':{'MetadataOwner':'Example.Thing',
+                                         'AssemblyIdentity':real['AssemblyIdentity'],'SameModule':True}}},
+            'BlockedOwners':[],'ForwardedOwners':[]}
+        collector=ExternalUsageCollector(catalog)
+        self.assertEqual(collector.inherited_property('Example.Derived','Size')['MetadataOwner'],'Example.Thing')
+        self.assertIsNone(collector.inherited_property('Example.Derived','Read'))
+        modified=copy.deepcopy(catalog)
+        modified['Hierarchy']['Owners']['Example.Derived']['DeclaredNames']=['Size']
+        self.assertIsNone(ExternalUsageCollector(modified).inherited_property('Example.Derived','Size'))
+        modified['Hierarchy']['Owners']['Example.Derived']['ReferenceSha256']='0'*64
+        with self.assertRaises(ValueError):
+            ExternalUsageCollector(modified)
+
     def test_default_index_unchanged_opt_in_does_not_publish(self):
         from csharp_syntax_index import build_index
         # Hook ownership and no-output behavior tested independently of

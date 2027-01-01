@@ -78,7 +78,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             # All other preprocessor syntax remains outside this mode.
             if tree.root_node.has_error or any(n.type.startswith('preproc_') and not (
                     n.type in ('preproc_region','preproc_endregion') or
-                    n.type == 'preproc_arg' and n.parent and n.parent.type == 'preproc_region')
+                    n.type == 'preproc_arg' and n.parent and n.parent.type in ('preproc_region','preproc_endregion'))
                     for n in nodes(tree.root_node)):
                 documents[name] = raw, codec, None
             else:
@@ -123,24 +123,52 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
         anchor_cache[key] = matches[0] if len(matches) == 1 else None
         return anchor_cache[key]
 
-    def ordinary_parameters(method, source, encoding):
+    def positional_parameters(method, source, encoding, allow_optional=False):
         params = method.child_by_field_name('parameters')
         if (not params or any(c.type in ('type_parameter_list','explicit_interface_specifier') for c in method.named_children) or
                 any(c.type == 'params' for c in params.children)):
             return None
-        result = []
+        result, optional_seen = [], False
         for param in params.named_children:
             if param.type == 'comment':
                 continue
             kind, name = param.child_by_field_name('type'),param.child_by_field_name('name')
-            if (param.type != 'parameter' or not kind or not name or name.type != 'identifier' or
-                    [c for c in param.children if c.type != 'comment'] != [kind,name]):
+            children = [c for c in param.children if c.type != 'comment']
+            if param.type != 'parameter' or not kind or not name or name.type != 'identifier':
                 return None
+            optional = False
+            if children != [kind,name]:
+                if (not allow_optional or len(children) != 4 or children[:2] != [kind,name] or
+                        children[2].type != '=' or not children[3].is_named):
+                    return None
+                value = children[3]
+                # Only transparent literal/default optional declarations,
+                # never opaque constant expressions or attributes/modifiers.
+                literal = value.type in ('integer_literal','real_literal','boolean_literal','character_literal',
+                    'string_literal','verbatim_string_literal','raw_string_literal','null_literal','default_expression','default_literal')
+                if value.type == 'prefix_unary_expression':
+                    parts = [c for c in value.children if c.type != 'comment']
+                    literal = (len(parts) == 2 and parts[0].type in ('+','-') and
+                               parts[1].type in ('integer_literal','real_literal'))
+                if not literal:
+                    return None
+                optional = True
+            if optional_seen and not optional:
+                return None
+            optional_seen |= optional
             spelling = text(name,source,encoding)
             if not spelling.removeprefix('@').isidentifier():
                 return None
-            result.append((text(kind,source,encoding),spelling,kind))
-        return result if len({n.removeprefix('@') for _,n,_ in result}) == len(result) else None
+            result.append((text(kind,source,encoding),spelling,kind,optional))
+        return result if len({n.removeprefix('@') for _,n,_,_ in result}) == len(result) else None
+
+    def ordinary_parameters(method, source, encoding):
+        result = positional_parameters(method,source,encoding)
+        return [p[:3] for p in result] if result is not None else None
+
+    def accepts_positional_count(signature,count):
+        return (signature is not None and count <= len(signature) and
+                all(p[3] for p in signature[count:]))
 
     def literal_kind(node):
         if node.type in ('integer_literal','real_literal'):
@@ -166,12 +194,14 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 continue
             function = call.child_by_field_name('function')
             receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
-            member = function.child_by_field_name('name') if receiver else None
+            own_unqualified = bool(function and function.type == 'identifier')
+            member = function if own_unqualified else function.child_by_field_name('name') if receiver else None
             args = call.child_by_field_name('arguments')
             rows = [c for c in args.named_children if c.type != 'comment'] if args else []
             if not rows:
                 continue
-            if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            if (not own_unqualified and (not receiver or receiver.type != 'identifier') or
+                    not member or member.type != 'identifier'):
                 skip('unsupported_call_shape')
                 continue
             # The explicit instance-parameter route remains confined to a
@@ -195,11 +225,21 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 skip('unverified_caller_or_receiver')
                 continue
             parameters = {n.removeprefix('@'):(t,k) for t,n,k in formal}
-            receiver_name = text(receiver).removeprefix('@')
-            static_qualifier = receiver_name not in parameters
-            if not static_qualifier and (not block or block.type != 'block' or method.child_by_field_name('body') != block):
+            receiver_name = text(member if own_unqualified else receiver).removeprefix('@')
+            static_qualifier = not own_unqualified and receiver_name not in parameters
+            if not own_unqualified and not static_qualifier and (not block or block.type != 'block' or method.child_by_field_name('body') != block):
                 skip('unsupported_scope')
                 continue
+            static_caller = any(c.type == 'modifier' and text(c) == 'static' for c in method.named_children)
+            if own_unqualified:
+                # An exactly indexed own method may have a
+                # same-named inherited method, but with an applicable
+                # own identity prefix signature it wins ordinary lookup. Reject
+                # all local/delegate/opaque lexical blockers first.
+                names = local_names(method,raw,codec)
+                if names is None or receiver_name in names:
+                    skip('own_method_lexical_shadow_or_static_context')
+                    continue
             if static_qualifier:
                 # Do not reinterpret a value, field, nested type or method
                 # as a source type qualifier. Check every lexical blocker,
@@ -247,11 +287,11 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             source_symbol = source_refs[0].get('symbol') or {}
             target_type = source_symbol.get('type')
             if (source_symbol.get('kind') != 'Method' or target_type not in type_entries or
-                    target_type == caller_owner or any(c in target_type for c in ('+',chr(96),'<')) or
+                    (target_type == caller_owner) != own_unqualified or any(c in target_type for c in ('+',chr(96),'<')) or
                     target_type.startswith('file:')):
                 skip('unsupported_target')
                 continue
-            receiver_type = receiver_name if static_qualifier else parameters[receiver_name][0]
+            receiver_type = receiver_name if static_qualifier or own_unqualified else parameters[receiver_name][0]
             # Exact global qualification or a simple source type in the
             # caller's own namespace. The latter excludes inherited/nested
             # type lookup and aliases in this file.
@@ -262,7 +302,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                               not any(n.type == 'using_directive' and '=' in text(n) for n in nodes(tree.root_node)) and
                               not any(n.type in TYPE_DECLARATIONS and n != caller and
                                       text(n.child_by_field_name('name')) == receiver_type for n in nodes(caller)))
-            if receiver_type != 'global::' + target_type and not same_namespace:
+            if not own_unqualified and receiver_type != 'global::' + target_type and not same_namespace:
                 skip('unverified_static_receiver_type')
                 continue
             target_refs = references(target_type,member)
@@ -305,20 +345,22 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             name = text(target_method.child_by_field_name('name'),target_raw,target_codec).removeprefix('@')
             if (not target_class_anchor or len(declarations) != 1 or len(declarations[0].get('declarations',[])) != 1 or
                     'partial' in target_modifiers or not group or name != text(member).removeprefix('@') or
-                    'public' not in modifiers or modifiers & {'override','abstract','partial','extern'}):
+                    not own_unqualified and 'public' not in modifiers or modifiers & {'override','abstract','partial','extern'}):
                 skip('incomplete_or_competing_source_group')
                 continue
             group_methods = [n for n in target_class.child_by_field_name('body').named_children
                              if n.type == 'method_declaration' and text(n.child_by_field_name('name'),target_raw,target_codec).removeprefix('@') == name]
             if not static_qualifier:
-                if ('static' in modifiers or len(group) != 1 or group[0]['id'] != target_id or len(group_methods) != 1):
+                if (own_unqualified and (target_class_anchor != caller_anchor or static_caller and 'static' not in modifiers) or
+                        not own_unqualified and 'static' in modifiers or
+                        len(group) != 1 or group[0]['id'] != target_id or len(group_methods) != 1):
                     skip('incomplete_or_competing_source_group')
                     continue
             else:
                 # A complete source static class group can contain
-                # differently arity-sized overloads. Only a single full
-                # required positional signature of this arity is accepted;
-                # all other ordinary methods are provably inapplicable.
+                # overloads with different required/optional counts.
+                # Exactly one ordinary signature must accept this many
+                # positionals; all others are provably inapplicable.
                 if ('static' not in target_modifiers or 'static' not in modifiers or
                         len(group_methods) != len(group) or target_id not in {r['id'] for r in group}):
                     skip('incomplete_or_competing_static_group')
@@ -333,12 +375,12 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 applicable, complete = [], True
                 for candidate in group_methods:
                     candidate_modifiers = {text(c,target_raw,target_codec) for c in candidate.named_children if c.type == 'modifier'}
-                    candidate_signature = ordinary_parameters(candidate,target_raw,target_codec)
+                    candidate_signature = positional_parameters(candidate,target_raw,target_codec,allow_optional=True)
                     if (not {'public','static'} <= candidate_modifiers or
                             candidate_modifiers & {'override','abstract','partial','extern'} or candidate_signature is None):
                         complete = False
                         break
-                    if len(candidate_signature) == len(rows):
+                    if accepts_positional_count(candidate_signature,len(rows)):
                         applicable.append(candidate)
                 if not complete:
                     skip('incomplete_or_competing_static_group')
@@ -346,11 +388,14 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 if len(applicable) != 1 or applicable[0] != target_method:
                     skip('static_same_arity_competitor')
                     continue
-            signature = ordinary_parameters(target_method,target_raw,target_codec)
-            if signature is None or [t for t,_,_ in signature] != kinds or any(k.type != 'predefined_type' for _,_,k in signature):
+            signature = positional_parameters(target_method,target_raw,target_codec,
+                                              allow_optional=own_unqualified or static_qualifier)
+            if (not accepts_positional_count(signature,len(rows)) or
+                    [t for t,_,_,_ in signature[:len(rows)]] != kinds or
+                    any(k.type != 'predefined_type' for _,_,k,_ in signature[:len(rows)])):
                 skip('unsupported_or_nonidentity_signature')
                 continue
-            edits.extend({'byte':arg.start_byte,'text':formal_name + ': '} for arg,(_,formal_name,_) in zip(rows,signature))
+            edits.extend({'byte':arg.start_byte,'text':formal_name + ': '} for arg,(_,formal_name,_,_) in zip(rows,signature))
 
     # Every source file actually opened is hash checked again; the verified
     # index stamp must remain stable during preview.

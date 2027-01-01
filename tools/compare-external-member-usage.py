@@ -78,6 +78,38 @@ def identity(row, *, oracle=False):
     return (ref[2], ref[3], token, kind, string(row, "MetadataOwner")), ref
 
 
+def constructor_row(row):
+    return row.get("Kind") == "Method" and row.get("MetadataName") == ".ctor"
+
+
+def validate_constructor(row):
+    """Explicit constructor proof is isolated from ordinary method Read."""
+    if not constructor_row(row):
+        require(row.get("Constructor") is not True, "Constructor flag on non-constructor target")
+        return
+    arguments = row.get("ParameterTypes")
+    nominal = row.get("NominalParameters")
+    require(row.get("Constructor") is True and row.get("RequiredParameters") is True and
+            row.get("IsStatic") is False and row.get("ReturnType") == "System.Void" and
+            isinstance(arguments, list) and all(isinstance(value, str) and value for value in arguments) and
+            isinstance(nominal, list) and all(type(index) is int and 0 <= index < len(arguments) for index in nominal)
+            and nominal == sorted(set(nominal)), "Invalid exact constructor proof")
+    doc = "M:" + string(row, "MetadataOwner") + ".#ctor"
+    if arguments:
+        doc += "(" + ",".join(arguments) + ")"
+    require(row.get("DocumentationId") == doc, "Constructor documentation identity mismatch")
+
+
+def valid_operation(row, operation, *, oracle=False):
+    if constructor_row(row):
+        # Roslyn records explicit object creation as constructor Read at
+        # the new keyword. Unknown/attribute artifacts remain separate.
+        return (operation == "Read" and row.get("IsStatic") is False and
+                (oracle and row.get("GenericArity") == 0 and row.get("IsExtension") is False or
+                 not oracle and row.get("Constructor") is True))
+    return operation in SUPPORTED_OPERATIONS.get(row.get("Kind"), set())
+
+
 def position(row, target_count):
     file = string(row, "File")
     path = PurePosixPath(file)
@@ -99,7 +131,7 @@ def describe(key, target=None):
     return result
 
 
-def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
+def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=None):
     require(type(limit) is int and limit >= 0, "Invalid example limit")
     require(isinstance(oracle, dict) and oracle.get("Schema") == 1, "Unsupported oracle schema")
     require(isinstance(usage, dict) and usage.get("Format") == "ExternalMemberUsage/v1", "Unsupported usage schema")
@@ -172,6 +204,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
     catalog_names = set()
     for row in members:
         require(row.get("Attribution") == "exact", "Catalog target is not exact")
+        validate_constructor(row)
         key, ref = identity(row)
         require(ref in catalog_refs and not ref[-1] and "global" in ref[-2], "Catalog target lacks eligible reference evidence")
         require(key not in catalog_ids and key[:4] not in seen_tokens, "Duplicate or ambiguous catalog identity")
@@ -179,12 +212,12 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
         catalog_ids[key] = row
         catalog_names.add((string(row, "MetadataOwner"), string(row, "MetadataName")))
         target_ids.append(key)
-    unresolved_names = set()
+    unresolved_names = {}
     for row in rows(catalog, "Unresolved"):
         name = (string(row, "MetadataOwner"), string(row, "MetadataName"))
         require(name not in catalog_names, "Catalog member both supported and unresolved")
-        string(row, "Reason")
-        unresolved_names.add(name)
+        require(name not in unresolved_names, "Duplicate unresolved catalog group")
+        unresolved_names[name] = string(row, "Reason")
 
     oracle_targets = rows(oracle, "Targets")
     oracle_ids = []
@@ -221,10 +254,11 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
     oracle_unknown_coordinates = set()
     oracle_classes = defaultdict(set)
     raw_oracle = rows(oracle, "Positions")
+    detailed = [] if detail_hook is not None else None
     for row in raw_oracle:
         pos, target = position(row, len(oracle_targets))
         key, classification, info = oracle_ids[target]
-        valid_op = pos[3] in SUPPORTED_OPERATIONS.get(info.get("Kind"), set())
+        valid_op = valid_operation(info, pos[3], oracle=True)
         if not valid_op:
             classification = "unsupported_operation"
         if key is not None:
@@ -241,6 +275,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
         oracle_classes[classification].add((pos, key if key is not None else target))
         if classification == "supported_exact_target":
             expected.add((pos, key))
+        if detailed is not None:
+            detailed.append((pos, target, key, classification, info))
 
     emitted = set()
     raw_usage = rows(usage, "Positions")
@@ -248,7 +284,9 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
         pos, target = position(row, len(target_ids))
         require(pos[0] in source_files, "Python usage outside compiler source inventory")
         key = target_ids[target]
-        require(pos[3] in SUPPORTED_OPERATIONS[key[3]], "Unsupported Python emitted operation")
+        require(valid_operation(catalog_ids[key], pos[3]), "Unsupported Python emitted operation")
+        require(not constructor_row(catalog_ids[key]) or not catalog_ids[key]["NominalParameters"],
+                "Python constructor emission uses unsupported nominal parameter")
         require(pos[3] not in ("Write","ReadWrite") or catalog_ids[key].get("SetterIsPublic") is True,
                 "Python property write lacks public setter proof")
         edge = (pos, key)
@@ -267,6 +305,22 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
             unverified.add((pos, key))
         else:
             wrong.add((pos, key))
+    if detail_hook is not None:
+        # Preserve every raw Roslyn position-target row, including distinct
+        # constructed target ordinals for the same normalized exact identity.
+        # The callback sees the identical classification and join used above;
+        # it must not recompute a broader/narrower coverage denominator.
+        for pos, target, key, classification, info in detailed:
+            if classification == "supported_exact_target":
+                cause = "matched" if (pos, key) in matched else "supported_missing"
+            else:
+                cause = classification
+            reason = unresolved_names.get((info["MetadataOwner"], info["MetadataName"]))
+            detail_hook("oracle", pos, target, key, info, cause, reason)
+        target_index = {key: i for i, key in enumerate(target_ids)}
+        for cause, edges in (("wrong_python_emission", wrong), ("unverified_python_emission", unverified)):
+            for pos, key in sorted(edges):
+                detail_hook("python_only", pos, target_index[key], key, catalog_ids[key], cause, None)
     def examples(edges):
         return [describe(pos, key) for pos, key in sorted(edges)[:limit or None]]
     return {

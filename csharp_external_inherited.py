@@ -1,0 +1,107 @@
+"""Optional exact public external class property ancestry.
+
+A direct declaration name, including an inaccessible/unsupported one, is
+a hard blocker. Source names, ambiguous owners, forwarded owners, unknown
+base identity and nonpublic/generic/nested owners are never guessed.
+"""
+from csharp_external_catalog import OWNER, MEMBER, _assembly_display
+
+
+def make_hierarchy(parsed, names):
+    owners, blocked, forwarded = {}, set(), set()
+    identity_counts = {}
+    for reference, _ in parsed:
+        identity = reference['AssemblyIdentity']
+        identity_counts[identity] = identity_counts.get(identity, 0) + 1
+    for reference, payload in parsed:
+        forwarded.update(payload['hierarchy_forwarded'])
+        blocked.update(payload['hierarchy_blocked'])
+        for owner, info in payload['hierarchy'].items():
+            # AssemblyRef identity must select one physical reference.
+            # Even disjoint type inventories from the same assembly
+            # identity cannot prove which physical input the CLR chose.
+            if identity_counts[reference['AssemblyIdentity']] != 1:
+                blocked.add(owner)
+                continue
+            if owner in owners:
+                blocked.add(owner)
+                continue
+            base = info.get('base')
+            owners[owner] = {'AssemblyIdentity': reference['AssemblyIdentity'],
+                             'ModuleMvid': reference['ModuleMvid'],
+                             'ReferenceSha256': reference['DefiningReference']['Sha256'],
+                             'DeclaredNames': info['declared'],
+                             'Base': {'MetadataOwner': base['owner'],
+                                      'AssemblyIdentity': _assembly_display(base['assembly']),
+                                      'SameModule': base['same_module']} if base else None}
+    for owner in blocked | forwarded:
+        owners.pop(owner, None)
+    return {'Format': 'ExternalClassHierarchy/v1', 'Names': sorted(names),
+            'Owners': owners, 'BlockedOwners': sorted(blocked), 'ForwardedOwners': sorted(forwarded)}
+
+
+class ExternalPropertyHierarchy:
+    """Resolve only a requested exact declaration through a proved base chain."""
+
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.hierarchy = catalog.get('Hierarchy')
+        if not isinstance(self.hierarchy, dict) or self.hierarchy.get('Format') != 'ExternalClassHierarchy/v1':
+            self.hierarchy = None
+        self.groups = {}
+        for row in catalog.get('Members', ()):
+            self.groups.setdefault((row.get('MetadataOwner'), row.get('MetadataName')), []).append(row)
+        self.references = set()
+        for row in catalog.get('References', ()):
+            ref = row.get('DefiningReference', {})
+            if not ref.get('EmbedInteropTypes') and 'global' in ref.get('Aliases', ()):
+                self.references.add((row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')))
+
+    def property(self, actual, name, source_types=()):
+        h = self.hierarchy
+        if (not h or not isinstance(actual, str) or not OWNER.fullmatch(actual) or
+                not isinstance(name, str) or not MEMBER.fullmatch(name) or
+                name not in h.get('Names', ()) or not isinstance(h.get('Owners'), dict)):
+            return None
+        current, seen = actual, set()
+        previous = None
+        while current not in seen and len(seen) < 64:
+            if current in source_types or current in h.get('BlockedOwners', ()) or current in h.get('ForwardedOwners', ()):
+                return None
+            seen.add(current)
+            owner = h['Owners'].get(current)
+            if not isinstance(owner, dict):
+                return None
+            identity = (owner.get('AssemblyIdentity'), owner.get('ModuleMvid'), owner.get('ReferenceSha256'))
+            if identity not in self.references:
+                return None
+            if previous is not None:
+                base, prior = previous
+                if (base.get('AssemblyIdentity') != identity[0] or
+                        base.get('SameModule') is True and identity != prior):
+                    return None
+            declared = owner.get('DeclaredNames')
+            if not isinstance(declared, list) or any(not isinstance(x, str) for x in declared):
+                return None
+            if name in declared:
+                # Nearest declaring class wins. An override or hiding
+                # member not in the exact requested catalog cannot be
+                # rebound to the older base symbol.
+                groups = self.groups.get((current, name), ())
+                if len(groups) != 1:
+                    return None
+                row = groups[0]
+                ref = row.get('DefiningReference', {})
+                if (row.get('Kind') != 'Property' or row.get('Attribution') != 'exact' or
+                        row.get('IsStatic') is not False or row.get('ParameterTypes') != [] or
+                        (row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')) != identity):
+                    return None
+                return row
+            base = owner.get('Base')
+            if (not isinstance(base, dict) or not isinstance(base.get('MetadataOwner'), str) or
+                    not OWNER.fullmatch(base['MetadataOwner']) or type(base.get('SameModule')) is not bool or
+                    not isinstance(base.get('AssemblyIdentity'), str)):
+                return None
+            previous = base, identity
+            current = base['MetadataOwner']
+        return None

@@ -112,6 +112,37 @@ class ExternalComparisonTest(unittest.TestCase):
         result=compare(oracle,usage)
         self.assertEqual(result["catalog_identity_conflicts"],1)
 
+    def test_exact_constructor_read_is_not_ordinary_method_read(self):
+        oracle,usage,pos=fixture()
+        ref=usage["Catalog"]["Members"][0]
+        ctor=dict(ref, MetadataName=".ctor", MetadataToken=0x06000009,
+                  DocumentationId="M:Example.Type.#ctor(System.Int32)", Constructor=True,
+                  RequiredParameters=True, ReturnType="System.Void",
+                  ParameterTypes=["System.Int32"], NominalParameters=[])
+        oracle_ctor=dict(ctor, DefiningReference=oracle["Targets"][0]["DefiningReference"],
+                         Attribution="exact_definition_reference", GenericArity=0, IsExtension=False)
+        oracle["Targets"].append(oracle_ctor)
+        oracle["Positions"] += [pos(9,len(oracle["Targets"])-1,"Read"),
+                                pos(10,len(oracle["Targets"])-1,"Unknown"),pos(11,0,"Read")]
+        usage["Catalog"]["Members"].append(ctor)
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-1,"Read"))
+        result=compare(oracle,usage)
+        self.assertEqual(result["matched"],3)
+        self.assertEqual(result["supported_exact_expected"],5)
+        self.assertEqual(result["oracle_position_targets_by_class"]["unsupported_operation"],3)
+        bad=copy.deepcopy(usage)
+        bad["Positions"].append(pos(11,1,"Read"))
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage)
+        bad["Catalog"]["Members"][-1]["Constructor"]=False
+        bad["Targets"]=list(bad["Catalog"]["Members"])
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage)
+        bad["Catalog"]["Members"][-1]["NominalParameters"]=[0]
+        bad["Targets"]=list(bad["Catalog"]["Members"])
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
     def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
         oracle,usage,_=fixture()
         usage["Positions"]=[]

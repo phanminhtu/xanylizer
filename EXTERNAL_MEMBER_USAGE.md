@@ -63,3 +63,5 @@ and source V2 serialization/publication. It does not claim to replace the
 separate full source-index parity gate.
 
 The standalone scripts under `tools/` remain supported. The optional .NET CLI forwards these two commands to the same Python implementation; it is not needed to execute the Python workflow.
+
+Additional opt-in proof modes: `--resolve-forwarders` (exact assembly chain only), `--nominal-properties` (verified return TypeDef identity), and `--inherit-property NAME` (exact external and complete source subclass hierarchy with hiding guards). Request constructors as `OWNER::.ctor`; the exact bounded binder recognizes explicit positional scalar constructions at the `new` keyword. Direct static calls and same-owner nominal static signatures require exact qualifier and scalar arguments. Use the grouped report tool described in [coverage report](tools/EXTERNAL_COVERAGE_REPORT.md) to classify unbound and unsupported positions independently from observed usages.

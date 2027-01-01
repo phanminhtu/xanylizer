@@ -1294,6 +1294,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                     kind = 'struct'
                 bindings.add_type(owner, kind, base_list, base, modifiers,
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
+                if kind == 'class' and external_usage is not None and external_usage.catalog.get('Hierarchy') is not None:
+                    from csharp_external_source_property import record_source_class_inventory
+                    record_source_class_inventory(bindings, owner, node, projected, codec)
                 if kind == 'class' and ('abstract' in modifiers or any(
                         child.type == 'parameter_list' for child in node.named_children)):
                     # Primary/abstract declarations are outside the copy
@@ -1878,7 +1881,15 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 # side effects, or replacement of normal source indexes.
                 access_node = None
                 kind = None
-                if node.type == 'invocation_expression':
+                if node.type == 'object_creation_expression' and external_usage.requested('.ctor','Constructor'):
+                    anchors = [child for child in node.children if child.type == 'new']
+                    if len(anchors) == 1:
+                        context = member_context(node, types, projected, codec, bindings, aliases)
+                        if context:
+                            method, owner, _ = context
+                            external_usage.observe(node, method, owner, raw, projected, codec,
+                                                   bindings, aliases, file, anchors[0], 'Constructor')
+                elif node.type == 'invocation_expression':
                     fn = node.child_by_field_name('function')
                     if fn and fn.type == 'member_access_expression':
                         access_node, kind = fn, 'Method'

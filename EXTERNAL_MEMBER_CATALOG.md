@@ -69,3 +69,20 @@ missing supported edges. This bounded verification is **not** a claim of full
 external usage parity or evidence that an unsupported symbol has no usages.
 
 See [external usage sidecar](EXTERNAL_MEMBER_USAGE.md) for opt-in exact declaration queries and bounded direct-receiver scalar invocation/property reads, writes, and readwrites. Source V2 remains unchanged.
+
+### Forwarded nominal property return types (explicit opt-in)
+
+With both `nominal_properties=True` and `resolve_forwarders=True`, the
+catalog may attribute a non-indexed property's nominal return/setter type
+through the same exact assembly-forwarder graph used for declaration owners.
+The signature's TypeDefOrRef must name the concrete defining assembly or a
+proved facade in the graph, every observed facade must resolve to that one
+definition, and the TypeDef kind must agree with the signature. Value types
+also require an exact System.ValueType/System.Enum base definition. The nested
+`ReturnTypeIdentity` records the concrete TypeDef token and exact physical
+reference, plus `ForwardedVia` and `ForwardingChains` when forwarding was
+observed. Missing assemblies, mismatched versions/tokens, alias-only scope,
+broken/cyclic chains, ambiguous definitions and unknown exports abstain.
+No zero-version wildcard or name-only resolution is used.
+
+B44 opt-in groups: `OWNER::.ctor` catalogs complete ordinary explicit constructors. Exact metadata nominal parameter rows are retained as competitors; the binder accepts only fixed positional scalar identity arguments. `--resolve-forwarders` follows exact AssemblyRef chains from every observed facade to a unique physical defining assembly, without zero-version fallback or alias guessing. Hierarchy proof is separately opt-in: nearest external direct declaration wins, and any unsupported hide/override blocks a base binding.
