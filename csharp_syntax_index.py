@@ -1078,6 +1078,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     deferred_result_consumers = []
     deferred_local_scalar_extensions = []
     deferred_local_result_arguments = []
+    deferred_local_external_pairs = []
+    exact_external_class_results = {}
     exact_object_results = set()
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
@@ -1369,6 +1371,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 c.type == 'ref_type' for c in node.named_children):
                             at = source_position(projected, name, codec, file)
                             exact_object_results.add((owner, file, at['line'], at['column']))
+                        if (supported and not node.has_error and not any(c.type == 'ref_type' for c in node.named_children) and
+                                reference[1].startswith('external::') and
+                                reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class' and
+                                not any(c in reference[1] for c in ('<','!','~','?',chr(96)))):
+                            at = source_position(projected,name,codec,file)
+                            exact_external_class_results[(owner,file,at['line'],at['column'])] = reference
                         if supported and not reference[1].startswith(('#', 'external::')) and not reference[1].endswith(('[]', '[key]')):
                             # The call selector will later prove the exact
                             # declaration. Unlike name/count inference this
@@ -2758,6 +2767,27 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 args = node.child_by_field_name('arguments')
                 rows = [c for c in args.named_children if c.type!='comment'] if args else []
                 parts = [c for c in rows[0].children if c.type!='comment'] if len(rows)==1 and rows[0].type=='argument' else []
+                if len(parts)==1 and parts[0].type=='identifier' and receiver != parts[0]:
+                    # Two dominating implicit locals can independently
+                    # inherit one already selected source declaration's exact
+                    # CLR result. Save producer sites, never guess by name.
+                    target = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    namespaces = extension_scope(owner,node)
+                    if (target in extensions.methods and namespaces and not extensions.static_import and
+                            extensions.global_scope_complete and bindings.source_extension_inventory_complete and
+                            extensions.cli_extension_absent(target,bindings,namespaces)):
+                        called = bindings.local_bound_call_initializer(receiver,parent,projected,codec,aliases)
+                        argument_call = bindings.local_bound_call_initializer(parts[0],parent,projected,codec,aliases)
+                        if (called and argument_call and called != argument_call and
+                                projected[called.start_byte:called.end_byte] == projected[argument_call.start_byte:argument_call.end_byte] and
+                                projected[called.start_byte:called.end_byte].decode(codec).removeprefix('@') in source_call_names):
+                            root_at = source_position(raw,called,codec,file)
+                            arg_at = source_position(raw,argument_call,codec,file)
+                            at = source_position(raw,name,codec,file)
+                            enclosing = source_position(raw,member,codec,file)
+                            deferred_local_external_pairs.append(((owner,file,root_at['line'],root_at['column']),
+                                (owner,file,arg_at['line'],arg_at['column']),target,namespaces,
+                                (owner,file,at['line'],at['column']),(owner,file,enclosing['line'],enclosing['column'])))
                 if len(parts)==1 and parts[0].type=='invocation_expression':
                     called = bindings.local_bound_call_initializer(receiver,parent,projected,codec,aliases)
                     function = parts[0].child_by_field_name('function')
@@ -4749,6 +4779,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             result_sites.update((producer_site,outer_site))
         for root_site,arg_site,_,outer_site,_ in deferred_local_result_arguments:
             result_sites.update((root_site,arg_site,outer_site))
+        for root_site,arg_site,_,_,outer_site,_ in deferred_local_external_pairs:
+            result_sites.update((root_site,arg_site,outer_site))
         bound_results = {}
         if result_sites:
             for declaring, target_id, caller, _, source_file, source_line, source_column, kind in edges:
@@ -4848,6 +4880,43 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if target_id is not None and enclosing is not None:
                 edges.append((location[0],target_id,owner,enclosing,file,line,column,0))
                 bound_results.setdefault(outer_site,set()).add((location[0],target_id))
+        for root_site,arg_site,name,namespaces,outer_site,enclosing_site in deferred_local_external_pairs:
+            if bound_results.get(outer_site):
+                continue
+            selected = bound_results.get(root_site,())
+            if len(selected) != 1 or selected != bound_results.get(arg_site,()):
+                continue
+            declaring, producer_id = next(iter(selected))
+            row = rows_by_owner[declaring][producer_id]
+            if row[1] != 'Method' or len(methods.get((declaring,row[0]),())) != 1:
+                continue
+            location = declaring,*row[2:5]
+            info = method_info.get(location,{})
+            sig = all_signatures.get(location)
+            reference = exact_external_class_results.get(location)
+            if (not reference or not info.get('supported') or not info.get('public') or
+                    sig is None or sig.generic_arity or sig.constraints or any(sig.modes)):
+                continue
+            # Complete external class/member lookup plus complete extension
+            # scope and a sole ordinary identity signature for BOTH operands.
+            actual = '@' + reference[1]
+            candidates = [r for r in extensions.methods.get(name,()) if r[0] in namespaces]
+            if len(candidates) != 1:
+                continue
+            candidate = candidates[0]
+            signature = candidate[10]
+            if (signature is None or list(signature) != [actual,actual] or signature.generic_arity or
+                    signature.params or signature.constraints or any(signature.modes) or any(signature.optional)):
+                continue
+            selected_extension = extensions.resolve_external_nominal(name,actual,1,namespaces,[actual],bindings)
+            if selected_extension != candidate[1]:
+                continue
+            target_id = ids.get(selected_extension)
+            enclosing = ids.get(enclosing_site)
+            owner,file,line,column = outer_site
+            if target_id is not None and enclosing is not None:
+                edges.append((selected_extension[0],target_id,owner,enclosing,file,line,column,0))
+                bound_results.setdefault(outer_site,set()).add((selected_extension[0],target_id))
         for root_site,arg_site,name,outer_site,enclosing_site in deferred_local_result_arguments:
             if bound_results.get(outer_site):
                 continue
