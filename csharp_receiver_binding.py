@@ -8039,8 +8039,20 @@ class ReceiverBindings:
                 return False
         return True
 
+    def framework_benign_nested_static_imports(self, node):
+        """Only exact nested external static imports, already proved extension-free."""
+        from csharp_extension_binding import nested_static_extension_import
+        for scope, target in self.static_imports(node):
+            qualified = target.removeprefix('global::')
+            parent, _, child = qualified.rpartition('.')
+            info = self.external_types.get(parent, ())
+            if (not parent or not child or len(info) <= 15 or child not in info[15] or
+                    not nested_static_extension_import('using static ' + target + ';', scope, self)):
+                return False
+        return True
+
     def framework_extension_candidates(self, name, node, method, namespaces, expected, metadata_slot=31,
-                                       grouped_count_reference=None):
+                                       grouped_count_reference=None, allow_nested_static_imports=False):
         """Verify every visible CLR extension candidate for a bounded framework family."""
         from collections import Counter
         from csharp_assembly_types import valid_extension_namespace
@@ -8055,7 +8067,8 @@ class ReceiverBindings:
         extensions = self.extension_bindings
         if (extensions and (extensions.static_import or not extensions.global_scope_complete or
                 any(imported.split('.')[0] in self.global_aliases for imported in extensions.imports)) or
-                self.static_imports(node)):
+                self.static_imports(node) and not (
+                    allow_nested_static_imports and self.framework_benign_nested_static_imports(node))):
             return None
         inventory = self.external_types.get('System.Object', ())
         if (len(inventory) <= 29 or not isinstance(inventory[22], (tuple, list, set, frozenset)) or
@@ -8126,7 +8139,8 @@ class ReceiverBindings:
             pending.extend(parent[0] for parent in generic)
         return seen
 
-    def framework_data_table_as_enumerable(self, node, method, owner, raw, codec, aliases, namespaces):
+    def framework_data_table_as_enumerable(self, node, method, owner, raw, codec, aliases, namespaces,
+                                           allow_nested_static_imports=False):
         """Exact DataTableExtensions.AsEnumerable(DataTable) -> closed DataRow sequence."""
         if not node or node.type != 'invocation_expression' or node.has_error:
             return None
@@ -8155,7 +8169,8 @@ class ReceiverBindings:
             'System.Linq.Enumerable': ((1, enumerable + '<$0>', (enumerable + '<$0>',)),),
             'System.Linq.ParallelEnumerable': ((1, enumerable + '<$0>', (parallel + '<$0>',)),),
         }
-        candidates = self.framework_extension_candidates('AsEnumerable', node, method, namespaces, expected)
+        candidates = self.framework_extension_candidates('AsEnumerable', node, method, namespaces, expected,
+                                                         allow_nested_static_imports=allow_nested_static_imports)
         result = 'external::' + row_collection + '<external::System.Data.DataRow>'
         return (owner, result) if (candidates and 'System.Data.DataTableExtensions' in candidates and
                                   self.exact_closed_nominal_slot(owner, result)) else None
@@ -8490,7 +8505,8 @@ class ReceiverBindings:
             return None
         source, (selector,) = call
         shape = self.grouped_linq_lambda(selector)
-        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces)
+        reference = self.framework_data_table_as_enumerable(source, method, owner, raw, codec, aliases, namespaces,
+                                                              allow_nested_static_imports=True)
         if not shape or not reference:
             return None
         tick = chr(96)
@@ -8521,7 +8537,8 @@ class ReceiverBindings:
                                       sig(queryable, queryable, expr + '<' + fn3 + '>')),
             'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
         }
-        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected,
+                                                         allow_nested_static_imports=True)
         if not candidates or not candidates.intersection(('System.Linq.Enumerable', 'System.Data.EnumerableRowCollectionExtensions')):
             return None
         return owner, 'external::System.Data.DataRow'
