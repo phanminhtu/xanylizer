@@ -1,0 +1,41 @@
+using System.ComponentModel;
+namespace N {
+public class Outer {
+    private static bool Check(string text) => true; // target:check
+    private static bool IsSetting(PropertyDescriptor prop, string path) => true; // target:setting
+    private static bool Hidden(string text) => true;
+    private class Nested : CustomTypeDescriptor {
+        public void Read(PropertyDescriptor prop, string path) {
+            void AddProperties(PropertyDescriptor item, string prefix) {
+                Check(prefix); // call:check
+                IsSetting(item, prefix); // call:setting
+            }
+            AddProperties(prop, path);
+        }
+        private bool Hidden(string path) => false; // target:hidden
+        public void Shadow(string path) { Hidden(path); } // call:hidden
+    }
+}
+}
+namespace N {
+public class FactoryBase {
+    public static FactoryBase Parse(int kind, string value) => null;
+    public static FactoryBase Create(int kind, string value) => null;
+}
+public class Factory : FactoryBase {
+    public static Factory Parse(string value) => null; // target:parse
+    public static Factory Create(string value) => null; // target:create
+}
+public class LocalFactory {
+    public void Parse(string text) {} // target:local
+}
+public class Caller : FactoryBase {
+    public void Shadow(LocalFactory Factory, string value) {
+        Factory.Parse(value); // call:local
+    }
+    public void Read(string value) {
+        Factory.Parse(value); // call:parse
+        Factory.Create(value); // call:create
+    }
+}
+}

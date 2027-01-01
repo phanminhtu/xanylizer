@@ -1,0 +1,60 @@
+{
+  "System.ComponentModel.CustomTypeDescriptor": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.ComponentModel.PropertyDescriptor": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ]
+}
