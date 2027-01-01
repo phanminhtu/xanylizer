@@ -5,6 +5,7 @@ namespace N {
         void Run(Dictionary<string,string> local, Dictionary<string,int> wrong) {
             local.Render(); // call:render
             local.Combine(wrong); // skip
+            local.Compete(local); // skip
         }
     }
 }
@@ -15,6 +16,8 @@ namespace E {
     }
     static class Other {
         public static void Combine(this Dictionary<string,string> main, object target) {}
+        public static void Compete(this Dictionary<string,string> main, Dictionary<string,string> other) {}
+        public static void Compete<T>(this T main, Dictionary<string,string> other) {}
     }
 }
 namespace Shadow {

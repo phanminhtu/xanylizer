@@ -17,5 +17,6 @@ namespace E {
     static class Ext {
         public static void Combine(this Dictionary<string,string> main, Dictionary<string,string> target) {} // target:combine
         public static string Render(this Dictionary<string,string> main) => ""; // target:render
+        public static string Combine(this string left, string right) => left + right; // target:stringCombine
     }
 }

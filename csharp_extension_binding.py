@@ -999,6 +999,13 @@ class ExtensionBindings:
         for row in candidates:
             if row[8] and (count < row[9] or count > row[3] and not (row[10] and row[10].params)):
                 continue
+            # Extension receiver conversions do not use user-defined
+            # operators. A proven non-object primitive receiver (including
+            # CLR string) cannot accept a closed CLR Dictionary reference.
+            signature = row[10]
+            if (row[2] in PRIMITIVES - {'object'} and signature and signature[0] == row[2] and
+                    not signature.generic_arity and not signature.params and not any(signature.modes)):
+                continue
             shape = self.closed_dictionary_signatures.get(row[1])
             # An unknown visible declaration could have nearer lexical
             # precedence, infer generic arguments, or supply a conversion.
