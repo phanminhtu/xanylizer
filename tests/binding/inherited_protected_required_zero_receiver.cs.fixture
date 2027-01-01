@@ -1,0 +1,8 @@
+using Timer = System.Timers.Timer;
+class Consumer {
+    public Timer Timer; // target:timer
+    public Consumer(Timer value) { Timer = value; }
+    void Run() {
+        Timer.Dispose(); // read:timer
+    }
+}

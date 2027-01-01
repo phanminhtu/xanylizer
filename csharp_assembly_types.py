@@ -1333,13 +1333,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return tuple(formals) if cursor == end else None
 
-    def required_instance_formals(row, append_format=None, static=False, native_scalar=False):
+    def required_instance_formals(row, append_format=None, static=False, native_scalar=False, protected=False):
         """Exact ordinary public signature with no omittable formals."""
         if rows[7]:
             return None
         at = offsets[6] + (row - 1) * sizes[6]
         flags = number('H', at + 6)
-        if flags & 7 != 6 or bool(flags & 0x10) != static or flags & 0x800:
+        if flags & 7 not in ((6, 4) if protected else (6,)) or bool(flags & 0x10) != static or flags & 0x800:
             return None
         signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
                      method_signature(at, allow_void=True, static=static, native_scalar=native_scalar))
@@ -1736,6 +1736,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     list_action_proofs = {}
+    protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -2330,6 +2331,22 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
+        # A protected required-argument overload cannot satisfy a zero-call.
+        # Keep this separate from the legacy public-only zero metadata:
+        # on an exact derived CLR class it may precede a public inherited
+        # zero overload, including a group containing both on the base.
+        if kind == 'class' and not arity:
+            for name, group in overload_rows.items():
+                if (name in non_method_names or name in nested_names.get(i, ()) or
+                        name in events_by_owner.get(i, {})):
+                    continue
+                visibility = [number('H', offsets[6] + (row - 1) * sizes[6] + 6) & 7 for row in group]
+                if 4 not in visibility or any(flags not in (4, 6) for flags in visibility):
+                    continue
+                counts = [required_instance_formals(row, protected=True) for row in group]
+                if (all(count is not None for count in counts) and counts.count(0) <= 1 and
+                        all(count > 0 or flags == 6 for count, flags in zip(counts, visibility))):
+                    protected_required_proofs.setdefault(definitions[i], {})[name] = tuple(sorted(counts))
         for name in zero_candidates - non_method_names - nested_names.get(i, set()):
             group = overload_rows[name]
             if len(group) < 2:
@@ -2431,6 +2448,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         padded = entry + defaults[len(entry) - 4:]
         result[declaring] = padded[:39] + (proof,) + padded[40:]
+    # Slot 41 is reserved for a complete protected-required instance
+    # overload group; slot 40 remains independently available.
+    for declaring, proof in protected_required_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 42 - len(padded))
+        result[declaring] = padded[:41] + (proof,) + padded[42:]
     return result
 
 

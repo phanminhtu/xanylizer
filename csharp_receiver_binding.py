@@ -1896,6 +1896,31 @@ class ReceiverBindings:
                     not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
                     not getattr(arguments, 'type_arguments', ()) and
                     self.external_scalar_method_result((value[0], 'external::' + target), name, arguments) == 'string')
+        if called and count == 0:
+            # A complete chain of protected required overloads plus a
+            # unique public zero-input overload proves the value receiver.
+            # All opaque, static, optional or nested-name groups still block.
+            current, seen, found, protected = target, set(), 0, False
+            while current and current not in seen:
+                seen.add(current)
+                info = self.external_types.get(current)
+                if (not info or current in self.types or info[0] != 'class' or len(info) <= 15 or
+                        name in info[15]):
+                    break
+                if name in info[2]:
+                    counts = info[41].get(name) if len(info) > 41 and info[41] else None
+                    if counts and all(type(c) is int and c >= 0 for c in counts) and any(c > 0 for c in counts):
+                        protected = True
+                        found += counts.count(0)
+                    else:
+                        break
+                    if found > 1:
+                        break
+                if current == 'System.Object':
+                    if not info[1] and protected and found == 1:
+                        return True
+                    break
+                current = info[1][0] if info[1] else None
         # Public instance zero-argument method or public instance event, as
         # proved by the existing CLI signature/MethodSemantics inventory.
         current, seen = target, set()

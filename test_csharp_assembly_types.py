@@ -305,7 +305,7 @@ def zero_overload_fixture(mode='exact'):
             (0, module, 0, 0, 1), (1, base, example, 12, 1), (1, obj, system, 0, 3)):
         tables.extend(struct.pack('<IHHHHH', flags, name, ns, parent, 1, start))
     tables.extend(struct.pack('<IHHHHH', 0, 0, 6, method, sig0, 1))
-    tables.extend(struct.pack('<IHHHHH', 0, 0, 0x16 if mode == 'static' else 1 if mode == 'private' else 6,
+    tables.extend(struct.pack('<IHHHHH', 0, 0, 0x16 if mode == 'static' else 1 if mode == 'private' else 4 if mode == 'protected' else 6,
                               method, sig1, 1))
     if params:
         flags = 0x10 if mode == 'optional' else 0x1000 if mode == 'default' else 0
@@ -708,6 +708,33 @@ class AssemblyTypeTests(unittest.TestCase):
             cache = AssemblyMetadataCache(db)
             cache.put('hash', names, {definition: info}, set())
             self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
+
+    def test_inherited_protected_required_overload_zero_receiver(self):
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache
+        names = {'Open', 'op_Implicit'}
+        parent, child = 'Example.Dialog', 'Example.Child'
+        types = assembly_types(zero_overload_fixture('protected'), names)
+        self.assertEqual(types[parent][41], {'Open': (0, 1)})
+        self.assertFalse(types[parent][33])
+        types[child] = ('class', (parent,), frozenset({'Open'}), '') + types[parent][4:41] + ({'Open': (1,)},)
+        reference = ('', 'external::' + child)
+        bindings = ReceiverBindings([], external_types=types)
+        self.assertTrue(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
+        self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 1))
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, types, set())
+            self.assertEqual(cache.get('hash', names), (types, set()))
+        for mode in ('static', 'private', 'optional', 'default', 'params', 'unknown', 'duplicate', 'missing', 'attributed'):
+            with self.subTest(mode=mode):
+                bad = assembly_types(zero_overload_fixture(mode), names)
+                self.assertTrue(len(bad[parent]) <= 41 or 'Open' not in bad[parent][41])
+                bad[child] = types[child]
+                self.assertFalse(ReceiverBindings([], external_types=bad).same_external_value_member(
+                    reference, reference, 'Open', True, 0))
+        del types['System.Object']
+        self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
 
     def test_mixed_zero_overload_same_name_receiver_requires_complete_required_formals(self):
         import sqlite3

@@ -13,7 +13,7 @@ SCHEMA = (
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -156,6 +156,11 @@ def _valid_slots(row):
         if i == 36 and any(name != 'AppendFormat' or item != 'string_object' for name, item in value.items()):
             return False
         if i == 39 and any(name != 'ForEach' or type(item) is not int or item != 0 for name, item in value.items()):
+            return False
+        if i == 41 and any(not isinstance(name, str) or not name or
+                           not _array(counts, lambda count: type(count) is int and 0 <= count <= 32) or
+                           not counts or counts.count(0) > 1 or not any(count > 0 for count in counts) or
+                           counts != sorted(counts) for name, counts in value.items()):
             return False
     return True
 
