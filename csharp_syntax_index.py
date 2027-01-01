@@ -2153,6 +2153,18 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                                   bindings, owner, aliases) or
                                                                  contextual_scalar_arguments(parent_node.parent, parent, owner,
                                                                                              projected, codec, bindings, aliases))
+                                    if called and call_count == 1 and qualifier_name in ('IsInstanceOfType', 'GetProperties'):
+                                        args = parent_node.parent.child_by_field_name('arguments')
+                                        rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+                                        if (len(rows) == 1 and rows[0].type == 'argument' and
+                                                not rows[0].child_by_field_name('name') and
+                                                len([c for c in rows[0].children if c.type != 'comment']) == 1 and
+                                                not parent_node.parent.has_error and
+                                                bindings.same_external_nominal_type(
+                                                    (owner, 'external::System.Type'),
+                                                    bindings.reference(node, owner, parent, projected, codec, aliases))):
+                                            # This token proves syntax only, never an argument type.
+                                            scalar_call_arguments = ('ordinary-one-argument',)
                                     qualifier = (qualifier_name, called, location['line'], location['column'],
                                                  bindings.reference(node, owner, parent, projected, codec, aliases), call_count,
                                                  point_argument, scalar_call_arguments)

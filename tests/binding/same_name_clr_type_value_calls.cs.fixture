@@ -1,0 +1,25 @@
+using System;
+using System.Reflection;
+namespace Demo {
+    class Column {
+        public Type Type {get; set;} // target:type
+        object Normalize(object value) {
+            if (Type.IsInstanceOfType(value)) return value; // read:type
+            return null;
+        }
+        object Default {
+            get {
+                var value = new object();
+                if (!Type.IsInstanceOfType(value)) return null; // read:type
+                return value;
+            }
+        }
+        PropertyInfo[] Properties {
+            get {
+                var list = Type.GetProperties(BindingFlags.Public | BindingFlags.Instance); // read:type
+                return list;
+            }
+        }
+        Type Descriptor() => Type.GetType("System.Int32"); // skip
+    }
+}

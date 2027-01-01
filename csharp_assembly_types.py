@@ -1932,7 +1932,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
                             datetime_arithmetic or name == 'PointToClient' and definitions[i] == 'System.Windows.Forms.Control' or
                             name in ('StartsWith', 'EndsWith', 'Contains', 'Substring', 'Replace') and definitions[i] == 'System.String' or
-                            name == 'GetType' and definitions[i] == 'System.Object'):
+                            name == 'GetType' and definitions[i] == 'System.Object' or
+                            name == 'IsInstanceOfType' and definitions[i] == 'System.Type'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
                         if datetime_arithmetic or name in ('Substring', 'Replace') and definitions[i] == 'System.String':
@@ -2029,7 +2030,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
         info = (kind, bases, frozenset(names), indexer)
         array_methods = {}
         for name, signatures in overloads.items():
-            if all(signatures) and len({signature[0] for signature in signatures}) == 1:
+            if (all(signatures) and len({signature[0] for signature in signatures}) == 1 and
+                    (definitions[i] != 'System.Type' or name != 'GetProperties' or
+                     name not in non_method_names and name not in nested_names.get(i, ()) and
+                     name not in events_by_owner.get(i, {}))):
                 array_methods[name] = (signatures[0][0], tuple(signature[1] for signature in signatures))
         if (indexer and indexer_signatures and all(signature and signature[0] == indexer and signature[1]
                                                    for signature in indexer_signatures)):
@@ -2062,8 +2066,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
         scalar_methods = {name: (signatures[0][0], tuple(signature[1] for signature in signatures))
                           for name, signatures in scalar_overloads.items()
                           if all(signatures) and len({signature[0] for signature in signatures}) == 1 and
-                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'Replace', 'PointToClient') or name not in non_method_names) and
-                          (name not in ('Substring', 'Replace') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
+                          (name not in ('GetCellValue', 'IsNull', 'ImportRow', 'AddTab', 'Substring', 'Replace', 'PointToClient', 'IsInstanceOfType') or name not in non_method_names) and
+                          (name not in ('Substring', 'Replace', 'IsInstanceOfType') or name not in nested_names.get(i, ()) and name not in events_by_owner.get(i, {})) and
                           (signatures[0][0] in ('void', 'string', 'object', 'int', 'long', 'float', 'double', 'decimal', 'bool', 'char') or
                            signatures[0][0].startswith('@external::'))}
         # An ordinary void method with one exact nominal class formal is

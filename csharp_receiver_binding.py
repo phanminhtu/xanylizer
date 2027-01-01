@@ -1856,6 +1856,35 @@ class ReceiverBindings:
         if not called and self.external_member((value[0], 'external::' + target), name):
             return True
         if called and count != 0:
+            # A same-name source Type value is needed for these complete
+            # CLR instance-only method groups. The operand need not have a
+            # proved static type to identify the receiver: neither the
+            # declaring type nor its base declares a same-name static member.
+            if (target == 'System.Type' and count == 1 and arguments == ('ordinary-one-argument',) and
+                    name in ('IsInstanceOfType', 'GetProperties')):
+                info = self.external_types.get(target, ())
+                if not info or info[0] != 'class' or name not in info[2]:
+                    return False
+                group = (info[11].get(name) if name == 'IsInstanceOfType' and len(info) > 11 else
+                         info[5].get(name) if name == 'GetProperties' and len(info) > 5 else None)
+                if not group or len(group) != 2:
+                    return False
+                expected = (('bool', {('object',)}) if name == 'IsInstanceOfType' else
+                            ('@external::System.Reflection.PropertyInfo', {(), ('@external::System.Reflection.BindingFlags',)}))
+                signatures = tuple(tuple(row) for row in group[1])
+                if group[0] != expected[0] or len(signatures) != len(expected[1]) or set(signatures) != expected[1]:
+                    return False
+                current, seen = (info[1][0] if info[1] else None), {target}
+                while current and current not in seen:
+                    base = self.external_types.get(current, ())
+                    if (not base or current in self.types or base[0] != 'class' or name in base[2] or
+                            len(base) > 15 and name in base[15]):
+                        return False
+                    if current == 'System.Object':
+                        return not base[1]
+                    seen.add(current)
+                    current = base[1][0] if base[1] else None
+                return False
             # Exact DateTime formatting overload: all declared ToString
             # signatures are non-static CLI instance methods in slot 11.
             # Only the actual string argument and exact nominal identity
