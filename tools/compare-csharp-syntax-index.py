@@ -84,6 +84,11 @@ def classify_access_misses(index, missed):
     return dict(counts)
 
 
+def ranked_targets(names, limit):
+    """Sort equal counts by target name before truncating the report."""
+    return sorted(names.items(), key=lambda item: (-item[1], item[0]))[:limit or None]
+
+
 def summarize_targets(missed, targets, static_flag, limit):
     """Summarize the source members behind missed Roslyn positions."""
     names, kinds = Counter(), Counter()
@@ -93,7 +98,7 @@ def summarize_targets(missed, targets, static_flag, limit):
         kinds.update({('static' if flags & static_flag else 'instance')
                       if flags is not None and static_flag else 'unknown'
                       for _, _, flags in entries})
-    return {'kinds': dict(kinds), 'names': names.most_common(limit or None)}
+    return {'kinds': dict(kinds), 'names': ranked_targets(names, limit)}
 
 
 def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_reads=False,
@@ -212,7 +217,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
             if status != 'matched' and (not limit or len(examples) < limit):
                 examples.append({'owner': owner, 'file': file, 'line': line, 'column': column, 'status': status,
                                  'python_declarations': sorted(target_declarations),
-                                 'roslyn_declarations': [sorted(item) for item in actual]})
+                                 'roslyn_declarations': sorted(sorted(item) for item in actual)})
     missed = set(expected) - matched
     result = {'counts': dict(counts), 'examples': examples,
             'recall': {'roslyn_positions': len(expected), 'matched_positions': len(matched),
@@ -226,7 +231,7 @@ def compare_indexes(syntax_path, roslyn_path, limit=20, classify=False, member_r
         extension_misses = set(extension_targets) & missed
         names = Counter(name for key in extension_misses for name in extension_targets[key])
         result['recall']['extension_misses'] = {
-            'positions': len(extension_misses), 'targets': names.most_common(20)}
+            'positions': len(extension_misses), 'targets': ranked_targets(names, 20)}
         result['recall']['missed_targets'] = summarize_targets(missed, invocation_targets, static_flag, 20)
     if member_reads:
         result['member_reads'] = {'counts': dict(read_counts), 'examples': read_examples,
