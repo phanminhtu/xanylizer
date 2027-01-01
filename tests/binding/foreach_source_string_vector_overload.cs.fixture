@@ -1,0 +1,20 @@
+using System.Collections.Generic;
+using System.IO;
+namespace N {
+    public class Row {
+        public string Key { get; set; }
+        public byte[] Data { get; set; }
+    }
+    static class Store {
+        public static void Add(string key, Stream stream) {} // target:stream
+        public static void Add(string key, byte[] data) {} // target:array
+    }
+    class Viewer {
+        public List<Row> rows = new List<Row>();
+        void Show() {
+            foreach (var row in rows)
+                if (row.Data != null)
+                    Store.Add(row.Key, row.Data); // call:array
+        }
+    }
+}

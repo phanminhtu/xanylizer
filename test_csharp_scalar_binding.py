@@ -8,6 +8,39 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_foreach_source_string_vector_requires_exact_same_element_getters(self):
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        fixture = root / 'tests/binding/foreach_source_string_vector_overload.cs.fixture'
+        source = fixture.read_text(encoding='utf-8').replace(
+            'public string Key { get; set; }', 'public string Key { get; set; } // target:key').replace(
+            'public byte[] Data { get; set; }', 'public byte[] Data { get; set; } // target:data')
+        metadata = json.loads(fixture.with_name('foreach_source_string_vector_overload.json').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'foreach_guard.cs.fixture'
+            info = case.with_name('foreach_guard.json')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source, encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+            # Two independently known reads are not permission to infer
+            # incompatible/reversed or cross-variable overload arguments.
+            for bad in (
+                source.replace('byte[] Data', 'int[] Data'),
+                source.replace('row.Key, row.Data', 'row.Data, row.Key'),
+                source.replace('if (row.Data != null)', 'foreach (var other in rows)').replace('row.Key, row.Data', 'row.Key, other.Data'),
+            ):
+                case.write_text(bad.replace('// call:array', '// read:key,data'), encoding='utf-8')
+                self.assertEqual(run_case(case), 1)
+            # No complete generic ancestry, no nominal element proof.
+            metadata.pop('System.Collections.Generic.IEnumerable`1')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source.replace('// call:array', '// read:key,data'), encoding='utf-8')
+            self.assertEqual(run_case(case), 1)
+
     def test_open_pair_slot_requires_exact_getter_and_complete_own_group(self):
         import runpy
         from pathlib import Path

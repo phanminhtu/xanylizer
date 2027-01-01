@@ -2050,8 +2050,68 @@ def using_resource_parameter_vector(invocation, method, raw, codec, bindings, ow
     return ScalarArguments(values, [None] * len(values))
 
 
+def foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Two exact source getters on one proved foreach element, not var guessing."""
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (invocation.type != 'invocation_expression' or not function or function.type != 'member_access_expression' or
+            not args or not function.child_by_field_name('name') or
+            function.child_by_field_name('name').type != 'identifier'):
+        return None
+    rows = [row for row in args.named_children if row.type != 'comment']
+    if len(rows) != 2:
+        return None
+    values, first = [], None
+    for row in rows:
+        operands = [node for node in row.children if node.type != 'comment']
+        if (row.type != 'argument' or row.child_by_field_name('name') or len(operands) != 1 or
+                operands[0].type != 'member_access_expression'):
+            return None
+        expression = operands[0]
+        receiver, member = expression.child_by_field_name('expression'), expression.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            return None
+        root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+        if not root or root[0] != 'type':
+            return None
+        # Require the exact simple foreach variable and a verified CLR
+        # List<T> source getter, not the lossy legacy iteration encoding.
+        loop = expression.parent
+        while loop and loop != method and loop.type != 'foreach_statement':
+            if loop.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement', 'query_expression'):
+                return None
+            loop = loop.parent
+        variable = loop.child_by_field_name('left') if loop and loop != method else None
+        kind = loop.child_by_field_name('type') if variable else None
+        collection = loop.child_by_field_name('right') if variable else None
+        body = loop.child_by_field_name('body') if variable else None
+        if (not variable or variable.type != 'identifier' or text(variable, raw, codec) != text(receiver, raw, codec) or
+                not kind or kind.type != 'implicit_type' or not collection or collection.type != 'identifier' or
+                not body or not body.start_byte <= expression.start_byte < body.end_byte):
+            return None
+        nominal = bindings.linq_source_member_value(collection, method, owner, raw, codec, aliases or {})
+        if not nominal or not nominal.startswith('@external::System.Collections.Generic.List' + chr(96) + '1<'):
+            return None
+        element = bindings.nominal_sequence_element(nominal)
+        if not element or not element.startswith('global::') or root[1][1] != element:
+            return None
+        if first is None:
+            first = root, text(receiver, raw, codec).removeprefix('@')
+        elif first != (root, text(receiver, raw, codec).removeprefix('@')):
+            return None
+        reference = bindings.receiver_reference(root, owner)
+        target = bindings.resolve(reference)
+        if target not in bindings.classes or bindings.type_parameters.get(target):
+            return None
+        value = bindings.scalar_member(target, text(member, raw, codec).removeprefix('@'), owner, False, reference)
+        values.append(value)
+    return ScalarArguments(values, [None, None]) if values == ['string', 'byte[]'] else None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        foreach_vector = foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if foreach_vector is not None:
+            return foreach_vector
         resource = using_resource_parameter_vector(invocation, method, raw, codec, bindings, owner, aliases)
         if resource is not None:
             return resource
