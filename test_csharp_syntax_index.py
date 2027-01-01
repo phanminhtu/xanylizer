@@ -120,6 +120,29 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/internal_inherited_zero_chain.cs.fixture'
+        source = original.read_text()
+        meta = original.with_name('internal_inherited_zero_chain.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(meta)
+            save_skip = source.replace('// call:save', '// skip')
+            update_skip = source.replace('// call:update', '// skip')
+            for variant in (
+                    save_skip.replace('internal bool Save()', 'private bool Save()'),
+                    save_skip.replace('internal bool Save()', 'protected bool Save()'),
+                    save_skip.replace('internal bool Save()', 'internal bool Save(int count = 0)'),
+                    save_skip.replace('internal bool Save() => true;', 'internal bool Save() => true; internal bool Save(int count = 0) => true;'),
+                    save_skip.replace('class Editor : ControlRoot', 'class Editor : MissingBase'),
+                    update_skip.replace('public Engine DDE', 'private Engine DDE'),
+                    update_skip.replace('internal bool Update()', 'private bool Update()')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 3)
+
     def test_closed_generic_source_own_method_requires_complete_fixed_identity(self):
         import runpy
         root = Path(__file__).resolve().parent

@@ -1,0 +1,34 @@
+using System;
+using System.ComponentModel;
+using System.IO;
+namespace N {
+    class ControlRoot : Component {
+        internal bool Save() => true; // target:save
+    }
+    class Editor : ControlRoot {}
+    class Engine {
+        internal bool Update() => true; // target:update
+    }
+    class Grid { public Engine DDE { get; } = new Engine(); }
+    class Base {
+        public Grid Detail { get; } = new Grid();
+    }
+    class Master : Base {
+        Editor editor = new Editor();
+        bool Run() {
+            if (!editor
+                .Save()) return false; // call:save
+            FileSystemWatcher watcher = new FileSystemWatcher();
+            watcher.Created += (sender, e) => {
+                if (!Detail.DDE
+                    .Update()) return; // call:update
+            };
+            return true;
+        }
+    }
+    class Another : Base {
+        Editor bc = new Editor();
+        bool Save() => bc
+            .Save(); // call:save
+    }
+}

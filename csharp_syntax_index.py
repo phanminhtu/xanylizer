@@ -42,17 +42,35 @@ def assembly_accessible(modifiers):
 
 
 def exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller, declaring, info, bindings):
-    """An exact own source signature permits ordinary C# lexical/assembly access."""
+    """An exact source signature permits ordinary C# lexical/assembly access."""
     if (arguments is None or signature is None or not receiver or
             declaring not in bindings.classes or declaring in bindings.incomplete_type_bases or
             bindings.type_parameters.get(declaring) or declaring.startswith('file:') or
-            bindings.resolve(receiver) != declaring or any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
+            any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
             info.get('static') or info.get('override') or not info.get('supported') or
             signature.generic_arity or signature.params or signature.constraints or
             any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ()) or
             getattr(arguments, 'own_params_capture', False) or list(signature) != list(arguments) or
             tuple(signature.modes) != tuple(getattr(arguments, 'modes', [''] * len(arguments)))):
         return None
+
+    receiver_owner = bindings.resolve(receiver)
+    if receiver_owner != declaring:
+        # An internal zero-argument member selected by the ordinary
+        # method-group lookup is accessible on a known derived receiver.
+        # Private/protected/override/generic paths stay excluded.
+        if (not info.get('assembly_accessible') or arguments or signature or
+                getattr(arguments, 'own_fixed_capture', False)):
+            return None
+        current, seen = receiver_owner, set()
+        while current != declaring:
+            if (current not in bindings.classes or current in seen or
+                    current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                    current.startswith('file:')):
+                return None
+            seen.add(current)
+            current = bindings.resolve(bindings.bases.get(current), base=True)
+        return 'assembly'
 
     def closed(value):
         if type(value) is not str:
@@ -3387,8 +3405,13 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 elif target_owner[0] == 'qualified_receiver':
                     owner_key, spelling, names, reference, root_reference, instance = target_owner[1]
                     if bindings.member_owner(owner_key, '.' + spelling, methods, nonmethods):
-                        target_owner = (bindings.resolve_receiver(('chain', (('member', (owner_key, spelling)), names, owner_key)))
-                                        if instance else None)
+                        chain = ('chain', (('member', (owner_key, spelling)), names, owner_key)) if instance else None
+                        target_owner = bindings.resolve_receiver(chain) if chain else None
+                        if (target_owner and arguments is not None and not arguments and arity is None):
+                            receiver_reference = receiver_ref(chain, owner)
+                            # The existing chain resolution proved each
+                            # readable source member; retain its exact final
+                            # type for nonpublic zero-argument access only.
                         lookup_mode = 'typed'
                     elif (bindings.unshadowed_qualifier(owner_key, spelling, methods, nonmethods) and
                           (member := bindings.static_chain_reference(root_reference, names, owner_key))):
