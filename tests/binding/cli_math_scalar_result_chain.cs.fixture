@@ -1,0 +1,11 @@
+using System;
+using NumericMath = System.Math;
+namespace Sample {
+ public static class Extensions {
+  public static long ToInt64(this object value) => 0; // target:convert
+  public static long ToInt64(this double value) => 1; // target:doubleConvert
+  public static long Run(decimal amount) => Math.Abs(amount).ToInt64(); // call:convert
+  public static long Run2(double amount) => NumericMath.Ceiling(amount).ToInt64(); // call:doubleConvert
+  public static long Run3(decimal amount) => Math.Round(amount).ToInt64(); // call:convert
+ }
+}

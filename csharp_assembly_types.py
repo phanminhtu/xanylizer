@@ -1162,7 +1162,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return (arity == 1 and cursor + 2 == end and
                 (number('B', cursor), number('B', cursor + 1)) == (0x03, 0x0e))
 
-    def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False):
+    def method_signature(at, vector=False, zero_only=False, allow_void=False, static=False, native_scalar=False):
         """Decode a default instance signature with scalar/nominal types."""
         if not blobs:
             return None
@@ -1189,6 +1189,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                       0x06: 'short', 0x07: 'ushort', 0x08: 'int', 0x09: 'uint',
                       0x0a: 'long', 0x0b: 'ulong', 0x0c: 'float', 0x0d: 'double',
                       0x0e: 'string', 0x1c: 'object'}
+        if native_scalar:
+            # Native integer is distinct from int/long. Decode it only
+            # for complete overload inventories that explicitly support it.
+            primitives.update({0x18: 'nint', 0x19: 'nuint'})
 
         def read_type():
             nonlocal cursor
@@ -1307,16 +1311,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 return None
         return tuple(formals) if cursor == end else None
 
-    def required_instance_formals(row, append_format=None):
-        """Exact ordinary public instance signature with no omittable formals."""
+    def required_instance_formals(row, append_format=None, static=False, native_scalar=False):
+        """Exact ordinary public signature with no omittable formals."""
         if rows[7]:
             return None
         at = offsets[6] + (row - 1) * sizes[6]
         flags = number('H', at + 6)
-        if flags & 7 != 6 or flags & (0x10 | 0x800):
+        if flags & 7 != 6 or bool(flags & 0x10) != static or flags & 0x800:
             return None
         signature = (('@external::System.Text.StringBuilder', append_format) if append_format else
-                     method_signature(at, allow_void=True))
+                     method_signature(at, allow_void=True, static=static, native_scalar=native_scalar))
         if not signature:
             return None
         count = len(signature[1])
@@ -1736,6 +1740,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
         path_root_signatures, base64_signatures = [], []
+        math_static_groups = {}
         static_callback_methods, append_format_methods, static_predicate_methods = [], [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
@@ -1826,6 +1831,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if method_flags & 7 == 6:
                         base64_signatures.append(base64_signature(at) if method_flags & 0x10 and
                                                  not method_flags & 0x800 else None)
+                if definitions[i] == 'System.Math' and name in member_names and method_flags & 7 == 6:
+                    proof = (method_signature(at, static=True, native_scalar=True) if method_flags & 0x10 and
+                             not method_flags & 0x800 else None)
+                    if not proof or required_instance_formals(row, static=True, native_scalar=True) != len(proof[1]):
+                        proof = None
+                    math_static_groups.setdefault(name, []).append(proof)
                 if name == 'GetPathRoot' and definitions[i] == 'System.IO.Path' and name in member_names:
                     if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800:
                         path_root_signatures.append(method_signature(at, static=True))
@@ -2154,6 +2165,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
         if (base64_signatures.count(1) == 1 and all(base64_signatures) and
                 'ToBase64String' not in non_method_names and 'ToBase64String' not in nested_names.get(i, ())):
             static_results['ToBase64String(byte[])'] = 'string'
+        # A complete ordinary Math overload group can prove a single
+        # positional identity conversion without inferring any other
+        # numeric conversion or guessing the result from the method name.
+        if definitions[i] == 'System.Math' and kind == 'class' and parent == 'System.Object':
+            numeric = {'int', 'long', 'float', 'double', 'decimal', 'bool', 'char'}
+            for name, signatures in math_static_groups.items():
+                if (not all(signatures) or name in non_method_names or name in nested_names.get(i, ()) or
+                        name in event_types):
+                    continue
+                for value, formals in signatures:
+                    if (len(formals) == 1 and value in numeric and formals[0] in numeric and
+                            sum(other[1] == formals for other in signatures) == 1):
+                        static_results[name + '(' + formals[0] + ')'] = value
         if static_results:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,

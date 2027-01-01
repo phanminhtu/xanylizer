@@ -4644,6 +4644,40 @@ def string_split_indexer_type(node, infer, raw, codec):
     return None
 
 
+def math_scalar_result(node, method, owner, raw, codec, bindings, aliases, infer):
+    """A complete ordinary CLR Math method group and one exact scalar formal."""
+    from csharp_receiver_binding import local_names, anonymous_shadows
+
+    if node.has_error or method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
+        return None
+    function = node.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    qualifier, member = function.child_by_field_name('expression'), function.child_by_field_name('name')
+    if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier':
+        return None
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    info = bindings.external_types.get('System.Math')
+    if (not info or info[0] != 'class' or info[1][:1] != ('System.Object',) or
+            'System.Math' in bindings.types or 'System.Object' in bindings.types or
+            len(info) <= 23 or not isinstance(info[23], dict) or
+            spelling not in info[2] or not any(key.startswith(spelling + '(') for key in info[23])):
+        return None
+    name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    if (lexical is None or scoped is None or name in lexical or name in scoped or
+            method.type == 'property_declaration' and name == 'value' or bindings.static_imports(method) or
+            bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False) or
+            bindings.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Math'):
+        return None
+    values = positional_primitive_arguments(node, infer)
+    if values is None or len(values) != 1 or values[0] not in SCALAR_TYPES:
+        return None
+    result = info[23].get(spelling + '(' + values[0] + ')')
+    return result if result in SCALAR_TYPES else None
+
+
 def path_root_result(node, method, owner, raw, codec, bindings, aliases, infer):
     """Exact System.IO.Path.GetPathRoot(string) on an unshadowed type name."""
     from csharp_receiver_binding import local_names, anonymous_shadows
@@ -4960,6 +4994,12 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
             if (nullable and nullable[1].startswith('#') and nullable[1].endswith('?') and
                     not any(c.type == 'argument' for c in arguments.named_children)):
                 return nullable[1][1:-1]
+            if receiver and receiver.type == 'identifier':
+                result = math_scalar_result(node, method, owner, raw, codec, bindings, aliases or {},
+                                            lambda operand: primitive_receiver(
+                                                operand, method, owner, raw, codec, bindings, aliases, extension_context))
+                if result:
+                    return result
             if receiver and name(function.child_by_field_name('name')) == 'GetPathRoot':
                 result = path_root_result(node, method, owner, raw, codec, bindings, aliases or {},
                                           lambda operand: primitive_receiver(
