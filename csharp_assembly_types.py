@@ -1218,6 +1218,27 @@ def assembly_types(data, member_names=(), extension_methods=None):
             arguments.append(value)
         return (element, tuple(arguments)) if cursor == end else None
 
+    def base64_signature(at):
+        """Prove the one-input byte vector overload and string-returning competitors."""
+        if not blobs:
+            return None
+        value = integer(at + 8 + string_size, blob_size)
+        if not 0 < value < blobs_size:
+            return None
+        length, cursor = compressed(blobs + value, blobs + blobs_size)
+        end = cursor + length
+        if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0:
+            return None
+        count, cursor = compressed(cursor + 1, end)
+        if not 1 <= count <= 32 or cursor >= end or number('B', cursor) != 0x0e:
+            return None
+        cursor += 1
+        if count == 1:
+            return 1 if cursor + 2 == end and bytes(data[cursor:end]) == b'\x1d\x05' else None
+        # All other public overloads return string and take more than one
+        # formal. Their return cannot change the exact byte[] call's shape.
+        return count if cursor < end else None
+
     def string_trim_signature(at):
         """Exact ordinary String.Trim result and its only supported CLR formals."""
         if not blobs:
@@ -1657,7 +1678,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         event_types = {}
         static_values, static_method_conflicts = {}, set()
         static_nominal_methods = []
-        path_root_signatures = []
+        path_root_signatures, base64_signatures = [], []
         static_callback_methods, append_format_methods = [], []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
@@ -1739,6 +1760,10 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
                                                   not method_flags & 0x800 else None)
+                if name == 'ToBase64String' and definitions[i] == 'System.Convert' and name in member_names:
+                    if method_flags & 7 == 6:
+                        base64_signatures.append(base64_signature(at) if method_flags & 0x10 and
+                                                 not method_flags & 0x800 else None)
                 if name == 'GetPathRoot' and definitions[i] == 'System.IO.Path' and name in member_names:
                     if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x800:
                         path_root_signatures.append(method_signature(at, static=True))
@@ -2053,6 +2078,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 sum(bool(signature and signature[1] == ('string',)) for signature in path_root_signatures) == 1 and
                 'GetPathRoot' not in non_method_names and 'GetPathRoot' not in nested_names.get(i, ())):
             static_results['GetPathRoot(string)'] = 'string'
+        if (base64_signatures.count(1) == 1 and all(base64_signatures) and
+                'ToBase64String' not in non_method_names and 'ToBase64String' not in nested_names.get(i, ())):
+            static_results['ToBase64String(byte[])'] = 'string'
         if static_results:
             entry = result[definitions[i]]
             defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,

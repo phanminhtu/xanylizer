@@ -1,0 +1,11 @@
+using System;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(byte[] bytes) {
+            var payload = new { Settings = new { Ready = true },
+                Items = new[] { new { Content = new { Data = Convert.ToBase64String(bytes) } } } };
+            Probe(); // call:probe
+        }
+    }
+}
