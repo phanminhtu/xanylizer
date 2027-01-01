@@ -346,6 +346,25 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 return None
             return name, flags, static, sig[1], sig[2]
 
+        def required_parameters(row, count):
+            # Keep declaration identity even when invocation applicability
+            # is unsupported. Exact fixed scalar formals require a complete
+            # Param list with no optional/default/ref flags.
+            at = offsets[6] + (row - 1) * sizes[6]
+            start = integer(at + 8 + string_size + blob_size, index(8))
+            end = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                   if row < rows[6] else rows[8] + 1)
+            if not 1 <= start <= end <= rows[8] + 1:
+                return False
+            seen = set()
+            for param in range(start, end):
+                entry = offsets[8] + (param - 1) * sizes[8]
+                flags, sequence = number('H', entry), number('H', entry + 2)
+                if sequence > count or sequence in seen or sequence and flags:
+                    return False
+                seen.add(sequence)
+            return seen - {0} == set(range(1, count + 1))
+
         output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
         for owner, requested in identity_requests.items():
             owners = [j for j in range(1, len(definitions)) if definitions[j] == owner]
@@ -367,11 +386,14 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 if name in fields or name in events or name in nested.get(o, ()):
                     continue
                 method_rows = []
+                complete_group = not any(n.split(chr(96))[0] == name for n in nested.get(o, ()))
                 for row in range(method_start, end_methods):
                     at = offsets[6] + (row - 1) * sizes[6]
-                    if (string(integer(at + 8, string_size)) == name and
-                            number('H', at + 6) & 7 == 6):
-                        method_rows.append(row)
+                    if string(integer(at + 8, string_size)) == name:
+                        if number('H', at + 6) & 7 == 6:
+                            method_rows.append(row)
+                        else:
+                            complete_group = False
                 props = [r for r in range(*maps[23].get(o, (0, 0)))
                          if string(integer(offsets[23] + (r - 1) * sizes[23] + 2, string_size)) == name]
                 if method_rows and props:
@@ -389,6 +411,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         signatures.add(key)
                         members.append({'kind': 'method', 'name': name, 'static': static,
                                         'return_type': result, 'parameter_types': list(args),
+                                        'required_parameters': complete_group and required_parameters(row, len(args)),
                                         'metadata_token': 0x06000000 | row})
                     if len(members) == len(method_rows):
                         groups[name] = members

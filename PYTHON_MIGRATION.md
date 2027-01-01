@@ -355,7 +355,11 @@ index: `named-preview PROJECT.csproj --evaluated msbuild.json --file FILE
 the evaluated compile list, constants, source hashes and indexed cross-type
 source invocation/declaration anchors. Initially it supports direct ordinary
 calls through explicit source-class parameters, exact primitive identity
-arguments and one complete public non-generic required positional signature.
+arguments and one complete public non-generic required positional signature. It also supports same-namespace source static
+class qualifiers in ordinary method bodies, when every source overload is
+known and required-positional, and exactly one overload has the supplied
+arity and exact primitive identity signature. Region directives alone are
+nonconditional; other preprocessor syntax still prevents suggestions.
 Unknown, inherited/competing groups, named/optional/ref/params arguments,
 ambiguous lexical scopes and conditional files are skipped. The output is
 explicitly candidate-only, never validates or applies edits, and does not

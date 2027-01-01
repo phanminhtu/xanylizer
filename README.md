@@ -231,7 +231,9 @@ python xanylizer.py named-preview PROJECT.csproj --evaluated msbuild.json --file
 ```
 
 Chỉ hỗ trợ lời gọi trực tiếp qua tham số có kiểu source rõ ràng và các đối số
-nguyên thủy khớp chính xác với chữ ký public bắt buộc. Kết quả vẫn là gợi ý,
+nguyên thủy khớp chính xác với chữ ký public bắt buộc. Hỗ trợ thêm lớp
+source static cùng namespace khi chỉ một overload có đúng số tham số
+và kiểu đối số nguyên thủy khớp chính xác. Kết quả vẫn là gợi ý,
 không xác nhận binding của trình biên dịch và không dùng để apply mã nguồn.
 
 Để xem trước một số trường hợp bỏ `RuntimeHelpers.GetObjectValue`
@@ -869,3 +871,5 @@ The publishing script lives in this repository and runs against the selected pro
 The script commits changed index files. Omit `-NoPush` to also push that commit. Source changes must already be committed.
 The former STAR-specific ForEach script is preserved in `tools/legacy/Invoke-StarForEach.ps1`.
 It requires the old StarAnalyzer source and is not supported by the current CLI.
+
+For opt-in exact external method/property FindUsage in Python, see [external member usage](EXTERNAL_MEMBER_USAGE.md). This separate index is bounded, not full compiler coverage.

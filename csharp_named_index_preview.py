@@ -12,6 +12,7 @@ from csharp_method_candidates import SCALAR_TYPES
 from csharp_index_evidence import verify_tracked_source
 from csharp_preprocessor import symbol_names
 from csharp_scalar_binding import numeric_literal_type
+from csharp_receiver_binding import local_names
 from csharp_syntax import parse_source, source_position
 from csharp_type_uses import TYPE_DECLARATIONS
 from project_evidence import local_path, msbuild_evidence
@@ -73,7 +74,12 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             verify_tracked_source(root,name,raw)
             codec, tree = parse_source(raw)
             # This narrow mode does not map projected/inactive syntax.
-            if tree.root_node.has_error or any(n.type.startswith('preproc_') for n in nodes(tree.root_node)):
+            # Regions are descriptive only, not conditional projection.
+            # All other preprocessor syntax remains outside this mode.
+            if tree.root_node.has_error or any(n.type.startswith('preproc_') and not (
+                    n.type in ('preproc_region','preproc_endregion') or
+                    n.type == 'preproc_arg' and n.parent and n.parent.type == 'preproc_region')
+                    for n in nodes(tree.root_node)):
                 documents[name] = raw, codec, None
             else:
                 documents[name] = raw, codec, tree
@@ -165,14 +171,21 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             rows = [c for c in args.named_children if c.type != 'comment'] if args else []
             if not rows:
                 continue
-            if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
-                    not call.parent or call.parent.type not in ('expression_statement','return_statement')):
+            if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
                 skip('unsupported_call_shape')
                 continue
-            block = call.parent.parent
-            method = block.parent if block and block.type == 'block' else None
+            # The explicit instance-parameter route remains confined to a
+            # direct call/return in the ordinary method body. Static source
+            # qualification can independently survive nested if/switch/loop
+            # blocks, but not anonymous, local function or query scopes.
+            block = call.parent.parent if call.parent and call.parent.type in ('expression_statement','return_statement') else None
+            method = call.parent
+            while method and method.type not in ('method_declaration','lambda_expression',
+                    'anonymous_method_expression','local_function_statement','query_expression',
+                    'constructor_declaration','accessor_declaration','property_declaration'):
+                method = method.parent
             caller = method.parent.parent if method and method.type == 'method_declaration' and method.parent else None
-            if (not caller or caller.type != 'class_declaration' or method.child_by_field_name('body') != block or
+            if (not caller or caller.type != 'class_declaration' or
                     any(c.type == 'type_parameter_list' for c in caller.named_children)):
                 skip('unsupported_scope')
                 continue
@@ -183,9 +196,26 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                 continue
             parameters = {n.removeprefix('@'):(t,k) for t,n,k in formal}
             receiver_name = text(receiver).removeprefix('@')
-            if receiver_name not in parameters:
-                skip('unverified_caller_or_receiver')
+            static_qualifier = receiver_name not in parameters
+            if not static_qualifier and (not block or block.type != 'block' or method.child_by_field_name('body') != block):
+                skip('unsupported_scope')
                 continue
+            if static_qualifier:
+                # Do not reinterpret a value, field, nested type or method
+                # as a source type qualifier. Check every lexical blocker,
+                # not just the names of the current formal parameters.
+                names = local_names(method,raw,codec)
+                body = caller.child_by_field_name('body')
+                own_members = {text(n.child_by_field_name('name')).removeprefix('@')
+                               for n in body.named_children if n.child_by_field_name('name')} if body else set()
+                own_fields = {text(n.child_by_field_name('name')).removeprefix('@')
+                              for n in nodes(body) if n.type == 'variable_declarator' and
+                              n.parent and n.parent.parent and n.parent.parent.type in ('field_declaration','event_field_declaration')} if body else set()
+                if (names is None or receiver_name in names | own_members | own_fields or
+                        any(c.type == 'base_list' or c.type == 'modifier' and text(c) == 'partial'
+                            for c in caller.named_children)):
+                    skip('static_qualifier_shadow')
+                    continue
             values = [r for r in rows if r.type == 'argument' and not r.child_by_field_name('name') and
                       len([c for c in r.children if c.type != 'comment']) == 1]
             if len(values) != len(rows):
@@ -221,7 +251,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     target_type.startswith('file:')):
                 skip('unsupported_target')
                 continue
-            receiver_type, _ = parameters[receiver_name]
+            receiver_type = receiver_name if static_qualifier else parameters[receiver_name][0]
             # Exact global qualification or a simple source type in the
             # caller's own namespace. The latter excludes inherited/nested
             # type lookup and aliases in this file.
@@ -274,13 +304,48 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             target_modifiers = {text(c,target_raw,target_codec) for c in target_class.named_children if c.type == 'modifier'} if target_class else set()
             name = text(target_method.child_by_field_name('name'),target_raw,target_codec).removeprefix('@')
             if (not target_class_anchor or len(declarations) != 1 or len(declarations[0].get('declarations',[])) != 1 or
-                    'partial' in target_modifiers or len(group) != 1 or group[0]['id'] != target_id or
-                    name != text(member).removeprefix('@') or 'public' not in modifiers or
-                    modifiers & {'static','override','abstract','partial','extern'} or
-                    len([n for n in target_class.child_by_field_name('body').named_children
-                         if n.type == 'method_declaration' and text(n.child_by_field_name('name'),target_raw,target_codec).removeprefix('@') == name]) != 1):
+                    'partial' in target_modifiers or not group or name != text(member).removeprefix('@') or
+                    'public' not in modifiers or modifiers & {'override','abstract','partial','extern'}):
                 skip('incomplete_or_competing_source_group')
                 continue
+            group_methods = [n for n in target_class.child_by_field_name('body').named_children
+                             if n.type == 'method_declaration' and text(n.child_by_field_name('name'),target_raw,target_codec).removeprefix('@') == name]
+            if not static_qualifier:
+                if ('static' in modifiers or len(group) != 1 or group[0]['id'] != target_id or len(group_methods) != 1):
+                    skip('incomplete_or_competing_source_group')
+                    continue
+            else:
+                # A complete source static class group can contain
+                # differently arity-sized overloads. Only a single full
+                # required positional signature of this arity is accepted;
+                # all other ordinary methods are provably inapplicable.
+                if ('static' not in target_modifiers or 'static' not in modifiers or
+                        len(group_methods) != len(group) or target_id not in {r['id'] for r in group}):
+                    skip('incomplete_or_competing_static_group')
+                    continue
+                locations = [row.get('declarations',[]) for row in group]
+                if (any(row.get('kind') != 'Method' for row in group) or
+                        any(len(loc) != 1 or loc[0][0] != target_file for loc in locations) or
+                        {tuple(loc[0][1:]) for loc in locations} !=
+                        {position(n.child_by_field_name('name'),target_raw,target_codec,target_file) for n in group_methods}):
+                    skip('incomplete_or_competing_static_group')
+                    continue
+                applicable, complete = [], True
+                for candidate in group_methods:
+                    candidate_modifiers = {text(c,target_raw,target_codec) for c in candidate.named_children if c.type == 'modifier'}
+                    candidate_signature = ordinary_parameters(candidate,target_raw,target_codec)
+                    if (not {'public','static'} <= candidate_modifiers or
+                            candidate_modifiers & {'override','abstract','partial','extern'} or candidate_signature is None):
+                        complete = False
+                        break
+                    if len(candidate_signature) == len(rows):
+                        applicable.append(candidate)
+                if not complete:
+                    skip('incomplete_or_competing_static_group')
+                    continue
+                if len(applicable) != 1 or applicable[0] != target_method:
+                    skip('static_same_arity_competitor')
+                    continue
             signature = ordinary_parameters(target_method,target_raw,target_codec)
             if signature is None or [t for t,_,_ in signature] != kinds or any(k.type != 'predefined_type' for _,_,k in signature):
                 skip('unsupported_or_nonidentity_signature')

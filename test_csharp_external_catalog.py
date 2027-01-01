@@ -10,7 +10,8 @@ import uuid
 from csharp_external_catalog import external_member_catalog
 
 
-def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False):
+def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False,
+            optional=False, private_overload=False):
     strings, blobs = bytearray(b'\0'), bytearray(b'\0')
     def string(value):
         offset = len(strings)
@@ -37,9 +38,9 @@ def fixture(assembly='Tiny', unknown=False, forward=False, broken_getter=False):
     else:
         rows[2].append(struct.pack('<IHHHHH', 1, owner, ns, 0, 1, 1))
         rows[6] = [struct.pack('<IHHHHH', 0, 0, flags, name, sig, start)
-                   for flags, name, sig, start in ((6, method, sig0, 1), (6, method, sig1, 1),
+                   for flags, name, sig, start in ((6, method, sig0, 1), (1 if private_overload else 6, method, sig1, 1),
                                                   (0x806, getter, sig0, 2))]
-        rows[8] = [struct.pack('<HHH', 0, 1, arg)]
+        rows[8] = [struct.pack('<HHH', 0x10 if optional else 0, 1, arg)]
         rows[21] = [struct.pack('<HH', 2, 1)]
         rows[23] = [struct.pack('<HHH', 0, prop, psig)]
         rows[24] = [struct.pack('<HHH', 2, 2 if broken_getter else 3, 3)]

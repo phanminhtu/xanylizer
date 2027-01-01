@@ -1024,7 +1024,11 @@ def validate_previous(output, project, root):
         raise ValueError('Previous index contains unrecognized files.')
 
 
-def build_index(project, evaluated, replace=False, model_cache=None):
+def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None):
+    if external_usage is not None:
+        if replace or model_cache is not None:
+            raise ValueError('External usage collection does not replace or cache the source index.')
+        return _build_index(project, evaluated, external_usage=external_usage)
     if model_cache is None:
         return _build_index(project, evaluated, replace)
     from csharp_file_model_cache import PersistentFileModels
@@ -1032,14 +1036,15 @@ def build_index(project, evaluated, replace=False, model_cache=None):
         return _build_index(project, evaluated, replace, persistent)
 
 
-def _build_index(project, evaluated, replace=False, persistent=None):
+def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
-    if output.parent.is_symlink() or output.is_symlink() or (output.exists() and not replace):
-        raise ValueError('Output must be a new directory: ' + str(output))
-    if output.exists():
-        validate_previous(output, project, root)
+    if external_usage is None:
+        if output.parent.is_symlink() or output.is_symlink() or (output.exists() and not replace):
+            raise ValueError('Output must be a new directory: ' + str(output))
+        if output.exists():
+            validate_previous(output, project, root)
 
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode('utf-8').replace('\r\n', '\n').strip()
@@ -1097,6 +1102,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     extension_names = {row['key'].rsplit('.', 1)[-1].rsplit('+', 1)[-1].split(chr(96))[0]
                        for row in catalog['types']}
     member_names = set(extension_names)
+    if external_usage is not None:
+        member_names.update(row['MetadataName'] for row in external_usage.catalog['Members'])
     if evidence['items'].get('ReferencePath'):
         # Foreach binds GetEnumerator/Current without explicit calls in source.
         member_names.update(('GetEnumerator', 'Current', 'op_Implicit', 'op_Subtraction', 'StringComparer'))
@@ -1132,6 +1139,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     implicit_collections = (properties.get('UsingMicrosoftNETSdk', '').lower() == 'true' and
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
+    if external_usage is not None:
+        external_usage.stage('source_and_reference_prepass')
     external_simple_names = {name.rsplit('.', 1)[-1] for name in external_types
                              if '+' not in name and chr(96) not in name}
     bindings.source_indexers = indexer_declarations
@@ -1694,6 +1703,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     # other name. Unqualified calls can still address local functions.
     source_call_names = {name for _, name in bindings.method_returns} | set(extensions.methods)
     bindings.enable_final_type_cache()
+    if external_usage is not None:
+        external_usage.stage('declaration_binding_prepass')
 
     for entry in catalog['files']:
         file = entry['file']
@@ -1862,6 +1873,30 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         while pending:
             node = pending.pop()
             pending.extend(node.named_children)
+            if external_usage is not None:
+                # Opt-in bounded pass only: no source V2 collection,
+                # side effects, or replacement of normal source indexes.
+                access_node = None
+                kind = None
+                if node.type == 'invocation_expression':
+                    fn = node.child_by_field_name('function')
+                    if fn and fn.type == 'member_access_expression':
+                        access_node, kind = fn, 'Method'
+                elif node.type == 'member_access_expression':
+                    p = node.parent
+                    if not (p and p.type == 'invocation_expression' and p.child_by_field_name('function') == node):
+                        access_node, kind = node, 'Property'
+                if access_node is not None:
+                    name = access_node.child_by_field_name('name')
+                    if name and name.type == 'identifier':
+                        spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                        if external_usage.requested(spelling, kind):
+                            context = member_context(node, types, projected, codec, bindings, aliases)
+                            if context:
+                                method, owner, _ = context
+                                external_usage.observe(node, method, owner, raw, projected, codec,
+                                                       bindings, aliases, file, name, kind)
+                continue
             if node.type == 'assignment_expression':
                 right = node.child_by_field_name('right')
                 if right and right.type == 'lambda_expression':
@@ -3673,6 +3708,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
 
         clear_scope_caches()
 
+    if external_usage is not None:
+        external_usage.stage('targeted_collection')
+        return external_usage.finish(project, evaluated, sources, reference_hashes,
+                                     commit, fingerprint, dirty, symbols)
     for owner, name, reference, file, line, column in positional:
         if any(row[0] == '.' + name for row in groups[owner]):
             continue

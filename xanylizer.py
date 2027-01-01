@@ -60,6 +60,8 @@ commands = {
     'query': 'query_index.py',
     'findusage': 'query_index.py',
     'findusage-batch': 'query_index.py',
+    'external-index': 'tools/index-external-usage.py',
+    'external-findusage': 'tools/query-external-usage.py',
     'structural-query': 'csharp_structural_index.py',
     'candidate-build': 'csharp_candidate_index.py',
     'candidate-query': 'csharp_candidate_index.py',
@@ -131,4 +133,4 @@ if __name__ == '__main__':
         sys.argv.insert(1, command)
     if command in ('candidate-build', 'candidate-query'):
         sys.argv.insert(1, command.removeprefix('candidate-'))
-    runpy.run_path(str(Path(__file__).with_name(commands[command])), run_name='__main__')
+    runpy.run_path(str(Path(__file__).parent / commands[command]), run_name='__main__')

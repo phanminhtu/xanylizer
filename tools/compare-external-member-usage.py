@@ -1,0 +1,323 @@
+"""Compare independently generated bounded Python external usages with a Roslyn oracle.
+
+No name-only joins, source reads, or default index mutation. This is an exact
+reference-binary identity comparison, not full external FindUsage parity.
+"""
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import uuid
+
+
+EXACT_ORACLE = {"exact_definition_reference", "exact_definition_reference_with_forwarders"}
+SUPPORTED_OPERATIONS = {"Method": {"Invocation"}, "Property": {"Read", "Write", "ReadWrite"}}
+SHA = re.compile(r"[0-9a-fA-F]{64}\Z")
+COMMIT = re.compile(r"[0-9a-fA-F]{40}\Z")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def string(row, key):
+    value = row.get(key)
+    require(isinstance(value, str) and bool(value), f"Invalid {key}")
+    return value
+
+
+def sha(value, label):
+    require(isinstance(value, str) and SHA.fullmatch(value), f"Invalid {label}")
+    return value.lower()
+
+
+def mvid(value):
+    require(isinstance(value, str), "Invalid ModuleMvid")
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError) as error:
+        raise ValueError("Invalid ModuleMvid") from error
+    require(str(parsed) == value.lower() and parsed.int != 0, "Invalid ModuleMvid")
+    return str(parsed)
+
+
+def rows(data, name):
+    value = data.get(name)
+    require(isinstance(value, list) and all(isinstance(row, dict) for row in value), f"Invalid {name}")
+    return value
+
+
+def reference_key(row, definition, *, oracle=False):
+    require(isinstance(definition, dict), "Invalid DefiningReference")
+    filename = string(definition, "FileName")
+    require("/" not in filename and "\\" not in filename, "Reference file must be a basename")
+    digest = sha(definition.get("Sha256"), "reference SHA256")
+    module = mvid(row.get("ModuleMvid"))
+    if oracle:
+        require(module == mvid(definition.get("ModuleMvid")), "Defining reference module mismatch")
+        require(definition.get("Kind") == "Assembly", "Unsupported reference kind")
+    aliases = definition.get("Aliases")
+    require(isinstance(aliases, list) and bool(aliases) and
+            all(isinstance(a, str) and a for a in aliases) and len(set(aliases)) == len(aliases), "Invalid reference aliases")
+    embed = definition.get("EmbedInteropTypes")
+    require(type(embed) is bool, "Invalid EmbedInteropTypes")
+    return (string(row, "AssemblyIdentity"), filename, digest, module, tuple(sorted(aliases)), embed)
+
+
+def identity(row, *, oracle=False):
+    ref = reference_key(row, row.get("DefiningReference"), oracle=oracle)
+    kind = string(row, "Kind")
+    token = row.get("MetadataToken")
+    tag = {"Method": 0x06, "Property": 0x17}.get(kind)
+    require(tag is not None and type(token) is int and token >> 24 == tag and token & 0xffffff,
+            "Invalid metadata token/kind")
+    return (ref[2], ref[3], token, kind, string(row, "MetadataOwner")), ref
+
+
+def position(row, target_count):
+    file = string(row, "File")
+    path = PurePosixPath(file)
+    require(path.parts and not path.is_absolute() and path.as_posix() == file and "\\" not in file and
+            ":" not in file and not any(part in (".", "..") for part in path.parts), "Invalid position file")
+    line, column, target = (row.get(key) for key in ("Line", "Column", "TargetId"))
+    require(type(line) is int and line >= 1 and type(column) is int and column >= 1, "Invalid position coordinate")
+    require(type(target) is int and 0 <= target < target_count, "Invalid position target")
+    return (file, line, column, string(row, "Operation")), target
+
+
+def describe(key, target=None):
+    file, line, column, operation = key
+    result = {"file": file, "line": line, "column": column, "operation": operation}
+    if target is not None:
+        digest, module, token, kind, owner = target
+        result["identity"] = {"reference_sha256": digest, "module_mvid": module,
+                              "metadata_token": token, "kind": kind, "metadata_owner": owner}
+    return result
+
+
+def compare(oracle, usage, manifest, *, manifest_sha256, limit=20):
+    require(type(limit) is int and limit >= 0, "Invalid example limit")
+    require(isinstance(oracle, dict) and oracle.get("Schema") == 1, "Unsupported oracle schema")
+    require(isinstance(usage, dict) and usage.get("Format") == "ExternalMemberUsage/v1", "Unsupported usage schema")
+    require(usage.get("Coverage") == "bounded_explicit_proof", "Unknown usage coverage")
+    for field in ("Project", "SourceCommit", "SourceFingerprint", "CompilationFingerprint"):
+        expected = string(oracle, field)
+        actual = string(usage, field)
+        require(expected == actual, f"{field} mismatch")
+        if field == "SourceCommit":
+            require(COMMIT.fullmatch(expected), "Invalid SourceCommit")
+        if field in ("SourceFingerprint", "CompilationFingerprint"):
+            sha(expected, field)
+    require(sha(oracle.get("RoslynManifestSha256"), "Roslyn manifest SHA256") ==
+            sha(manifest_sha256, "provided Roslyn manifest SHA256"), "Roslyn manifest hash mismatch")
+    require(isinstance(manifest, dict) and manifest.get("Format") == 2 and
+            manifest.get("Engine") == "Roslyn" and manifest.get("AnalysisLevel") == "Semantic" and
+            manifest.get("IsDirty") is False and not manifest.get("CompilerErrors") and
+            not manifest.get("WorkspaceDiagnostics"), "Expected clean semantic Roslyn manifest")
+    for field in ("Project", "SourceCommit", "SourceFingerprint", "CompilationFingerprint"):
+        require(manifest.get(field) == oracle[field], f"Roslyn manifest {field} mismatch")
+    options = manifest.get("CSharpOptions")
+    require(isinstance(options, dict) and options.get("UnmappedTrees") == 0, "Missing uniform mapped compiler inputs")
+    def symbols(values):
+        require(isinstance(values, list) and all(isinstance(v, str) and v for v in values) and
+                len(set(values)) == len(values), "Invalid preprocessor symbol list")
+        return set(values)
+    require(symbols(options.get("PreprocessorSymbols")) == symbols(usage.get("DefineConstants")),
+            "Compiler preprocessor symbols differ")
+    manifest_sources = [string(row, "Path") for row in rows(options, "Sources")]
+    usage_sources = usage.get("SourceFiles")
+    require(isinstance(usage_sources, list) and all(isinstance(p, str) and p for p in usage_sources) and
+            len(set(usage_sources)) == len(usage_sources) and len(set(manifest_sources)) == len(manifest_sources)
+            and set(usage_sources) == set(manifest_sources), "Compiler source inventories differ")
+    source_files = set(usage_sources)
+    sha(oracle.get("CompilerInputKey"), "oracle compiler input key")
+
+    def physical_ref(ref):
+        require(isinstance(ref, dict), "Compiler reference lacks physical file evidence")
+        filename = string(ref, "FileName")
+        require("/" not in filename and "\\" not in filename, "Reference name must be a basename")
+        aliases = ref.get("Aliases")
+        require(isinstance(aliases, list) and bool(aliases) and
+                all(isinstance(a, str) and a for a in aliases) and len(set(aliases)) == len(aliases), "Invalid reference aliases")
+        require(type(ref.get("EmbedInteropTypes")) is bool, "Invalid EmbedInteropTypes")
+        return filename, sha(ref.get("Sha256"), "physical reference SHA256"), tuple(sorted(aliases)), ref["EmbedInteropTypes"]
+
+    oracle_refs, oracle_physical = set(), Counter()
+    for row in rows(oracle, "ReferenceInputs"):
+        ref = row.get("File")
+        oracle_physical[physical_ref(ref)] += 1
+        if row.get("Status") == "observed_reference_file":
+            oracle_refs.add(reference_key({**row, "ModuleMvid": ref.get("ModuleMvid")}, ref, oracle=True))
+    usage_physical = Counter(physical_ref(row) for row in rows(usage, "ReferenceInputs"))
+    require(oracle_physical == usage_physical, "Complete compiler reference inventory/bytes/aliases differ")
+    sha(usage.get("EvidenceSha256"), "Python evaluated evidence SHA256")
+
+    catalog = usage.get("Catalog")
+    require(isinstance(catalog, dict) and catalog.get("Format") == "ExternalMemberCatalog/v1", "Invalid independent catalog")
+    catalog_ref_rows = [reference_key(row, row.get("DefiningReference")) for row in rows(catalog, "References")]
+    catalog_refs = set(catalog_ref_rows)
+    require(len(catalog_refs) == len(catalog_ref_rows) and catalog_refs <= oracle_refs,
+            "Catalog reference bytes/identity/aliases differ from oracle")
+    require(Counter((r[1], r[2], r[4], r[5]) for r in catalog_ref_rows) ==
+            Counter({key:count for key,count in usage_physical.items() if "global" in key[2]}),
+            "Catalog is not over the complete global reference inventory")
+    members = rows(catalog, "Members")
+    targets = rows(usage, "Targets")
+    require(targets == members, "Usage target universe differs from complete catalog members")
+    catalog_ids, target_ids, seen_tokens = {}, [], set()
+    catalog_names = set()
+    for row in members:
+        require(row.get("Attribution") == "exact", "Catalog target is not exact")
+        key, ref = identity(row)
+        require(ref in catalog_refs and not ref[-1] and "global" in ref[-2], "Catalog target lacks eligible reference evidence")
+        require(key not in catalog_ids and key[:4] not in seen_tokens, "Duplicate or ambiguous catalog identity")
+        seen_tokens.add(key[:4])
+        catalog_ids[key] = row
+        catalog_names.add((string(row, "MetadataOwner"), string(row, "MetadataName")))
+        target_ids.append(key)
+    unresolved_names = set()
+    for row in rows(catalog, "Unresolved"):
+        name = (string(row, "MetadataOwner"), string(row, "MetadataName"))
+        require(name not in catalog_names, "Catalog member both supported and unresolved")
+        string(row, "Reason")
+        unresolved_names.add(name)
+
+    oracle_targets = rows(oracle, "Targets")
+    oracle_ids = []
+    oracle_identity_rows = {}
+    for row in oracle_targets:
+        name = (string(row, "MetadataOwner"), string(row, "MetadataName"))
+        attribution = string(row, "Attribution")
+        if attribution not in EXACT_ORACLE:
+            oracle_ids.append((None, "oracle_attribution_unverified", row))
+            continue
+        key, ref = identity(row, oracle=True)
+        require(ref in oracle_refs, "Exact oracle target lacks observed defining reference")
+        if key in oracle_identity_rows:
+            old = oracle_identity_rows[key]
+            require(old["MetadataName"] == name[1], "Conflicting exact oracle metadata names")
+        oracle_identity_rows[key] = row
+        if key in catalog_ids:
+            member = catalog_ids[key]
+            require(member["MetadataName"] == name[1] and member.get("DocumentationId") == row.get("DocumentationId")
+                    and member.get("IsStatic") == row.get("IsStatic"), "Exact identity has conflicting metadata evidence")
+            oracle_ids.append((key, "supported_exact_target", row))
+        elif name in catalog_names:
+            oracle_ids.append((key, "catalog_identity_not_matched", row))
+        elif name in unresolved_names:
+            oracle_ids.append((key, "catalog_group_unresolved", row))
+        else:
+            oracle_ids.append((key, "outside_requested_or_supported_catalog", row))
+
+    # Join exact semantic position-target edges, not display strings or target
+    # ordinal IDs from two independently ordered producers. Roslyn may publish
+    # several original-definition-equivalent target IDs for constructed uses.
+    expected, oracle_exact, unverified_positions = set(), defaultdict(set), set()
+    oracle_known_coordinates = set()
+    oracle_unknown_coordinates = set()
+    oracle_classes = defaultdict(set)
+    raw_oracle = rows(oracle, "Positions")
+    for row in raw_oracle:
+        pos, target = position(row, len(oracle_targets))
+        key, classification, info = oracle_ids[target]
+        valid_op = pos[3] in SUPPORTED_OPERATIONS.get(info.get("Kind"), set())
+        if not valid_op:
+            classification = "unsupported_operation"
+        if key is not None:
+            oracle_exact[pos].add(key)
+            if valid_op:
+                oracle_known_coordinates.add(pos[:3])
+            else:
+                oracle_unknown_coordinates.add(pos[:3])
+        else:
+            unverified_positions.add(pos)
+            oracle_unknown_coordinates.add(pos[:3])
+        # Preserve unverified target ID so distinct unknown targets are not
+        # collapsed merely because they shared an operation and position.
+        oracle_classes[classification].add((pos, key if key is not None else target))
+        if classification == "supported_exact_target":
+            expected.add((pos, key))
+
+    emitted = set()
+    raw_usage = rows(usage, "Positions")
+    for row in raw_usage:
+        pos, target = position(row, len(target_ids))
+        require(pos[0] in source_files, "Python usage outside compiler source inventory")
+        key = target_ids[target]
+        require(pos[3] in SUPPORTED_OPERATIONS[key[3]], "Unsupported Python emitted operation")
+        require(pos[3] not in ("Write","ReadWrite") or catalog_ids[key].get("SetterIsPublic") is True,
+                "Python property write lacks public setter proof")
+        edge = (pos, key)
+        require(edge not in emitted, "Duplicate Python emitted position-target edge")
+        emitted.add(edge)
+
+    matched = emitted & expected
+    missing = expected - emitted
+    wrong, unverified = set(), set()
+    for pos, key in emitted - matched:
+        # An unattributed exact-position oracle row may be the same target.
+        # Treat it as unverified rather than inventing an incorrect binding.
+        if (pos in unverified_positions or
+                (pos not in oracle_exact and (pos[:3] not in oracle_known_coordinates or
+                                             pos[:3] in oracle_unknown_coordinates))):
+            unverified.add((pos, key))
+        else:
+            wrong.add((pos, key))
+    def examples(edges):
+        return [describe(pos, key) for pos, key in sorted(edges)[:limit or None]]
+    return {
+        "scope": "Independent catalog-supported external declaration identities and explicit operations only; not full external FindUsage recall.",
+        "source_commit": oracle["SourceCommit"], "source_fingerprint": oracle["SourceFingerprint"],
+        "project": oracle["Project"], "compilation_fingerprint": oracle["CompilationFingerprint"],
+        "roslyn_manifest_sha256": oracle["RoslynManifestSha256"],
+        "python_evidence_sha256": usage["EvidenceSha256"],
+        "compiler_preprocessor_symbols_verified": True, "compiler_reference_inputs_verified": True,
+        "compiler_source_inventory_verified": True,
+        "compiler_reference_count": sum(oracle_physical.values()),
+        "catalog_target_count": len(catalog_ids), "catalog_unresolved_group_count": len(unresolved_names),
+        "catalog_identity_conflicts": len(oracle_classes.get("catalog_identity_not_matched", ())),
+        "oracle_raw_position_targets": len(raw_oracle),
+        "oracle_position_targets_by_class": {k: len(v) for k, v in sorted(oracle_classes.items())},
+        "supported_exact_expected": len(expected),
+        "emitted": len(emitted), "matched": len(matched), "wrong": len(wrong), "unverified": len(unverified),
+        "missing_supported": len(missing),
+        "verified_precision": len(matched) / len(emitted) if emitted else None,
+        "supported_recall": len(matched) / len(expected) if expected else None,
+        "unsupported_or_unverified_oracle_position_targets": sum(len(v) for k, v in oracle_classes.items() if k != "supported_exact_target"),
+        "examples": {"wrong": examples(wrong), "unverified": examples(unverified), "missing_supported": examples(missing)},
+    }
+
+
+def read(path):
+    raw = path.read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("oracle", type=Path)
+    parser.add_argument("usage", type=Path)
+    parser.add_argument("--roslyn-manifest", type=Path, help="Roslyn semantic index.json; defaults to adjacent oracle directory")
+    parser.add_argument("--limit", type=int, default=20, help="Example cap per status; zero keeps all")
+    parser.add_argument("--require-complete-supported", action="store_true", help="Fail on any missing catalog-supported exact edge")
+    args = parser.parse_args()
+    try:
+        oracle, oracle_sha = read(args.oracle)
+        usage, usage_sha = read(args.usage)
+        manifest, manifest_sha = read(args.roslyn_manifest or args.oracle.parent / "index.json")
+        result = compare(oracle, usage, manifest, manifest_sha256=manifest_sha, limit=args.limit)
+        result.update(oracle_sha256=oracle_sha, usage_sha256=usage_sha)
+        print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+        return int(bool(result["wrong"] or result["unverified"] or result["catalog_identity_conflicts"] or
+                        (args.require_complete_supported and result["missing_supported"])))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"External member usage comparison failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

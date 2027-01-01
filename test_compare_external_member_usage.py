@@ -1,0 +1,127 @@
+"""Independent exact external edge joins; no source/compiler required."""
+import copy
+import runpy
+from pathlib import Path
+import unittest
+
+raw_compare = runpy.run_path(str(Path(__file__).parent / "tools/compare-external-member-usage.py"))["compare"]
+
+
+
+def compare(oracle, usage):
+    manifest = {key: oracle[key] for key in ("Project","SourceCommit","SourceFingerprint","CompilationFingerprint")}
+    manifest.update(Format=2, Engine="Roslyn", AnalysisLevel="Semantic", IsDirty=False,
+                    CSharpOptions={"UnmappedTrees":0,"PreprocessorSymbols":["DEBUG"],"Sources":[{"Path":"Case.cs"}]})
+    return raw_compare(oracle, usage, manifest, manifest_sha256="d"*64)
+
+
+def fixture():
+    module = "12345678-1234-1234-1234-123456789abc"
+    assembly = "Example, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
+    ref = {"FileName": "Example.dll", "Sha256": "1"*64, "Aliases": ["global"], "EmbedInteropTypes": False}
+    oracle_ref = dict(ref, ModuleMvid=module, Kind="Assembly")
+    reference = {"AssemblyIdentity": assembly, "ModuleMvid": module, "DefiningReference": ref}
+    def member(name, token, kind="Method"):
+        return dict(reference, MetadataOwner="Example.Type", MetadataName=name, Kind=kind,
+                    MetadataToken=token, DocumentationId=("M:" if kind == "Method" else "P:")+"Example.Type."+name,
+                    IsStatic=False, Attribution="exact", SetterIsPublic=True)
+    a, b, prop = member("A", 0x06000001), member("A", 0x06000002), member("Value", 0x17000001, "Property")
+    def oracle_member(row):
+        return dict(row, DefiningReference=oracle_ref, Attribution="exact_definition_reference")
+    def pos(line, target, operation="Invocation"):
+        return {"File":"Case.cs", "Line":line, "Column":3, "Operation":operation, "TargetId":target}
+    common = {"Project":"Case.csproj", "SourceCommit":"a"*40, "SourceFingerprint":"b"*64, "CompilationFingerprint":"c"*64}
+    oracle = dict(common, Schema=1, RoslynManifestSha256="d"*64, CompilerInputKey="e"*64,
+                  ReferenceInputs=[{"AssemblyIdentity":assembly, "Status":"observed_reference_file", "File":oracle_ref}],
+                  Targets=[oracle_member(b), oracle_member(a), oracle_member(prop), oracle_member(prop),
+                           dict(oracle_member(a), Attribution="definition_reference_missing", DefiningReference=None),
+                           oracle_member(member("Other",0x06000003))],
+                  Positions=[pos(1,1),pos(2,0),pos(3,2,"Read"),pos(3,3,"Read"),
+                             pos(4,4),pos(5,5),pos(6,0,"Unknown"),pos(8,2,"Write")])
+    catalog = {"Format":"ExternalMemberCatalog/v1", "References":[reference], "Members":[a,b,prop],
+               "Unresolved":[{"MetadataOwner":"Example.Type","MetadataName":"Other","Reason":"unsupported_group"}]}
+    usage = dict(common, Format="ExternalMemberUsage/v1", Coverage="bounded_explicit_proof",
+                 Catalog=catalog,Targets=list(catalog["Members"]),DefineConstants=["DEBUG"],SourceFiles=["Case.cs"],
+                 EvidenceSha256="f"*64, ReferenceInputs=[ref], Positions=[pos(1,0),pos(3,2,"Read")])
+    return copy.deepcopy(oracle), copy.deepcopy(usage), pos
+
+
+class ExternalComparisonTest(unittest.TestCase):
+    def test_exact_join_and_independent_supported_denominator(self):
+        oracle, usage, pos = fixture()
+        result = compare(oracle, usage)
+        self.assertEqual((result["supported_exact_expected"],result["matched"],result["missing_supported"]), (4,2,2))
+        self.assertEqual(result["verified_precision"], 1.0)
+        self.assertEqual(result["supported_recall"], .5)
+        self.assertEqual(result["oracle_raw_position_targets"], 8)
+        self.assertEqual(result["oracle_position_targets_by_class"], {
+            "catalog_group_unresolved":1, "oracle_attribution_unverified":1,
+            "supported_exact_target":4, "unsupported_operation":1})
+        self.assertEqual([r["line"] for r in result["examples"]["missing_supported"]],[2,8])
+        self.assertEqual(result["wrong"],0)
+
+    def test_wrong_overload_unknown_position_and_operation_not_waived(self):
+        oracle, usage, pos = fixture()
+        usage["Positions"] += [pos(2,0),pos(4,0),pos(7,1),pos(8,2,"Read")]
+        result = compare(oracle,usage)
+        self.assertEqual((result["matched"],result["wrong"],result["unverified"]),(2,2,2))
+        self.assertEqual(result["verified_precision"],2/6)
+        self.assertEqual(result["examples"]["wrong"][0]["identity"]["metadata_token"],0x06000001)
+
+    def test_incomplete_or_malformed_evidence_is_not_a_precision_claim(self):
+        for field in ("SourceCommit","SourceFingerprint","CompilationFingerprint","Project"):
+            with self.subTest(field=field):
+                oracle,usage,_=fixture()
+                usage[field]="x"
+                with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["Catalog"]["References"][0]["DefiningReference"]["Sha256"]="f"*64
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["ReferenceInputs"][0]["Aliases"]=["other"]
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["SourceFiles"]=[]
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["DefineConstants"]=[]
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        oracle["RoslynManifestSha256"]="0"*64
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["Targets"].pop()  # cannot silently shrink recall denominator
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["Positions"].append(pos(1,0))  # duplicate emitted edge
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["Positions"].append(pos(1,0,"Read"))  # method access is unsupported
+        with self.assertRaises(ValueError): compare(oracle,usage)
+        oracle,usage,pos=fixture()
+        usage["Positions"][0]["File"]="../Case.cs"
+        with self.assertRaises(ValueError): compare(oracle,usage)
+
+    def test_same_group_unrepresented_oracle_overload_is_catalog_conflict(self):
+        oracle,usage,_=fixture()
+        # Removing a declaration in an otherwise claimed supported group must
+        # not silently make the remaining recall denominator look complete.
+        usage["Catalog"]["Members"].pop(1)
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"]=[]
+        result=compare(oracle,usage)
+        self.assertEqual(result["catalog_identity_conflicts"],1)
+
+    def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
+        oracle,usage,_=fixture()
+        usage["Positions"]=[]
+        result=compare(oracle,usage)
+        self.assertIsNone(result["verified_precision"])
+        self.assertEqual(result["supported_recall"],0)
+        usage["Targets"]=usage["Catalog"]["Members"]=[]
+        result=compare(oracle,usage)
+        self.assertIsNone(result["supported_recall"])
+        self.assertIsNone(result["verified_precision"])
+
+if __name__ == "__main__":
+    unittest.main()

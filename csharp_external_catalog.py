@@ -105,6 +105,8 @@ def external_member_catalog(items, project, requests):
                        'MetadataToken': member['metadata_token'], 'DocumentationId': doc,
                        'ReturnType': member['return_type'], 'ParameterTypes': member['parameter_types'],
                        'IsStatic': member['static'], 'Attribution': 'exact'}
+                if kind == 'Method':
+                    row['RequiredParameters'] = member['required_parameters']
                 if kind == 'Property':
                     row.update(GetterMetadataToken=member['getter_token'], SetterMetadataToken=member['setter_token'],
                                SetterIsPublic=member['setter_public'])
