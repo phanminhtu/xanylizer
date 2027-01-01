@@ -8,6 +8,28 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_named_bool_identity_requires_unique_exact_slot(self):
+        from csharp_scalar_binding import exact_named_bool_identity_winner
+        args = ScalarArguments(['bool'], ['row'])
+        exact = ScalarSignature(['@global::N.Count', 'bool'], ['count', 'row'], [True, True])
+        nominal = ScalarSignature(['@external::System.Data.DataRow'], ['row'], [False])
+        required = ScalarSignature(['string', 'bool'], ['text', 'row'], [False, True], modes=['ref', ''])
+        duplicate = ScalarSignature(['bool', 'bool'], ['row', 'log'], [True, True])
+        self.assertEqual(exact_named_bool_identity_winner(args, [1, 2, 3], {1: exact, 2: nominal, 3: required}), 1)
+        self.assertIsNone(exact_named_bool_identity_winner(args, [1, 2], {1: exact, 2: duplicate}))
+        self.assertIsNone(exact_named_bool_identity_winner(args, [1, 2], {1: exact, 2: None}))
+        self.assertIsNone(exact_named_bool_identity_winner(args, [1, 2], {1: exact, 2: ScalarSignature(
+            ['bool'], ['row'], [False], modes=['in'])}))
+        self.assertIsNone(exact_named_bool_identity_winner(ScalarArguments(['bool'], [None]), [1], {1: exact}))
+
+    def test_named_bool_callback_does_not_guess_captured_argument(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/named_bool_callback_guards.cs.fixture'), 2)
+
+
     def test_declared_params_forwarding_rejects_unproved_indexer_constraint_and_array(self):
         import runpy
         from pathlib import Path

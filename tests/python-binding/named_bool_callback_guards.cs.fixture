@@ -1,0 +1,12 @@
+using System;
+namespace N {
+public class Base {
+    public bool Insert(bool duplicate=true,bool log=true) => true; // target:insert
+    public bool Insert(ref string text,bool duplicate=true,bool log=true) => true;
+}
+public class Model:Base {}
+public class Caller {
+    public Action Unknown(bool flag) => () => new Model().Insert(duplicate:flag,log:false); // skip
+    public Action UnknownReceiver(Model model) => () => model.Insert(duplicate:false,log:false); // skip
+}
+}

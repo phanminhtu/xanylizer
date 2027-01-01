@@ -1,0 +1,21 @@
+using System;
+using System.Data;
+namespace N {
+public class Count {}
+public class Base {
+    public bool Update(Count count=null,bool row=true,bool log=true) => true; // target:update
+    public bool Update(ref string text,Count count=null,bool row=true,bool log=true) => true;
+    public bool Update(DataRow row) {
+        return Update(row:false); // call:update
+    }
+    public bool Insert(Count count=null,bool row=true,bool duplicate=true,bool log=true) => true; // target:insert
+    public bool Insert(ref string text,Count count=null,bool row=true,bool duplicate=true,bool log=true) => true;
+    public bool Insert(DataRow row) => false;
+}
+public class Model : Base { public string Name {get;set;} }
+public class Caller {
+    public Action Handler(string text) {
+        return () => new Model {Name=text}.Insert(duplicate:false,log:false); // call:insert
+    }
+}
+}
