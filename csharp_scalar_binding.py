@@ -1287,6 +1287,31 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                              for c in items.named_children if c.type != 'comment'] if items else []
             if not generic_types or not all(generic_types):
                 return None
+        if generic_types and not contextual_pair and args and invocation.type == 'invocation_expression':
+            # A named explicitly created nominal argument is independent of
+            # loop locals, as are the explicit receiver and method type slots.
+            # Preserve the name for complete optional/overload applicability;
+            # do not turn unknown captured arguments into generic candidates.
+            called = invocation.child_by_field_name('function')
+            instance = called.child_by_field_name('expression') if called and called.type == 'member_access_expression' else None
+            rows = [c for c in args.named_children if c.type != 'comment']
+            row = rows[0] if len(rows) == 1 and rows[0].type == 'argument' else None
+            name = row.child_by_field_name('name') if row else None
+            operands = [c for c in row.named_children if c != name and c.type != 'comment'] if row else []
+            if (instance and instance.type == 'object_creation_expression' and not instance.has_error and
+                    name and len(operands) == 1 and operands[0].type == 'object_creation_expression' and
+                    not operands[0].has_error and not any(c.type in ('ref', 'out', 'in') for c in row.children)):
+                def closed_source_type(node):
+                    value = value_type(node.child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+                    if (value and value.startswith('@global::') and not any(c in value for c in ('!', '~', '?', '<', chr(96))) and
+                            bindings.resolve(('', value[1:])) in bindings.classes):
+                        return value
+                    return None
+                if (closed_source_type(instance) and closed_source_type(operands[0]) and
+                        all(value.startswith('@global::') and not any(c in value for c in ('!', '~', '?', '<', chr(96))) and
+                            bindings.resolve(('', value[1:])) in bindings.classes for value in generic_types)):
+                    return positional_literal_arguments(invocation, raw, codec, type_arguments=generic_types,
+                                                        typed_value=closed_source_type, allow_named=True)
         has_out = bool(bindings and owner and not contextual_pair and args and any(
             c.type == 'argument' and any(x.type == 'out' for x in c.children) for c in args.named_children))
         has_ref = bool(bindings and owner and not contextual_pair and args and any(

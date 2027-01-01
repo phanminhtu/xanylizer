@@ -1,0 +1,37 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using System.Runtime.Serialization;
+using System.ComponentModel;
+namespace N {
+public class OtherFilter {}
+public class Filter { public List<object> Where {get;set;} }
+public class Parent : ISerializable, INotifyPropertyChanged, IDisposable {
+    public void GetObjectData(SerializationInfo info, StreamingContext context) {}
+    public event PropertyChangedEventHandler PropertyChanged;
+    public void Dispose() {}
+    public List<T> Find<T>(OtherFilter other) where T:class => null; // target:other
+    public List<T> Find<T>(object value=null,string name=null,Expression<Func<T,bool>> expression=null,Filter filter=null) where T:class => null; // target:find
+}
+public class Intermediate<T> : Parent where T : class {}
+public class Item : Intermediate<Item> {
+    public string Name {get;set;} // target:name
+    public bool Active {get;set;} // target:active
+}
+public class Caller {
+    public void Read() {
+        for (int outer=0;outer<1;outer++) {
+        var items = new Item().Find<Item>(filter: new Filter { Where=new List<object>{"x",1} }); // call:find
+        var other = new Item().Find<Item>(other: new OtherFilter()); // call:other
+        if(items.Count>0) {
+            int count=items.Count;
+            for(int index=0;index<count;index++) {
+                var item=items[index];
+                var text=item.Name; // read:name
+                var active=item.Active; // read:active
+            }
+        }
+        }
+    }
+}
+}

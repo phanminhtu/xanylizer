@@ -8,6 +8,38 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_scoped_named_explicit_generic_creation_argument_requires_closed_nominal_types(self):
+        owner, model, filter_type = 'N.Caller', 'N.Model', 'N.Filter'
+        for expression, expected in (
+                ('new Model().Find<Model>(filter: new Filter())', ['@global::N.Filter']),
+                ('new Model().Find<Model>(filter: new Filter { Name = outer.ToString() })', ['@global::N.Filter']),
+                ('new Model().Find<Model>(filter: unknown)', None),
+                ('new Model().Find<Unknown>(filter: new Filter())', None),
+                ('new Unknown().Find<Model>(filter: new Filter())', None),
+                ('new Model().Find<Model>(filter: new Unknown())', None),
+                ('receiver.Find<Model>(filter: new Filter())', None)):
+            with self.subTest(expression=expression):
+                raw = ('namespace N { class Caller { void Read() { for(int outer=0;outer<1;outer++) { ' +
+                       expression + '; } } } }').encode()
+                codec, tree = parse_source(raw)
+                method = invocation = None
+                pending = [tree.root_node]
+                while pending:
+                    node = pending.pop()
+                    if node.type == 'method_declaration':
+                        method = node
+                    if node.type == 'invocation_expression' and raw[node.start_byte:node.end_byte].startswith(expression.encode()):
+                        invocation = node
+                    pending.extend(node.named_children)
+                bindings = ReceiverBindings([owner, model, filter_type])
+                bindings.classes.update((owner, model, filter_type))
+                bindings.kinds.update({name: 'class' for name in bindings.classes})
+                args = scalar_arguments(invocation, method, raw, codec, bindings, owner, bindings.aliases(tree, raw, codec))
+                self.assertEqual(args, expected)
+                if expected:
+                    self.assertEqual(args.names, ['filter'])
+                    self.assertEqual(list(args.type_arguments), ['@global::N.Model'])
+
     def test_source_external_getter_rejects_hidden_source_method(self):
         data = ('class', ('System.Object',), frozenset({'Value'}), '', {'Value': 'int'})
         bindings = ReceiverBindings(['N.Widget'], external_types={
