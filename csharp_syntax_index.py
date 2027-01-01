@@ -3543,6 +3543,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     extension_arguments = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases,
                                                            extension_context=(extensions, namespaces))
                     if (extension_arguments is None and target_owner[0] == 'type' and
+                            receiver.type == 'identifier' and not node.has_error and
+                            bindings.external_interface_reference(target_owner[1]) and
+                            chr(96) not in target_owner[1][1] and
+                            bindings.source_extension_inventory_complete and extensions.global_scope_complete and
+                            not extensions.static_import and
+                            extensions.cli_extension_absent(target[1:], bindings, namespaces)):
+                        # A lexically proved interface receiver needs no
+                        # inferred operand types for an ordinary zero-input
+                        # call, including a setter's nested callback.
+                        zero_arguments = node.child_by_field_name('arguments')
+                        if zero_arguments and not any(c.type != 'comment' for c in zero_arguments.named_children):
+                            extension_arguments = []
+                    if (extension_arguments is None and target_owner[0] == 'type' and
                             receiver.type in ('identifier', 'member_access_expression')):
                         from csharp_extension_binding import (external_class_for_offset_arguments,
                                                               external_class_datarow_object_arguments,
