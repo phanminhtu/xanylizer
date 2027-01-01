@@ -1,0 +1,31 @@
+using System;
+using System.Data;
+using System.Collections.Generic;
+namespace Sample {
+ public sealed class Table { public string Id { get; } = ""; } // target:tableId
+ public static class Ext {
+  public static int ToInt(this object value) => 0; // target:toInt
+  public static string FormatValue(this object value) => ""; // target:format
+  public static void Mark(this System.ComponentModel.MarshalByValueComponent value,int flag) {} // target:mark
+ }
+ public class C {
+  void Rows(DataTable data,Table table) {
+    Dictionary<string,int> left = new Dictionary<string,int>();
+    Dictionary<string,int> right = new Dictionary<string,int>();
+    foreach(DataRow row in data.Rows)
+      data.Columns[left[row[table.Id].ToString()]+right[row[table.Id].ToString()]]
+        .Mark(1); // call:mark
+  }
+  void Run(Dictionary<string,int> map,DataTable data,Table table) {
+   int ratio=100;
+   double discount=0;
+   foreach (DataRow row in data.Rows) {
+    int price = 100;
+    for(int n=map[row[table.Id].ToString()];n>=1;n--) {
+     string value = (ratio*(n-map[row[table.Id].ToString()])+price*(1+discount))
+       .ToInt().FormatValue(); // call:toInt,format
+    }
+   }
+  }
+ }
+}

@@ -2596,11 +2596,12 @@ class ReceiverBindings:
                 return None
         return target
 
-    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False):
+    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False, allow_loop_index=False):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                                 DICTIONARY_INDEXER_TYPES,
-                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation)
+                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation,
+                                                                allow_loop_index=allow_loop_index)
         if reference:
             return reference
         # A source field/property may preserve its closed external Dictionary
@@ -3318,7 +3319,7 @@ class ReceiverBindings:
         value = '@' + reference[1] if reference else None
         return value if self.string_collection_enumerable(value) else None
 
-    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False):
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False, allow_loop_index=False):
         """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
@@ -3351,6 +3352,16 @@ class ReceiverBindings:
                     # The collection is evaluated before declaring the
                     # foreach element. This does not permit captures from
                     # the foreach body or arbitrary outer scoped expressions.
+                    current = current.parent
+                    continue
+                if (allow_loop_index and definitions == DICTIONARY_INDEXER_TYPES and
+                        current.type in ('for_statement', 'foreach_statement') and
+                        scope_shadows(current, spelling, raw, codec) is False):
+                    if current.type == 'foreach_statement':
+                        variable = current.child_by_field_name('left')
+                        if (not variable or variable.type != 'identifier' or
+                                raw[variable.start_byte:variable.end_byte].decode(codec).removeprefix('@') == spelling):
+                            return None
                     current = current.parent
                     continue
                 if (not allow_for_index or current.type != 'for_statement' or

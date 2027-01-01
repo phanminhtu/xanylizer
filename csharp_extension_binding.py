@@ -5578,7 +5578,8 @@ def dictionary_element_reference(node, method, owner, raw, codec, bindings, alia
     if not shape:
         return None
     expression, key_node = shape
-    dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases)
+    dictionary = bindings.declared_dictionary_reference(expression, method, owner, raw, codec, aliases,
+                                                        allow_loop_index=expression.type == 'identifier')
     if not dictionary:
         return None
     reference = dictionary_key_reference(key_node, method, owner, raw, codec, bindings, aliases, extension_context)
