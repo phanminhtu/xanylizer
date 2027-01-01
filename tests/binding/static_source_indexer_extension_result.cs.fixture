@@ -1,0 +1,17 @@
+using System;
+namespace N {
+    class Table {}
+    class Lists {
+        public static Lists Tables { get; } = new Lists(); // target:tables
+        public Table this[long key] => new Table(); // target:long
+        public Table this[string key] => new Table();
+    }
+    class Column {
+        Int64 referencedId;
+        public Table Referenced => Lists.Tables[ // read:long,tables
+            referencedId.Unpack()]; // call:unpack
+    }
+    static class E {
+        public static long Unpack(this long value) => value; // target:unpack
+    }
+}

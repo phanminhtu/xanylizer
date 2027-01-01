@@ -1,0 +1,59 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ],
+  "System.ValueType": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Enum": [
+    "class",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ],
+  "System.ComponentModel.Component": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Int64": [
+    "struct",
+    [
+      "System.ValueType"
+    ],
+    [],
+    ""
+  ]
+}

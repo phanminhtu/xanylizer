@@ -143,6 +143,34 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_indexer_extension_result_requires_exact_signature_and_cli_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_source_indexer_extension_result.cs.fixture'
+        source = original.read_text().replace('// read:long,tables', '// read:tables').replace('// call:unpack', '')
+        metadata = json.loads(original.with_name('static_source_indexer_extension_result.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('public static long Unpack(this long value)', 'public static object Unpack(this long value)'),
+                    source.replace('public static long Unpack(this long value)', 'public static long Unpack(this long value, int x = 0)'),
+                    source.replace('public static long Unpack(this long value)', 'public static long Unpack(this object value)'),
+                    source.replace('public static long Unpack(this long value) => value;',
+                        'public static long Unpack(this long value) => value; public static long Unpack<T>(this T x) => 0;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            metadata['System.Object'][22] = ['Unpack']
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['System.Object'][22] = []
+            metadata['System.Int64'][2].append('Unpack')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent

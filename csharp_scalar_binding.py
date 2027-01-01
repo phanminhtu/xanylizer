@@ -3157,6 +3157,50 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
     return values or None
 
 
+def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
+    """One exact source extension result as a direct scalar indexer key."""
+    from csharp_extension_binding import (EXTERNAL_PRIMITIVES, PRIMITIVES, cli_extension_absent,
+                                          primitive_receiver)
+    from csharp_assembly_types import valid_extension_namespace
+    if (node.type != 'element_access_expression' or node.has_error or not namespaces or '' not in namespaces or
+            extensions.static_import or not extensions.global_scope_complete or
+            not bindings.source_extension_inventory_complete or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports)):
+        return None
+    subscript = node.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    parts = [c for c in rows[0].children if c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    call = parts[0]
+    function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+    receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            not args or any(c.type != 'comment' for c in args.named_children)):
+        return None
+    name = text(member, raw, codec).removeprefix('@')
+    if name not in extensions.methods or not cli_extension_absent(name, bindings, namespaces):
+        return None
+    actual = primitive_receiver(receiver, method, owner, raw, codec, bindings, aliases or {})
+    nominal = next((kind for kind, primitive in EXTERNAL_PRIMITIVES.items() if primitive == actual), None)
+    if (actual not in PRIMITIVES or not nominal or nominal[11:] in bindings.types or
+            not bindings.external_extension_safe((owner, nominal[1:]), name)):
+        return None
+    location = extensions.resolve(name, actual, 0, namespaces, [], bindings=bindings, require_applicable=True)
+    candidates = [row for row in extensions.methods[name] if row[1] == location and row[0] in namespaces]
+    if len(candidates) != 1:
+        return None
+    signature = candidates[0][10]
+    result = extensions.scalar_returns.get(location)
+    if (signature is None or signature.generic_arity or signature.params or signature.constraints or
+            any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
+        return None
+    return [result]
+
+
 def closed_source_indexer_arguments(node, method, owner, raw, codec, bindings, aliases):
     """A closed source indexer may use an exact primitive tuple key."""
     from csharp_extension_binding import dictionary_key_reference
