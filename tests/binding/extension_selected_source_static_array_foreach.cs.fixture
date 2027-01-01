@@ -1,0 +1,30 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Data;
+namespace N {
+    public class Holder {
+        public DataTable Table { get; set; }
+        public string Key { get; set; }
+    }
+    static class Producers {
+        public static DataRow[] RowsFor(this DataTable table, string query) => table.Select(query); // target:producer
+    }
+    static class Consumers {
+        public static void ForEach<T>(this T[] rows, Action<T> callback) {} // target:each
+        public static void ForEach<T>(this IEnumerable<T> rows, Action<T> callback) {}
+        public static void ForEach(this IEnumerable rows, Action<object> callback) {}
+        public static bool HasRows(this DataRow[] rows) => rows.Length != 0; // target:has
+    }
+    class Reader {
+        void Run(Holder holder, DataRow[] direct) {
+            var dict = new Dictionary<object,DataRow>();
+            holder.Table.RowsFor(holder.Key) // call:producer
+                .ForEach( // call:each
+                    row => dict[row[holder.Key]] = row);
+            holder.Table.RowsFor(holder.Key) // call:producer
+                .HasRows(); // call:has
+            direct.HasRows(); // call:has
+        }
+    }
+}

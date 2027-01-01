@@ -1934,6 +1934,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     parallel_for_proofs = {}
     string_split_vector_proofs = {}
     nominal_rectangle_call_proofs = {}
+    static_array_foreach_proofs = {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -2559,6 +2560,19 @@ def assembly_types(data, member_names=(), extension_methods=None):
                 len({proof[0] for proof in string_split_overloads}) == len(string_split_overloads) and
                 'Split' not in non_method_names and 'Split' not in nested_names.get(i, ()) and 'Split' not in events_by_owner.get(i, {})):
             string_split_vector_proofs[definitions[i]] = {'SplitCharVector': True}
+        # Array.ForEach<T>(T[], Action<T>) is static, not an instance
+        # candidate for an array extension. Record only the complete exact
+        # CLI declaration group, never infer absence from its spelling.
+        if (definitions[i] == 'System.Array' and kind == 'class' and not arity and
+                parent == 'System.Object' and 'ForEach' in member_names and
+                not rows[19] and not rows[22] and 'ForEach' not in non_method_names and
+                'ForEach' not in nested_names.get(i, ()) and 'ForEach' not in events_by_owner.get(i, {}) and
+                'ForEach' not in properties_by_owner.get(i, {})):
+            group = overload_rows.get('ForEach', ())
+            if len(group) == 1 and framework_static_signature(
+                    offsets[6] + (group[0] - 1) * sizes[6], group[0]) == (
+                    1, '#void', ('$0[]', 'System.Action' + chr(96) + '1<$0>')):
+                static_array_foreach_proofs[definitions[i]] = {'ForEach': True}
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
@@ -2787,6 +2801,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 49 - len(padded))
         result[declaring] = padded[:48] + (proof,) + padded[49:]
+    # Slot 52: exact static-only Array.ForEach declaration. Preserve the
+    # independent slots 49–51 and their empty placeholders.
+    for declaring, proof in static_array_foreach_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 53 - len(padded))
+        result[declaring] = padded[:52] + (proof,) + padded[53:]
     return result
 
 
