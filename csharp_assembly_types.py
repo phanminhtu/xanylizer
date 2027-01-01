@@ -1830,13 +1830,15 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         zero_arity[name] = exact_zero
                     # Restrict additional decoding to observed scalar/nominal-result
                     # method families; keep other metadata payloads unchanged.
+                    datetime_arithmetic = (definitions[i] == 'System.DateTime' and
+                                           name in ('AddDays', 'AddHours', 'AddYears'))
                     if (name in ('ToString', 'AddDays', 'GetCellValue', 'IsNull', 'ImportRow', 'AddTab') or
-                            name == 'PointToClient' and definitions[i] == 'System.Windows.Forms.Control' or
+                            datetime_arithmetic or name == 'PointToClient' and definitions[i] == 'System.Windows.Forms.Control' or
                             name in ('StartsWith', 'EndsWith', 'Contains', 'Substring', 'Replace') and definitions[i] == 'System.String' or
                             name == 'GetType' and definitions[i] == 'System.Object'):
                         scalar = (method_signature(at, allow_void=name in ('ImportRow', 'AddTab')) if method_flags & 7 == 6 and
                                   not method_flags & (0x10 | 0x800) else None)
-                        if name in ('Substring', 'Replace') and definitions[i] == 'System.String':
+                        if datetime_arithmetic or name in ('Substring', 'Replace') and definitions[i] == 'System.String':
                             # Complete instance group, including parameter metadata:
                             # a hidden optional/params form must not be excluded by arity.
                             if not scalar or required_instance_formals(row) != len(scalar[1]):

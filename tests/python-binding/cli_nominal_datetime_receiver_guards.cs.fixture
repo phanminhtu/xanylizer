@@ -1,0 +1,24 @@
+using System;
+using E;
+namespace N {
+    class FakeClock {
+        public FakeClock Now => this;
+        public FakeClock AddDays(int count) => this;
+    }
+    class Reader {
+        void Run(FakeClock DateTime, System.DateTime real) {
+            _ = DateTime.Now.AddDays(1)
+                .Begin(); // skip
+            _ = real.AddHours("x")
+                .Begin(); // skip
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static DateTime Begin(this DateTime value) => value; // target:date
+        public static int Begin(this N.FakeClock value) => 0;
+        public static string AddHours(this DateTime value, string text) => text;
+        public static string Begin(this string value) => value; // target:text
+    }
+}

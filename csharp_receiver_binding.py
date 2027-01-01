@@ -3977,6 +3977,11 @@ class ReceiverBindings:
                         nominal[11:] in self.external_types or self.concurrent_dictionary_slots((owner, nominal[1:]))):
                     return owner, nominal[1:]
             if node.type == 'member_access_expression':
+                # Reuse the complete static nominal getter/type-qualifier
+                # proof as a receiver root, including struct properties.
+                static = self.static_external_member_value(node, method, owner, raw, codec, aliases)
+                if static:
+                    return owner, static[1:]
                 receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
                 if receiver and member and member.type == 'identifier':
                     instance = self.receiver(receiver, method, owner, raw, codec, aliases)
@@ -4007,17 +4012,20 @@ class ReceiverBindings:
             function = node.child_by_field_name('function')
             if function and function.type == 'member_access_expression':
                 receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
-                if receiver and name and name.type == 'identifier' and raw[name.start_byte:name.end_byte].decode(codec) == 'AddDays':
+                operation = raw[name.start_byte:name.end_byte].decode(codec) if name and name.type == 'identifier' else ''
+                if receiver and operation in ('AddDays', 'AddHours', 'AddYears'):
                     reference = self.external_expression_reference(receiver, method, owner, raw, codec, aliases)
                     if not reference or not reference[1].startswith('external::'):
                         value = self.linq_source_member_value(receiver, method, owner, raw, codec, aliases)
                         reference = (owner, value[1:]) if value and value.startswith('@external::') else None
+                    if operation != 'AddDays' and (not reference or reference[1] != 'external::System.DateTime'):
+                        return None
                     values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
                     if values is None and reference:
                         values = contextual_scalar_arguments(node, method, owner, raw, codec, self, aliases)
                     if (values is not None and not any(getattr(values, 'names', ())) and
                             not any(getattr(values, 'modes', ())) and not getattr(values, 'type_arguments', ())):
-                        return self.external_nominal_method_result(reference, 'AddDays', values)
+                        return self.external_nominal_method_result(reference, operation, values)
             return None
         if node.type == 'identifier':
             if root:
@@ -6188,7 +6196,7 @@ class ReceiverBindings:
                          self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
             if not reference and function and function.type == 'member_access_expression' and text(
-                    function.child_by_field_name('name')) in ('AddDays', 'GetOrAdd'):
+                    function.child_by_field_name('name')) in ('AddDays', 'AddHours', 'AddYears', 'GetOrAdd'):
                 reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) == 'ToArray':
