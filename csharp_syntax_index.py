@@ -1508,6 +1508,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         if exact_arity is not None:
                             index = len(bindings.scalar_result_methods[callback_key]) - 1
                             bindings.callback_exact_arity_groups.setdefault(callback_key, {})[index] = exact_arity
+                        if (modifiers == {'protected', 'override'} and returns and
+                                projected[returns.start_byte:returns.end_byte].decode(codec) == 'void' and
+                                callback_signature and not callback_signature[1] and callback_bounds and
+                                callback_bounds[0] == callback_bounds[1] == len(callback_signature[0]) > 0 and
+                                parameters and not node.has_error and
+                                all(c.type in ('(', ')', ',', 'parameter', 'comment') for c in parameters.children) and
+                                not any(c.type == 'attribute_list' for formal in parameters.named_children
+                                        if formal.type == 'parameter' for c in formal.named_children)):
+                            bindings.protected_required_source_overrides[callback_key] = (
+                                bindings.protected_required_source_overrides.get(callback_key, 0) + 1)
                         bindings.callback_parameters[callback_key] = (
                             callback if callback_key not in bindings.callback_parameters else None)
                         if callback and 'public' in modifiers and 'static' not in modifiers:

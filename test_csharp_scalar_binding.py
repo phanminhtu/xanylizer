@@ -8,6 +8,42 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_source_override_zero_callback_requires_complete_inherited_chain(self):
+        import copy, json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/dictionary_source_override_zero_callback.cs.fixture'
+        meta = json.loads(fixture.with_name('dictionary_source_override_zero_callback.json').read_text())
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / fixture.name
+            data = path.with_name('dictionary_source_override_zero_callback.json')
+            source = fixture.read_text().replace('// call:visit', '// skip')
+            path.write_text(source)
+            for name in ('System.IO.MemoryStream', 'System.IO.Stream'):
+                modified = copy.deepcopy(meta)
+                modified[name][41].pop('Dispose')
+                data.write_text(json.dumps(modified))
+                self.assertEqual(run_case(path), 2)
+            modified = copy.deepcopy(meta)
+            modified['System.IO.Stream'][41]['Dispose'] = [1]
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 2)
+            modified = copy.deepcopy(meta)
+            modified['System.IO.MemoryStream'][41]['Dispose'] = [0, 1]
+            data.write_text(json.dumps(modified))
+            self.assertEqual(run_case(path), 2)
+            data.write_text(json.dumps(meta))
+            for declaration in ('protected override void Dispose(bool disposing = false)',
+                                'protected new void Dispose(bool disposing)',
+                                'protected override void Dispose(bool disposing)'):
+                replaced = source.replace('protected override void Dispose(bool disposing)', declaration)
+                if declaration == 'protected override void Dispose(bool disposing)':
+                    replaced = replaced.replace('class Model : MemoryStream, IDisposable {',
+                                                'class Model : MemoryStream, IDisposable { public void Dispose(int value) {}')
+                path.write_text(replaced)
+                self.assertEqual(run_case(path), 2)
+
     def test_overloaded_capture_callback_requires_complete_object_exclusion(self):
         import copy, json, runpy, tempfile
         from pathlib import Path

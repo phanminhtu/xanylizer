@@ -577,6 +577,7 @@ class ReceiverBindings:
         self.callback_parameters = {}
         self.callback_parameter_groups = {}
         self.callback_exact_arity_groups = {}
+        self.protected_required_source_overrides = {}
         self.source_copy_constructors = {}
         self.public_callback_parameters = set()
         self.source_extension_names = set()
@@ -2026,6 +2027,55 @@ class ReceiverBindings:
                         base_name = base[1][0] if base[1] else None
                     return False
                 return bool(len(info) > 18 and info[18].get(name))
+            current = info[1][0] if info[1] else None
+        return False
+
+    def source_inherited_public_zero(self, owner, element, name):
+        """Unique CLR public zero-input method behind exact required source overrides."""
+        target = self.resolve((owner, element[1:])) if element.startswith('@global::') else None
+        if target not in self.classes:
+            return False
+        seen, protected = set(), False
+        while target in self.classes:
+            key = target, name
+            if (target in seen or target in self.incomplete_type_bases or self.type_parameters.get(target) or
+                    key in self.members or key in self.nested_names):
+                return False
+            seen.add(target)
+            if key in self.method_returns:
+                rows = self.callback_parameter_groups.get(key, ())
+                if not rows or self.protected_required_source_overrides.get(key, 0) != len(rows):
+                    return False
+                protected = True
+            elif key in self.scalar_members:
+                return False
+            base = self.bases.get(target)
+            if not base:
+                return False
+            if base[1].startswith('external::'):
+                current = base[1][10:]
+                break
+            target = self.resolve(base, base=True)
+        else:
+            return False
+        if not protected:
+            return False
+        found = 0
+        while current and current not in seen:
+            seen.add(current)
+            info = self.external_types.get(current)
+            if (not info or current in self.types or info[0] != 'class' or len(info) <= 15 or name in info[15]):
+                return False
+            if name in info[2]:
+                counts = info[41].get(name) if len(info) > 41 and info[41] else None
+                if (not counts or any(type(c) is not int or c < 0 for c in counts) or
+                        not any(c > 0 for c in counts)):
+                    return False
+                found += counts.count(0)
+                if found > 1:
+                    return False
+            if current == 'System.Object':
+                return found == 1 and not info[1]
             current = info[1][0] if info[1] else None
         return False
 

@@ -4663,6 +4663,8 @@ def element_method_requires_element(node, parameter, element, method, owner, raw
         return False
     if not bindings.external_extension_safe((owner, 'external::System.Object'), spelling, len(values)):
         return False
+    if not values and element.startswith('@global::'):
+        return bindings.source_inherited_public_zero(owner, element, spelling)
     primitive = {'byte': 'System.Byte', 'string': 'System.String'}.get(element)
     current = primitive or (element[11:] if element.startswith('@external::') else None)
     if not current:
