@@ -1,0 +1,19 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+public class Filter {}
+public class Service {
+    public T Find<T>(object value=null,string name=null,Expression<Func<T,bool>> Expression=null,Filter filter=null) where T:class => null; // target:find
+    public List<T> FindMany<T>(object value=null,string name=null,Expression<Func<T,bool>> Expression=null,Filter filter=null) where T:class => null; // target:many
+}
+public class Parent {
+    private Service Data {get;} = new Service();
+    public T Find<T>(object value=null,string name=null,Expression<Func<T,bool>> Expression=null,Filter filter=null) where T:class =>
+        Data.Find<T>(value, name, Expression, filter); // call:find
+    public List<T> FindMany<T>(object value=null,string name=null,Expression<Func<T,bool>> Expression=null,Filter filter=null) where T:class {
+        if(value != null && name == null) name = "primary";
+        return Data.FindMany<T>(value, name, Expression, filter); // call:many
+    }
+}
+}

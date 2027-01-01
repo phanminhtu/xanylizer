@@ -793,6 +793,71 @@ def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owne
     return result
 
 
+def explicit_open_caller_forwarding(invocation, method, raw, codec, bindings, owner, aliases):
+    """Forward a complete declared parameter vector to a proved source receiver."""
+    f = invocation.child_by_field_name('function')
+    if (not f or f.type != 'member_access_expression' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration'):
+        return None
+    receiver, name = f.child_by_field_name('expression'), f.child_by_field_name('name')
+    if not receiver or receiver.type not in ('identifier', 'member_access_expression') or not name or name.type != 'generic_name':
+        return None
+    reference = bindings.explicit_generic_instance_reference(receiver, method, owner, raw, codec, aliases or {})
+    target = bindings.resolve(reference)
+    if (target not in bindings.classes or bindings.type_parameters.get(target) or
+            not reference or any(c in reference[1] for c in ('!', '~', '?', '<', '[', chr(96)))):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in name.named_children if c.type == 'type_argument_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (len(slots) != 1 or not slots[0] or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', text(slots[0], raw, codec)) or
+            text(slots[0], raw, codec) != text(actual[0], raw, codec)):
+        return None
+    slot = text(slots[0], raw, codec)
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if (not caller or caller.constraints != [(0, 'class', False)] or caller.params or any(caller.modes) or
+            len(caller) < 2 or not any('#~0' in kind for kind in caller)):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) != len(caller) or any(row.type != 'argument' for row in rows):
+        return None
+    for row, parameter, kind in zip(rows, caller.names, caller):
+        operands = [c for c in row.children if c.type != 'comment']
+        if (len(operands) != 1 or operands[0].type != 'identifier' or
+                text(operands[0], raw, codec).removeprefix('@') != parameter):
+            return None
+        operand = operands[0]
+        if '#~0' in kind:
+            if open_caller_parameter(operand, method, raw, codec, bindings, owner, aliases, slot) != kind:
+                return None
+        else:
+            root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+            ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if kind in SCALAR_TYPES | {'object'}:
+                if not ref or ref[1] != '#' + kind:
+                    return None
+            elif (not kind.startswith('@global::') or any(c in kind for c in ('!', '~', '?', '<', '[', chr(96))) or
+                  not ref or bindings.resolve(ref) != bindings.resolve(('', kind[1:])) or
+                  bindings.resolve(ref) not in bindings.classes):
+                return None
+    values = ScalarArguments(list(caller), [None] * len(caller), ('!caller',))
+    values.caller_generic_constraint = caller.constraints[0]
+    values.caller_generic_forwarding = target
+    return values
+
+
 def exact_open_caller_single_argument(invocation, method, raw, codec, bindings, owner, aliases):
     """Prove one explicit caller-class slot and a closed/open nominal operand."""
     f = invocation.child_by_field_name('function')
@@ -1141,6 +1206,7 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return list(proved)
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or implicit_open_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or inferred_class_slot_argument(
@@ -2535,6 +2601,19 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
     if getattr(arguments, 'caller_generic_constraint', None):
         if not bindings or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values()
                                                                        for t in sig or ())]):
+            return None
+        if getattr(arguments, 'caller_generic_forwarding', None):
+            # A complete same-receiver group with one exact identity vector;
+            # no inference or conversion to an unproved open generic type.
+            if (declaring != arguments.caller_generic_forwarding or len(targets) != 1 or
+                    arguments.type_arguments != ('!caller',) or any(arguments.names) or any(arguments.modes)):
+                return None
+            signature = signatures.get(targets[0])
+            if (isinstance(signature, ScalarSignature) and signature.generic_arity == 1 and
+                    not signature.params and not any(signature.modes) and
+                    all(c == arguments.caller_generic_constraint for c in signature.constraints) and
+                    list(signature) == list(arguments)):
+                return targets[0]
             return None
         if getattr(arguments, 'caller_generic_array', False):
             return select_open_caller_array(arguments, targets, signatures, declaring, bindings)

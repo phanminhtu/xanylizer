@@ -8,6 +8,31 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_open_caller_forwarding_requires_exact_unambiguous_target_signature(self):
+        owner, target, data = 'N.Parent', 'N.Service', 'N.Filter'
+        values = ['object', 'string',
+                  '@external::System.Linq.Expressions.Expression`1<external::System.Func`2<#~0,#bool>>',
+                  '@global::N.Filter']
+        bindings = ReceiverBindings([owner, target, data])
+        bindings.classes.update((owner, target, data))
+        bindings.kinds.update({name: 'class' for name in bindings.classes})
+        args = ScalarArguments(values, [None] * 4, ('!caller',))
+        args.caller_generic_constraint = (0, 'class', False)
+        args.caller_generic_forwarding = target
+
+        def signature(types=values, constraint=(0, 'class', False)):
+            return ScalarSignature(types, ['value', 'name', 'expression', 'filter'], [True] * 4,
+                                   generic_arity=1, constraints=[constraint])
+        self.assertEqual(select_overload(args, [1], {1: signature()}, bindings=bindings, declaring=target), 1)
+        self.assertIsNone(select_overload(args, [1], {1: signature()}, bindings=bindings, declaring=owner))
+        self.assertIsNone(select_overload(args, [1, 2], {1: signature(), 2: signature()},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: signature(constraint=(0, 'class', True))},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: signature([*values[:2], 'object', values[3]])},
+                                          bindings=bindings, declaring=target))
+        self.assertIsNone(select_overload(args, [1], {1: None}, bindings=bindings, declaring=target))
+
     def test_scoped_named_explicit_generic_creation_argument_requires_closed_nominal_types(self):
         owner, model, filter_type = 'N.Caller', 'N.Model', 'N.Filter'
         for expression, expected in (
