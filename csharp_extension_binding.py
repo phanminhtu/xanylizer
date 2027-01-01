@@ -4971,6 +4971,77 @@ def exact_external_class_extension_argument(invocation, raw, codec, bindings, ex
                not row[10].params and not any(row[10].modes) for row in extensions.methods.get(name, ()))
 
 
+def external_class_scoped_identity_arguments(invocation, method, owner, raw, codec, bindings, aliases,
+                                             extensions, namespaces, reference):
+    """Exact ordinary string and nominal class arguments in a foreach body."""
+    if (not reference or not reference[1].startswith('external::') or reference[1][10:] in bindings.types or
+            bindings.external_types.get(reference[1][10:], (None,))[0] != 'class' or invocation.has_error):
+        return None
+    scope, scoped = invocation.parent, False
+    while scope and scope != method:
+        if scope.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                          'query_expression', 'catch_clause', 'using_statement'):
+            return None
+        if scope.type == 'foreach_statement':
+            body = scope.child_by_field_name('body')
+            scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        scope = scope.parent
+    if scope != method or not scoped:
+        return None
+    function = invocation.child_by_field_name('function')
+    member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+    if not member or member.type != 'identifier':
+        return None
+    spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+    actual = '@' + reference[1]
+    # Only a complete, visible, exact nominal source extension group can
+    # request this extra lexical argument proof.
+    candidates = [row[10] for row in extensions.methods.get(spelling, ()) if row[0] in namespaces and
+                  row[7] == actual and row[10] and not row[10].params and not any(row[10].modes) and
+                  not row[10].generic_arity and all(formal == 'string' or
+                    formal.startswith('@external::') and formal[11:] not in bindings.types and
+                    bindings.external_types.get(formal[11:], (None,))[0] == 'class'
+                    for formal in row[10][1:])]
+    if not candidates:
+        return None
+
+    def value(node):
+        if node.has_error:
+            return None
+        if node.type == 'parenthesized_expression':
+            children = [c for c in node.named_children if c.type != 'comment']
+            return value(children[0]) if len(children) == 1 else None
+        if node.type == 'binary_expression':
+            operator = node.child_by_field_name('operator')
+            left, right = node.child_by_field_name('left'), node.child_by_field_name('right')
+            return 'string' if operator and operator.type == '+' and left and right and value(left) == value(right) == 'string' else None
+        if node.type == 'invocation_expression':
+            fn, args = node.child_by_field_name('function'), node.child_by_field_name('arguments')
+            obj = fn.child_by_field_name('expression') if fn and fn.type == 'member_access_expression' else None
+            name = fn.child_by_field_name('name') if obj else None
+            if (not obj or obj.type != 'element_access_expression' or not name or name.type != 'identifier' or
+                    raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@') != 'ToString' or not args or
+                    any(c.type != 'comment' for c in args.named_children)):
+                return None
+            # Existing exact indexer and primitive zero-arg ToString proof,
+            # not a guessed method name or generic value result.
+            return 'string' if primitive_receiver(node, method, owner, raw, codec, bindings, aliases) == 'string' else None
+        if node.type in ('identifier', 'member_access_expression'):
+            if primitive_receiver(node, method, owner, raw, codec, bindings, aliases) == 'string':
+                return 'string'
+            nominal = bindings.external_expression_reference(node, method, owner, raw, codec, aliases)
+            if (nominal and nominal[1].startswith('external::') and nominal[1][10:] not in bindings.types and
+                    bindings.external_types.get(nominal[1][10:], (None,))[0] == 'class'):
+                return '@' + nominal[1]
+            return None
+        if node.type in ('string_literal', 'verbatim_string_literal', 'raw_string_literal'):
+            return 'string' if not raw[node.start_byte:node.end_byte].decode(codec).lower().endswith('u8') else None
+        return None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values and any(list(sig) == [actual, *values] for sig in candidates) else None
+
+
 def external_class_for_offset_arguments(invocation, method, owner, raw, codec, bindings, aliases,
                                         extensions, namespaces, reference):
     """One int loop-index offset on a proved external nominal extension receiver."""

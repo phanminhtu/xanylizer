@@ -1,0 +1,31 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+namespace Sample {
+ public static class Ext {
+  public static string VText(this EventArgs e, string key) => key; // target:vtext
+  public static object Cell(this EventArgs e, string key) => null; // target:cell
+  public static void AddNodes(this DataTable table, string key, string text) {} // target:addText
+  public static void AddNodes(this DataTable table, DataRow row, string key, string text) {} // target:addRow
+  public static void AddNodes(this DataTable table, object row, string key, string text) {} // target:addObject
+ }
+ public class Layout {}
+ public class Store {
+  Dictionary<string, Dictionary<string, Layout>> Layouts { get; } = new();
+  const string Id = "ID";
+  public void Row(EventArgs e) {
+   foreach(var group in Layouts) {
+    string key = e.VText(group.Key); // call:vtext
+    if(group.Value.TryGetValue(key,out Layout layout)) e.Cell(group.Key); // call:cell
+   }
+  }
+  public void Build(DataTable table, DataRow[] rows, string prefix) {
+   foreach (DataRow row in rows) {
+    string key = row["Id"].ToString();
+    string text = row["Name"].ToString();
+    table.AddNodes(prefix+key,text); // call:addText
+    table.AddNodes(row,row[Id].ToString(),row["Name"].ToString()); // call:addRow
+   }
+  }
+ }
+}

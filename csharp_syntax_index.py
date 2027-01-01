@@ -3278,11 +3278,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     if (extension_arguments is None and target_owner[0] == 'type' and
                             receiver.type in ('identifier', 'member_access_expression')):
                         from csharp_extension_binding import (external_class_for_offset_arguments,
-                                                              external_class_datarow_object_arguments)
+                                                              external_class_datarow_object_arguments,
+                                                              external_class_scoped_identity_arguments)
                         extension_arguments = (external_class_for_offset_arguments(
                             node, parent, owner, projected, codec, bindings, aliases,
                             extensions, namespaces, target_owner[1]) or
                             external_class_datarow_object_arguments(
+                                node, parent, owner, projected, codec, bindings, aliases,
+                                extensions, namespaces, target_owner[1]) or
+                            external_class_scoped_identity_arguments(
                                 node, parent, owner, projected, codec, bindings, aliases,
                                 extensions, namespaces, target_owner[1]))
                     source_extensions.append((target_owner, target, owner, file, at['line'], at['column'],

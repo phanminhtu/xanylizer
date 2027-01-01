@@ -7484,6 +7484,14 @@ class ReceiverBindings:
                             nominal_dictionary = self.declared_dictionary_reference(
                                 collection, method, owner, raw, codec, aliases, foreach_collection=True)
                             pair = self.concrete_dictionary_foreach_reference(nominal_dictionary)
+                        if not pair and not reference:
+                            # An exact source Dictionary getter/field does
+                            # not always populate the local receiver table.
+                            # Preserve the full closed nominal slots, never
+                            # infer a KeyValuePair from a lossy [key] value.
+                            nominal = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+                            if nominal and nominal.startswith('@external::System.Collections.Generic.Dictionary' + chr(96) + '2<'):
+                                pair = self.concrete_dictionary_foreach_reference((owner, nominal[1:]))
                         if pair:
                             return 'type', pair
                     root = self.receiver(collection, method, owner, raw, codec, aliases)
