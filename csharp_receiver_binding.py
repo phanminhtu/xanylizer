@@ -2869,7 +2869,8 @@ class ReceiverBindings:
         if nominal and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
             return None
         reference = None
-        if receiver.type == 'identifier':
+        constructed = not nominal and receiver.type == 'object_creation_expression'
+        if receiver.type == 'identifier' or constructed:
             root = self.receiver(receiver, method, owner, raw, codec, aliases)
             reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
         elif receiver.type == 'element_access_expression':
@@ -2887,22 +2888,53 @@ class ReceiverBindings:
         # base path and no same-name competing declaration before inferring
         # its scalar result. Unknown external inheritance remains opaque.
         current, seen = target, set()
-        while current in self.base_types:
-            if current in seen or current in self.incomplete_type_bases:
-                return None
-            seen.add(current)
-            base = self.bases.get(current)
-            parent = self.resolve(base, base=True)
-            if not parent:
-                if base and base[1].startswith('external::') and self.external_extension_safe(base, name):
+        declaring = target
+        if constructed:
+            # An explicit source construction fixes the compile-time
+            # receiver. Admit a single declaring scalar-result method group
+            # along its complete non-generic source ancestry; any additional
+            # same-name source group or value/nested member blocks inference.
+            declaring = None
+            while current:
+                if (current in seen or current not in self.classes or current in self.incomplete_type_bases or
+                        self.type_parameters.get(current) or (current, name) in self.members or
+                        (current, name) in self.nested_names):
+                    return None
+                seen.add(current)
+                if (current, name) in self.method_returns:
+                    if declaring is not None or (current, name) not in self.scalar_result_methods:
+                        return None
+                    declaring = current
+                elif (current, name) in self.scalar_members:
+                    return None
+                if current not in self.base_types:
                     break
+                base = self.bases.get(current)
+                parent = self.resolve(base, base=True)
+                if not parent:
+                    if base and base[1].startswith('external::') and self.external_extension_safe(base, name):
+                        break
+                    return None
+                current = parent
+            if declaring is None:
                 return None
-            if (parent not in self.classes or parent in self.incomplete_type_bases or
-                    (parent, name) in self.method_returns or (parent, name) in self.scalar_members or
-                    (parent, name) in self.nested_names):
-                return None
-            current = parent
-        key = target, name
+        else:
+            while current in self.base_types:
+                if current in seen or current in self.incomplete_type_bases:
+                    return None
+                seen.add(current)
+                base = self.bases.get(current)
+                parent = self.resolve(base, base=True)
+                if not parent:
+                    if base and base[1].startswith('external::') and self.external_extension_safe(base, name):
+                        break
+                    return None
+                if (parent not in self.classes or parent in self.incomplete_type_bases or
+                        (parent, name) in self.method_returns or (parent, name) in self.scalar_members or
+                        (parent, name) in self.nested_names):
+                    return None
+                current = parent
+        key = declaring, name
         rows = (self.closed_dictionary_result_methods if dictionary else
                 self.nominal_result_methods if nominal else self.scalar_result_methods).get(key)
         # Every overload must be represented by an exact closed-result
@@ -2914,7 +2946,7 @@ class ReceiverBindings:
             return None
         # Do not discard an inaccessible or unsupported competing signature:
         # an unproved overload set is not a proof of its return type.
-        if any(not accessible and target != owner for _, _, accessible in rows):
+        if any(not accessible and declaring != owner for _, _, accessible in rows):
             return None
         values = scalar_arguments(node, method, raw, codec, self, owner, aliases, nominal_context=nominal)
         if nominal and values is None:

@@ -2700,6 +2700,15 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             if not receiver or not name or name.type != 'identifier':
                 return None
             spelling = text(name, raw, codec).removeprefix('@')
+            # A proved primitive String value may be a declared source
+            # field/getter rather than a nominal CLI receiver reference.
+            # Preserve only an exact public CLR scalar getter signature.
+            info = bindings.external_types.get('System.String', ())
+            member_value = info[4].get(spelling) if len(info) > 4 and isinstance(info[4], dict) else None
+            if (member_value in SCALAR_TYPES | {'object'} and info[0] == 'class' and
+                    info[1][:1] == ('System.Object',) and 'System.String' not in bindings.types and
+                    spelling in info[2] and expression(receiver) == 'string'):
+                return member_value
             if invocation.type == 'constructor_initializer' and not contextual_pair:
                 # These CLR members are exact only on their intrinsic type,
                 # not similarly named source fields or collection encodings.
