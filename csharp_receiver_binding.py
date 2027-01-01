@@ -10463,11 +10463,56 @@ class ReceiverBindings:
                 return 'type', (owner, element + '[]')
         return None
 
+    def direct_created_local_list_value(self, node, method, owner, raw, codec, aliases):
+        """Exact ordinary local var = new CLR List<T>(), not an inferred return."""
+        if (node.type != 'identifier' or method.type not in ('method_declaration','constructor_declaration') or
+                self.global_var_alias or 'var' in self.simple_type_names or
+                any('var' in scope for scope in aliases.values())):
+            return None
+        spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+        current = node.parent
+        while current and current != method:
+            if current.type in SCOPED_EXPRESSIONS or current.type == 'switch_section':
+                return None
+            if current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    statement, declaration, variables, variable = entry
+                    kind = declaration.child_by_field_name('type')
+                    if (statement.end_byte > node.start_byte or len(variables) != 1 or
+                            not kind or kind.type != 'implicit_type' or statement.has_error or
+                            any(c.type not in ('variable_declaration',';') for c in statement.children)):
+                        return None
+                    name = variable.child_by_field_name('name')
+                    values = [c for c in variable.named_children if c != name and c.type != 'comment']
+                    creation = values[0] if len(values) == 1 else None
+                    if not creation or creation.type != 'object_creation_expression' or creation.has_error:
+                        return None
+                    kind = creation.child_by_field_name('type')
+                    value = self.value_type(kind, raw, codec, owner, method, aliases)
+                    parts = generic_parts(value) if value else None
+                    if not parts or parts[0] != '@external::System.Collections.Generic.List`1' or len(parts[1]) != 1:
+                        return None
+                    scopes = local_scope_ranges(method, raw, codec)
+                    anonymous = anonymous_shadows(node, method, raw, codec)
+                    if scopes is None or anonymous is None or spelling in anonymous:
+                        return None
+                    ranges = [r for r in scopes.get(spelling, ()) if r[0] <= node.start_byte < r[1]]
+                    if ranges != [(current.start_byte, current.end_byte)]:
+                        return None
+                    root = self.receiver(node, method, owner, raw, codec, aliases)
+                    expected = self.reference(kind, owner, method, raw, codec, aliases)
+                    if not root or root[0] != 'type' or not expected or root[1] != expected:
+                        return None
+                    return value
+            current = current.parent
+        return None
+
     def direct_list_property_select_reference(self, invocation, expression, collection, method, owner, raw, codec, aliases):
-        """A direct scalar selector on an exact CLR List<T> source member chain."""
+        """A direct scalar selector on an exact CLR List<T> source member or created local."""
         from csharp_method_candidates import SCALAR_TYPES
         if (not invocation or invocation.has_error or method.type not in ('method_declaration', 'constructor_declaration') or
-                collection.type != 'member_access_expression' or expression.has_error or
+                collection.type not in ('member_access_expression','identifier') or expression.has_error or
                 not self.linq_framework_import_available(invocation, 'Select')):
             return None
         parameter, body = expression.child_by_field_name('parameters'), expression.child_by_field_name('body')
@@ -10477,7 +10522,9 @@ class ReceiverBindings:
         if (not root or root.type != 'identifier' or not member or member.type != 'identifier' or
                 raw[root.start_byte:root.end_byte] != raw[parameter.start_byte:parameter.end_byte]):
             return None
-        value = self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+        value = (self.linq_source_member_value(collection, method, owner, raw, codec, aliases)
+                 if collection.type == 'member_access_expression' else
+                 self.direct_created_local_list_value(collection, method, owner, raw, codec, aliases))
         parts = generic_parts(value) if value else None
         list_name = 'System.Collections.Generic.List' + chr(96) + '1'
         if not parts or parts[0] != '@external::' + list_name or len(parts[1]) != 1:
