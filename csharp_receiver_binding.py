@@ -557,6 +557,7 @@ class ReceiverBindings:
         self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.external_class_result_methods = {}
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
@@ -2580,6 +2581,14 @@ class ReceiverBindings:
             operand = ((owner, '#object') if actual and actual[1] == 'external::System.Type' and
                        static_callback_requires_element(value, parameter, '@external::System.Type', method,
                                                         owner, raw, codec, self, aliases) else None)
+            if operand is None:
+                # A complete source method group may prove a declared CLR
+                # reference return. Validate the downcast below against the
+                # exact target source class's known base chain.
+                result = self._source_instance_result(value, method, owner, raw, codec, aliases,
+                                                      nominal=True, external_class=True)
+                if result:
+                    operand = owner, result[1:]
         else:
             # A direct static source getter/field can supply the cast's
             # nominal reference operand. Its qualifier and visibility have
@@ -2611,6 +2620,14 @@ class ReceiverBindings:
         target = self.resolve(reference)
         if not target or self.kinds.get(target) not in ('class', 'interface', 'record', 'struct'):
             return None
+        if value.type == 'invocation_expression' and operand[1] != '#object':
+            # Only an exact non-generic source class subclass of the
+            # returned CLR class is admitted. The cast itself does not
+            # prove that an arbitrary source class is related.
+            if (target not in self.classes or self.type_parameters.get(target) or
+                    target in self.incomplete_type_bases or not operand[1].startswith('external::') or
+                    not self.implicit_conversion('@global::' + target.replace('+', '.'), '@' + operand[1])):
+                return None
         if value.type == 'member_access_expression' and operand[1] != '#object':
             if any(marker in operand[1] or marker in reference[1] for marker in ('<', '!')):
                 return None
@@ -2914,7 +2931,7 @@ class ReceiverBindings:
         """Prove an exact closed Dictionary instance result with identity arguments."""
         return self._source_instance_result(node, method, owner, raw, codec, aliases, nominal=True, dictionary=True)
 
-    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False):
+    def _source_instance_result(self, node, method, owner, raw, codec, aliases, nominal, dictionary=False, external_class=False):
         from csharp_scalar_binding import scalar_arguments, select_overload, known_enum
         from csharp_method_candidates import SCALAR_TYPES
 
@@ -2927,7 +2944,7 @@ class ReceiverBindings:
         if not receiver or not member or member.type != 'identifier':
             return None
         name = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
-        if nominal and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
+        if nominal and not external_class and name not in (self.closed_dictionary_result_names if dictionary else self.nominal_result_names):
             return None
         reference = None
         constructed = not nominal and receiver.type == 'object_creation_expression'
@@ -2997,11 +3014,12 @@ class ReceiverBindings:
                 current = parent
         key = declaring, name
         rows = (self.closed_dictionary_result_methods if dictionary else
+                self.external_class_result_methods if external_class else
                 self.nominal_result_methods if nominal else self.scalar_result_methods).get(key)
         # Every overload must be represented by an exact closed-result
         # signature. Unknown, generic, params and non-dictionary results
         # remain blockers, even if another overload is easy to identify.
-        if dictionary and len(rows or ()) != len(self.nominal_result_methods.get(key, ())):
+        if (dictionary or external_class) and len(rows or ()) != len(self.nominal_result_methods.get(key, ())):
             return None
         if not rows or key in self.nested_names or key in self.members or any(row is None for row in rows):
             return None
@@ -3056,6 +3074,10 @@ class ReceiverBindings:
                 self.proven_nominal_arguments[node.id] = tuple(values)
                 return value
             return None
+        if external_class:
+            return value if (value and value.startswith('@external::') and
+                             value[11:] not in self.types and
+                             self.external_types.get(value[11:], (None,))[0] == 'class') else None
         if nominal:
             if value and self.resolve(('', value[1:])) in self.classes:
                 # Reuse the exact positional argument types only after the

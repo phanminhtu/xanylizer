@@ -1052,6 +1052,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        # Separate inventory: do not broaden the ordinary
+                        # nominal-result path. Cast proof requires every
+                        # competing overload to have an exact CLR class
+                        # return and a supported positional signature.
+                        if (supported and not primitive and 'static' not in modifiers and
+                                reference[1].startswith('external::') and '<' not in reference[1] and
+                                reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class'):
+                            signature = scalar_signature(node, projected, codec, bindings=bindings,
+                                                         owner=owner, aliases=aliases)
+                            if signature is not None and not signature.params and not any(signature.modes):
+                                bindings.external_class_result_methods.setdefault((owner, spelling), []).append(
+                                    (signature, '@' + reference[1], assembly_accessible(modifiers)))
                         if (supported and not node.has_error and 'static' not in modifiers and
                                 returns.type in ('generic_name', 'qualified_name')):
                             value = bindings.value_type(returns, projected, codec, owner, node, aliases)
