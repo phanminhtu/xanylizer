@@ -4244,8 +4244,35 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 declaring = target_owner[1]
                 group = methods.get((declaring, target), ())
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
-                if (declaring != owner or len(group) != 1 or enclosing is None or
+                if (declaring != owner or not group or enclosing is None or
                         (declaring, target) in nonmethods or (declaring, target[1:]) in bindings.nested_names):
+                    continue
+                if len(group) > 1:
+                    # The lexical method-role proof is independent of
+                    # overload ranking. With one exact CLR class argument,
+                    # an own full identity signature beats every supported
+                    # nonidentity conversion, even an optional competitor.
+                    value = arguments[0] if arguments and len(arguments) == 1 else None
+                    if (not value or not value.startswith('@external::') or
+                            not bindings.exact_closed_nominal_slot(owner,value[1:]) or
+                            bindings.external_types.get(value[11:],(None,))[0] != 'class' or
+                            value[11:] in bindings.types):
+                        continue
+                    role_signatures = {}
+                    for candidate in group:
+                        row = rows_by_owner[declaring][candidate]
+                        key = declaring,*row[2:5]
+                        info, signature = method_info.get(key,{}),all_signatures.get(key)
+                        if (info.get('static') or info.get('override') or not info.get('supported') or
+                                signature is None or signature.generic_arity or signature.params or signature.constraints or
+                                any(signature.modes) or any('!' in t or '~' in t or t.startswith('?') for t in signature)):
+                            break
+                        role_signatures[candidate] = signature
+                    else:
+                        winner = exact_external_identity_winner(arguments,group,role_signatures,bindings)
+                        if (winner is not None and list(role_signatures[winner]) == list(arguments) and
+                                not any(role_signatures[winner].optional)):
+                            edges.append((declaring,winner,owner,enclosing,file,line,column,0))
                     continue
                 row = rows_by_owner[declaring][group[0]]
                 key = declaring, *row[2:5]
