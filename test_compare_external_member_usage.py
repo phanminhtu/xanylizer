@@ -175,6 +175,32 @@ class ExternalComparisonTest(unittest.TestCase):
         bad=copy.deepcopy(usage);bad["Catalog"]["Indexers"]=False
         with self.assertRaises(ValueError):compare(oracle,bad)
 
+    def test_nested_indexer_metadata_owner_and_documentation_id(self):
+        oracle,usage,pos=fixture()
+        base=usage["Catalog"]["Members"][2]
+        indexer=dict(base,MetadataOwner="Example.Outer+Nested",MetadataName="Item",MetadataToken=0x17000009,
+                     DocumentationId="P:Example.Outer.Nested.Item(System.Int32)",ParameterTypes=["System.Int32"],
+                     Indexer=True,RequiredParameters=True,NominalParameters=[],GetterMetadataToken=0x06000010,
+                     SetterMetadataToken=0x06000011,DeclaringNestedTypeToken=0x02000003,
+                     EnclosingTypeTokens=[0x02000002])
+        oracle["Targets"].append(dict(indexer,DefiningReference=oracle["Targets"][0]["DefiningReference"],
+                                      Attribution="exact_definition_reference"))
+        oracle["Positions"].append(pos(9,len(oracle["Targets"])-1,"Read"))
+        usage["Catalog"].update(Indexers=True,NominalProperties=True)
+        usage["Catalog"]["Members"].append(indexer)
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-1,"Read"))
+        result=compare(oracle,usage)
+        self.assertEqual(result["matched"],3)
+        for field,value in (("DocumentationId","P:Example.Outer+Nested.Item(System.Int32)"),
+                            ("EnclosingTypeTokens",[0x02000003]),("EnclosingTypeTokens",[]),
+                            ("DeclaringNestedTypeToken",0x17000003)):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-1][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["NominalProperties"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
     def test_generic_definition_property_requires_exact_opt_in_and_type_token(self):
         oracle,usage,pos=fixture()
         owner="System.Collections.Generic.List"+chr(96)+"1"
@@ -229,6 +255,63 @@ class ExternalComparisonTest(unittest.TestCase):
             elif mutation=="wrong_target":bad["IndexerCoanchors"][0]["Spans"][1]["TargetId"]=0
             else:bad["Positions"].pop()
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):compare(oracle,bad)
+
+    def test_generic_owner_method_requires_exact_var_slots_and_method_doc(self):
+        oracle,usage,pos=fixture()
+        owner="System.Collections.Generic.List"+chr(96)+"1"
+        row=dict(usage["Catalog"]["Members"][0],MetadataOwner=owner,MetadataName="Add",MetadataToken=0x06000009,
+                 DocumentationId="M:"+owner+".Add("+chr(96)+"0)",ParameterTypes=["!0"],OwnerParameterSlots=[0],
+                 ReturnType="System.Void",RequiredParameters=True,GenericOwnerArity=1,DeclaringTypeToken=0x02000001)
+        oracle["Targets"].append(dict(row,DefiningReference=oracle["Targets"][0]["DefiningReference"],
+                                      Attribution="exact_definition_reference"))
+        oracle["Positions"].append(pos(9,len(oracle["Targets"])-1,"Invocation"))
+        usage["Catalog"]["GenericMethods"]=True
+        usage["Catalog"]["Members"].append(row)
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-1,"Invocation"))
+        self.assertEqual(compare(oracle,usage)["matched"],3)
+        for field,value in (("OwnerParameterSlots",[1]),("ParameterTypes",["!!0"]),("GenericOwnerArity",2),
+                             ("RequiredParameters",False),("DeclaringTypeToken",0x06000001),
+                             ("DocumentationId","M:"+owner+".Add(!0)"),("LinqExtension",True)):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-1][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["GenericMethods"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+
+    def test_exact_linq_extension_group_and_generic_method_identity(self):
+        oracle,usage,pos=fixture()
+        tick=chr(96)*2
+        seq="System.Collections.Generic.IEnumerable{"+tick+"0}"
+        predicate="System.Func{"+tick+"0,System.Boolean}"
+        indexed="System.Func{"+tick+"0,System.Int32,System.Boolean}"
+        base=usage["Catalog"]["Members"][0]
+        one=dict(base,MetadataOwner="System.Linq.Enumerable",MetadataName="Where",MetadataToken=0x06000009,
+                 DocumentationId="M:System.Linq.Enumerable.Where"+tick+"1("+seq+","+predicate+")",
+                 ParameterTypes=[seq,predicate],ReturnType=seq,LinqExtension=True,PredicateArity=1,
+                 GenericArity=1,IsExtension=True,IsStatic=True,RequiredParameters=True)
+        two=dict(one,MetadataToken=0x0600000a,PredicateArity=2,ParameterTypes=[seq,indexed],
+                 DocumentationId="M:System.Linq.Enumerable.Where"+tick+"1("+seq+","+indexed+")")
+        ref=oracle["Targets"][0]["DefiningReference"]
+        oracle["Targets"] += [dict(row,DefiningReference=ref,Attribution="exact_definition_reference") for row in (one,two)]
+        oracle["Positions"] += [pos(9,len(oracle["Targets"])-2,"Invocation"),pos(10,len(oracle["Targets"])-1,"Invocation")]
+        usage["Catalog"]["LinqExtensions"]=True
+        usage["Catalog"]["Members"] += [one,two]
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-2,"Invocation"))
+        result=compare(oracle,usage)
+        self.assertEqual((result["matched"],result["missing_supported"]),(3,3))
+        for field,value in (("PredicateArity",2),("GenericArity",2),("IsExtension",False),("IsStatic",False),
+                             ("DocumentationId","M:System.Linq.Enumerable.Where"),("OwnerParameterSlots",[0])):
+            bad=copy.deepcopy(usage);bad["Catalog"]["Members"][-2][field]=value
+            bad["Targets"]=list(bad["Catalog"]["Members"])
+            with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["Members"].pop();bad["Targets"]=list(bad["Catalog"]["Members"])
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        bad=copy.deepcopy(usage);bad["Catalog"]["LinqExtensions"]=False
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        bad_oracle=copy.deepcopy(oracle);bad_oracle["Targets"][-2]["IsExtension"]=False
+        with self.assertRaises(ValueError):compare(bad_oracle,usage)
 
     def test_empty_emissions_and_zero_supported_not_vacuous_precision(self):
         oracle,usage,_=fixture()

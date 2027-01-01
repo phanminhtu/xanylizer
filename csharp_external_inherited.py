@@ -4,10 +4,10 @@ A direct declaration name, including an inaccessible/unsupported one, is
 a hard blocker. Source names, ambiguous owners, forwarded owners, unknown
 base identity and nonpublic/generic/nested owners are never guessed.
 """
-from csharp_external_catalog import OWNER, MEMBER, _assembly_display
+from csharp_external_catalog import OWNER, MEMBER, NESTED_OWNER, _assembly_display, _exact_nested_definition
 
 
-def make_hierarchy(parsed, names):
+def make_hierarchy(parsed, names, allow_nested=False, alias_only=False):
     owners, blocked, forwarded = {}, set(), set()
     identity_counts = {}
     for reference, _ in parsed:
@@ -15,8 +15,16 @@ def make_hierarchy(parsed, names):
         identity_counts[identity] = identity_counts.get(identity, 0) + 1
     for reference, payload in parsed:
         forwarded.update(payload['hierarchy_forwarded'])
-        blocked.update(payload['hierarchy_blocked'])
+        blocked.update(owner for owner in payload['hierarchy_blocked'] if allow_nested or '+' not in owner)
         for owner, info in payload['hierarchy'].items():
+            nested = None
+            if NESTED_OWNER.fullmatch(owner):
+                if not allow_nested:
+                    continue
+                nested = _exact_nested_definition(owner, reference, parsed, alias_only)
+                if not nested:
+                    blocked.add(owner)
+                    continue
             # AssemblyRef identity must select one physical reference.
             # Even disjoint type inventories from the same assembly
             # identity cannot prove which physical input the CLR chose.
@@ -34,6 +42,8 @@ def make_hierarchy(parsed, names):
                              'Base': {'MetadataOwner': base['owner'],
                                       'AssemblyIdentity': _assembly_display(base['assembly']),
                                       'SameModule': base['same_module']} if base else None}
+            if nested:
+                owners[owner].update(nested)
     for owner in blocked | forwarded:
         owners.pop(owner, None)
     return {'Format': 'ExternalClassHierarchy/v1', 'Names': sorted(names),
@@ -139,14 +149,14 @@ class ExternalPropertyHierarchy:
 
     def declaring_group(self, actual, name, source_types=()):
         h = self.hierarchy
-        if (not h or not isinstance(actual, str) or not OWNER.fullmatch(actual) or
+        if (not h or not isinstance(actual, str) or not (OWNER.fullmatch(actual) or self.catalog.get('NominalProperties') is True and NESTED_OWNER.fullmatch(actual)) or
                 not isinstance(name, str) or not MEMBER.fullmatch(name) or
                 name not in h.get('Names', ()) or not isinstance(h.get('Owners'), dict)):
             return None
         current, seen = actual, set()
         previous = None
         while current not in seen and len(seen) < 64:
-            if current in source_types or current in h.get('BlockedOwners', ()) or current in h.get('ForwardedOwners', ()):
+            if current in source_types or current.replace('+','.') in source_types or current in h.get('BlockedOwners', ()) or current in h.get('ForwardedOwners', ()):
                 return None
             seen.add(current)
             owner = h['Owners'].get(current)
@@ -196,6 +206,8 @@ class ExternalPropertyHierarchy:
         return row
 
     def method_group(self, actual, name, source_types=()):
+        if isinstance(actual,str) and NESTED_OWNER.fullmatch(actual):
+            return None
         groups = self.declaring_group(actual, name, source_types)
         # The nearest exact group must be complete even for an overload
         # with different arguments. Keep unsupported/private/static

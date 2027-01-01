@@ -4,6 +4,7 @@ The caller must provide verified compiler-reference metadata and a catalog
 validated against those same inputs. This module never changes V2/source edges.
 """
 from csharp_receiver_binding import SCOPED_EXPRESSIONS, local_names, local_scope_ranges
+from csharp_external_catalog import NESTED_OWNER
 
 
 INTRINSIC = {
@@ -57,6 +58,9 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
         current = current.parent
     if current != method:
         return None
+    if node.type == 'invocation_expression':
+        from csharp_external_source_call import source_call_result
+        return external_owner(source_call_result(node,method,owner,raw,codec,bindings,aliases),bindings)
     if node.type == 'member_access_expression':
         expression, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
         if not expression or expression.type != 'this' or not name or name.type != 'identifier':
@@ -94,7 +98,7 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
             creation = explicit_creation_type(initializer)
             if creation:
                 return explicit_type(creation)
-            if initializer and initializer.type in ('identifier', 'member_access_expression'):
+            if initializer and initializer.type in ('identifier', 'member_access_expression', 'invocation_expression'):
                 # One hop only, through existing explicit lexical/source value
                 # proof at the initializer's own location.
                 return declared_external_receiver(initializer, method, owner, raw, codec,
@@ -190,12 +194,21 @@ def exact_catalog_return_type(row, bindings, catalog):
             payload.get('NominalProperties') is not True or target.get('MetadataOwner') != value or
             target.get('Attribution') != 'exact' or type(target.get('MetadataToken')) is not int or
             target['MetadataToken'] >> 24 != 2 or not target['MetadataToken'] & 0xffffff or
-            external_owner('@external::' + value, bindings) != value):
+            (not NESTED_OWNER.fullmatch(value) and external_owner('@external::' + value, bindings) != value)):
         return False
-    info = bindings.external_types[value]
-    if (info[0] != target.get('TypeKind') and
-            not (target.get('TypeKind') == 'enum' and info[0] == 'struct' and info[1] == ('System.Enum',))):
-        return False
+    if NESTED_OWNER.fullmatch(value):
+        parents = target.get('EnclosingTypeTokens')
+        if (target.get('TypeKind') != 'class' or not isinstance(parents, list) or
+                len(parents) != value.count('+') or
+                any(type(token) is not int or token >> 24 != 2 or not token & 0xffffff for token in parents) or
+                len(set(parents + [target['MetadataToken']])) != len(parents)+1 or
+                any(name in bindings.types for name in (value, value.replace('+','.'),value.split('+')[0]))):
+            return False
+    else:
+        info = bindings.external_types[value]
+        if (info[0] != target.get('TypeKind') and
+                not (target.get('TypeKind') == 'enum' and info[0] == 'struct' and info[1] == ('System.Enum',))):
+            return False
     # The nested TypeDef assertion must refer to a cataloged exact binary,
     # not merely a matching type spelling in reference_types().
     return any(all(reference.get(key) == target.get(key) for key in
@@ -224,8 +237,11 @@ def selected_external_receiver(node, method, owner, raw, codec, bindings, aliase
 
 def exact_receiver_reference(row, identity):
     """A direct selected property/indexer belongs to the preceding exact TypeDef."""
-    return all(row.get(key) == identity.get(key) for key in
-               ('AssemblyIdentity', 'ModuleMvid', 'DefiningReference', 'MetadataOwner'))
+    return (all(row.get(key) == identity.get(key) for key in
+                ('AssemblyIdentity', 'ModuleMvid', 'DefiningReference', 'MetadataOwner')) and
+            (not NESTED_OWNER.fullmatch(identity['MetadataOwner']) or
+             row.get('DeclaringNestedTypeToken') == identity['MetadataToken'] and
+             row.get('EnclosingTypeTokens') == identity.get('EnclosingTypeTokens')))
 
 
 def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
@@ -279,7 +295,10 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
             root = (getattr(catalog, 'catalog', {}).get('Hierarchy') or {}).get('Owners', {}).get(actual)
             if (not root or root.get('AssemblyIdentity') != receiver_identity['AssemblyIdentity'] or
                     root.get('ModuleMvid') != receiver_identity['ModuleMvid'] or
-                    root.get('ReferenceSha256') != receiver_identity['DefiningReference']['Sha256']):
+                    root.get('ReferenceSha256') != receiver_identity['DefiningReference']['Sha256'] or
+                    NESTED_OWNER.fullmatch(actual) and (
+                        root.get('DeclaringNestedTypeToken') != receiver_identity['MetadataToken'] or
+                        root.get('EnclosingTypeTokens') != receiver_identity.get('EnclosingTypeTokens'))):
                 return None
         elif not exact_receiver_reference(row, receiver_identity):
             return None

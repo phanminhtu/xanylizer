@@ -161,7 +161,7 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     # class and unqualified this bridges require the complete opt-in
     # source/CLI declaration inventories.
     reference = (declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
-                 if not implicit_this and receiver.type in ('identifier', 'member_access_expression') else None)
+                 if not implicit_this and receiver.type in ('identifier', 'member_access_expression','invocation_expression') else None)
     static = False
     if not reference and inherited_enabled:
         from csharp_external_source_property import source_external_property_owner

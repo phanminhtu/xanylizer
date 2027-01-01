@@ -240,6 +240,73 @@ class ExternalUsageTests(unittest.TestCase):
         changed['Members'].append(other)
         with self.assertRaises(ValueError): ExternalUsageCollector(changed)
 
+    def test_generic_method_exact_owner_slots_and_query_mode(self):
+        from csharp_external_query import ExternalUsageSession
+        catalog=copy.deepcopy(self.collector.catalog)
+        owner='Example.Box'+chr(96)+'1'
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Method'))
+        row.update(MetadataOwner=owner,MetadataName='Add',MetadataToken=0x0600ab01,
+                   DocumentationId='M:'+owner+'.Add('+chr(96)+'0)',ReturnType='System.Void',
+                   ParameterTypes=['!0'],OwnerParameterSlots=[0],RequiredParameters=True,
+                   GenericOwnerArity=1,DeclaringTypeToken=0x0200abc5)
+        catalog['Members'].append(row)
+        with self.assertRaises(ValueError):ExternalUsageCollector(catalog)
+        catalog['GenericMethods']=True
+        prop=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        prop.update(MetadataOwner=owner,MetadataName='Count',MetadataToken=0x1700abc5,
+                    DocumentationId='P:'+owner+'.Count',GenericOwnerArity=1,DeclaringTypeToken=0x0200abc5)
+        catalog['Members'].append(prop);catalog['GenericProperties']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(row,'Case.cs',1,1,'Invocation')
+        collector.add(prop,'Case.cs',1,2,'Read')
+        with self.assertRaises(ValueError):collector.add(row,'Case.cs',1,3,'Read')
+        report=self.finish(collector)
+        session=ExternalUsageSession(json.dumps(report).encode())
+        for target in (row,prop):
+            args=(target['DefiningReference']['Sha256'],target['ModuleMvid'],target['MetadataToken'],target['Kind'],owner)
+            self.assertEqual(session.usage(*args),query_usage(report,*args))
+            self.assertEqual(session.usage(*args)['Status'],'observed_matches')
+            self.assertEqual(session.group(owner,target['MetadataName'])['Status'],'cataloged')
+        for key,value in (('OwnerParameterSlots',[1]),('ParameterTypes',['!!0']),('GenericOwnerArity',True),
+                          ('DeclaringTypeToken',0x06000001),('RequiredParameters',False),('IsStatic',True),
+                          ('DocumentationId','M:'+owner+'.Add(!0)'),('LinqExtension',True)):
+            changed=copy.deepcopy(catalog)
+            changed['Members'][-2][key]=value
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):ExternalUsageCollector(changed)
+        changed=copy.deepcopy(catalog);changed['Members'][-2]['DeclaringTypeToken']=0x0200abc6
+        with self.assertRaises(ValueError):ExternalUsageCollector(changed)
+        changed=copy.deepcopy(catalog);changed['GenericMethods']=False
+        with self.assertRaises(ValueError):ExternalUsageCollector(changed)
+
+    def test_exact_linq_where_family_proof_requires_opt_in_and_complete_signatures(self):
+        from csharp_external_linq_binding import OWNER,SEQ,PREDICATES
+        catalog=copy.deepcopy(self.collector.catalog)
+        rows=[]
+        for arity in (1,2):
+            row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Method'))
+            row.update(MetadataOwner=OWNER,MetadataName='Where',MetadataToken=0x0600ac00+arity,
+                       DocumentationId='M:'+OWNER+'.Where'+chr(96)*2+'1('+SEQ+','+PREDICATES[arity]+')',
+                       ReturnType=SEQ,ParameterTypes=[SEQ,PREDICATES[arity]],IsStatic=True,
+                       RequiredParameters=True,LinqExtension=True,GenericArity=1,IsExtension=True,
+                       PredicateArity=arity)
+            rows.append(row)
+        catalog['Members']+=rows
+        with self.assertRaises(ValueError): ExternalUsageCollector(catalog)
+        catalog['LinqExtensions']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(rows[0],'Case.cs',1,1,'Invocation')
+        validate_sidecar(self.finish(collector))
+        for key,value in (('LinqExtension',False),('GenericArity',True),('GenericArity',2),
+                          ('PredicateArity',2),('IsExtension',False),('ParameterTypes',[]),
+                          ('RequiredParameters',False),('IsStatic',False)):
+            changed=copy.deepcopy(catalog)
+            changed['Members'][-2][key]=value
+            with self.subTest(key=key,value=value):
+                with self.assertRaises(ValueError): ExternalUsageCollector(changed)
+        changed=copy.deepcopy(catalog)
+        changed['Members'].pop()
+        with self.assertRaises(ValueError): ExternalUsageCollector(changed)
+
     def test_forwarder_and_nominal_type_proofs_require_exact_physical_chain(self):
         catalog=copy.deepcopy(self.collector.catalog)
         prop=next(row for row in catalog['Members'] if row['Kind']=='Property')

@@ -149,6 +149,14 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
             declaring = bindings.resolve(reference, base=True)
         return None
 
+    def call_source_type(invocation):
+        from csharp_external_source_call import source_call_result
+        value=source_call_result(invocation,method,owner,raw,codec,bindings,aliases)
+        if not value or not value.startswith('@global::'):
+            return None
+        target=bindings.resolve((owner,value[1:]))
+        return target if safe_source_class(target) else None
+
     skip_own = receiver.type == 'base'
     if implicit_this:
         # An ordinary unqualified call starts at this class only when a
@@ -167,6 +175,10 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
         if static_scope(method,raw,codec) or not safe_source_class(owner):
             return None
         current = owner
+    elif receiver.type == 'invocation_expression':
+        current=call_source_type(receiver)
+        if not current:
+            return None
     elif receiver.type == 'member_access_expression':
         expression = receiver.child_by_field_name('expression')
         if not expression or expression.type != 'this':
@@ -196,7 +208,7 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 initializer = inferred_local_initializer(receiver, method, statement, declaration,
                                                          declared_variable, raw, codec, bindings, aliases)
                 kind = explicit_creation_type(initializer)
-                if not kind and initializer and initializer.type in ('identifier','member_access_expression'):
+                if not kind and initializer and initializer.type in ('identifier','member_access_expression','invocation_expression'):
                     return source_external_property_owner(initializer, method, owner, raw, codec,
                                                           bindings, aliases, name, allow_inferred=False)
             current = exact_source_type(kind)

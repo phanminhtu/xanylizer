@@ -5,7 +5,7 @@ from csharp_external_property_binding import (METHOD_KINDS, SCOPE_BLOCKERS, spel
 from csharp_receiver_binding import generic_parts, local_names, local_scope_ranges
 
 
-def closed_generic_owner(value, bindings):
+def closed_generic_owner(value, bindings, include_arguments=False, include_reference=False):
     """Prove a closed external generic definition and simple exact type arguments.
 
     No open slot, dynamic/unknown argument, nested generic substitution,
@@ -34,10 +34,18 @@ def closed_generic_owner(value, bindings):
                     not any(c in nominal for c in '<>!~?[+' + chr(96))):
                 continue
         return None
-    return definition, len(parts[1])
+    if include_reference:
+        return definition,len(parts[1]),value
+    return (definition, tuple(parts[1])) if include_arguments else (definition, len(parts[1]))
 
 
-def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, aliases):
+def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, aliases, include_arguments=False, include_reference=False):
+    return declared_value_shape(node, method, owner, raw, codec, bindings, aliases,
+        lambda value: closed_generic_owner(value, bindings, include_arguments=include_arguments, include_reference=include_reference),
+        ('generic_name','qualified_name','alias_qualified_name'))
+
+
+def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove, type_kinds):
     """Exact direct lexical declaration or existing source value type evidence."""
     if not node or node.has_error or not method or method.has_error or method.type not in METHOD_KINDS:
         return None
@@ -54,7 +62,7 @@ def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, 
         expression, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
         if not expression or expression.type != 'this' or not name or name.type != 'identifier':
             return None
-        return closed_generic_owner(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases),bindings)
+        return prove(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases))
     if node.type != 'identifier':
         return None
     name = spelling(node,raw,codec)
@@ -62,13 +70,13 @@ def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, 
         return None
 
     def explicit_type(kind):
-        if not kind or kind.type not in ('generic_name','qualified_name','alias_qualified_name'):
+        if not kind or kind.type not in type_kinds:
             return None
         text=raw[kind.start_byte:kind.end_byte].decode(codec)
         if ("::" in text and not text.startswith("global::") or
                 not text.startswith("global::") and bindings.static_imports(method)):
             return None
-        return closed_generic_owner(bindings.value_type(kind,raw,codec,owner,method,aliases),bindings)
+        return prove(bindings.value_type(kind,raw,codec,owner,method,aliases))
 
     for block in blocks:
         entry=bindings.local_declarations(block,raw,codec).get(name)
@@ -105,7 +113,7 @@ def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, 
     names=local_names(method,raw,codec)
     if names is None or name in names:
         return None
-    return closed_generic_owner(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases),bindings)
+    return prove(bindings.linq_source_member_value(node,method,owner,raw,codec,aliases))
 
 
 def bind_external_generic_property(access_node,method,owner,raw,codec,bindings,aliases,catalog):

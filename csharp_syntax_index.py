@@ -1406,6 +1406,10 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                                                    bool(supported), bounds, inherited=bool(
                                                        modifiers & {'public', 'protected', 'internal'}) and
                                                    'private' not in modifiers)
+                        if external_usage is not None:
+                            from csharp_external_source_call import record_source_call_result
+                            record_source_call_result(bindings, owner, spelling, node, projected, codec,
+                                                      aliases, reference, supported)
                         result_signature = (scalar_signature(node, projected, codec, bindings=bindings,
                                                              owner=owner, aliases=aliases)
                                             if primitive and supported and 'static' not in modifiers else None)

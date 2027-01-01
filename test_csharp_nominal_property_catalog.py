@@ -15,7 +15,8 @@ from test_csharp_external_property_binding import collect
 
 
 def nominal_fixture(assembly='Holder', scope_assembly='PayloadLib', version=1,
-                    definition=False, same_module=False, bad_accessor=False, forward=False, forward_target=None):
+                    definition=False, same_module=False, bad_accessor=False, forward=False, forward_target=None,
+                    nested=False, nested_public=True, generic_parent=False, invalid_nested_scope=False):
     strings, blobs = bytearray(b'\0'), bytearray(b'\0')
     def string(text):
         start = len(strings); strings.extend(text.encode()+b'\0'); return start
@@ -32,16 +33,34 @@ def nominal_fixture(assembly='Holder', scope_assembly='PayloadLib', version=1,
         if forward_target:
             rows[35]=[struct.pack('<HHHHIHHHH',version,0,0,0,0,0,string(forward_target),0,0)]
     elif definition:
-        rows[2].append(typedef(1,payload,ns,1))
+        if nested:
+            rows[2].append(typedef(1,string('Outer'),ns,1))
+            rows[2].append(typedef(2 if nested_public else 3,payload,0,1))
+            rows[41]=[struct.pack('<HH',3,2)]
+            if generic_parent:
+                rows[42]=[struct.pack('<HHHH',0,0,4,string('T'))]
+        else:
+            rows[2].append(typedef(1,payload,ns,1))
     else:
         rows[2].append(typedef(1,holder,ns,1))
         if same_module:
-            rows[2].append(typedef(1,payload,ns,3))
-            encoded=12 # TypeDef row3
+            if nested:
+                rows[2].append(typedef(1,string('Outer'),ns,3))
+                rows[2].append(typedef(2 if nested_public else 3,payload,0,3))
+                rows[41]=[struct.pack('<HH',4,3)]
+                encoded=16
+            else:
+                rows[2].append(typedef(1,payload,ns,3))
+                encoded=12 # TypeDef row3
         else:
-            rows[1]=[struct.pack('<HHH',6,payload,ns)] # TypeRef AssemblyRef row1
+            if nested:
+                rows[1]=[struct.pack('<HHH',6,string('Outer'),ns),
+                         struct.pack('<HHH',11 if invalid_nested_scope else 7,payload,0)]
+                encoded=9 # TypeRef row2 scoped to TypeRef row1
+            else:
+                rows[1]=[struct.pack('<HHH',6,payload,ns)] # TypeRef AssemblyRef row1
+                encoded=5 # TypeRef row1
             rows[35]=[struct.pack('<HHHHIHHHH',version,0,0,0,0,0,scope,0,0)]
-            encoded=5 # TypeRef row1
         result=bytes((0x12,encoded))
         get_sig=blob(b'\x20\x00'+(b'\x08' if bad_accessor else result))
         set_sig=blob(b'\x20\x01\x01'+result)

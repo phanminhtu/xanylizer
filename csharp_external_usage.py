@@ -14,7 +14,7 @@ import subprocess
 import time
 import uuid
 
-from csharp_external_catalog import OWNER, MEMBER, GENERIC_OWNER, external_member_catalog
+from csharp_external_catalog import OWNER, MEMBER, GENERIC_OWNER, NESTED_OWNER, external_member_catalog
 from project_evidence import msbuild_evidence
 
 FORMAT = 'ExternalMemberUsage/v1'
@@ -34,7 +34,9 @@ def _identifier(value, pattern):
 
 
 def _query_owner(value,kind=None):
-    return _identifier(value,OWNER) or (kind in (None,'Property') and _identifier(value,GENERIC_OWNER))
+    return (_identifier(value,OWNER) or
+            kind in (None,'Property','Method') and _identifier(value,GENERIC_OWNER) or
+            kind in (None,'Property') and _identifier(value,NESTED_OWNER))
 
 
 def _mvid(value):
@@ -125,23 +127,42 @@ def _validate_forwarding(row,refs):
         raise ValueError('Forwarded origin inventory differs from exact chains.')
 
 
+def _nested_tokens(owner, token, parents):
+    return (_identifier(owner,NESTED_OWNER) and _token(token,0x02) and
+            isinstance(parents,list) and len(parents)==owner.count('+') and
+            all(_token(p,0x02) for p in parents) and len(set(parents+[token]))==len(parents)+1)
+
+
 def _validate_type_identity(row,refs):
     value=row.get('ReturnTypeIdentity')
     if value is None:
         return
     if (row.get('Kind')!='Property' or row.get('ReturnType') in INTRINSICS or
             not isinstance(value,dict) or value.get('Attribution')!='exact' or
-            not _identifier(value.get('MetadataOwner'),OWNER) or value['MetadataOwner']!=row['ReturnType'] or
+            not (_identifier(value.get('MetadataOwner'),OWNER) or _identifier(value.get('MetadataOwner'),NESTED_OWNER)) or value['MetadataOwner']!=row['ReturnType'] or
             not _token(value.get('MetadataToken'),0x02) or value.get('TypeKind') not in (
                 'class','interface','struct','enum') or
             _catalog_reference_key(value) not in refs or value['DefiningReference']['EmbedInteropTypes'] or
             'global' not in value['DefiningReference']['Aliases']):
         raise ValueError('Invalid exact nominal return type identity.')
+    if _identifier(value['MetadataOwner'],NESTED_OWNER):
+        if (value['TypeKind']!='class' or not _nested_tokens(value['MetadataOwner'],value['MetadataToken'],value.get('EnclosingTypeTokens')) or
+                'ForwardingChains' in value or 'ForwardedVia' in value):
+            raise ValueError('Invalid exact nested return TypeDef ancestry.')
+    elif 'EnclosingTypeTokens' in value:
+        raise ValueError('Unexpected nested ancestry on top-level return TypeDef.')
     _validate_forwarding(value,refs)
 
 
 def _member(row):
     key=identity(row)
+    if any(k in row for k in ('LinqExtension','PredicateArity','GenericArity','IsExtension')):
+        from csharp_external_linq_binding import exact_where_row
+        if (not exact_where_row(row) or any(k in row for k in (
+                'Constructor','Indexer','NominalParameters','ReturnTypeIdentity','SelfTypeToken',
+                'SelfTypeKind','GenericOwnerArity','DeclaringTypeToken','OwnerParameterSlots'))):
+            raise ValueError('Invalid exact LINQ extension signature proof.')
+        return key
     types=row.get('ParameterTypes')
     result=row.get('ReturnType')
     supported = INTRINSICS
@@ -161,14 +182,31 @@ def _member(row):
         raise ValueError('Unsupported catalog signature.')
     generic=_identifier(row['MetadataOwner'],GENERIC_OWNER)
     if generic or 'GenericOwnerArity' in row or 'DeclaringTypeToken' in row:
-        if (not generic or method or constructor or indexer or row['IsStatic'] or types or
-                row['MetadataName'] not in ('Count','Capacity') or result not in INTRINSICS or
-                result=='System.Void' or type(row.get('GenericOwnerArity')) is not int or
+        if (not generic or constructor or indexer or row['IsStatic'] or
+                type(row.get('GenericOwnerArity')) is not int or
                 row['GenericOwnerArity']!=int(row['MetadataOwner'].rsplit(chr(96),1)[1]) or
                 not _token(row.get('DeclaringTypeToken'),0x02) or
                 any(k in row for k in ('Constructor','Indexer','NominalParameters','ReturnTypeIdentity',
-                                        'RequiredParameters','SelfTypeToken','SelfTypeKind'))):
+                                       'SelfTypeToken','SelfTypeKind'))):
+            raise ValueError('Invalid exact generic owner declaration.')
+        if method:
+            slots=row.get('OwnerParameterSlots')
+            if (row['MetadataName'] not in ('Add','Remove','Contains') or result not in INTRINSICS or
+                    row.get('RequiredParameters') is not True or not isinstance(slots,list) or len(slots)!=len(types) or
+                    'LinqExtension' in row):
+                raise ValueError('Invalid exact generic ordinary method declaration.')
+            for parameter,slot in zip(types,slots):
+                if slot is None and parameter in INTRINSICS and parameter!='System.Void':
+                    continue
+                if type(slot) is int and 0<=slot<row['GenericOwnerArity'] and parameter=='!'+str(slot):
+                    supported=supported | {parameter}
+                    continue
+                raise ValueError('Invalid exact generic owner VAR slot.')
+        elif (types or row['MetadataName'] not in ('Count','Capacity') or result not in INTRINSICS or
+                result=='System.Void' or 'RequiredParameters' in row or 'OwnerParameterSlots' in row):
             raise ValueError('Invalid exact generic scalar property declaration.')
+    elif 'OwnerParameterSlots' in row:
+        raise ValueError('Generic owner VAR slots require an exact generic owner declaration.')
     if constructor:
         nominal=row.get('NominalParameters')
         if ('Indexer' in row or not method or row.get('Constructor') is not True or row['IsStatic'] or result!='System.Void' or
@@ -184,16 +222,22 @@ def _member(row):
                 any(type(i) is not int or not 0<=i<len(types) for i in nominal) or
                 nominal!=[i for i,t in enumerate(types) if t not in INTRINSICS] or
                 any(not _identifier(types[i],OWNER) for i in nominal) or
-                result not in INTRINSICS and (not _identifier(result,OWNER) or
+                result not in INTRINSICS and (not (_identifier(result,OWNER) or _identifier(result,NESTED_OWNER)) or
                                               not isinstance(row.get('ReturnTypeIdentity'),dict))):
             raise ValueError('Invalid exact indexer declaration.')
     elif ('Indexer' in row or 'Constructor' in row or 'NominalParameters' in row or any(t not in supported for t in types) or
-            result not in supported and (method or not _identifier(result,OWNER) or
+            result not in supported and (method or not (_identifier(result,OWNER) or _identifier(result,NESTED_OWNER)) or
                                           not isinstance(row.get('ReturnTypeIdentity'),dict))):
         raise ValueError('Unsupported ordinary catalog signature.')
-    doc=('M:' if method else 'P:')+row['MetadataOwner']+('.#ctor' if constructor else '.'+row['MetadataName'])
+    nested=_identifier(row['MetadataOwner'],NESTED_OWNER)
+    if nested or 'DeclaringNestedTypeToken' in row or 'EnclosingTypeTokens' in row:
+        if (not nested or method or row['IsStatic'] or
+                not _nested_tokens(row['MetadataOwner'],row.get('DeclaringNestedTypeToken'),row.get('EnclosingTypeTokens')) or
+                'ForwardingChains' in row or 'ForwardedVia' in row):
+            raise ValueError('Invalid exact nested property declaration.')
+    doc=('M:' if method else 'P:')+row['MetadataOwner'].replace('+','.')+('.#ctor' if constructor else '.'+row['MetadataName'])
     if types:
-        doc+='('+','.join(types)+')'
+        doc+='('+','.join(chr(96)+t[1:] if generic and method and t.startswith('!') else t for t in types)+')'
     if row.get('DocumentationId')!=doc:
         raise ValueError('Catalog documentation identity differs from exact signature.')
     if not method:
@@ -218,6 +262,10 @@ def validate_catalog(catalog):
         raise ValueError('Indexer catalog mode must be explicitly true.')
     if 'GenericProperties' in catalog and catalog['GenericProperties'] is not True:
         raise ValueError('Generic property catalog mode must be explicitly true.')
+    if 'GenericMethods' in catalog and catalog['GenericMethods'] is not True:
+        raise ValueError('Generic method catalog mode must be explicitly true.')
+    if 'LinqExtensions' in catalog and catalog['LinqExtensions'] is not True:
+        raise ValueError('LINQ extension catalog mode must be explicitly true.')
     refs=set()
     for row in catalog['References']:
         if (not isinstance(row,dict) or not _mvid(row.get('ModuleMvid')) or
@@ -236,14 +284,36 @@ def validate_catalog(catalog):
     tokens=set()
     groups={}
     generic_definitions={}
+    nested_definitions={}
+    generic_token_owners={}
     for row in catalog['Members']:
         key=_member(row)
+        if row.get('LinqExtension') is True and catalog.get('LinqExtensions') is not True:
+            raise ValueError('LINQ extension declaration requires opt-in catalog mode.')
         if _identifier(row['MetadataOwner'],GENERIC_OWNER):
-            if catalog.get('GenericProperties') is not True:
-                raise ValueError('Generic property declaration requires opt-in catalog mode.')
+            flag='GenericMethods' if row['Kind']=='Method' else 'GenericProperties'
+            if catalog.get(flag) is not True:
+                raise ValueError('Generic member declaration requires opt-in catalog mode.')
             definition=(_catalog_reference_key(row),row['DeclaringTypeToken'],row['GenericOwnerArity'])
             if generic_definitions.setdefault(row['MetadataOwner'],definition)!=definition:
                 raise ValueError('Conflicting exact generic owner definition.')
+            token_key=(_catalog_reference_key(row),row['DeclaringTypeToken'])
+            if generic_token_owners.setdefault(token_key,row['MetadataOwner'])!=row['MetadataOwner']:
+                raise ValueError('Generic TypeDef token attributed to multiple owners.')
+        nested_value=row.get('ReturnTypeIdentity')
+        if nested_value is not None and not isinstance(nested_value,dict):
+            raise ValueError('Invalid exact nominal return identity.')
+        for nested_owner,nested_token,nested_parents,ref_row in (
+                (row['MetadataOwner'],row.get('DeclaringNestedTypeToken'),row.get('EnclosingTypeTokens'),row),
+                ((nested_value or {}).get('MetadataOwner'),(nested_value or {}).get('MetadataToken'),
+                 (nested_value or {}).get('EnclosingTypeTokens'),nested_value)):
+            if _identifier(nested_owner,NESTED_OWNER):
+                if (catalog.get('NominalProperties') is not True or
+                        not _nested_tokens(nested_owner,nested_token,nested_parents)):
+                    raise ValueError('Nested property proof requires exact nominal opt-in.')
+                definition=(_catalog_reference_key(ref_row),nested_token,tuple(nested_parents))
+                if nested_definitions.setdefault(nested_owner,definition)!=definition:
+                    raise ValueError('Conflicting exact nested owner identity.')
         if row.get('Indexer') is True and catalog.get('Indexers') is not True:
             raise ValueError('Indexer declaration requires opt-in catalog mode.')
         if (_reference(row['DefiningReference']),row['ModuleMvid'],row['AssemblyIdentity']) not in refs:
@@ -256,11 +326,19 @@ def validate_catalog(catalog):
         tokens.add(key[:4])
         group=(row['MetadataOwner'],row['MetadataName'])
         groups.setdefault(group,[]).append(row)
+    where=groups.get(('System.Linq.Enumerable','Where'),())
+    if any(row.get('LinqExtension') is True for row in where) and (
+            len(where)!=2 or not all(row.get('LinqExtension') is True for row in where) or
+            {row['PredicateArity'] for row in where}!={1,2} or
+            len({_catalog_reference_key(row) for row in where})!=1):
+        raise ValueError('Incomplete exact Enumerable.Where overload group.')
     unresolved={}
     for row in catalog['Unresolved']:
         if (not isinstance(row,dict) or not _query_owner(row.get('MetadataOwner')) or
+                _identifier(row.get('MetadataOwner'),NESTED_OWNER) and catalog.get('NominalProperties') is not True or
                 _identifier(row.get('MetadataOwner'),GENERIC_OWNER) and (
-                    catalog.get('GenericProperties') is not True or row.get('MetadataName') not in ('Count','Capacity')) or
+                    not (catalog.get('GenericProperties') is True and row.get('MetadataName') in ('Count','Capacity') or
+                         catalog.get('GenericMethods') is True and row.get('MetadataName') in ('Add','Remove','Contains'))) or
                 not _identifier(row.get('MetadataName'),MEMBER) or
                 not isinstance(row.get('Reason'),str) or not row['Reason']):
             raise ValueError('Invalid unresolved group.')
@@ -283,12 +361,24 @@ def validate_catalog(catalog):
                   if graph_key!='QualifierHierarchy' or 'global' in key[0][2] and not key[0][3]}
         blocked=set(h['BlockedOwners']) | set(h['ForwardedOwners'])
         for owner,value in h['Owners'].items():
-            if (not _identifier(owner,OWNER) or owner in blocked or not isinstance(value,dict) or
+            nested_owner=_identifier(owner,NESTED_OWNER)
+            if (not (_identifier(owner,OWNER) or graph_key=='Hierarchy' and nested_owner and catalog.get('NominalProperties') is True) or owner in blocked or not isinstance(value,dict) or
                     (value.get('AssemblyIdentity'),value.get('ModuleMvid'),value.get('ReferenceSha256')) not in ref_keys or
                     not isinstance(value.get('DeclaredNames'),list) or
                     any(not isinstance(name,str) or name not in h['Names'] for name in value['DeclaredNames']) or
                     value['DeclaredNames']!=sorted(set(value['DeclaredNames']))):
                 raise ValueError('Hierarchy owner is not a proved reference declaration.')
+            if nested_owner:
+                if not _nested_tokens(owner,value.get('DeclaringNestedTypeToken'),value.get('EnclosingTypeTokens')):
+                    raise ValueError('Invalid nested hierarchy owner identity.')
+                definition=next((r for r in catalog['References'] if
+                    (r['AssemblyIdentity'],r['ModuleMvid'],r['DefiningReference']['Sha256'])==
+                    (value['AssemblyIdentity'],value['ModuleMvid'],value['ReferenceSha256'])),None)
+                exact=(_catalog_reference_key(definition),value['DeclaringNestedTypeToken'],tuple(value['EnclosingTypeTokens']))
+                if nested_definitions.setdefault(owner,exact)!=exact:
+                    raise ValueError('Conflicting nested hierarchy owner identity.')
+            elif 'DeclaringNestedTypeToken' in value or 'EnclosingTypeTokens' in value:
+                raise ValueError('Unexpected nested hierarchy proof.')
             if 'ForwardedVia' in value or 'ForwardingChains' in value:
                 if graph_key!='QualifierHierarchy':
                     raise ValueError('Only qualifier ancestry may use forwarded class proof.')
@@ -458,6 +548,12 @@ class ExternalUsageCollector:
         elif kind=='Method':
             from csharp_external_method_binding import bind_external_invocation
             row=bind_external_invocation(node,method,owner,projected,codec,bindings,aliases,self)
+            if row is None and self.catalog.get('GenericMethods') is True:
+                from csharp_external_generic_method_binding import bind_external_generic_invocation
+                row=bind_external_generic_invocation(node,method,owner,projected,codec,bindings,aliases,self)
+            if row is None and self.catalog.get('LinqExtensions') is True:
+                from csharp_external_linq_binding import bind_external_linq_invocation
+                row=bind_external_linq_invocation(node,method,owner,projected,codec,bindings,aliases,self)
             operation='Invocation'
         else:
             from csharp_external_property_binding import bind_external_property
@@ -563,14 +659,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:
