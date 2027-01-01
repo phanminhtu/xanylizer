@@ -16,6 +16,7 @@ SCHEMA = (
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,),
 )
 
 
@@ -186,6 +187,10 @@ def _valid_slots(row):
                            isinstance(signature, list) and len(signature) == 2 and
                            isinstance(signature[0], str) and _strings(signature[1]))
                            for name, rows_ in value.items()):
+            return False
+        if i == 51 and any(name != 'ForeachCurrent' or not isinstance(item, str) or
+                           not item.startswith('@external::') or not item[11:] or
+                           any(c in item for c in ('<', '[', chr(96), '+')) for name, item in value.items()):
             return False
     return True
 

@@ -576,6 +576,32 @@ def concrete_dictionary_fixture(variant='exact'):
             records[41] = [struct.pack('<HH', 3, 1)]
         elif defect == 'arity':
             records[42][-1] = struct.pack('<HHHH', 2, 0, 3 << 1, string('T2'))
+    if variant.startswith('nominal_'):
+        defect = variant.removeprefix('nominal_')
+        records[1] = [struct.pack('<HHH', 0, string(name), string(ns)) for ns, name in (
+            ('System', 'Object'), ('Vendor', 'Node'), ('Vendor', 'Other'))]
+        records[2] = [struct.pack('<IHHHHH', flags, string(name), string(ns), base, 1, start)
+                      for ns,name,flags,base,start in (
+            ('', '<Module>', 0, 0, 1), ('Vendor', 'Collection', 1, 5, 1),
+            ('', 'Cursor', 3 if defect == 'private_nested' else 2,
+             5 if defect != 'wrong_base' else 9, 2))]
+        result = b'\x20\x00\x12\x0c' if defect != 'wrong_result' else b'\x20\x00\x12\x09'
+        current = b'\x12\x09'
+        records[6] = [struct.pack('<IHHHHH', 0, 0, flags, string(name), signature(sig), 1)
+                      for flags,name,sig in (
+            (6 if defect != 'static' else 0x16, 'GetEnumerator', result),
+            (6, 'MoveNext', b'\x20\x00\x02' if defect != 'wrong_move' else b'\x20\x00\x08'),
+            (0x806 if defect != 'private_getter' else 0x801, 'get_Current', b'\x20\x00' + current))]
+        records[21] = [struct.pack('<HH', 3, 1)]
+        records[23] = [struct.pack('<HHH', 0, string('Current'), signature(
+            b'\x28\x00' + (current if defect != 'wrong_property' else b'\x12\x0d')))]
+        records[24] = [struct.pack('<HHH', 2, 3 if defect != 'wrong_accessor' else 2, 3)]
+        records[41] = [struct.pack('<HH', 3, 2 if defect != 'wrong_parent' else 1)]
+        del records[42]
+        if defect == 'generic':
+            records[42] = [struct.pack('<HHHH', 0, 0, 3 << 1, string('T'))]
+        if defect == 'no_accessor':
+            del records[24]
     tables = bytearray(struct.pack('<IBBBBQQ', 0, 2, 0, 0, 1, sum(1 << tag for tag in records), 0))
     for tag in sorted(records):
         tables.extend(struct.pack('<I', len(records[tag])))
@@ -827,6 +853,24 @@ class AssemblyTypeTests(unittest.TestCase):
         self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
         del types['System.Object']
         self.assertFalse(bindings.same_external_value_member(reference, reference, 'Open', True, 0))
+
+    def test_nominal_nested_enumerator_requires_complete_cli_pattern(self):
+        from csharp_assembly_cache import AssemblyMetadataCache
+        import sqlite3
+        names = {'GetEnumerator', 'Current', 'op_Implicit'}
+        definition = 'Vendor.Collection'
+        info = assembly_types(concrete_dictionary_fixture('nominal_exact'), names)[definition]
+        self.assertEqual(info[51], {'ForeachCurrent': '@external::Vendor.Node'})
+        for defect in ('private_nested', 'wrong_base', 'wrong_result', 'static', 'wrong_move',
+                       'private_getter', 'wrong_property', 'wrong_accessor', 'wrong_parent',
+                       'generic', 'no_accessor'):
+            with self.subTest(defect=defect):
+                entry = assembly_types(concrete_dictionary_fixture('nominal_' + defect), names)[definition]
+                self.assertTrue(len(entry) <= 51 or not entry[51])
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', names, {definition: info}, set())
+            self.assertEqual(cache.get('hash', names), ({definition: info}, set()))
 
     def test_concrete_dictionary_enumerator_requires_exact_nested_pattern(self):
         from csharp_assembly_cache import AssemblyMetadataCache

@@ -18,6 +18,38 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_nested_cli_foreach_needs_getter_pattern_and_exact_open_constraint(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/python-binding/nested_cli_foreach_open_constraint.cs.fixture'
+        self.assertEqual(run_case(original), 1)
+        source = original.read_text().replace('// call:find', '// skip')
+        metadata = json.loads(original.with_name('nested_cli_foreach_open_constraint.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            case.write_text(source.replace('foreach(var child', 'foreach(object child'))
+            self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            for declaring, slot in (('Vendor.Node', 24), ('Vendor.NodeCollection', 51),
+                                    ('System.Object', 22)):
+                old = metadata[declaring][slot]
+                metadata[declaring][slot] = {} if slot != 22 else None
+                case.with_name('negative.json').write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+                metadata[declaring][slot] = old
+            metadata['Vendor.Node'][2].append('Find')
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 1)
+            metadata['Vendor.Node'][2].remove('Find')
+            case.with_name('negative.json').write_text(json.dumps(metadata))
+            for constraint in ('Other', 'class'):
+                case.write_text(source.replace('public static T Find<T>(this Node parent) where T : Node { // target:find',
+                    'public static T Find<T>(this Node parent) where T : Node => null; // target:find\n'
+                    '        public static T Run<T>(Node parent) where T : ' + constraint + ' {'))
+                self.assertEqual(run_case(case), 1)
+
     def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
         import runpy
         root = Path(__file__).resolve().parent

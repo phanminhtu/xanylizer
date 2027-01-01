@@ -2959,7 +2959,7 @@ class ExtensionBindings:
         if not any(row[1] in self.explicit_nominal_zero_shapes for row in self.methods.get(spelling, ())):
             return None
         slots = [c for c in types.named_children if c.type != 'comment']
-        inferred, open_class = {}, set()
+        inferred, open_class = {}, {}
         caller_generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
         caller_names = [raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@')
                         for p in caller_generic.named_children if (n := p.child_by_field_name('name'))] if caller_generic else []
@@ -2968,16 +2968,25 @@ class ExtensionBindings:
             if value:
                 inferred[index] = value
                 continue
-            # Open caller T is not a concrete type. Only a proved class
-            # constraint can entail this extension's class constraint.
+            # Open caller T is not a concrete type. An identical proved
+            # nongeneric CLR class constraint entails the candidate's
+            # nominal constraint without guessing a concrete type.
             text = raw[slot.start_byte:slot.end_byte].decode(codec).removeprefix('@')
             if slot.type != 'identifier' or text not in caller_names:
                 return None
             signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
                                          bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
-            if signature is None or (caller_names.index(text), 'class', False) not in signature.constraints:
+            if signature is None:
                 return None
-            open_class.add(index)
+            caller_index = caller_names.index(text)
+            supported = {base for slot_index, base, constructor in signature.constraints
+                         if slot_index == caller_index and not constructor and (base == 'class' or
+                             base and base.startswith('@external::') and base[11:] not in bindings.types and
+                             not any(c in base for c in ('<', '[', chr(96), '?')) and
+                             bindings.external_types.get(base[11:], (None,))[0] == 'class')}
+            if not supported:
+                return None
+            open_class[index] = supported
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
         reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
         if not reference:
@@ -3040,7 +3049,8 @@ class ExtensionBindings:
             closed_constraints = []
             for constraint in signature.constraints:
                 if constraint[0] in open_class:
-                    if constraint[1:] != ('class', False):
+                    if (constraint[2] or constraint[1] not in open_class[constraint[0]] or
+                            constraint[1] != 'class' and not cli_extension_absent(spelling, bindings, namespaces)):
                         return None
                 else:
                     closed_constraints.append(constraint)

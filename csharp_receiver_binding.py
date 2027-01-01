@@ -8142,6 +8142,22 @@ class ReceiverBindings:
                             return 'type', (owner, element)
                     if collection.type in ('member_access_expression', 'identifier'):
                         reference = self.external_expression_reference(collection, method, owner, raw, codec, aliases)
+                        # A direct associated CLI getter can lead to a
+                        # collection with a verified public nested enumerator.
+                        # Do not use a legacy inferred collection or base
+                        # IEnumerable conversion instead of the actual pattern.
+                        if collection.type == 'member_access_expression':
+                            getter = self.exact_external_getter_chain(collection, method, owner, raw, codec, aliases)
+                            if getter and getter[1].startswith('external::'):
+                                definition = getter[1][10:]
+                                info = self.external_types.get(definition)
+                                value = info[51].get('ForeachCurrent') if info and len(info) > 51 and isinstance(info[51], dict) else None
+                                if (info and info[0] == 'class' and definition not in self.types and
+                                        'GetEnumerator' in info[2] and 'GetEnumerator' in info[12] and
+                                        'GetEnumerator' not in info[15] and isinstance(value, str) and value.startswith('@external::') and
+                                        value[11:] not in self.types and self.external_types.get(value[11:], (None,))[0] == 'class' and
+                                        self.exact_closed_nominal_slot(owner, value[1:])):
+                                    return 'type', (owner, value[1:])
                         element = self.external_interface_sequence_element(reference, None)
                         if element and self.exact_closed_nominal_slot(owner, element):
                             return 'type', (owner, element)

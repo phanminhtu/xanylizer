@@ -1738,12 +1738,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     if association & 1 and prop in property_rows:
                         property_accessors.setdefault(prop, {}).setdefault(flags, []).append(method_row)
 
-    def concrete_dictionary_projections(outer):
-        """Prove exact nested Dictionary<K,V> foreach and key/value projections."""
+    def concrete_dictionary_projections(outer, nominal=False):
+        """Prove exact nested Dictionary<K,V> or nominal class foreach patterns."""
         dictionary = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
         pair = 'System.Collections.Generic.KeyValuePair' + chr(96) + '2'
-        if (definitions[outer] != dictionary or details[outer][0] & 0x27 != 1 or
-                type_name(details[outer][1]) != 'System.Object' or
+        if (details[outer][0] & 0x27 != 1 or
+                (not nominal and (definitions[outer] != dictionary or
+                                  type_name(details[outer][1]) != 'System.Object')) or
                 not blobs or any(rows[index_] for index_ in (3, 5, 7, 19, 22))):
             return None
 
@@ -1764,7 +1765,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
             return sorted(number('H', offsets[42] + j * sizes[42]) for j in range(rows[42])
                           if integer(offsets[42] + j * sizes[42] + 4, owner_width) == owner << 1)
 
-        if type_slots(outer) != [0, 1]:
+        if type_slots(outer) != ([] if nominal else [0, 1]):
             return None
 
         def nested_type(name, base):
@@ -1862,6 +1863,45 @@ def assembly_types(data, member_names=(), extension_methods=None):
             count, cursor = compressed(cursor, end)
             return count == 2 and end - cursor == 4 and data[cursor:end] == b'\x13\x00\x13\x01'
 
+        if nominal:
+            # A complete direct public pattern beats interface and base
+            # enumeration. Decode the return TypeDef itself, not the
+            # unqualified spelling of a nested class.
+            get_enumerator = find_method(outer, 'GetEnumerator')
+            if get_enumerator is None:
+                return None
+            value = integer(get_enumerator + 8 + string_size, blob_size)
+            if not 0 < value < blobs_size:
+                return None
+            length, cursor = compressed(blobs + value, blobs + blobs_size)
+            end = cursor + length
+            if end > blobs + blobs_size or bytes(data[cursor:cursor+3]) != b'\x20\x00\x12':
+                return None
+            encoded, cursor = compressed(cursor + 3, end)
+            child = encoded >> 2
+            if (cursor != end or encoded & 3 or children.get(child) != outer or
+                    details[child][0] & 0x27 != 2 or type_slots(child) or
+                    type_name(details[child][1]) != 'System.Object'):
+                return None
+            move_next = find_method(child, 'MoveNext')
+            current = find_method(child, 'Current', getter=True)
+            if move_next is None or current is None or method_signature(move_next, zero_only=True) != ('bool', ()):
+                return None
+            signature = method_signature(current[0], zero_only=True)
+            properties = properties_by_owner.get(child, {}).get('Current', ())
+            if (not signature or signature[1] or not signature[0].startswith('@external::') or
+                    len(properties) != 1 or properties[0][1] != signature[0]):
+                return None
+            # The element type must be a visible, nongeneric top-level
+            # nominal type (resolved separately against the full CLI catalog).
+            if signature[0][11:] in definitions and any(
+                    name == signature[0][11:] and (details[i][0] & 7 != 1 or i in children)
+                    for i, name in enumerate(definitions) if i):
+                return None
+            if any(c in signature[0] for c in ('<', '[', chr(96), '+')):
+                return None
+            return {'ForeachCurrent': signature[0]}
+
         proofs = {}
         enumerator = nested_type('Enumerator', 'System.ValueType')
         if enumerator and {'GetEnumerator', 'Current'} <= set(member_names):
@@ -1935,6 +1975,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     string_split_vector_proofs = {}
     nominal_rectangle_call_proofs = {}
     protected_required_proofs = {}
+    nominal_foreach_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
         if flags & 7 != 1:
@@ -2573,6 +2614,21 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     for count in range(3)} and 'FromStream' not in non_method_names and
                 'FromStream' not in nested_names.get(i, ()) and 'FromStream' not in events_by_owner.get(i, {})):
             image_stream_proofs[definitions[i]] = {'FromStream': 'stream_image'}
+        if (kind == 'class' and not arity and len(overload_rows.get('GetEnumerator', ())) == 1 and
+                'Current' in member_names and rows[41]):
+            # Only a direct TypeDef returning a nested class can qualify.
+            row = overload_rows['GetEnumerator'][0]
+            at = offsets[6] + (row - 1) * sizes[6]
+            value = integer(at + 8 + string_size, blob_size)
+            if blobs and 0 < value < blobs_size:
+                length, cursor = compressed(blobs + value, blobs + blobs_size)
+                end = cursor + length
+                if end <= blobs + blobs_size and bytes(data[cursor:cursor+3]) == b'\x20\x00\x12':
+                    encoded, cursor = compressed(cursor + 3, end)
+                    if cursor == end and encoded & 3 == 0 and 0 < encoded >> 2 < len(details) and details[encoded >> 2][0] & 7 == 2:
+                        proof = concrete_dictionary_projections(i, nominal=True)
+                        if proof:
+                            nominal_foreach_proofs[definitions[i]] = proof
         # A protected required-argument overload cannot satisfy a zero-call.
         # Keep this separate from the legacy public-only zero metadata:
         # on an exact derived CLR class it may precede a public inherited
@@ -2787,6 +2843,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 49 - len(padded))
         result[declaring] = padded[:48] + (proof,) + padded[49:]
+    for declaring, proof in nominal_foreach_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 52 - len(padded))
+        result[declaring] = padded[:51] + (proof,) + padded[52:]
     return result
 
 
