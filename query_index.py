@@ -767,6 +767,34 @@ class Index:
                            'member': endpoint(oid), 'kind': kinds[kid], 'operation': operation(kinds[kid])}
                           for _, fid, ln, col, oid, kid in page]}
 
+    def findusage_batch(self, requests):
+        """Resolve ordered exact requests with one immutable index session.
+
+        Successful items are the unmodified findusage results (including
+        not_found/ambiguous and snapshot freshness). Malformed requests or
+        lookup errors are explicit per-item errors; never guess a symbol.
+        """
+        if not isinstance(requests, list):
+            raise ValueError('FindUsage batch must be a JSON request array.')
+        results = []
+        for i, request in enumerate(requests):
+            try:
+                if not isinstance(request, dict) or set(request) - {'target', 'limit', 'offset', 'kind'}:
+                    raise ValueError('Expected a request object with target and optional limit, offset, kind.')
+                target = request.get('target')
+                limit, offset = request.get('limit', 20), request.get('offset', 0)
+                kind = request.get('kind')
+                if not isinstance(target, str) or not target:
+                    raise ValueError('Request target must be a non-empty string.')
+                if type(limit) is not int or type(offset) is not int or min(limit, offset) < 0:
+                    raise ValueError('Request limit and offset must be non-negative integers.')
+                if kind is not None and not isinstance(kind, str):
+                    raise ValueError('Request kind must be a string or null.')
+                results.append(self.findusage(target, limit, offset, kind))
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                results.append({'status': 'error', 'request_index': i, 'error': str(error)})
+        return results
+
     def query(self, command='stats', target='', limit=20, offset=0, detail=False,
               group='member', kind=None, transitive=False, include_interfaces=False):
         if self._stamp() != self.stamp:
@@ -1033,7 +1061,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Query STAR semantic index without printing raw index data.')
-    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings', 'at', 'findusage'])
+    parser.add_argument('command', nargs='?', choices=['tim', 'lookup', 'build-lookup', 'lookup-path', 'stats', 'diagnostics', 'search', 'members', 'inheritance', 'derived', 'refs', 'calls', 'status', 'typed', 'symbol', 'source', 'dependencies', 'strings', 'at', 'findusage', 'findusage-batch'])
     parser.add_argument('target', nargs='?', default='')
     parser.add_argument('--path', default='analysis-out/index.json')
     parser.add_argument('--limit', type=int, default=20)
@@ -1097,6 +1125,15 @@ if __name__ == '__main__':
             result = lookup(args.path, args.target, args.limit, args.offset, args.detail, args.kind, args.extension, args.vi)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+    elif args.command == 'findusage-batch':
+        if args.limit != 20 or args.offset or args.kind is not None:
+            parser.error('Set limit, offset and kind in each batch request.')
+        try:
+            requests = json.load(sys.stdin) if args.target == '-' else json.loads(
+                Path(args.target).read_text(encoding='utf-8-sig'))
+            result = Index(args.path).findusage_batch(requests)
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            parser.error(str(error))
     elif args.command == 'findusage':
         try:
             result = Index(args.path).findusage(args.target, args.limit, args.offset, args.kind)
@@ -1140,5 +1177,7 @@ if __name__ == '__main__':
             print(f'{count:5}  {file}')
     else:
         print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+    if args.command == 'findusage-batch' and any(item['status'] == 'error' for item in result):
+        raise SystemExit(1)
     if args.command == 'status' and not result['fresh']:
         raise SystemExit(1)

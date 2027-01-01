@@ -1,7 +1,7 @@
 name: Verify
 on:
   push:
-    branches: [main, xany-013-b25-cache-verified-candidate-20270101]
+    branches: [main, xany-013-b25-cache-verified-candidate-20270101, xany-013-b26-findusage-batch-20270101]
     paths-ignore:
       - 'csharp_receiver_binding.py'
       - 'csharp_scalar_binding.py'
