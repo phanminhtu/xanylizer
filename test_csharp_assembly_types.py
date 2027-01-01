@@ -605,6 +605,32 @@ def concrete_dictionary_fixture(variant='exact'):
 
 
 class AssemblyTypeTests(unittest.TestCase):
+    def test_captured_linq_any_toarray_metadata_cache_roundtrip_and_strict_slot(self):
+        import json
+        import sqlite3
+        from csharp_assembly_cache import AssemblyMetadataCache, _decode
+        path = Path(__file__).with_name('tests') / 'binding' / 'captured_source_tolist_any_member.json'
+        selected = json.loads(path.read_text())
+        names = ('System.Linq.Enumerable', 'System.Linq.Queryable', 'System.Linq.ParallelEnumerable')
+        payload = {name: selected[name] for name in names}
+        types, _ = _decode(json.dumps([payload, None, None, None]), False)
+        for name in names:
+            self.assertIn('Any', types[name][31])
+        self.assertIn('ToArray', types[names[0]][31])
+        self.assertIn('ToArray', types[names[2]][31])
+        with sqlite3.connect(':memory:') as db:
+            cache = AssemblyMetadataCache(db)
+            cache.put('hash', set(), types, None)
+            self.assertEqual(cache.get('hash', set()), (types, None))
+        for key, invalid in (
+                ('Other', [[1, '#bool', ['System.Collections.IEnumerable']]]),
+                ('Any', []), ('Any', [[True, '#bool', []]]),
+                ('ToArray', [[1, 42, []]]), ('ToArray', [[1, '$0[]', [False]]])):
+            changed = json.loads(json.dumps(payload))
+            changed[names[0]][31][key] = invalid
+            with self.assertRaises(ValueError):
+                _decode(json.dumps([changed, None, None, None]), False)
+
     def test_inherited_same_name_point_to_client_requires_exact_nominal_call(self):
         import json
         import runpy
