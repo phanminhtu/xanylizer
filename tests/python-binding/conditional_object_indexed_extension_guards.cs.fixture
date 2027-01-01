@@ -1,0 +1,11 @@
+namespace Sample {
+ public static class Ext {
+  public static string Tag(this object value) => ""; // target:obj
+ }
+ public class Custom {
+  public string Tag() => "instance"; // target:instance
+ }
+ public class Store {
+  public string Run(Custom value) => value?.Tag(); // call:instance
+ }
+}

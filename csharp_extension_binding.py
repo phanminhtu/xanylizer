@@ -665,9 +665,18 @@ class ExtensionBindings:
             return None
         candidates = [row for row in self.methods.get(name, ()) if row[0] in namespaces and not (
             row[8] and (row[9] > 1 or row[3] < 1 and not (row[10] and row[10].params)))]
-        if (not candidates or len({row[0] for row in candidates}) != 1 or any(
+        if (not candidates or any(
                 not row[10] or row[10].generic_arity or row[10].params or any(row[10].modes) or
-                any(row[10].optional) for row in candidates) or not any(
+                any(row[10].optional) for row in candidates)):
+            return None
+        # A nearer namespace may declare only an unrelated CLR class
+        # extension (e.g. Image), so it does not stop extension lookup for
+        # an array.  Exclude only fully decoded, operator-free class chains
+        # before checking the remaining namespace tier; an interface,
+        # unknown conversion or applicable competitor still blocks us.
+        candidates = [row for row in candidates if not row[10] or not
+                      bindings.impossible_external_array_conversion('byte[]', row[10][0])]
+        if (len({row[0] for row in candidates}) != 1 or not any(
                 list(row[10]) == ['byte[]', 'byte[]'] for row in candidates)):
             return None
         if not self.result_array_scope_safe(name, namespaces, owner, bindings):
@@ -1479,15 +1488,32 @@ class ExtensionBindings:
             return None
         title, slot = projection
         element = slot[1:] if slot.startswith('#') else '@' + slot
-        if not slot.startswith('global::') or not bindings.resolve((owner, slot)):
-            return None
+        source_element = slot.startswith('global::') and bindings.resolve((owner, slot))
+        struct_assignment = False
+        if not source_element:
+            # A concrete struct key can participate only in an exact
+            # assignment to a captured writable source property/field.
+            args = invocation.child_by_field_name('arguments')
+            arg_rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+            values = [c for c in arg_rows[0].children if c.type != 'comment'] if len(arg_rows) == 1 and arg_rows[0].type == 'argument' and not arg_rows[0].child_by_field_name('name') else []
+            selector = values[0] if len(values) == 1 and values[0].type == 'lambda_expression' else None
+            parameter, body = (selector.child_by_field_name('parameters'), selector.child_by_field_name('body')) if selector else (None,None)
+            if (slot.startswith('external::') and parameter and parameter.type == 'implicit_parameter' and body and
+                    body.type == 'assignment_expression' and not selector.has_error):
+                lhs, rhs = body.child_by_field_name('left'), body.child_by_field_name('right')
+                struct_assignment = bool(lhs and rhs and rhs.type == 'identifier' and
+                    any(c.type == '=' for c in body.children) and
+                    raw[rhs.start_byte:rhs.end_byte] == raw[parameter.start_byte:parameter.end_byte] and
+                    bindings.exact_source_struct_assignment_target(lhs, method, owner, raw, codec, aliases, element))
+            if not struct_assignment:
+                return None
         # Direct source getters/writes or a proved source copy constructor
         # exclude Action<object>. External element methods remain separate.
         shape = lambda_action_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
         if not shape or shape[0] != 1:
             return None
         copy_arguments = source_copy_callback_shape(invocation, element, method, owner, raw, codec, bindings, aliases)
-        if not shape[2] and copy_arguments is None:
+        if not shape[2] and copy_arguments is None and not struct_assignment:
             return None
         exact, visible = [], set()
         for row in rows:
@@ -4958,6 +4984,47 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
             same_object_extension_callback_use(receiver, element, raw, codec, bindings, namespaces)):
         primitive = 'object'  # The same source target in both receiver views.
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
+
+
+def scoped_external_indexed_object_arguments(invocation, method, owner, raw, codec, bindings, aliases):
+    """An exact external class indexer then object-valued getter in a foreach body."""
+    if invocation.has_error:
+        return None
+    current, scoped = invocation.parent, False
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'using_statement', 'catch_clause'):
+            return None
+        if current.type == 'foreach_statement':
+            body = current.child_by_field_name('body')
+            scoped |= bool(body and body.start_byte <= invocation.start_byte < body.end_byte)
+        current = current.parent
+    if current != method or not scoped:
+        return None
+
+    def value(node):
+        if node.type != 'member_access_expression' or node.has_error:
+            return None
+        indexed = node.child_by_field_name('expression')
+        shape = indexer_key_expression(indexed) if indexed else None
+        if not shape or shape[0].type != 'member_access_expression' or shape[1].type not in (
+                'string_literal', 'verbatim_string_literal', 'raw_string_literal') or raw[
+                    shape[1].start_byte:shape[1].end_byte].decode(codec).lower().endswith('u8'):
+            return None
+        root = shape[0].child_by_field_name('expression')
+        if not root or root.type != 'identifier':
+            return None
+        # Both the collection indexer and the external instance getter
+        # must be proved from exact CLI metadata, not property spelling.
+        nominal = bindings.external_expression_reference(indexed, method, owner, raw, codec, aliases or {})
+        if (not nominal or not nominal[1].startswith('external::') or nominal[1][10:] in bindings.types or
+                bindings.external_types.get(nominal[1][10:], (None,))[0] != 'class'):
+            return None
+        result = bindings.external_expression_reference(node, method, owner, raw, codec, aliases or {})
+        return 'object' if result and result[1] == '#object' else None
+
+    values = positional_primitive_arguments(invocation, value)
+    return values if values == ['object'] else None
 
 
 def scoped_string_vector_arguments(invocation, method, owner, raw, codec, bindings, aliases):

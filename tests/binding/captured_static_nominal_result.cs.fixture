@@ -1,0 +1,22 @@
+using System;
+using System.Xml.Linq;
+namespace N {
+    partial class Window : Exception, IDisposable {
+        public void Dispose() {}
+        event Action Save;
+        private static XDocument GetSettings() => new XDocument();
+        private void Apply(XDocument settings) {} // target:apply
+        void Run(Window[] windows) {
+            try {
+                var settings = GetSettings();
+                Save += () => {
+                    try {
+                        foreach(Window form in windows)
+                            if(form != this)
+                                form.Apply(settings); // call:apply
+                    } catch { }
+                };
+            } catch { }
+        }
+    }
+}

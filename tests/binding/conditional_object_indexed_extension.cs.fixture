@@ -1,0 +1,19 @@
+using System.Collections.Generic;
+using System.Data;
+namespace Sample {
+ public static class Ext {
+  public static string Tag(this object value) => ""; // target:obj
+  public static string Tag(this string value) => value; // target:text
+ }
+ public class Column {
+  public string Name { get; set; } // target:columnName
+ }
+ public class Store {
+  public List<Column> Columns { get; } = new();
+  public void Run(DataTable table) {
+   Columns.ForEach(col => {
+    string text = table.Columns[col.Name].DefaultValue?.Tag(); // call:obj
+   });
+  }
+ }
+}

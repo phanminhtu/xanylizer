@@ -590,6 +590,7 @@ class ReceiverBindings:
         self.instance_members = set()
         self.writable_members = set()
         self.mutable_instance_fields = {}
+        self.writable_nominal_struct_members = {}
         self.public_writable_members = set()
         self.assembly_instance_readable = set()
         self.assembly_instance_writable = set()
@@ -1373,6 +1374,37 @@ class ReceiverBindings:
                 return None
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
+
+    def exact_source_struct_assignment_target(self, node, method, caller, raw, codec, aliases, element):
+        """A direct readable receiver and exact accessible mutable struct slot."""
+        if (not node or node.type != 'member_access_expression' or not element.startswith('@external::') or
+                self.external_types.get(element[11:], (None,))[0] != 'struct' or element[11:] in self.types):
+            return False
+        receiver, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier':
+            return False
+        root = self.receiver(receiver, method, caller, raw, codec, aliases)
+        reference = self.receiver_reference(root, caller) if root and root[0] == 'type' else None
+        if not reference:
+            value = self.linq_source_member_value(receiver, method, caller, raw, codec, aliases)
+            reference = (caller, value[1:]) if value and value.startswith('@global::') else None
+        target = self.resolve(reference)
+        if (target not in self.classes or self.type_parameters.get(target) or
+                not self.conversion_safe([element])):
+            return False
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        current, seen = target, set()
+        while current in self.classes and current not in seen:
+            seen.add(current)
+            key = current, spelling
+            if key in self.scalar_members:
+                row = self.writable_nominal_struct_members.get(key)
+                return bool(self.scalar_members[key] is not None and row and row[0] == element and
+                            self.instance_visibility(current, caller, target, *row[1:]))
+            if current in self.incomplete_type_bases or key in self.nested_names:
+                return False
+            current = self.resolve(self.bases.get(current), base=True)
+        return False
 
     def declared_source_delegate_value(self, value, caller):
         """A non-generic source delegate declaration with verified lexical visibility."""
@@ -2562,11 +2594,11 @@ class ReceiverBindings:
                 return None
         return target
 
-    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False):
+    def declared_dictionary_reference(self, node, method, owner, raw, codec, aliases, foreach_collection=False, allow_dictionary_creation=False):
         """Keep supported nominal dictionary declarations without changing legacy [key] references."""
         reference = self.declared_nominal_collection_reference(node, method, owner, raw, codec, aliases,
                                                                 DICTIONARY_INDEXER_TYPES,
-                                                                foreach_collection=foreach_collection)
+                                                                foreach_collection=foreach_collection, allow_dictionary_creation=allow_dictionary_creation)
         if reference:
             return reference
         # A source field/property may preserve its closed external Dictionary
@@ -3284,7 +3316,7 @@ class ReceiverBindings:
         value = '@' + reference[1] if reference else None
         return value if self.string_collection_enumerable(value) else None
 
-    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False):
+    def declared_nominal_collection_reference(self, node, method, owner, raw, codec, aliases, definitions, allow_nominal=False, allow_for_index=False, foreach_collection=False, allow_dictionary_creation=False):
         """Prove a local/parameter or static source member nominal collection declaration."""
         if method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration'):
             return None
@@ -3350,12 +3382,19 @@ class ReceiverBindings:
                     if not kind:
                         return None
                     if kind.type == 'implicit_type':
-                        if (definitions != STRING_COLLECTION_TYPES or len(entry[2]) != 1 or
-                                self.global_var_alias or 'var' in self.simple_type_names or
+                        if (len(entry[2]) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
                                 any('var' in scope for scope in aliases.values())):
                             return None
                         initializer = next((c for c in entry[3].named_children if c.type not in ('identifier', 'comment')), None)
-                        return self.static_string_sequence_result(initializer, method, owner, raw, codec, aliases)
+                        if definitions == STRING_COLLECTION_TYPES:
+                            return self.static_string_sequence_result(initializer, method, owner, raw, codec, aliases)
+                        if (definitions != DICTIONARY_INDEXER_TYPES or not allow_dictionary_creation or
+                                not initializer or initializer.type != 'object_creation_expression' or initializer.has_error):
+                            return None
+                        # The projection path may preserve the exact declared
+                        # CLR generic constructor type, never an arbitrary
+                        # inferred return or target-typed new expression.
+                        kind = initializer.child_by_field_name('type')
                     break
             current = current.parent
         if kind is None:
@@ -3690,7 +3729,7 @@ class ReceiverBindings:
                 reference = bases[0]
                 target = self.resolve(reference)
         else:
-            reference = self.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases)
+            reference = self.declared_dictionary_reference(receiver, method, owner, raw, codec, aliases, allow_dictionary_creation=True)
         definition = 'System.Collections.Generic.Dictionary' + chr(96) + '2'
         parts = generic_parts(reference[1]) if reference else None
         info = self.external_types.get(definition)
@@ -7410,7 +7449,7 @@ class ReceiverBindings:
         value = parts[1][index]
         return (owner, value) if value.startswith('global::') and self.resolve((owner, value)) in self.classes else None
 
-    def receiver(self, node, method, owner, raw, codec, aliases, allow_nominal_tuple=False):
+    def receiver(self, node, method, owner, raw, codec, aliases, allow_nominal_tuple=False, allow_source_catch_member=False):
         def text(n):
             return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
 
@@ -7567,6 +7606,9 @@ class ReceiverBindings:
                         materialized = self.linq_scalar_interface_list_element(collection, method, owner, raw, codec, aliases)
                         if not materialized:
                             materialized = self.linq_foreach_source_element(collection, method, owner, raw, codec, aliases)
+                        if not materialized:
+                            namespaces = self.grouped_linq_namespaces(collection, owner, raw, codec)
+                            materialized = self.concrete_external_where_element(collection, method, owner, raw, codec, aliases, namespaces)
                         if materialized:
                             return 'type', materialized
                     if collection.type == 'element_access_expression':
@@ -7737,6 +7779,45 @@ class ReceiverBindings:
                                 kind = initializer.child_by_field_name('type')
                             reference = self.reference(kind, owner, method, raw, codec, aliases)
                             return ('type', reference) if reference else None
+                elif current.type == 'catch_clause' and allow_source_catch_member:
+                    # An explicitly named source exception has a fixed
+                    # receiver type throughout its own catch body. Keep
+                    # filter/cross-scope and general argument proofs closed.
+                    declarations = [c for c in current.named_children if c.type == 'catch_declaration']
+                    declaration = declarations[0] if len(declarations) == 1 else None
+                    body = current.child_by_field_name('body')
+                    if declaration and text(declaration.child_by_field_name('name')) == name:
+                        if (current.has_error or declaration.has_error or not body or
+                                not body.start_byte <= node.start_byte < body.end_byte or
+                                any(name in self.local_declarations(block,raw,codec) for block in blocks)):
+                            return None
+                        kind = declaration.child_by_field_name('type')
+                        reference = self.reference(kind,owner,method,raw,codec,aliases)
+                        target = self.resolve(reference)
+                        exception = 'System.Exception'
+                        if (target not in self.classes or '+' in target or self.type_parameters.get(target) or
+                                exception in self.types or self.external_types.get(exception,(None,))[0] != 'class'):
+                            return None
+                        # Follow only the complete source class base path;
+                        # an unresolved generic base or alternate source
+                        # type is not an exception proof.
+                        current_type, seen = target, set()
+                        while current_type in self.classes and current_type not in seen:
+                            if (current_type in self.incomplete_type_bases or self.type_parameters.get(current_type)):
+                                break
+                            seen.add(current_type)
+                            base = self.bases.get(current_type)
+                            if not base:
+                                break
+                            next_type = self.resolve(base,base=True)
+                            if next_type:
+                                current_type = next_type
+                                continue
+                            if (base[1].startswith('external::') and
+                                    self.implicit_conversion('@'+base[1],'@external::'+exception)):
+                                return 'type',reference
+                            break
+                        return None
                 if scope_shadows(current, name, raw, codec) is not False:
                     return None
             elif current.type == 'switch_section':
@@ -8291,6 +8372,12 @@ class ReceiverBindings:
             return None
         if ('System.Array' in self.types or not self.external_extension_safe((owner, 'external::System.Array'), 'Where')):
             return None
+        candidates = self.framework_where_candidates(node, method, namespaces)
+        if not candidates or 'System.Linq.Enumerable' not in candidates:
+            return None
+        return owner, 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + element[1:] + '>'
+
+    def framework_where_candidates(self, node, method, namespaces):
         tick = chr(96)
         enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
         row_collection = 'System.Data.EnumerableRowCollection' + tick + '1'
@@ -8312,10 +8399,89 @@ class ReceiverBindings:
                                       sig(queryable, queryable, expr + '<' + fn3 + '>')),
             'System.Linq.ImmutableArrayExtensions': (sig(immutable, enumerable, fn2),),
         }
-        candidates = self.framework_extension_candidates('Where', node, method, namespaces, expected)
+        return self.framework_extension_candidates('Where', node, method, namespaces, expected)
+
+    def concrete_external_where_element(self, node, method, owner, raw, codec, aliases, namespaces):
+        """A closed concrete CLR collection -> exact framework Where element."""
+        from csharp_extension_binding import array_lambda_member
+
+        call = self.grouped_linq_call(node, 'Where', 1, raw, codec)
+        if not call or not namespaces or 'System.Linq' not in namespaces:
+            return None
+        source, (selector,) = call
+        shape = self.grouped_linq_lambda(selector)
+        if not shape or source.type not in ('identifier', 'member_access_expression'):
+            return None
+        reference = self.external_expression_reference(source, method, owner, raw, codec, aliases)
+        if (not reference or not reference[1].startswith('external::') or
+                not self.exact_pair_slot(owner, reference[1]) or
+                self.external_types.get(reference[1][10:], (None,))[0] != 'class'):
+            return None
+        pending, seen, elements = [reference[1][10:]], set(), set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            info = self.external_types.get(current, ())
+            if (not info or current in self.types or info[0] not in ('class', 'interface') or 'Where' in info[2] or
+                    len(seen) > 64 or info[0] == 'class' and (len(info) <= 14 or info[14] is not False)):
+                return None
+            generic_base, generic_interfaces = info[7] if len(info) > 7 else (None, ())
+            concrete = info[38].get('ConcreteInterfaces', ()) if len(info) > 38 and isinstance(info[38], dict) else ()
+            # All generic slots must be concrete closed interface
+            # projections; never reinterpret an unknown VAR/TypeSpec.
+            if (generic_base or generic_interfaces or not isinstance(concrete, (tuple, list)) or
+                    sum(b is None for b in info[1]) != len(concrete)):
+                return None
+            for projection in concrete:
+                element = self.external_interface_sequence_element((owner, projection), 'Where')
+                if not element:
+                    return None
+                elements.add(element)
+            pending.extend(b for b in info[1] if b is not None)
+        if len(elements) != 1:
+            return None
+        element = next(iter(elements))
+        if (not element.startswith('external::') or not self.exact_pair_slot(owner, element) or
+                self.external_types.get(element[10:], (None,))[0] != 'class'):
+            return None
+        parameter, body = shape
+        label = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
+        if body.type != 'boolean_literal' and array_lambda_member(body, label, '@' + element, owner, raw, codec, self) != 'bool':
+            return None
+        candidates = self.framework_where_candidates(node, method, namespaces)
         if not candidates or 'System.Linq.Enumerable' not in candidates:
             return None
-        return owner, 'external::' + enumerable + '<' + element[1:] + '>'
+        tick = chr(96)
+        alternatives = {'System.Linq.ParallelEnumerable': 'System.Linq.ParallelQuery' + tick + '1',
+                        'System.Data.EnumerableRowCollectionExtensions': 'System.Data.EnumerableRowCollection' + tick + '1',
+                        'System.Data.TypedTableBaseExtensions': 'System.Data.TypedTableBase' + tick + '1',
+                        'System.Linq.ImmutableArrayExtensions': 'System.Collections.Immutable.ImmutableArray' + tick + '1'}
+        if any(x in seen for x in ('System.Linq.IQueryable', 'System.Linq.IQueryable' + tick + '1', *alternatives.values())):
+            return None
+        for candidate, definition in alternatives.items():
+            if candidate not in candidates:
+                continue
+            # Ordinary class/struct user-defined conversions are declared
+            # on the source or target class chain. Source ancestry was
+            # entirely operator-free above; require the same target proof.
+            target_seen = set()
+            current = definition
+            while current and current not in target_seen:
+                info = self.external_types.get(current, ())
+                if (not info or info[0] not in ('class', 'struct') or current in self.types or
+                        len(info) <= 14 or info[14] is not False):
+                    return None
+                if current == 'System.Object':
+                    break
+                if current in seen or not info[1] or not info[1][0]:
+                    return None
+                target_seen.add(current)
+                current = info[1][0]
+            else:
+                return None
+        return owner, element
 
     def framework_data_row_where_parameter(self, node, method, owner, raw, codec, aliases, namespaces):
         """One implicit DataRow predicate parameter after exact DataTable.AsEnumerable."""
@@ -10466,6 +10632,11 @@ class ReceiverBindings:
                     if self.grouped_linq_signature_proof(invocation, sequence, operation, expected, owner, raw, codec,
                                                          external_cast=True):
                         return 'type', element
+            if operation == 'Where':
+                namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+                element = self.concrete_external_where_element(invocation, method, owner, raw, codec, aliases, namespaces)
+                if element:
+                    return 'type', element
             root = None
             if collection.type == 'invocation_expression':
                 function = collection.child_by_field_name('function')

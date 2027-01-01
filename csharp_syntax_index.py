@@ -12,7 +12,7 @@ import tempfile
 
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
-from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, primitive_receiver, primitive_type, visible_namespaces
+from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
@@ -719,6 +719,30 @@ def qualified_static_field_context(node, types, raw, codec):
     return (parent, min(owners)[1], member) if owners and member else None
 
 
+def static_tuple_initializer_member_context(node, types, raw, codec, bindings, aliases):
+    """An own static scalar value used as a positional tuple initializer leaf."""
+    argument = node.parent
+    tuple_ = argument.parent if argument and argument.type == 'argument' else None
+    if (not tuple_ or tuple_.type != 'tuple_expression' or tuple_.has_error or
+            argument.child_by_field_name('name') or
+            [c for c in argument.children if c.type != 'comment'] != [node] or
+            tuple_.parent.type != 'initializer_expression'):
+        return None
+    context = qualified_static_field_context(node, types, raw, codec)
+    if not context:
+        return None
+    parent, owner, member = context
+    spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+    if not static_scope(parent, raw, codec) or owner not in bindings.classes:
+        return None
+    # No type-name inference and no receiver guess: the complete source
+    # declaration prepass already proves this own readable static scalar.
+    row = bindings.scalar_members.get((owner, spelling))
+    if not row or not row[1] or not row[2] or row[0] not in PRIMITIVES:
+        return None
+    return parent, owner, member
+
+
 def enum_static_field_context(node, types, raw, codec):
     """A direct static value expression in a field initializer, not a captured lambda."""
     parent = node.parent
@@ -739,6 +763,54 @@ def enum_static_field_context(node, types, raw, codec):
     owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
     member = member_name_node(parent)
     return (parent, min(owners)[1], member) if owners and member else None
+
+
+def static_array_selector_field_context(node, types, raw, codec, bindings):
+    """Exact own static array capture in a direct field-initializer selector."""
+    from csharp_method_candidates import SCALAR_TYPES
+    element = node.parent
+    if (not element or element.type != 'element_access_expression' or
+            element.child_by_field_name('expression') != node or element.has_error):
+        return None
+    selector = element.parent
+    if not selector or selector.type != 'lambda_expression' or selector.child_by_field_name('body') != element:
+        return None
+    parameter = selector.child_by_field_name('parameters')
+    if not parameter or parameter.type != 'implicit_parameter' or selector.has_error:
+        return None
+    subscript = element.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    values = [c for c in rows[0].children if c.type != 'comment'] if len(rows)==1 and rows[0].type=='argument' else []
+    def spelling(n):
+        return raw[n.start_byte:n.end_byte].decode(codec).removeprefix('@') if n else ''
+    name = spelling(node)
+    if (len(values)!=1 or values[0].type!='identifier' or spelling(values[0])!=spelling(parameter) or
+            name==spelling(parameter)):
+        return None
+    argument = selector.parent
+    args = argument.parent if argument and argument.type == 'argument' else None
+    invocation = args.parent if args and args.type == 'argument_list' else None
+    if (not invocation or invocation.type != 'invocation_expression' or invocation.has_error or
+            [c for c in argument.children if c.type!='comment'] != [selector]):
+        return None
+    field = invocation.parent
+    declaration = field.parent if field and field.type=='variable_declarator' else None
+    statement = declaration.parent if declaration and declaration.type=='variable_declaration' else None
+    if (not statement or statement.type!='field_declaration' or statement.has_error or
+            not any(c.type=='modifier' and spelling(c)=='static' for c in statement.named_children) or
+            spelling(field.child_by_field_name('name'))==name):
+        return None
+    owners=[(end-begin,key) for begin,end,key in types if begin<=node.start_byte<end]
+    if not owners:
+        return None
+    owner=min(owners)[1]
+    row=bindings.scalar_members.get((owner,name))
+    if (owner not in bindings.classes or owner in bindings.incomplete_type_bases or not row or
+            not row[1] or not row[2] or row[0] not in {kind+'[]' for kind in SCALAR_TYPES | {'object'}}):
+        return None
+    # The lambda's implicit parameter is distinct from the captured array;
+    # its actual element/index type is immaterial to the array field read.
+    return field,owner,member_name_node(field)
 
 
 def enum_attribute_context(node, types):
@@ -1473,6 +1545,25 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                       readable and not modifiers & {'static', 'const', 'fixed'}):
                     bindings.scalar_element_members[key] = reference
                 if key in bindings.scalar_members:
+                    bindings.writable_nominal_struct_members.pop(key, None)
+                elif (scalar and scalar.startswith('@external::') and
+                      bindings.external_types.get(scalar[11:], (None,))[0] == 'struct' and
+                      not modifiers & {'static', 'const', 'readonly', 'fixed'}):
+                    # Preserve exact setter access before contextual lambda
+                    # collection, independently of the later access pass.
+                    setter = next((c for c in accessors.named_children if c.type == 'accessor_declaration' and
+                                   any(a.type == 'set' for a in c.children)), None) if accessors else None
+                    if node.type == 'field_declaration' or (node.type == 'property_declaration' and setter):
+                        setter_public = 'public' in modifiers and (not setter or not any(
+                            c.type == 'modifier' for c in setter.named_children))
+                        setter_assembly = assembly_accessible(modifiers)
+                        setter_protected = 'protected' in modifiers
+                        if setter:
+                            setter_assembly = accessor_assembly_accessible(setter,setter_assembly,projected,codec)
+                            setter_protected = accessor_protected(setter,setter_protected,projected,codec)
+                        bindings.writable_nominal_struct_members[key] = (
+                            scalar, setter_public, setter_assembly, setter_protected)
+                if key in bindings.scalar_members:
                     bindings.mutable_instance_fields.pop(key, None)
                 elif (node.type == 'field_declaration' and scalar and
                         not modifiers & {'static', 'readonly', 'const', 'fixed'}):
@@ -1993,6 +2084,28 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     delegate_invocations.append((delegate, owner, file, at['line'], at['column'],
                                                                  enclosing['line'], enclosing['column']))
                                     continue
+                        if (call and call.child_by_field_name('function') == node and call.parent and
+                                call.parent.type == 'conditional_access_expression' and
+                                call.parent.child_by_field_name('condition') == condition and
+                                argument_count(call) == 0 and not call.has_error and
+                                condition.type in ('identifier', 'member_access_expression', 'element_access_expression')):
+                            spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                            if spelling in extensions.methods:
+                                namespaces = extension_scope(owner, call)
+                                exact = bindings.external_expression_reference(condition, parent, owner, projected, codec, aliases)
+                                primitive = (exact[1][1:] if exact and exact[1] in ('#object', '#string') else
+                                             primitive_receiver(condition, parent, owner, projected, codec, bindings, aliases))
+                                if primitive in ('object', 'string') and namespaces and extensions.cli_extension_absent(
+                                        spelling, bindings, namespaces):
+                                    location = extensions.resolve(spelling, primitive, 0, namespaces, [],
+                                                                  bindings=bindings, require_applicable=True)
+                                    if location:
+                                        at = source_position(raw, name, codec, file)
+                                        enclosing = source_position(raw, member, codec, file)
+                                        calls.append((('verified_selector_extension', location), '.' + spelling, owner, file,
+                                                      at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                                      None, 'conditional', None, 0))
+                                        continue
                         target = conditional_source_receiver(condition, parent, owner, projected, codec, bindings, aliases)
                         if target:
                             spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
@@ -2185,7 +2298,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                         pair_target[1][1].startswith('global::') and bindings.resolve(pair_target[1])):
                                     target = pair_target
                         else:
-                            target = bindings.receiver(receiver, parent, owner, projected, codec, aliases)
+                            target = bindings.receiver(receiver, parent, owner, projected, codec, aliases,
+                                                       allow_source_catch_member=True)
                             if (receiver.type == 'identifier' and parent.type == 'method_declaration' and
                                     not any(c.type == 'type_parameter_list' for c in parent.named_children) and
                                     target and target[0] == 'type' and target[1][0] == owner and
@@ -2349,6 +2463,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                 if (spelling in member_names and role and parent_node.child_by_field_name('name') != node and
                         parent_node.child_by_field_name('type') != node and (access := access_kind(node))):
                     context = member_context(node, types, projected, codec, bindings, aliases)
+                    if not context and access == 1 and parent_node.type == 'element_access_expression':
+                        context = static_array_selector_field_context(node,types,projected,codec,bindings)
                     if (not context and access == 1 and spelling in bindings.simple_type_names and
                             parent_node.type == 'member_access_expression' and
                             parent_node.child_by_field_name('expression') == node and
@@ -2371,6 +2487,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 if (target in bindings.classes and not bindings.type_parameters.get(target) and
                                         '<' not in value and target == bindings.resolve(reference)):
                                     context = candidate
+                    if not context and access == 1 and parent_node.type == 'argument':
+                        static_tuple = static_tuple_initializer_member_context(node, types, projected, codec,
+                                                                                bindings, aliases)
+                        if static_tuple:
+                            parent, owner, member = static_tuple
+                            at = source_position(raw, node, codec, file)
+                            enclosing = source_position(raw, member, codec, file)
+                            accesses.append((('static_field_constant', owner), spelling, owner, file, at['line'],
+                                             at['column'], enclosing['line'], enclosing['column'], 1))
+                            continue
                     nameof_operand = False
                     if not context and parent_node.type == 'argument':
                         argument_list = parent_node.parent
@@ -2827,9 +2953,10 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         values = scalar_arguments(node, parent, projected, codec, bindings, owner, aliases)
                         mode = 'strict_scalar_extension' if field_initializer else 'extension'
                         if not field_initializer and values is None and primitive == 'string' and count == 1 and arity is None:
-                            vector_values = scoped_string_vector_arguments(node, parent, owner, projected, codec, bindings, aliases)
-                            if vector_values is not None:
-                                mode, values = 'strict_scalar_extension', vector_values
+                            verified_values = (scoped_string_vector_arguments(node, parent, owner, projected, codec, bindings, aliases) or
+                                               scoped_external_indexed_object_arguments(node, parent, owner, projected, codec, bindings, aliases))
+                            if verified_values is not None:
+                                mode, values = 'strict_scalar_extension', verified_values
                         if field_initializer and values is None and arity is None and bindings.field_lambda_context(
                                 node, parent, owner, projected, codec, aliases) is not None:
                             values = contextual_scalar_arguments(node, parent, owner, projected, codec, bindings, aliases)
@@ -4254,6 +4381,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             base_nearest_exact = bool(target_owner)
                 if not target_owner:
                     continue
+            if getattr(arguments, 'nested_lambda_capture', False) and not lexical_outer_exact:
+                continue
             targets = (lookup_methods if filtered_lookup else methods).get((target_owner, target), [])
             if arity is None:
                 targets = [i for i in targets if not scalar_cannot_infer(arguments, method_info.get(

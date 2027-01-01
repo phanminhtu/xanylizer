@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+class Holder {
+    private static readonly string Prefix = "x"; // target:prefix
+    private static readonly Dictionary<Type,(string Prefix,bool Flag,int Count)> Map =
+        new Dictionary<Type,(string Prefix,bool Flag,int Count)> {
+            { typeof(Holder),
+                (Prefix,true,0) }, // read:prefix
+            { typeof(int),
+                ("x",false,Count) } // read:count
+        };
+    private static readonly List<(int Code,bool Flag)> Items = new List<(int,bool)> {
+        (Count,true) // read:count
+    };
+    private static int Count = 2; // target:count
+    private static readonly List<(string Prefix,bool Flag)> Named = new List<(string,bool)> {
+        (Prefix: "literal", Flag: true) // skip
+    };
+    private static readonly Func<List<(string,bool)>> Build = () => {
+        string Prefix = "local";
+        return new List<(string,bool)> {
+            (Prefix,true) // skip
+        };
+    };
+}

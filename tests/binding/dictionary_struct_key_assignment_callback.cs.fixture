@@ -1,0 +1,28 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace Demo {
+    static class Ext {
+        public static void Visit<T>(this T[] source, Action<T> callback) {}
+        public static void Visit<T>(this List<T> source, Action<T> callback) {}
+        public static void Visit<T>(this HashSet<T> source, Action<T> callback) {}
+        public static void Visit<T>(this Stack<T> source, Action<T> callback) {}
+        public static void Visit<T>(this Queue<T> source, Action<T> callback) {}
+        public static void Visit<K,V>(this Dictionary<K,V>.ValueCollection source, Action<V> callback) {}
+        public static void Visit<K,V>(this Dictionary<K,V>.KeyCollection source, Action<K> callback) {} // target:visit
+        public static void Visit<T>(this IEnumerable<T> source, Action<T> callback) {}
+        public static void Visit(this IEnumerable source, Action<object> callback) {}
+    }
+    class Parent { public Guid Id {get;set;} } // target:id
+    class Model:Parent {}
+    class Screen {
+        private Model model = new Model();
+        void Load() {
+            var values = new Dictionary<Guid,decimal>();
+            if (values.Count == 1)
+                values.Keys.Visit(id => // call:visit
+                    model
+                        .Id = id); // write:id
+        }
+    }
+}
