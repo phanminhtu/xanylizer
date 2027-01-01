@@ -1457,6 +1457,14 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     not any(static_nominal_signature.modes)):
                                 bindings.same_owner_static_nominal_methods[(owner, spelling)] = (
                                     static_nominal_signature, '@global::' + static_nominal_target.replace('+', '.'), True)
+                        if (supported and not node.has_error and 'static' in modifiers and reference and
+                                reference[1].startswith('external::') and reference[1][10:] not in bindings.types and
+                                bindings.external_types.get(reference[1][10:], (None,))[0] == 'class'):
+                            signature = scalar_signature(node, projected, codec, allow_static=True, bindings=bindings,
+                                                         owner=owner, aliases=aliases)
+                            if (signature is not None and not signature.params and not signature.generic_arity and
+                                    not signature.constraints and not any(signature.optional) and not any(signature.modes)):
+                                bindings.same_owner_static_external_methods[(owner, spelling)] = signature, '@' + reference[1]
                         static_signature = (scalar_signature(node, projected, codec, allow_static=True, bindings=bindings,
                                                              owner=owner, aliases=aliases)
                                             if primitive and supported and 'static' in modifiers else None)

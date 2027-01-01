@@ -5930,6 +5930,9 @@ def _primitive_receiver(node, method, owner, raw, codec, bindings, aliases=None,
                     # metadata signature for the actual key.
                     return (bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
                             if not n.has_error and indexer_key_expression(n) else None)
+            if (n.type == 'element_access_expression' and base and
+                    base[1] == 'external::System.Text.RegularExpressions.GroupCollection'):
+                return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             if exact_indexers and n.type == 'element_access_expression':
                 return bindings.external_expression_reference(n, method, owner, raw, codec, aliases or {})
             value = (bindings.external_member(base, name(n.child_by_field_name('name')))

@@ -15,7 +15,7 @@ SCHEMA = (
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,), (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -187,6 +187,8 @@ def _valid_slots(row):
                            isinstance(signature[0], str) and _strings(signature[1]))
                            for name, rows_ in value.items()):
             return False
+        if i == 50 and any(name != "MatchString" or item is not True for name, item in value.items()):
+            return False
     return True
 
 
@@ -235,7 +237,10 @@ def _decode(payload, inventory_enabled):
                     row[44] != {'NonHandlerStruct': True} or type(row[44].get('NonHandlerStruct')) is not bool or
                     row[1][:1] != ['System.ValueType'] or chr(96) in name or row[14] is True) or
                 len(row) > 43 and row[43] and (name != 'System.Drawing.Image' or row[0] != 'class' or
-                                               'FromStream' not in row[2])):
+                                               'FromStream' not in row[2]) or
+                len(row) > 50 and row[50] and (name != 'System.Text.RegularExpressions.Regex' or
+                                               row[0] != 'class' or row[1][:1] != ['System.Object'] or
+                                               'Match' not in row[2])):
             raise ValueError('Invalid metadata type row')
         values = []
         for i, value in enumerate(row):

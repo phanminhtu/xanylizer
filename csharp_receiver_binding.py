@@ -572,6 +572,7 @@ class ReceiverBindings:
         self.closed_dictionary_result_methods = {}
         self.closed_dictionary_result_names = set()
         self.same_owner_static_nominal_methods = {}
+        self.same_owner_static_external_methods = {}
         self.nominal_result_names = set()
         self.static_scalar_result_methods = {}
         self.callback_parameters = {}
@@ -3332,6 +3333,54 @@ class ReceiverBindings:
                 return value
             return None
         return value
+
+    def own_static_external_result(self, node, method, owner, raw, codec, aliases):
+        """Exact unique same-owner ordinary static source call returning a CLR class."""
+        from csharp_scalar_binding import scalar_arguments
+        function = node.child_by_field_name('function')
+        if (not function or function.type != 'identifier' or node.has_error or
+                owner not in self.classes or owner in self.base_types or owner in self.incomplete_type_bases or
+                self.type_parameters.get(owner) or self.static_imports(method)):
+            return None
+        name = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        key = owner, name
+        row = self.same_owner_static_external_methods.get(key)
+        if not row or len(self.nominal_result_methods.get(key, ())) != 1 or key in self.members or key in self.nested_names:
+            return None
+        shadows, scoped = possible_shadows(method, raw, codec), anonymous_shadows(function, method, raw, codec)
+        if shadows is None or scoped is None or name in shadows or name in scoped:
+            return None
+        signature, value = row
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or tuple(values) != tuple(signature)):
+            return None
+        return owner, value[1:]
+
+    def regex_match_reference(self, node, method, owner, raw, codec, aliases):
+        """One exact string operand on the complete CLR Regex.Match overload family."""
+        from csharp_scalar_binding import scalar_arguments
+        function = node.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        member = function.child_by_field_name('name') if receiver else None
+        if (not receiver or not member or member.type != 'identifier' or node.has_error or
+                raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@') != 'Match'):
+            return None
+        name, result = 'System.Text.RegularExpressions.Regex', 'System.Text.RegularExpressions.Match'
+        info, obj = self.external_types.get(name, ()), self.external_types.get('System.Object', ())
+        if (name in self.types or result in self.types or len(info) <= 50 or info[50].get('MatchString') is not True or
+                info[0] != 'class' or info[1][:1] != ('System.Object',) or 'Match' not in info[2] or
+                not obj or obj[0] != 'class' or 'Match' in obj[2] or 'System.Object' in self.types or
+                self.external_types.get(result, (None,))[0] != 'class'):
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        if not root or root[0] != 'type' or root[1][1] != 'external::' + name:
+            return None
+        values = scalar_arguments(node, method, raw, codec, self, owner, aliases)
+        if (values is None or tuple(values) != ('string',) or any(getattr(values, 'names', ())) or
+                any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ())):
+            return None
+        return owner, 'external::' + result
 
     def static_source_scalar_result(self, node, method, owner, raw, codec, aliases):
         """Resolve a source static scalar return on an unshadowed exact type."""
@@ -7964,6 +8013,11 @@ class ReceiverBindings:
                          self.framework_attribute_result_reference(node, method, owner, raw, codec, aliases) or
                          self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
+            if not reference and function:
+                if function.type == 'identifier' and (owner, text(function)) in self.same_owner_static_external_methods:
+                    reference = self.own_static_external_result(node, method, owner, raw, codec, aliases)
+                elif function.type == 'member_access_expression' and text(function.child_by_field_name('name')) == 'Match':
+                    reference = self.regex_match_reference(node, method, owner, raw, codec, aliases)
             if not reference and function and function.type == 'member_access_expression' and text(
                     function.child_by_field_name('name')) in ('AddDays', 'AddHours', 'AddYears', 'GetOrAdd'):
                 reference = self.external_expression_reference(node, method, owner, raw, codec, aliases)
