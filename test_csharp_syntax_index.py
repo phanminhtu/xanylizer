@@ -18,6 +18,23 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_explicit_loop_local_callback_requires_exact_scope_and_scalar_identity(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        source = (root / 'tests/binding/explicit_loop_local_lambda_argument.cs.fixture').read_text().replace('// call:read', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            for variant in (
+                    source.replace('string filename =', 'var filename ='),
+                    source.replace('string filename =', 'dynamic filename ='),
+                    source.replace('Task.Run(() =>', 'Task.Run(static () =>'),
+                    source.replace('reader.Read(filename)', 'reader.Read(unknown)'),
+                    source.replace('public string Read(string text)', 'public string Read(object text)').replace('=> text;', '=> null;'),
+                    source.replace('reader.Read(filename)', 'reader.Read(filename + "")')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_internal_inherited_cli_argument_requires_exact_base_and_single_group(self):
         import runpy
         root = Path(__file__).resolve().parent

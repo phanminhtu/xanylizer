@@ -2496,6 +2496,72 @@ def nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindin
     return result
 
 
+def captured_loop_scalar_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """One explicitly typed loop-block local captured by an ordinary callback."""
+    from csharp_receiver_binding import anonymous_shadows, local_scope_ranges, scope_shadows
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error:
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            len(operands) != 1 or operands[0].type != 'identifier'):
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(ref)
+    if target not in bindings.classes or bindings.type_parameters.get(target) or any(c in ref[1] for c in '<!~?['):
+        return None
+    operand, spelling = operands[0], text(operands[0], raw, codec).removeprefix('@')
+    shadows = anonymous_shadows(operand, method, raw, codec)
+    if shadows is None or spelling in shadows:
+        return None
+    current, callback = operand.parent, None
+    while current and current != method:
+        if current.type == 'lambda_expression':
+            if callback is not None or current.has_error or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                                             for c in current.named_children):
+                return None
+            callback = current
+        elif current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                              'switch_statement', 'labeled_statement'):
+            return None
+        if current.type == 'foreach_statement':
+            variable = current.child_by_field_name('left')
+            if not variable or variable.type != 'identifier' or text(variable, raw, codec).removeprefix('@') == spelling:
+                return None
+        elif current.type in ('for_statement', 'using_statement', 'catch_clause') and scope_shadows(
+                current, spelling, raw, codec) is not False:
+            return None
+        if callback is not None and current.type == 'block' and (entry := bindings.local_declarations(current, raw, codec).get(spelling)):
+            # Only directly declared outer loop locals, not guessed
+            # closure values or a local from an unrelated branch.
+            loop = current.parent
+            if (not loop or loop.type not in ('for_statement', 'foreach_statement') or
+                    loop.child_by_field_name('body') != current):
+                return None
+            ranges = local_scope_ranges(method, raw, codec)
+            statement, declaration, variables, variable = entry
+            kind, name = declaration.child_by_field_name('type'), variable.child_by_field_name('name')
+            if (not ranges or ranges.get(spelling) != ((current.start_byte, current.end_byte),) or
+                    statement.end_byte > callback.start_byte or len(variables) != 1 or
+                    not kind or kind.type == 'implicit_type' or
+                    any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                    len([c for c in variable.named_children if c != name and c.type != 'comment']) != 1):
+                return None
+            value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+            if value not in SCALAR_TYPES:
+                return None
+            result = ScalarArguments([value], [None])
+            result.captured_loop_scalar = target
+            return result
+        current = current.parent
+    return None
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         captured = nested_local_lambda_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases)
