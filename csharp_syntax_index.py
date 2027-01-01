@@ -41,6 +41,45 @@ def assembly_accessible(modifiers):
     return bool(modifiers & {'public', 'internal'}) and 'private' not in modifiers
 
 
+def exact_closed_nonpublic_instance_access(arguments, signature, receiver, caller, declaring, info, bindings):
+    """An exact own source signature permits ordinary C# lexical/assembly access."""
+    if (arguments is None or signature is None or not receiver or
+            declaring not in bindings.classes or declaring in bindings.incomplete_type_bases or
+            bindings.type_parameters.get(declaring) or declaring.startswith('file:') or
+            bindings.resolve(receiver) != declaring or any(c in receiver[1] for c in ('<', '!', '~', '?', chr(96))) or
+            info.get('static') or info.get('override') or not info.get('supported') or
+            signature.generic_arity or signature.params or signature.constraints or
+            any(getattr(arguments, 'names', ())) or getattr(arguments, 'type_arguments', ()) or
+            getattr(arguments, 'own_params_capture', False) or list(signature) != list(arguments) or
+            tuple(signature.modes) != tuple(getattr(arguments, 'modes', [''] * len(arguments)))):
+        return None
+
+    def closed(value):
+        if type(value) is not str:
+            return False
+        if value.endswith('[]'):
+            value = value[:-2]
+        if value in PRIMITIVES:
+            return True
+        if any(c in value for c in ('<', '!', '~', '?', '[', chr(96))):
+            return False
+        if value.startswith('@global::'):
+            target = bindings.resolve(('', value[1:]))
+            return (target in bindings.types and target not in bindings.incomplete_type_bases and
+                    not bindings.type_parameters.get(target))
+        return (value.startswith('@external::') and value[11:] in bindings.external_types and
+                value[11:] not in bindings.types)
+
+    if not all(closed(value) for value in arguments):
+        return None
+    if info.get('assembly_accessible'):
+        return 'assembly'
+    if (info.get('lexical_private') and
+            (caller == declaring or caller.startswith(declaring + '+'))):
+        return 'private'
+    return None
+
+
 def accessor_protected(accessor, inherited, raw, codec):
     if accessor is None:
         return False
@@ -3071,6 +3110,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         (signature := all_signatures.get(info_key(targets[0]))) is not None and
                         not signature.generic_arity and not signature.params and not any(signature.modes) and
                         list(signature) == list(arguments))
+                    # Recover exact zero-, scalar-, multi- and ref/out calls
+                    # through the same verified own receiver. Never relax
+                    # ambiguity: the entire source method group has one
+                    # declaration and both full signature and modes match.
+                    if (not is_base and not constrained_type and arity is None and len(targets) == 1 and
+                            len(methods.get((target_owner, target), ())) == 1):
+                        accessibility = exact_closed_nonpublic_instance_access(
+                            arguments, all_signatures.get(info_key(targets[0])), receiver_reference,
+                            owner, target_owner, infos[0], bindings)
+                        typed_internal_exact |= accessibility == 'assembly'
+                        typed_private_exact |= accessibility == 'private'
                 if getattr(arguments, 'own_params_capture', False):
                     typed_own_params_exact = bool(
                         lookup_mode == 'typed' and owner == target_owner and not is_base and arity is None and
