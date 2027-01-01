@@ -746,6 +746,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
     declarations, groups, sources, calls, accesses, positional, signatures, base_signatures = {}, {}, {}, [], [], [], {}, {}
     nearest_using_arguments = {}
     source_extensions = []
+    deferred_array_consumers = []
     anonymous_declarations, anonymous_accesses = {}, []
     delegate_invoke_declarations, delegate_invocations = {}, []
     indexer_declarations, indexer_accesses = {}, []
@@ -2291,6 +2292,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                   at['line'], at['column'], enclosing['line'], enclosing['column'], None,
                                   receiver.type, None, 0))
                     continue
+                exact_array_zero = (extensions.exact_array_zero_call(node, receiver, parent, owner, projected, codec,
+                                    bindings, aliases, extension_scope(owner,node))
+                                    if arity is None and not field_initializer else None)
+                if exact_array_zero:
+                    at = source_position(raw,name,codec,file)
+                    enclosing = source_position(raw,member,codec,file)
+                    spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+                    calls.append((('verified_selector_extension',exact_array_zero),'.' + spelling,owner,file,
+                                  at['line'],at['column'],enclosing['line'],enclosing['column'],None,receiver.type,None,0))
+                    continue
                 array_count = (declared_array_call(node, receiver, parent, owner, projected, codec, bindings, aliases,
                                                         extension_scope(owner, node))
                                if not field_initializer else None)
@@ -2326,6 +2337,20 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                       '.' + spelling, owner, file, at['line'], at['column'],
                                       enclosing['line'], enclosing['column'], None, receiver.type, None, count))
                         continue
+                if arity is None and not field_initializer and receiver.type == 'invocation_expression':
+                    prepared = extensions.deferred_source_array_consumer(
+                        node,receiver,parent,owner,projected,codec,bindings,aliases,extension_scope(owner,node))
+                    if prepared:
+                        called, producer_locations, element, location = prepared
+                        producer_at = source_position(raw,called,codec,file)
+                        at = source_position(raw,name,codec,file)
+                        enclosing = source_position(raw,member,codec,file)
+                        deferred_array_consumers.append(((owner,file,producer_at['line'],producer_at['column']),
+                                                         producer_locations,element,location,
+                                                         (owner,file,at['line'],at['column']),
+                                                         (owner,file,enclosing['line'],enclosing['column'])))
+                    # The ordinary collector still runs below. A successful
+                    # existing binding must never be replaced by this route.
                 if arity is None and not field_initializer and receiver.type == 'member_access_expression':
                     spelling = projected[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
                     enum_target = extensions.source_enum_constant_call(
@@ -3799,12 +3824,32 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         # need a call-site map. Reuse the already selected symbol, not a new
         # name/count-only overload guess for the result receiver.
         result_sites = {receiver[1][0] for receiver, *_ in accesses if receiver[0] in ('bound_call_result', 'bound_local_call_result')}
+        for producer_site, _, _, _, outer_site, _ in deferred_array_consumers:
+            result_sites.update((producer_site,outer_site))
         bound_results = {}
         if result_sites:
             for declaring, target_id, caller, _, source_file, source_line, source_column, kind in edges:
                 site = caller, source_file, source_line, source_column
                 if kind == 0 and site in result_sites:
                     bound_results.setdefault(site, set()).add((declaring, target_id))
+        for producer_site, allowed, element, location, outer_site, enclosing_site in deferred_array_consumers:
+            selected = bound_results.get(producer_site, ())
+            if len(selected) != 1 or bound_results.get(outer_site):
+                continue
+            producer_owner, producer_id = next(iter(selected))
+            producer_row = rows_by_owner[producer_owner][producer_id]
+            if producer_row[1] != 'Method':
+                continue
+            producer_location = producer_owner,*producer_row[2:5]
+            if producer_location not in allowed or extensions.array_returns.get(producer_location) != element:
+                continue
+            target_owner = location[0]
+            target_id = ids.get(location)
+            enclosing = ids.get(enclosing_site)
+            owner,file,line,column = outer_site
+            if target_id is not None and enclosing is not None:
+                edges.append((target_owner,target_id,owner,enclosing,file,line,column,0))
+                bound_results.setdefault(outer_site,set()).add((target_owner,target_id))
         for receiver, name, owner, file, line, column, enclosing_line, enclosing_column, access in accesses:
             if receiver[0] in ('bound_call_result', 'bound_local_call_result'):
                 site, fallback = receiver[1]
