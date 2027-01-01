@@ -1,0 +1,36 @@
+using System;
+namespace N {
+    static class Native {
+        internal enum State { Off, On }
+        internal static bool GetState(ref State state, int unused) => true; // target:state
+    }
+    class Proxy {
+        public static bool TryParse(int kind, string address, out Proxy result) {result=null;return false;}
+    }
+    class HttpProxy : Proxy {
+        public static bool TryParse(string address, out HttpProxy result) {result=null;return false;} // target:parse
+    }
+    class C {
+        public static bool Connected {
+            get {
+                Native.State state = 0;
+                return Native.GetState(ref state, 0); // call:state
+            }
+        }
+        public static HttpProxy Current {
+            get {
+                string address;
+                HttpProxy client;
+                try { address = ""; }
+                catch { return null; }
+                HttpProxy.TryParse(address, out client); // call:parse
+                return client;
+            }
+        }
+        public static bool Query(Native.State expected) {
+            Native.State state = 0;
+            Native.GetState(ref state,0); // call:state
+            return state==expected;
+        }
+    }
+}

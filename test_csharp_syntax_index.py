@@ -57,6 +57,28 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_static_ref_type_positions_reject_opaque_shadows_and_competing_signatures(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_ref_type_position.cs.fixture'
+        source = original.read_text()
+        metadata = original.with_name('static_ref_type_position.json').read_text()
+        native_skip = source.replace('// call:state', '// skip')
+        parse_skip = source.replace('// call:parse', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            for variant in (
+                    native_skip.replace('Native.State state = 0;', 'const Native.State state = 0;'),
+                    native_skip.replace('Native.State state = 0;', 'Native.State state = 0; object Native = null;'),
+                    native_skip.replace('ref State state, int unused)', 'out State state, int unused)'),
+                    parse_skip.replace('HttpProxy client;', 'HttpProxy client; object HttpProxy = null;'),
+                    parse_skip.replace('public static bool TryParse(string address, out HttpProxy result)',
+                        'public static bool TryParse(object address, out HttpProxy result) {result=null;return false;}\n        public static bool TryParse(string address, out HttpProxy result)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 3)
+
     def test_own_protected_capture_requires_closed_lexical_scope_and_unique_signature(self):
         import runpy
         root = Path(__file__).resolve().parent

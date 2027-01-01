@@ -256,6 +256,88 @@ def static_type_position_only_shadow(method, node, spelling, raw, codec, binding
     return seen_type
 
 
+def static_ref_type_position_shadow(method, invocation, spelling, raw, codec, bindings, owner, aliases, reference):
+    """Only known type roles and static receiver uses; require a direct explicit ref/out local."""
+    if (method.type not in ('method_declaration', 'property_declaration') or method.has_error or invocation.has_error or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', spelling) or bindings.static_imports(method)):
+        return False
+    target = bindings.resolve(reference)
+    if target not in bindings.classes or target in bindings.external_types:
+        return False
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    refs = []
+    for row in rows:
+        parts = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or row.child_by_field_name('name') or not parts:
+            return False
+        if len(parts) == 2 and parts[0].type in ('ref', 'out') and parts[1].type == 'identifier':
+            refs.append((parts[0].type, parts[1]))
+        elif len(parts) != 1:
+            return False
+    if not refs:
+        return False
+    # A local must be declared directly before the call in its own block.
+    # No field/property, captured variable or ref readonly storage.
+    current = invocation.parent
+    block = None
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'switch_section', 'for_statement', 'foreach_statement',
+                            'using_statement', 'catch_clause', 'labeled_statement'):
+            return False
+        if block is None and current.type == 'block':
+            block = current
+        current = current.parent
+    if current != method or not block:
+        return False
+    for mode, operand in refs:
+        name = raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@')
+        entry = bindings.local_declarations(block, raw, codec).get(name)
+        if not entry:
+            return False
+        statement, declaration, variables, variable = entry
+        kind = declaration.child_by_field_name('type')
+        n = variable.child_by_field_name('name')
+        if (statement.end_byte > invocation.start_byte or len(variables) != 1 or
+                not kind or kind.type == 'implicit_type' or
+                any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                mode == 'ref' and not any(c != n and c.type != 'comment' for c in variable.named_children)):
+            return False
+        value = bindings.value_type(kind, raw, codec, owner, method, aliases)
+        ident = bindings.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+        if ident not in bindings.classes and bindings.kinds.get(ident) != 'enum':
+            return False
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if locals_ is None or scoped is None or spelling in locals_ or spelling in scoped:
+        return False
+    pending, seen_type = [method], False
+    while pending:
+        item = pending.pop()
+        pending.extend(item.named_children)
+        if item.type not in ('identifier', 'implicit_parameter') or raw[item.start_byte:item.end_byte].decode(codec).removeprefix('@') != spelling:
+            continue
+        parent = item.parent
+        if item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) != spelling:
+            return False
+        if parent.type == 'member_access_expression' and (parent.child_by_field_name('expression') == item or
+                                                         parent.child_by_field_name('name') == item):
+            continue
+        kind = item
+        if parent.type == 'qualified_name' and parent.child_by_field_name('qualifier') == item:
+            kind = parent
+            parent = parent.parent
+        if not ((parent.type in ('parameter','variable_declaration','object_creation_expression','catch_declaration') and
+                 parent.child_by_field_name('type') == kind) or
+                (parent.type == 'property_declaration' and parent.child_by_field_name('type') == kind)):
+            return False
+        resolved = bindings.resolve(bindings.reference(kind, owner, method, raw, codec, aliases))
+        if resolved != target and not (resolved and resolved.startswith(target + '+')):
+            return False
+        seen_type = True
+    return seen_type
+
+
 @lru_cache(maxsize=4096)
 def local_scope_ranges(method, raw, codec, excluded_query=None):
     """Index possible local shadows once; simple block declarations have ranges.
