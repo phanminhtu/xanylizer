@@ -2594,17 +2594,20 @@ def assembly_types(data, member_names=(), extension_methods=None):
         rectangle = '@external::System.Drawing.Rectangle'
         rectangle_vector = (rectangle, 'int', 'bool', 'bool', 'bool', rectangle, 'bool', 'bool')
         if kind == 'class' and not arity:
-            for name in ('RectangleToScreen', 'Show'):
+            for name in ('RectangleToScreen', 'PointToScreen', 'Show'):
                 group = overload_rows.get(name, ())
                 if (not group or name in non_method_names or name in nested_names.get(i, ()) or
                         name in events_by_owner.get(i, {}) or
-                        name == 'RectangleToScreen' and definitions[i] != 'System.Windows.Forms.Control'):
+                        name in ('RectangleToScreen', 'PointToScreen') and definitions[i] != 'System.Windows.Forms.Control'):
                     continue
                 signatures = [method_signature(offsets[6] + (row - 1) * sizes[6], allow_void=True)
                               for row in group]
                 if not all(signatures):
                     continue
                 if name == 'RectangleToScreen' and signatures != [(rectangle, (rectangle,))]:
+                    continue
+                point = '@external::System.Drawing.Point'
+                if name == 'PointToScreen' and signatures != [(point, (point,))]:
                     continue
                 if name == 'Show' and signatures.count(('void', rectangle_vector)) != 1:
                     continue

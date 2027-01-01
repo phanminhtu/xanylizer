@@ -2793,6 +2793,46 @@ def captured_loop_scalar_argument(invocation, method, raw, codec, bindings, owne
     return None
 
 
+def source_control_point_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Exact this, external class local, inherited Control transform vector."""
+    from csharp_receiver_binding import static_scope
+    if method.type != 'method_declaration' or method.has_error or invocation.has_error or static_scope(method, raw, codec):
+        return None
+    function = invocation.child_by_field_name('function')
+    receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    member = function.child_by_field_name('name') if receiver else None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    parts = [[c for c in row.children if c.type != 'comment'] if row.type == 'argument' else [] for row in rows]
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            len(parts) != 3 or any(len(p) != 1 for p in parts) or parts[0][0].type != 'this' or
+            parts[1][0].type != 'identifier' or parts[2][0].type != 'invocation_expression' or
+            owner not in bindings.classes or bindings.type_parameters.get(owner)):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression','anonymous_method_expression','local_function_statement','query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
+    ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(ref)
+    if target not in bindings.classes or bindings.type_parameters.get(target) or any(c in ref[1] for c in '<!~?['):
+        return None
+    second = bindings.external_expression_reference(parts[1][0], method, owner, raw, codec, aliases or {})
+    if (not second or not second[1].startswith('external::') or second[1][10:] in bindings.types or
+            bindings.external_types.get(second[1][10:], (None,))[0] != 'class'):
+        return None
+    point = bindings.source_control_point_screen_result(parts[2][0], method, owner, raw, codec, aliases or {})
+    if not point:
+        return None
+    result = ScalarArguments(['@global::' + owner.replace('+','.'), '@' + second[1], point], [None]*3)
+    result.source_control_point_vector = target
+    return result
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
         nullable = nullable_parameter_value_arguments(invocation, method, raw, codec, bindings, owner, aliases)

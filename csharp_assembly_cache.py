@@ -182,7 +182,7 @@ def _valid_slots(row):
             return False
         if i == 47 and any(name != 'SplitCharVector' or item is not True for name, item in value.items()):
             return False
-        if i == 48 and any(name not in ('Show', 'RectangleToScreen') or not _array(rows_, lambda signature:
+        if i == 48 and any(name not in ('Show', 'RectangleToScreen', 'PointToScreen') or not _array(rows_, lambda signature:
                            isinstance(signature, list) and len(signature) == 2 and
                            isinstance(signature[0], str) and _strings(signature[1]))
                            for name, rows_ in value.items()):

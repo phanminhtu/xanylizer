@@ -13,7 +13,7 @@ import tempfile
 from csharp_assembly_types import reference_types
 from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, scoped_string_vector_arguments, scoped_external_indexed_object_arguments, primitive_receiver, primitive_type, visible_namespaces
-from csharp_scalar_binding import (guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
+from csharp_scalar_binding import (source_control_point_vector_arguments, guarded_out_callback_arguments, captured_loop_scalar_argument, exact_external_identity_winner, single_nominal_source_arguments, indexer_extension_scalar_arguments, switch_ref_field_arguments, own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
 from csharp_receiver_binding import (LINQ_OPERATIONS, LINQ_PREDICATES, LINQ_ORDERING, ReceiverBindings, anonymous_shadows, clear_scope_caches, enclosing_shadows,
                                      disjoint_local_shadow, local_names, possible_shadows, source_indexer_match, static_scope, static_ref_type_position_shadow, static_type_position_only_shadow, type_position_only_shadow)
@@ -3465,6 +3465,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     receiver.type == 'identifier' and isinstance(target_owner, tuple) and target_owner[0] == 'type'):
                 ordinary_arguments = captured_loop_scalar_argument(node, parent, projected, codec, bindings, owner, aliases)
+            if (ordinary_arguments is None and arity is None and receiver is not None and receiver.type == 'identifier' and
+                    isinstance(target_owner, tuple) and target_owner[0] == 'type'):
+                ordinary_arguments = source_control_point_vector_arguments(node, parent, projected, codec, bindings, owner, aliases)
             if (ordinary_arguments is None and arity is None and receiver is not None and
                     isinstance(target_owner, tuple) and target_owner[0] in ('name', 'static_type')):
                 type_reference = target_owner[1][2] if target_owner[0] == 'name' else target_owner[1]
@@ -4549,6 +4552,21 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     targets = [winner]
                     infos = [method_info[info_key(winner)]]
                     static_access_filtered = True
+                point_vector_exact = bool(lookup_mode == 'typed' and
+                    getattr(arguments, 'source_control_point_vector', None) == target_owner and
+                    len(targets) == 1 and len(methods.get((target_owner,target), ())) == 1 and
+                    infos[0].get('assembly_accessible') and not infos[0].get('static') and
+                    not infos[0].get('override') and infos[0].get('supported') and
+                    (point_sig := all_signatures.get(info_key(targets[0]))) is not None and
+                    len(point_sig) == 3 and not point_sig.generic_arity and not point_sig.params and
+                    not point_sig.constraints and not any(point_sig.optional) and not any(point_sig.modes) and
+                    list(point_sig[1:]) == list(arguments[1:]) and
+                    bindings.exact_source_cli_class_upcast(arguments[0], point_sig[0]))
+                if hasattr(arguments, 'source_control_point_vector') and not point_vector_exact:
+                    if all(info.get('public') for info in infos):
+                        arguments = None  # Preserve prior public method-group behavior.
+                    else:
+                        continue
                 if lookup_mode == 'typed' and any(not info.get('public') for info in infos):
                     # The indexed source declarations share an evaluated
                     # compilation. A nonpublic assembly-accessible method
@@ -4569,7 +4587,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             (signature := all_signatures.get(info_key(i))) is not None and
                             not signature.generic_arity and not signature.params and not any(signature.modes)
                             for i, info in zip(targets, infos)))
-                    typed_internal_exact = constrained_internal_exact or bool(arity is None and arguments and len(arguments) == 1 and
+                    typed_internal_exact = point_vector_exact or constrained_internal_exact or bool(arity is None and arguments and len(arguments) == 1 and
                         arguments[0].startswith('@global::') and not any(c in arguments[0] for c in ('<', '!', '~', '?', chr(96))) and
                         bindings.resolve(('', arguments[0][1:])) in bindings.classes and
                         not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and

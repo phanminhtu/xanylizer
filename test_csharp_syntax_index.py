@@ -18,6 +18,42 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_source_internal_control_point_vector_requires_cli_signature_and_ancestry(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_internal_control_point_vector.cs.fixture'
+        source = original.read_text().replace('// call:open', '// skip')
+        metadata = json.loads(original.with_name('source_internal_control_point_vector.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('internal bool Open', 'private bool Open'),
+                    source.replace('Open(Control grid', 'Open(MouseEventArgs grid'),
+                    source.replace('PointToScreen(arg.Location)', 'PointToScreen(arg.X)'),
+                    source.replace('Control cell = item as Control', 'object cell = item'),
+                    source.replace('class Grid : Panel {', 'class Grid : Panel { private Point PointToScreen(Point point) => point;')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+            case.write_text(source)
+            for key, slot, value in (
+                    ('System.Windows.Forms.Control', 48, {}),
+                    ('System.Windows.Forms.Control', 48, {'PointToScreen': [['@external::System.Drawing.Point',['@external::System.Drawing.Point']],['@external::System.Drawing.Point',['object']]]}),
+                    ('System.Windows.Forms.MouseEventArgs', 24, {}),
+                    ('System.Windows.Forms.Panel', 15, ['PointToScreen'])):
+                saved = metadata[key][slot]
+                metadata[key][slot] = value
+                companion.write_text(json.dumps(metadata))
+                self.assertEqual(run_case(case), 1)
+                metadata[key][slot] = saved
+            # The new internal-only vector must not regress an already
+            # supported public source signature with an exact source formal.
+            companion.write_text(json.dumps(metadata))
+            case.write_text(original.read_text().replace('internal bool Open(Control grid', 'public bool Open(Grid grid'))
+            self.assertEqual(run_case(case), 1)
+
     def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
         import runpy
         root = Path(__file__).resolve().parent
