@@ -18,6 +18,34 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_using_source_factory_result_requires_exact_dictionary_and_list_metadata(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/using_source_factory_nested_argument.cs.fixture'
+        source = original.read_text().replace('// call:open', '// skip')
+        metadata = json.loads(original.with_name('using_source_factory_nested_argument.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            for variant in (
+                    source.replace('public List<object> Values', 'private List<object> Values'),
+                    source.replace('Values[0]', 'Values["unknown"]'),
+                    source.replace('combos["hotel"]', 'combos[10]'),
+                    source.replace('public Record Create(object value = null, string name = null) => new Record();', 'public Record Create(object value = null, string name = null) => new Record();\n        public Record Create<T>(T value, string name) => new Record();').replace('// call:create','// skip')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 2)
+            case.write_text(source)
+            saved = metadata['System.Collections.Generic.List' + chr(96) + '1'][17]
+            metadata['System.Collections.Generic.List' + chr(96) + '1'][17] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Collections.Generic.List' + chr(96) + '1'][17] = saved
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_guarded_out_callback_requires_dominance_and_exact_list_ref_signature(self):
         import runpy
         root = Path(__file__).resolve().parent

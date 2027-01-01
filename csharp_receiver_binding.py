@@ -3295,6 +3295,14 @@ class ReceiverBindings:
                 value = self.linq_source_member_value(operand, method, owner, raw, codec, aliases)
                 if value in SCALAR_TYPES | {'object'}:
                     return value
+                # A nested Dictionary<K,V>[key].List<T>[index] result
+                # has a separate exact CLI getter proof. Preserve its
+                # primitive slot here; the ordinary external chain helper
+                # intentionally does not infer arbitrary generic indexers.
+                if operand.type == 'element_access_expression':
+                    ref = self.generic_integer_indexer_reference(operand, method, owner, raw, codec, aliases)
+                    if ref and ref[1].startswith('#') and ref[1][1:] in SCALAR_TYPES | {'object'}:
+                        return ref[1][1:]
                 ref = self.external_expression_reference(operand, method, owner, raw, codec, aliases)
                 if ref and ref[1].startswith('#') and ref[1][1:] in SCALAR_TYPES | {'object'}:
                     return ref[1][1:]
