@@ -1,0 +1,26 @@
+using System.Collections.Generic;
+using System.Data;
+namespace N {
+    class Count {}
+    class Model {
+        public bool Update(Count count=null, bool log=true) => true;
+        public bool Update(ref string result, Count count=null, bool log=true) => true; // target:ref
+        public bool Update(DataRow row) => true;
+    }
+    class Booking : Model {}
+    class Reader {
+        void Run(string choice, List<DataTable> tables) {
+            switch (choice) {
+                case "Load":
+                    string result = "";
+                    foreach (DataTable tb in tables)
+                        if (tb != null)
+                            foreach (DataRow row in tb.Rows) {
+                                Booking booking = new Booking();
+                                booking.Update(ref result); // call:ref
+                            }
+                    break;
+            }
+        }
+    }
+}

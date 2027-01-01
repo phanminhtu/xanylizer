@@ -143,6 +143,26 @@ class SyntaxIndexTests(unittest.TestCase):
             meta['System.Object'][22] = ['Paint']
             companion.write_text(json.dumps(meta))
             self.assertEqual(run_case(case), 2)
+    def test_switch_section_ref_scalar_local_requires_same_case_mutability_and_exact_mode(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/switch_section_ref_scalar_local.cs.fixture'
+        source = original.read_text().replace('// call:ref', '// skip')
+        metadata = original.with_name('switch_section_ref_scalar_local.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            for variant in (
+                    source.replace('string result = "";','var result = "";'),
+                    source.replace('string result = "";','const string result = "";'),
+                    source.replace('string result = "";','string result;'),
+                    source.replace('string result = "";','string result = ""; break; case "Other":'),
+                    source.replace('ref string result,','out string result,'),
+                    source.replace('foreach (DataRow row in tb.Rows)', 'foreach (DataRow result in tb.Rows)')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_internal_zero_access_requires_exact_derived_path_and_readable_chain(self):
         import runpy
         root = Path(__file__).resolve().parent

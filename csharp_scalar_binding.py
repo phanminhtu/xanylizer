@@ -2355,7 +2355,38 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                     break
             else:
                 if spelling in switch_names:
-                    return None
+                    # A direct initialized mutable scalar declaration in
+                    # the same case section is visible in its nested loops.
+                    # Never borrow a sibling case or an opaque pattern.
+                    if len(switch_sections) != 1:
+                        return None
+                    section = switch_sections[0]
+                    entry = bindings.local_declarations(section, raw, codec).get(spelling)
+                    if not entry or section.has_error or not section.parent or section.parent.type != 'switch_body':
+                        return None
+                    statement, declaration, variables, variable = entry
+                    kind = declaration.child_by_field_name('type')
+                    var_name = variable.child_by_field_name('name')
+                    if (statement.end_byte > node.start_byte or len(variables) != 1 or not kind or
+                            kind.type == 'implicit_type' or
+                            not any(c != var_name and c.type != 'comment' for c in variable.named_children) or
+                            any(c.type not in ('variable_declaration',';', 'comment') for c in statement.children)):
+                        return None
+                    for sibling in section.parent.named_children:
+                        if sibling.type != 'switch_section':
+                            continue
+                        for child in sibling.named_children:
+                            if child == statement:
+                                continue
+                            names = local_names(child, raw, codec)
+                            if names is None or spelling in names:
+                                return None
+                    actual = value_type(kind, raw, codec, bindings, owner, method, aliases)
+                    root = bindings.receiver(node, method, owner, raw, codec, aliases or {})
+                    reference = root[1] if root and root[0] == 'type' else None
+                    if actual not in SCALAR_TYPES | {'object'} or not reference or reference[1] != '#' + actual:
+                        return None
+                    return actual
                 declared_parameter = next((p for p in parameters.named_children if p.type == 'parameter' and
                                            (name := p.child_by_field_name('name')) and
                                            text(name, raw, codec).removeprefix('@') == spelling), None) if parameters else None
