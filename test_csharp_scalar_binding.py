@@ -8,6 +8,14 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_foreach_collection_generic_argument_rejects_body_and_value_shadow(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/foreach_collection_scoped_generic_guards.cs.fixture'), 3)
+
+
     def test_qualified_nameof_does_not_bind_shadowed_or_ambiguous_source_type(self):
         import runpy
         from pathlib import Path

@@ -1,0 +1,27 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+public class Filter {}
+public class Base {
+    public List<T> Read<T>(object value=null,string name=null,Expression<Func<T,bool>> predicate=null,Filter filter=null) where T:class => null; // target:read
+}
+public class Model : Base {}
+public static class Settings { public const string Field = "Field"; }
+public class Holder { public string Field {get;set;} }
+public class Caller {
+    public void Body(object value) {
+        foreach(Model item in new List<Model>()) {
+            new Model().Read<Model>( // skip
+                value, Settings.Field);
+        }
+    }
+    public void Shadow(object value, Holder Settings) {
+        foreach(Model item in new Model().Read<Model>( // skip
+            value, Settings.Field)) {}
+    }
+    public void Unknown(object value) {
+        foreach(Model item in new Model().Read<Model>(value, Unknown.Field)) {} // skip
+    }
+}
+}

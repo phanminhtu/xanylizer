@@ -1514,6 +1514,51 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                              for c in items.named_children if c.type != 'comment'] if items else []
             if not generic_types or not all(generic_types):
                 return None
+        if (generic_types and not contextual_pair and args and invocation.type == 'invocation_expression' and
+                invocation.parent.type == 'foreach_statement' and
+                invocation.parent.child_by_field_name('right') == invocation):
+            # The collection expression runs before the foreach variable
+            # enters scope. Retain a vector of independently proved outer
+            # parameter and static source scalar operands for an explicit
+            # generic instance call. No loop-body/capture or var guessing.
+            called = invocation.child_by_field_name('function')
+            instance = called.child_by_field_name('expression') if called and called.type == 'member_access_expression' else None
+            type_node = instance.child_by_field_name('type') if instance and instance.type == 'object_creation_expression' else None
+            created = value_type(type_node, raw, codec, bindings, owner, method, aliases)
+            if (created and not instance.has_error and all(value.startswith('@global::') and
+                    not any(c in value for c in ('!', '~', '?', '<', '[', chr(96))) and
+                    bindings.resolve(('', value[1:])) in bindings.classes for value in [created, *generic_types])):
+                rows = [c for c in args.named_children if c.type != 'comment']
+                values, roles = [], set()
+                for row in rows:
+                    operands = [c for c in row.children if c.type != 'comment']
+                    if row.type != 'argument' or len(operands) != 1:
+                        break
+                    operand = operands[0]
+                    if operand.type == 'identifier':
+                        spelling = text(operand, raw, codec).removeprefix('@')
+                        declaration = next((p for p in parameters.named_children if p.type == 'parameter' and
+                                            (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == spelling),
+                                           None) if parameters else None
+                        if not declaration or any(c.type == 'modifier' for c in declaration.named_children):
+                            break
+                        kind = parameter_types.get(spelling)
+                        root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+                        ref = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                        if kind not in SCALAR_TYPES | {'object'} or not ref or ref[1] != '#' + kind:
+                            break
+                        roles.add('parameter')
+                    elif operand.type == 'member_access_expression':
+                        kind = bindings.static_source_member_value(operand, method, owner, raw, codec, aliases or {})
+                        if kind not in SCALAR_TYPES | {'object'}:
+                            break
+                        roles.add('static')
+                    else:
+                        break
+                    values.append(kind)
+                else:
+                    if roles == {'parameter', 'static'}:
+                        return ScalarArguments(values, [None] * len(values), generic_types)
         if generic_types and not contextual_pair and args and invocation.type == 'invocation_expression':
             # A named explicitly created nominal argument is independent of
             # loop locals, as are the explicit receiver and method type slots.
