@@ -2802,6 +2802,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                                                       aliases, extension_scope(owner, node)) or
                             extensions.source_this_action_block_call(node, parent, owner, projected, codec, bindings,
                                                                      aliases, extension_scope(owner, node)) or
+                            (extensions.source_this_named_action_assignment_call(node, parent, owner, projected, codec,
+                                                                                bindings, aliases, extension_scope(owner, node))
+                             if argument_count(node) == 4 else None) or
                             extensions.source_this_func_getter_call(node, parent, owner, projected, codec, bindings,
                                                                     aliases, extension_scope(owner, node)))
                 if selected:
