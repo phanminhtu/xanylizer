@@ -1,0 +1,15 @@
+using System.Text;
+namespace N {
+    static class Hash {
+        public static byte[] Get(string text) => null;
+        public static byte[] Get(byte[] data) => data; // target:vector
+        public static byte[] Get(string input, Encoding encoding) {
+            return Get(encoding.GetBytes(input)); // call:vector
+        }
+        public static string Text(string text) => "";
+        public static string Text(byte[] data) => ""; // target:text
+        public static string Text(string input, Encoding encoding) {
+            return Text(encoding.GetBytes(input)); // call:text
+        }
+    }
+}

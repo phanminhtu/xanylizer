@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+namespace Sample {
+ public class Column {
+  public string Name { get; set; } // target:columnName
+ }
+ public static class Extensions {
+  public static bool Match(this string value, string[] words) => true; // target:vector
+  public static bool Match(this string value, IEnumerable<string> words) => false; // target:sequence
+  public static bool Match(this object value, object words) => false; // target:obj
+ }
+ public class Store {
+  String[] words = {"x"};
+  public bool Run(Column[] columns) {
+   foreach (Column c in columns)
+    if (c.Name.Match(words)) return true; // call:vector
+   return false;
+  }
+  public bool Shadow(Column[] columns, object[] words) {
+   foreach (Column c in columns)
+    if (c.Name.Match(words)) return true; // read:columnName
+   return false;
+  }
+ }
+}

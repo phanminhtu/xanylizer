@@ -1,0 +1,10 @@
+namespace Sample {
+ public class Custom { public new int ToString() => 0; } // target:custom
+ public static class Ext {
+  public static bool Match(this string text, string other) => true; // target:text
+  public static bool Match(this string text, object other) => false; // target:obj
+  public static bool Run(object value, Custom other) {
+   return value.ToString().Match(other.ToString()); // call:custom,obj
+  }
+ }
+}

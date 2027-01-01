@@ -1,0 +1,21 @@
+using System.IO;
+using System.Data;
+using E;
+namespace N {
+    class Reader {
+        public bool Run() {
+            using (MemoryStream first = new MemoryStream())
+            using (MemoryStream second = new MemoryStream())
+            {
+                return first.ToArray().Match(second.ToArray()); // call:vector
+            }
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static bool Match(this byte[] first, byte[] second) => true; // target:vector
+        public static bool Match(this DataRow first, DataRow second) => false;
+        public static bool Match(this DataTable first, DataTable second) => false;
+    }
+}

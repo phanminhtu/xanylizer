@@ -2200,8 +2200,66 @@ def foreach_source_string_vector_arguments(invocation, method, raw, codec, bindi
     return ScalarArguments(values, [None, None]) if values == ['string', 'byte[]'] else None
 
 
+def exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """A single exact external byte-vector producer, not an arbitrary invocation."""
+    from csharp_extension_binding import exact_external_byte_producer
+    args = invocation.child_by_field_name('arguments')
+    rows = [row for row in args.named_children if row.type != 'comment'] if args else []
+    if (invocation.type != 'invocation_expression' or len(rows) != 1 or rows[0].type != 'argument' or
+            rows[0].child_by_field_name('name')):
+        return None
+    operands = [child for child in rows[0].children if child.type != 'comment']
+    return (ScalarArguments(['byte[]'], [None]) if len(operands) == 1 and
+            exact_external_byte_producer(operands[0], method, owner, raw, codec, bindings, aliases) else None)
+
+
+def using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """A direct declared byte[] parameter in an ordinary using body."""
+    function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+    if (invocation.type != 'invocation_expression' or method.type != 'method_declaration' or
+            not function or function.type != 'identifier' or not args):
+        return None
+    rows = [row for row in args.named_children if row.type != 'comment']
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    operands = [child for child in rows[0].children if child.type != 'comment']
+    operand = operands[0] if len(operands) == 1 else None
+    if not operand or operand.type != 'identifier':
+        return None
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and
+               (name := p.child_by_field_name('name')) and text(name, raw, codec) == text(operand, raw, codec)] if parameters else []
+    if (len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children) or
+            value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases) != 'byte[]'):
+        return None
+    current, inside_using = invocation.parent, False
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'for_statement', 'foreach_statement', 'catch_clause', 'switch_statement'):
+            return None
+        if current.type == 'using_statement':
+            body = current.child_by_field_name('body')
+            if not body or not body.start_byte <= invocation.start_byte < body.end_byte:
+                return None
+            inside_using = True
+        current = current.parent
+    if not inside_using or current != method:
+        return None
+    root = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference or reference[1] != '#byte[]':
+        return None
+    return ScalarArguments(['byte[]'], [None])
+
+
 def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, aliases=None, contextual_pair=None, inferred_out=None, extension_context=None, nominal_context=False):
     if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        byte_argument = exact_external_byte_argument(invocation, method, raw, codec, bindings, owner, aliases)
+        if byte_argument is not None:
+            return byte_argument
+        vector_parameter = using_body_byte_parameter_argument(invocation, method, raw, codec, bindings, owner, aliases)
+        if vector_parameter is not None:
+            return vector_parameter
         foreach_vector = foreach_source_string_vector_arguments(invocation, method, raw, codec, bindings, owner, aliases)
         if foreach_vector is not None:
             return foreach_vector
@@ -2951,6 +3009,19 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                             if (len(signatures) == len(set(signatures)) and set(signatures) in (
                                     {(), ('char[]',)}, {(), ('char',), ('char[]',)})):
                                 return 'string'
+            if (not contextual_pair and member and member.type == 'identifier' and
+                    text(member, raw, codec).removeprefix('@') == 'ToString' and not node.has_error):
+                instance = function.child_by_field_name('expression')
+                arguments = node.child_by_field_name('arguments')
+                if instance and arguments and not any(c.type != 'comment' for c in arguments.named_children):
+                    # Preserve the exact Object/String instance overload in
+                    # argument position as well as extension-receiver position.
+                    # A source type's similarly named method is not evidence.
+                    value = expression(instance)
+                    nominal = {'object': 'System.Object', 'string': 'System.String'}.get(value)
+                    if nominal and bindings.external_scalar_method_result(
+                            (owner, 'external::' + nominal), 'ToString', []) == 'string':
+                        return 'string'
             if bindings.simple_nameof_operand(node, method, owner, raw, codec) is not None:
                 return 'string'
             receiver = bindings.receiver(node, method, owner, raw, codec, aliases or {})
@@ -3394,28 +3465,21 @@ def indexer_scalar_arguments(node, method, owner, raw, codec, bindings, aliases)
     return values or None
 
 
-def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
-    """One exact source extension result as a direct scalar indexer key."""
+def exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, bindings, aliases,
+                                              extensions, namespaces, allow_member=False):
+    """Exact fixed source scalar extension signature, guarded CLR and source scope."""
     from csharp_extension_binding import (EXTERNAL_PRIMITIVES, PRIMITIVES, cli_extension_absent,
                                           primitive_receiver)
     from csharp_assembly_types import valid_extension_namespace
-    if (node.type != 'element_access_expression' or node.has_error or not namespaces or '' not in namespaces or
+    if (call.type != 'invocation_expression' or call.has_error or not namespaces or '' not in namespaces or
             extensions.static_import or not extensions.global_scope_complete or
             not bindings.source_extension_inventory_complete or
             any(not valid_extension_namespace(scope) for scope in namespaces) or
             any(imported.split('.')[0] in bindings.global_aliases for imported in extensions.imports)):
         return None
-    subscript = node.child_by_field_name('subscript')
-    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
-    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
-        return None
-    parts = [c for c in rows[0].children if c.type != 'comment']
-    if len(parts) != 1 or parts[0].type != 'invocation_expression':
-        return None
-    call = parts[0]
     function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
     receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
-    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+    if (not receiver or receiver.type not in (('identifier','member_access_expression') if allow_member else ('identifier',)) or not member or member.type != 'identifier' or
             not args or any(c.type != 'comment' for c in args.named_children)):
         return None
     name = text(member, raw, codec).removeprefix('@')
@@ -3435,7 +3499,24 @@ def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings
     if (signature is None or signature.generic_arity or signature.params or signature.constraints or
             any(signature.optional) or any(signature.modes) or list(signature) != [actual] or result not in PRIMITIVES):
         return None
-    return [result]
+    return result
+
+
+def indexer_extension_scalar_arguments(node, method, owner, raw, codec, bindings, aliases, extensions, namespaces):
+    """One exact source extension result as a direct scalar indexer key."""
+    if node.type != 'element_access_expression' or node.has_error:
+        return None
+    subscript = node.child_by_field_name('subscript')
+    rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+    if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+        return None
+    parts = [c for c in rows[0].children if c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    call = parts[0]
+    result = exact_zero_source_scalar_extension_result(call, method, owner, raw, codec, bindings, aliases,
+                                                       extensions, namespaces)
+    return [result] if result else None
 
 
 def closed_source_indexer_arguments(node, method, owner, raw, codec, bindings, aliases):

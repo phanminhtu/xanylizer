@@ -1,0 +1,12 @@
+using System.IO;
+namespace N {
+    static class Reader {
+        public static string Format(this Stream stream) => "";
+        private static string Format(byte[] data) => ""; // target:vector
+        public static string Run(byte[] data) {
+            using (MemoryStream stream = new MemoryStream(data)) {
+                return Format(data); // call:vector
+            }
+        }
+    }
+}

@@ -1722,6 +1722,18 @@ class ReceiverBindings:
             definition = info[1][0] if info[1] else None
         return False
 
+    def string_vector_sequence_conversion(self):
+        """Static CLR string[] implements IEnumerable<string> with exact identities."""
+        expected = {'System.String': ('class', 'System.Object'), 'System.Array': ('class', 'System.Object'),
+                    'System.Object': ('class', None),
+                    'System.Collections.Generic.IEnumerable' + chr(96) + '1': ('interface', None)}
+        for name, (kind, base) in expected.items():
+            info = self.external_types.get(name, ())
+            if (not info or info[0] != kind or name in self.types or
+                    base and info[1][:1] != (base,)):
+                return False
+        return True
+
     def implicit_conversion(self, source, target):
         from csharp_method_candidates import SCALAR_TYPES, WIDENING
         if source == target or target in WIDENING.get(source, ()):
@@ -1732,7 +1744,9 @@ class ReceiverBindings:
         if target.startswith('@external::System.Nullable' + chr(96) + '1<'):
             underlying = self.external_nullable_underlying(target)
             return bool(underlying and source in ('null', underlying))
-        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and self.string_collection_enumerable(source):
+        if target == '@external::System.Collections.Generic.IEnumerable' + chr(96) + '1<#string>' and (
+                self.string_collection_enumerable(source) or
+                source == 'string[]' and self.string_vector_sequence_conversion()):
             return True
         if target == 'object':
             return source != 'void'
@@ -1896,6 +1910,31 @@ class ReceiverBindings:
                     not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
                     not getattr(arguments, 'type_arguments', ()) and
                     self.external_scalar_method_result((value[0], 'external::' + target), name, arguments) == 'string')
+        if called and count == 0:
+            # A complete chain of protected required overloads plus a
+            # unique public zero-input overload proves the value receiver.
+            # All opaque, static, optional or nested-name groups still block.
+            current, seen, found, protected = target, set(), 0, False
+            while current and current not in seen:
+                seen.add(current)
+                info = self.external_types.get(current)
+                if (not info or current in self.types or info[0] != 'class' or len(info) <= 15 or
+                        name in info[15]):
+                    break
+                if name in info[2]:
+                    counts = info[41].get(name) if len(info) > 41 and info[41] else None
+                    if counts and all(type(c) is int and c >= 0 for c in counts) and any(c > 0 for c in counts):
+                        protected = True
+                        found += counts.count(0)
+                    else:
+                        break
+                    if found > 1:
+                        break
+                if current == 'System.Object':
+                    if not info[1] and protected and found == 1:
+                        return True
+                    break
+                current = info[1][0] if info[1] else None
         # Public instance zero-argument method or public instance event, as
         # proved by the existing CLI signature/MethodSemantics inventory.
         current, seen = target, set()
@@ -6524,6 +6563,97 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def field_instance_positional_arguments(self, invocation, field, owner, raw, codec, aliases,
+                                            extensions, namespaces):
+        """Exact source instance dispatch through a declared static field lambda."""
+        from csharp_scalar_binding import exact_zero_source_scalar_extension_result
+        from csharp_method_candidates import SCALAR_TYPES
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        receiver, member = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if function and function.type == 'member_access_expression' else (None, None)
+        if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+                not args or invocation.has_error or owner not in self.classes or self.type_parameters.get(owner) or
+                owner in self.incomplete_type_bases):
+            return None
+        expression = invocation.parent
+        if not expression or expression.type != 'lambda_expression' or expression.child_by_field_name('body') != invocation or not any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static' for c in expression.named_children):
+            return None
+        if not any(c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                   for c in field.parent.parent.named_children):
+            return None
+        parameters = self.field_lambda_context(invocation, field, owner, raw, codec, aliases)
+        if not parameters:
+            return None
+        ref = parameters.get(raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@'))
+        spelling = raw[member.start_byte:member.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        if (not ref or self.resolve(ref) != owner or '<' in ref[1] or key not in self.method_returns or
+                key in self.members or key in self.nested_names):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        parts = [c for c in rows[0].children if c.type != 'comment']
+        if len(parts) != 1:
+            return None
+        operand = parts[0]
+        if operand.type == 'identifier':
+            value = parameters.get(raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@'))
+            if not value:
+                return None
+            kind = value[1]
+            if kind.startswith('#') and kind[1:] in SCALAR_TYPES | {'object'}:
+                return [kind[1:]]
+            if kind.startswith('external::') and kind[10:] not in self.types and self.external_types.get(kind[10:], (None,))[0] in ('class','struct','interface'):
+                return ['@' + kind]
+            return None
+        if operand.type != 'invocation_expression':
+            return None
+        inner = operand.child_by_field_name('function')
+        extension_receiver = inner.child_by_field_name('expression') if inner and inner.type == 'member_access_expression' else None
+        root = extension_receiver
+        while root and root.type == 'member_access_expression':
+            name = root.child_by_field_name('name')
+            if not name or name.type != 'identifier':
+                return None
+            root = root.child_by_field_name('expression')
+        if not root or root.type != 'identifier' or raw[root.start_byte:root.end_byte] != raw[receiver.start_byte:receiver.end_byte]:
+            return None
+        result = exact_zero_source_scalar_extension_result(operand, field, owner, raw, codec, self, aliases,
+                                                            extensions, namespaces, allow_member=True)
+        return [result] if result else None
+
+    def field_direct_static_arguments(self, invocation, field, owner, raw, codec, aliases):
+        """Static initializer call with fixed literal/CLI static nominal arguments."""
+        from csharp_scalar_binding import numeric_literal_type
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if (invocation.parent != field or invocation.has_error or not function or function.type != 'identifier' or
+                not args or self.static_imports(field) or owner not in self.classes or owner in self.incomplete_type_bases):
+            return None
+        spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        if key not in self.method_returns or key in self.members or key in self.nested_names:
+            return None
+        values = []
+        for row in args.named_children:
+            if row.type == 'comment':
+                continue
+            parts = [c for c in row.children if c.type != 'comment']
+            if row.type != 'argument' or len(parts) != 1:
+                return None
+            operand = parts[0]
+            if operand.type == 'integer_literal':
+                value = numeric_literal_type(operand.type, raw[operand.start_byte:operand.end_byte].decode(codec))
+                if value != 'int':
+                    return None
+            else:
+                value = self.static_external_member_value(operand, field, owner, raw, codec, aliases,
+                                                          allow_direct_field=True)
+                if not value:
+                    return None
+            values.append(value)
+        return values or None
+
     def field_static_positional_arguments(self, invocation, field, owner, raw, codec, aliases):
         """Exact fixed positional arguments from a proven static field delegate body."""
         from csharp_method_candidates import SCALAR_TYPES
@@ -10125,7 +10255,7 @@ class ReceiverBindings:
             return None
         return owner, value[1:]
 
-    def static_external_member_value(self, node, method, owner, raw, codec, aliases):
+    def static_external_member_value(self, node, method, owner, raw, codec, aliases, allow_direct_field=False):
         """Prove a direct public static external nominal field/getter on a type qualifier."""
         if node.type != 'member_access_expression':
             return None
@@ -10135,7 +10265,8 @@ class ReceiverBindings:
         name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
         locals_, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
         if (locals_ is None or scoped is None or name in locals_ or name in scoped or
-                method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') or
+                (method.type not in ('method_declaration', 'constructor_declaration', 'property_declaration') and
+                 not (allow_direct_field and method.type == 'variable_declarator')) or
                 not self.unshadowed_qualifier(owner, name, require_type_name=False)):
             return None
         reference = self.reference(qualifier, owner, method, raw, codec, aliases)

@@ -13,7 +13,7 @@ SCHEMA = (
     (list, type(None)), (bool, type(None)), (list,), (str, type(None)),
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
-    (dict,), (dict,),
+    (dict,), (dict,), (dict,), (dict,),
 )
 
 
@@ -157,6 +157,13 @@ def _valid_slots(row):
             return False
         if i == 39 and any(name != 'ForEach' or type(item) is not int or item != 0 for name, item in value.items()):
             return False
+        if i == 40 and any(name != 'GetBytes' or item != 'string_vector' for name, item in value.items()):
+            return False
+        if i == 41 and any(not isinstance(name, str) or not name or
+                           not _array(counts, lambda count: type(count) is int and 0 <= count <= 32) or
+                           not counts or counts.count(0) > 1 or not any(count > 0 for count in counts) or
+                           counts != sorted(counts) for name, counts in value.items()):
+            return False
     return True
 
 
@@ -198,7 +205,9 @@ def _decode(payload, inventory_enabled):
         if (not name or not isinstance(row, list) or not 4 <= len(row) <= len(SCHEMA) or
                 any(type(value) not in SCHEMA[i] for i, value in enumerate(row)) or
                 row[0] not in ('class', 'struct', 'interface', 'enum', 'delegate') or
-                any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row)):
+                any(type(base) not in (str, type(None)) for base in row[1]) or not _valid_slots(row) or
+                len(row) > 40 and row[40] and (name != 'System.Text.Encoding' or row[0] != 'class' or
+                                               'GetBytes' not in row[2])):
             raise ValueError('Invalid metadata type row')
         values = []
         for i, value in enumerate(row):

@@ -1,0 +1,73 @@
+{
+  "System.Collections.Generic.List`1": [
+    "class",
+    [
+      "System.Object",
+      null,
+      null,
+      "System.Collections.IEnumerable",
+      null,
+      null,
+      null,
+      "System.Collections.ICollection",
+      "System.Collections.IList"
+    ],
+    [],
+    null
+  ],
+  "System.Func`2": [
+    "class",
+    [
+      "System.MulticastDelegate"
+    ],
+    [],
+    ""
+  ],
+  "System.Collections.Generic.Dictionary`2": [
+    "class",
+    [
+      "System.Object",
+      null,
+      null,
+      "System.Collections.IEnumerable",
+      null,
+      null,
+      null,
+      "System.Collections.ICollection",
+      "System.Collections.IDictionary",
+      "System.Runtime.Serialization.IDeserializationCallback",
+      "System.Runtime.Serialization.ISerializable"
+    ],
+    [
+      "GetEnumerator",
+      "Keys",
+      "Values"
+    ],
+    null
+  ],
+  "System.Object": [
+    "class",
+    [],
+    [],
+    "",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    []
+  ]
+}

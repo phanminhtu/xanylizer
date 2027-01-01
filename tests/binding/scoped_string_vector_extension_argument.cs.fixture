@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+namespace Sample {
+ public class Table {
+  public string Name { get; set; } // target:tableName
+ }
+ public class Column {
+  public Table Ref { get; set; } // target:reference
+ }
+ public static class Extensions {
+  public static bool Match(this string value, string word, StringComparison comp=StringComparison.OrdinalIgnoreCase) => false; // target:text
+  public static bool Match(this string value, IEnumerable<string> words, StringComparison comp=StringComparison.OrdinalIgnoreCase) => true; // target:sequence
+  public static bool Match(this object value, object word, StringComparison comp=StringComparison.OrdinalIgnoreCase) => false; // target:obj
+  public static bool Match(this IEnumerable<string> value, IEnumerable<string> words, StringComparison comp=StringComparison.OrdinalIgnoreCase) => false; // target:seq
+  public static bool Match(this IEnumerable<string> value, string word, StringComparison comp=StringComparison.OrdinalIgnoreCase) => false; // target:seqText
+ }
+ public class Store {
+  String[] words = {"x","y"}; // target:words
+  public bool Run(Column[] columns) {
+   foreach (Column col in columns)
+    if (col.Ref.Name.Match(words)) return true; // call:sequence
+   return false;
+  }
+ }
+}
