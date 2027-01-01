@@ -565,6 +565,8 @@ class ReceiverBindings:
         self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
+        self.named_tuple_list_methods = {}
+        self.named_tuple_member_names = set()
         self.own_external_nominal_returns = {}
         self.external_class_result_methods = {}
         self.closed_dictionary_result_methods = {}
@@ -7365,6 +7367,247 @@ class ReceiverBindings:
             current = current.parent
         return None
 
+    def named_tuple_list_shape(self, kind, method, owner, raw, codec, aliases):
+        """Preserve every explicitly named source/scalar/closed List slot of a CLR List tuple."""
+        from csharp_method_candidates import SCALAR_TYPES
+        generic = kind if kind and kind.type == 'generic_name' else kind.child_by_field_name('name') if kind else None
+        if not generic or generic.type != 'generic_name':
+            return None
+        identifier = next((c for c in generic.named_children if c.type == 'identifier'), None)
+        arguments = next((c for c in generic.named_children if c.type == 'type_argument_list'), None)
+        values = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+        definition = 'System.Collections.Generic.List' + chr(96) + '1'
+        prefix = raw[kind.start_byte:identifier.end_byte].decode(codec).removeprefix('@') if identifier else ''
+        if (len(values) != 1 or values[0].type != 'tuple_type' or values[0].has_error or
+                self.scoped_type(prefix, owner, method, 1) or
+                self.scoped_type(prefix, owner, method, 1, external=True) != definition or definition in self.types):
+            return None
+        parts = [p for p in values[0].named_children if p.type != 'comment']
+        tuple_type = 'System.ValueTuple' + chr(96) + str(len(parts))
+        if not 2 <= len(parts) <= 7 or tuple_type in self.types or self.external_types.get(tuple_type, (None,))[0] != 'struct':
+            return None
+        shape = {}
+        for part in parts:
+            name, slot = part.child_by_field_name('name'), part.child_by_field_name('type')
+            if part.type != 'tuple_element' or not name or name.type != 'identifier' or not slot:
+                return None
+            spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+            if spelling in shape or spelling == 'Rest' or re.fullmatch(r'Item[0-9]+', spelling):
+                return None
+            value = self.value_type(slot, raw, codec, owner, method, aliases)
+            if value in SCALAR_TYPES | {'object'}:
+                shape[spelling] = '#' + value
+                continue
+            if value and value.startswith('@global::') and not any(c in value for c in ('<', '!', '~', '?', '+', chr(96))):
+                target = self.resolve((owner, value[1:]))
+                if self.kinds.get(target) == 'class' and not self.type_parameters.get(target):
+                    shape[spelling] = value[1:]
+                    continue
+            nominal = generic_parts(value) if value else None
+            if (nominal and nominal[0] == '@external::' + definition and len(nominal[1]) == 1 and
+                    nominal[1][0].startswith('global::') and not any(c in nominal[1][0] for c in ('<', '!', '~', '?', '+', chr(96))) and self.kinds.get(self.resolve((owner, nominal[1][0]))) == 'class' and
+                    not self.type_parameters.get(self.resolve((owner, nominal[1][0])))):
+                shape[spelling] = value[1:]
+                continue
+            return None
+        return shape
+
+    def named_tuple_lexical_local(self, identifier, method, raw, codec, allow_callback=False):
+        """Find a unique earlier lexical local declaration, never a shadowed or captured guess."""
+        spelling = raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@')
+        current = identifier.parent
+        callback = None
+        while current and current != method:
+            if current.type == 'block':
+                entry = self.local_declarations(current, raw, codec).get(spelling)
+                if entry:
+                    statement, declaration, variables, variable = entry
+                    if (statement.end_byte > identifier.start_byte or len(variables) != 1 or
+                            any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                        return None, None
+                    return (declaration, variable), callback
+            elif current.type == 'lambda_expression' and allow_callback and callback is None:
+                parameter = current.child_by_field_name('parameters')
+                if (not parameter or parameter.type != 'implicit_parameter' or
+                        raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@') == spelling):
+                    return None, None
+                callback = current
+            elif current.type in SCOPED_EXPRESSIONS:
+                if (current.type not in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') or
+                        scope_shadows(current, spelling, raw, codec) is not False):
+                    return None, None
+            current = current.parent
+        return None, None
+
+    def named_tuple_list_local_shape(self, identifier, method, owner, raw, codec, aliases):
+        """An exact List tuple local from a private unique source method return or explicit declaration."""
+        from csharp_scalar_binding import scalar_arguments, positional_literal_arguments
+        entry, callback = self.named_tuple_lexical_local(identifier, method, raw, codec, True)
+        if not entry:
+            return None, None
+        declaration, variable = entry
+        kind = declaration.child_by_field_name('type')
+        if not kind:
+            return None, None
+        if kind.type != 'implicit_type':
+            return None, None
+        if self.global_var_alias or 'var' in self.simple_type_names or any('var' in scope for scope in aliases.values()):
+            return None, None
+        initializer = next((c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment'), None)
+        fn = initializer.child_by_field_name('function') if initializer and initializer.type == 'invocation_expression' else None
+        if not fn or fn.type != 'identifier' or initializer.has_error:
+            return None, None
+        name = raw[fn.start_byte:fn.end_byte].decode(codec).removeprefix('@')
+        row = self.named_tuple_list_methods.get((owner, name))
+        names = local_names(method, raw, codec)
+        if (not row or len(self.nominal_result_methods.get((owner, name), ())) != 1 or
+                names is None or name in names or static_scope(method, raw, codec) or
+                owner not in self.classes or (owner, name) in self.members or (owner, name) in self.nested_names or
+                owner in self.incomplete_type_bases):
+            return None, None
+        signature, shape = row
+        args = scalar_arguments(initializer, method, raw, codec, self, owner, aliases)
+        if args is None:
+            def typed(node):
+                if node.type != 'identifier':
+                    return None
+                root = self.receiver(node, method, owner, raw, codec, aliases)
+                ref = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+                return ref[1][1:] if ref and ref[1].startswith('#') else None
+            args = positional_literal_arguments(initializer, raw, codec, scoped_value=typed)
+        if (args is None or any(getattr(args, 'names', ())) or any(getattr(args, 'modes', ())) or
+                list(args) != list(signature)):
+            return None, None
+        return shape, callback
+
+    def named_tuple_parallel_index(self, callback, index, collection, method, owner, raw, codec, aliases):
+        """Exact static Parallel.For(int,int,ParallelOptions,Action<int>) callback index."""
+        from collections import Counter
+        if not callback or index.type != 'identifier':
+            return False
+        parameter = callback.child_by_field_name('parameters')
+        if not parameter or parameter.type != 'implicit_parameter' or parameter.text != index.text:
+            return False
+        spelling = raw[index.start_byte:index.end_byte].decode(codec).removeprefix('@')
+        current = index.parent
+        while current and current != callback:
+            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
+                return False
+            if current.type in SCOPED_EXPRESSIONS and (
+                    current.type not in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') or
+                    scope_shadows(current, spelling, raw, codec) is not False):
+                return False
+            current = current.parent
+        if current != callback:
+            return False
+        argument = callback.parent
+        arguments = argument.parent if argument and argument.type == 'argument' else None
+        call = arguments.parent if arguments and arguments.type == 'argument_list' else None
+        fn = call.child_by_field_name('function') if call and call.type == 'invocation_expression' else None
+        qualifier, member = (fn.child_by_field_name('expression'), fn.child_by_field_name('name')) if (
+            fn and fn.type == 'member_access_expression') else (None, None)
+        if not qualifier or qualifier.type != 'identifier' or not member or member.type != 'identifier' or member.text != b'For':
+            return False
+        typename = 'System.Threading.Tasks.Parallel'
+        options = 'System.Threading.Tasks.ParallelOptions'
+        name = raw[qualifier.start_byte:qualifier.end_byte].decode(codec).removeprefix('@')
+        lexical = local_names(method, raw, codec)
+        if (lexical is None or name in lexical or not self.unshadowed_qualifier(owner, name, require_type_name=False) or
+                self.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::' + typename):
+            return False
+        rows = [c for c in arguments.named_children if c.type != 'comment']
+        if len(rows) != 4 or rows[-1] != argument or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return False
+        operands = [[c for c in r.children if c.type != 'comment'] for r in rows]
+        if any(len(o) != 1 for o in operands):
+            return False
+        start, end, opts, _ = [o[0] for o in operands]
+        from csharp_scalar_binding import numeric_literal_type
+        if (start.type != 'integer_literal' or numeric_literal_type(start.type,
+                raw[start.start_byte:start.end_byte].decode(codec)) != 'int' or end.type != 'member_access_expression' or
+                opts.type != 'object_creation_expression'):
+            return False
+        end_root, end_name = end.child_by_field_name('expression'), end.child_by_field_name('name')
+        if (not end_root or end_root.type != 'identifier' or end_root.text != collection.text or
+                not end_name or end_name.text != b'Count' or
+                self.value_type(opts.child_by_field_name('type'), raw, codec, owner, method, aliases) != '@external::' + options):
+            return False
+        list_type = 'System.Collections.Generic.List' + chr(96) + '1'
+        info = self.external_types.get(list_type)
+        if (not info or len(info) <= 17 or info[4].get('Count') != 'int' or type(info[17]) is not int or info[17] != 0):
+            return False
+        info = self.external_types.get(typename)
+        if not info or typename in self.types or info[0] != 'class' or 'For' not in info[2] or len(info) <= 45:
+            return False
+        expected = []
+        state, result = 'System.Threading.Tasks.ParallelLoopState', 'System.Threading.Tasks.ParallelLoopResult'
+        for type_name, kind in ((options, 'class'), (state, 'class'), (result, 'struct')):
+            if type_name in self.types or self.external_types.get(type_name, (None,))[0] != kind:
+                return False
+        for arity in (1, 2):
+            definition = 'System.Action' + chr(96) + str(arity)
+            delegate = self.external_types.get(definition)
+            if (not delegate or definition in self.types or delegate[0] != 'class' or
+                    delegate[1][:1] != ('System.MulticastDelegate',)):
+                return False
+        for scalar in ('#int', '#long'):
+            for extra in ((), (options,)):
+                for action in ('System.Action' + chr(96) + '1<' + scalar + '>',
+                               'System.Action' + chr(96) + '2<' + scalar + ',' + state + '>'):
+                    expected.append((0, result, (scalar, scalar, *extra, action)))
+                expected.append((1, result, (scalar, scalar, *extra, 'System.Func' + chr(96) + '1<$0>',
+                    'System.Func' + chr(96) + '4<' + scalar + ',' + state + ',$0,$0>', 'System.Action' + chr(96) + '1<$0>')))
+        observed = info[45].get('For', ())
+        if not all(isinstance(sig, (list, tuple)) and len(sig) == 3 for sig in observed):
+            return False
+        return Counter((a, b, tuple(c)) for a,b,c in observed) == Counter(expected)
+
+    def named_tuple_item_reference(self, node, method, owner, raw, codec, aliases):
+        """Resolve an explicitly named slot of a proved indexed List tuple local."""
+        if not self.named_tuple_member_names or node.type != 'member_access_expression' or node.has_error or method.type != 'method_declaration':
+            return None
+        receiver, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        if spelling not in self.named_tuple_member_names:
+            return None
+        entry, _ = self.named_tuple_lexical_local(receiver, method, raw, codec)
+        if not entry:
+            return None
+        declaration, variable = entry
+        kind = declaration.child_by_field_name('type')
+        if (not kind or kind.type != 'implicit_type' or self.global_var_alias or 'var' in self.simple_type_names or
+                any('var' in scope for scope in aliases.values())):
+            return None
+        initializer = next((c for c in variable.named_children if c != variable.child_by_field_name('name') and c.type != 'comment'), None)
+        if not initializer or initializer.type != 'element_access_expression' or initializer.has_error:
+            return None
+        collection = initializer.child_by_field_name('expression')
+        subscript = initializer.child_by_field_name('subscript')
+        rows = [c for c in subscript.named_children if c.type != 'comment'] if subscript else []
+        operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+        if not collection or collection.type != 'identifier' or len(operands) != 1:
+            return None
+        shape, callback = self.named_tuple_list_local_shape(collection, method, owner, raw, codec, aliases)
+        if not shape:
+            return None
+        slot = shape.get(spelling)
+        if not slot or not slot.startswith(('global::', 'external::')):
+            return None
+        if callback:
+            if not self.named_tuple_parallel_index(callback, operands[0], collection, method, owner, raw, codec, aliases):
+                return None
+        else:
+            root = self.receiver(operands[0], method, owner, raw, codec, aliases) if operands[0].type == 'identifier' else None
+            reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+            if not reference or reference[1] != '#int':
+                return None
+        info = self.external_types.get('System.Collections.Generic.List' + chr(96) + '1')
+        if not info or len(info) <= 17 or type(info[17]) is not int or info[17] != 0:
+            return None
+        return owner, slot
+
     def nominal_source_tuple_reference(self, node, method, owner, raw, codec, aliases):
         """Exact explicitly declared unnamed tuple of closed source classes."""
         if node.type != 'tuple_type' or node.has_error:
@@ -7472,6 +7715,9 @@ class ReceiverBindings:
             reference = self.generic_integer_indexer_reference(node, method, owner, raw, codec, aliases)
             return ('type', reference) if reference else None
         if node.type == 'member_access_expression':
+            tuple_slot = self.named_tuple_item_reference(node, method, owner, raw, codec, aliases)
+            if tuple_slot:
+                return 'type', tuple_slot
             current = self.source_enumerator_current_reference(node, method, owner, raw, codec, aliases)
             if current:
                 return 'type', current
@@ -10563,6 +10809,9 @@ class ReceiverBindings:
 
     def chain_receiver(self, node, method, owner, raw, codec, aliases, shadows):
         """Resolve a member chain rooted in this, base, a local or an instance member."""
+        tuple_slot = self.named_tuple_item_reference(node, method, owner, raw, codec, aliases)
+        if tuple_slot:
+            return 'type', tuple_slot
         names, current = [], node
         while current and current.type == 'member_access_expression':
             name = current.child_by_field_name('name')

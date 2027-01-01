@@ -1,0 +1,33 @@
+using System.Collections.Generic;
+using System.Threading.Tasks;
+class MailLike {
+    public int ID {get;set;} // target:id
+}
+class Attachment {
+    public string Path {get;set;} // target:path
+    public string Kind {get;set;} // target:kind
+}
+class Recipient { }
+class Consumer {
+    private List<(MailLike Mail,string Body,string Html,List<Recipient> Recipients,List<Attachment> Attachments)> Load(int day,string folder) {
+        return new List<(MailLike Mail,string Body,string Html,List<Recipient> Recipients,List<Attachment> Attachments)>();
+    }
+    void Run(int day) {
+        string folder = null;
+        void LocalIssue(string message) { }
+        try {
+        folder = "temp";
+        var list = Load(day,folder);
+        Parallel.For(0,list.Count,new ParallelOptions { MaxDegreeOfParallelism=2 }, i => {
+            var item = list[i];
+            _ = item.Mail.ID; // read:id
+            foreach (var attachment in item.Attachments) {
+                _ = attachment.Path; // read:path
+                _ = attachment.Kind; // read:kind
+                attachment.Path = "x"; // write:path
+                attachment.Path = attachment.Path + attachment.Kind;
+            }
+        });
+        } finally { LocalIssue(folder); }
+    }
+}

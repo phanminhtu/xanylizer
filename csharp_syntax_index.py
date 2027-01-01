@@ -1281,6 +1281,17 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             nominal_row = nominal_signature, nominal, assembly_accessible(modifiers)
                             bindings.nominal_result_names.add(spelling)
                         bindings.nominal_result_methods.setdefault((owner, spelling), []).append(nominal_row)
+                        if (not primitive and 'static' not in modifiers and
+                                not modifiers.intersection(('public', 'protected', 'internal')) and not node.has_error and
+                                not any(c.type in ('type_parameter_list', 'explicit_interface_specifier') for c in node.named_children)):
+                            tuple_shape = bindings.named_tuple_list_shape(returns, node, owner, projected, codec, aliases)
+                            if tuple_shape:
+                                signature = scalar_signature(node, projected, codec, bindings=bindings,
+                                                             owner=owner, aliases=aliases)
+                                if signature is not None and not signature.params and not any(signature.modes) and not any(signature.optional):
+                                    bindings.named_tuple_list_methods[(owner, spelling)] = signature, tuple_shape
+                                    bindings.named_tuple_member_names.update(name for name, value in tuple_shape.items()
+                                                                             if value.startswith(('global::', 'external::')))
                         # An exact ordinary own method may return a CLR
                         # class. Keep every competing source declaration as
                         # a row, including unsupported/unknown signatures.

@@ -1851,6 +1851,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
     result = {}
     zero_overload_proofs, string_setter_proofs, append_format_proofs, static_predicate_proofs = {}, {}, {}, {}
     list_action_proofs, encoding_vector_proofs, image_stream_proofs = {}, {}, {}
+    parallel_for_proofs = {}
     protected_required_proofs = {}
     for i in range(1, len(definitions)):
         flags, base, fields, methods = details[i]
@@ -1871,6 +1872,7 @@ def assembly_types(data, member_names=(), extension_methods=None):
         generic_enumerators = []
         generic_linq_members = []
         list_action_methods = []
+        parallel_for_methods = []
         encoding_getbytes_methods = []
         image_from_stream_methods = []
         constructor_signatures = []
@@ -2070,6 +2072,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                             # a nonprimitive VALUETYPE result; retain it under
                             # the unique-public-getter/no-name-conflict gate.
                             scalar_getters[name[4:]] = signature[0]
+                if name == 'For' and definitions[i] == 'System.Threading.Tasks.Parallel' and name in member_names:
+                    parallel_for_methods.append(framework_static_signature(at, row))
                 if name in member_names:
                     names.add(name)
                     direct_names.add(name)
@@ -2461,6 +2465,9 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         implicit_operator if 'op_Implicit' in member_names else None,
                         frozenset(nested_names.get(i, ())), None, None, {}, None, {}, {}, None, {}, {}, {}, None, {}, {}, {})
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (static_sequence_methods,)
+        if parallel_for_methods and 'For' not in non_method_names and 'For' not in nested_names.get(i, ()):
+            if all(parallel_for_methods):
+                parallel_for_proofs[definitions[i]] = {'For': tuple(parallel_for_methods)}
         if (list_action_methods == [0] and 'ForEach' not in non_method_names and
                 'ForEach' not in nested_names.get(i, ())):
             list_action_proofs[definitions[i]] = {'ForEach': 0}
@@ -2641,6 +2648,14 @@ def assembly_types(data, member_names=(), extension_methods=None):
             padded = entry + defaults[len(entry) - 4:]
             padded += ({},) * max(0,44-len(padded))
             result[declaring] = padded[:44] + ({'NonHandlerStruct': True},) + padded[45:]
+    for declaring, proof in parallel_for_proofs.items():
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 46 - len(padded))
+        result[declaring] = padded[:45] + (proof,) + padded[46:]
     return result
 
 

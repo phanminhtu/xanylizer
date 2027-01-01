@@ -15,6 +15,7 @@ SCHEMA = (
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,), (dict,),
+    (dict,),
 )
 
 
@@ -171,6 +172,12 @@ def _valid_slots(row):
                            signature is None or (isinstance(signature, list) and len(signature) == 3 and
                            type(signature[0]) is int and 0 <= signature[0] <= 16 and
                            isinstance(signature[1], str) and _strings(signature[2])))
+                           for name, rows_ in value.items()):
+            return False
+        if i == 45 and any(name != 'For' or not _array(rows_, lambda signature:
+                           isinstance(signature, list) and len(signature) == 3 and
+                           type(signature[0]) is int and 0 <= signature[0] <= 16 and
+                           isinstance(signature[1], str) and _strings(signature[2]))
                            for name, rows_ in value.items()):
             return False
     return True
