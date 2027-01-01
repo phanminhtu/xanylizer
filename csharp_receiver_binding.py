@@ -7899,7 +7899,8 @@ class ReceiverBindings:
                         if (not pair and collection.type == 'identifier' and reference and
                                 reference[1].endswith('[key]')):
                             nominal_dictionary = self.declared_dictionary_reference(
-                                collection, method, owner, raw, codec, aliases, foreach_collection=True)
+                                collection, method, owner, raw, codec, aliases, foreach_collection=True,
+                                allow_dictionary_creation=True)
                             pair = self.concrete_dictionary_foreach_reference(nominal_dictionary)
                         if not pair and not reference:
                             # An exact source Dictionary getter/field does
