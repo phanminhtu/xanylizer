@@ -8,6 +8,43 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_declared_params_forwarding_rejects_unproved_indexer_constraint_and_array(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/declared_params_normal_forwarding_guards.cs.fixture'), 3)
+
+
+    def test_unconstrained_explicit_slot_rejects_stronger_constraint_and_unproved_group(self):
+        import runpy
+        from pathlib import Path
+        root = Path(__file__).parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        self.assertEqual(run_case(root / 'tests/python-binding/unconstrained_explicit_lexical_slot_guards.cs.fixture'), 4)
+
+    def test_source_external_identity_and_alias_capture_fail_closed(self):
+        import json, runpy, tempfile
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/source_external_base_identity_argument.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('source_external_base_identity_argument.json').read_text())
+        skipped = source.replace('// call:widget', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('new Action(() =>', 'new Action(static () =>').replace('                    Expand(target); // call:widget', '                    Expand(target); // skip'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped.replace('Widget field = new Widget();', 'dynamic field;'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped)
+            metadata.pop('System.Exception')
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_open_constructor_caller_rejects_unknown_constraint_group_and_capture(self):
         import runpy
         from pathlib import Path

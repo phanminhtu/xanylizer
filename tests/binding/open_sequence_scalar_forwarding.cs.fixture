@@ -1,0 +1,31 @@
+using System.Collections.Generic;
+using E;
+namespace N {
+    public class Base {
+        public string Render(Mode mode) => ""; // target:render
+    }
+    public enum Mode { One, Two }
+    public static class Pipeline {
+        public static bool Run<T>(this IEnumerable<T> items, Mode Mode) where T : Base {
+            if (Mode == Mode.One) return Execute(items); // call:execute
+            string body = items.ToText(Mode); // call:text
+            const int count = 100;
+            _ = items.Batch(count); // call:batch
+            return true;
+        }
+        private static bool Execute<T>(IEnumerable<T> items) where T : Base => false; // target:execute
+        public static string ToText<T>(this IEnumerable<T> items, Mode Mode) where T : Base { // target:text
+            string result = "";
+            items.Visit(item => result += item.Render(Mode)); // call:visit,render
+            return result;
+        }
+        public static IEnumerable<List<T>> Batch<T>(this IEnumerable<T> items, int size) => new List<List<T>>(); // target:batch
+    }
+}
+namespace E {
+    public static class Ext {
+        public static void Visit<T>(this IEnumerable<T> items, System.Action<T> action) {} // target:visit
+        public static void Visit<T>(this T[] items, System.Action<T> action) {}
+        public static void Visit<T>(this List<T> items, System.Action<T> action) {}
+    }
+}

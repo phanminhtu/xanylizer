@@ -1,0 +1,19 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+public class Table {}
+public class Catalog {
+    public Table this[Type type] => new Table(); // target:index
+}
+public static class Registry {
+    public static Catalog Tables {get;} = new Catalog(); // target:tables
+}
+public class Reader {
+    private List<T> Read<T>(Table table, string text, Uri[] args) where T:class => null; // target:read
+    public List<T> Read<T>(string text, params Uri[] args) where T:class =>
+        Read<T>(Registry.Tables[typeof(T)],text,args); // call:read
+    protected object Scalar(string text,params Uri[] args) => null; // target:scalar
+    public T Scalar<T>(string text,params Uri[] args) =>
+        (T)Scalar(text,args); // call:scalar
+}
+}

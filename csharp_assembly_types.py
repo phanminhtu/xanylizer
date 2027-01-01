@@ -505,12 +505,12 @@ def assembly_types(data, member_names=(), extension_methods=None):
         return not require_unconstrained or not any(
             integer(offsets[44] + i * sizes[44], index(42)) in slots.values() for i in range(rows[44]))
 
-    def framework_static_signature(at, row, require_unconstrained=True):
+    def framework_static_signature(at, row, require_unconstrained=True, instance=False):
         """Exact ordinary public static CLI signature with unconstrained MVARs."""
         if not blobs or rows[5] or rows[7]:
             return None
         flags = number('H', at + 6)
-        if flags & 7 != 6 or not flags & 0x10 or flags & 0x800:
+        if flags & 7 != 6 or bool(flags & 0x10) == instance or flags & 0x800:
             return None
         value = integer(at + 8 + string_size, blob_size)
         if not 0 < value < blobs_size:
@@ -521,6 +521,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
             return None
         convention = number('B', cursor)
         cursor += 1
+        if instance:
+            convention ^= 0x20
         if convention not in (0, 0x10):
             return None
         arity = 0
@@ -1766,6 +1768,8 @@ def assembly_types(data, member_names=(), extension_methods=None):
                     exact = (method_signature(at, static=True)
                              if first and first[0] == 1 and method_flags & 7 == 6 else None)
                     static_callback_methods.append((first, exact))
+                if ((name == 'GetValue' and definitions[i] == 'System.Reflection.PropertyInfo') or (name == 'UrlEncode' and definitions[i] == 'System.Web.HttpUtility')) and name in member_names and method_flags & 7 == 6:
+                    static_predicate_methods.append(framework_static_signature(at, row, instance=name=='GetValue'))
                 if name == 'IsDefined' and definitions[i] == 'System.Attribute' and name in member_names and method_flags & 7 == 6:
                     static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
@@ -2183,10 +2187,13 @@ def assembly_types(data, member_names=(), extension_methods=None):
             if competing:
                 proof['CreateInstanceOtherFormals'] = competing
             result[definitions[i]] = entry + defaults[len(entry) - 4:] + (proof,)
-        if (static_predicate_methods and all(static_predicate_methods) and
-                kind == 'class' and not arity and parent == 'System.Object' and
-                'IsDefined' not in non_method_names and 'IsDefined' not in nested_names.get(i, ())):
-            static_predicate_proofs[definitions[i]] = {'IsDefined': tuple(static_predicate_methods)}
+        predicate_group = {'System.Attribute': ('IsDefined','System.Object'),
+                           'System.Reflection.PropertyInfo': ('GetValue','System.Reflection.MemberInfo'),
+                           'System.Web.HttpUtility': ('UrlEncode','System.Object')}.get(definitions[i])
+        if (predicate_group and static_predicate_methods and all(static_predicate_methods) and
+                kind == 'class' and not arity and parent == predicate_group[1] and
+                predicate_group[0] not in non_method_names and predicate_group[0] not in nested_names.get(i, ())):
+            static_predicate_proofs[definitions[i]] = {predicate_group[0]: tuple(static_predicate_methods)}
         static_sequence_methods = {name: methods[0] for name, methods in (
             ('Cast', static_cast_methods), ('OfType', static_oftype_methods)) if len(methods) == 1 and methods[0] and
             name not in non_method_names and name not in nested_names.get(i, ())}

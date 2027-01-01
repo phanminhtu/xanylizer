@@ -1,0 +1,22 @@
+using System;
+namespace N {
+    class DialogBase { public void ShowDialog() {} }
+    class Dialog : DialogBase {
+        public void ShowDialog(ref bool flag, ref DateTime start, ref DateTime end) {} // target:dialog
+    }
+    class Base {
+        protected DateTime Start, End;
+    }
+    class Toolbar : Base {
+        void Run(int choice) {
+            switch (choice) {
+                case 0:
+                    Dialog dlg = new Dialog();
+                    bool flag = false;
+                    dlg.ShowDialog( // call:dialog
+                        ref flag, ref Start, ref End);
+                    break;
+            }
+        }
+    }
+}

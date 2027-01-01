@@ -1,0 +1,20 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Web;
+namespace N {
+    static class Predicates {
+        public static bool Present(this object value) => value != null; // target:predicate
+    }
+    static class Reader {
+        public static string Run<T>(this T obj) {
+            var props = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var projected = props.Select(p => new {
+                Key = HttpUtility.UrlEncode(p.Name),
+                Value = HttpUtility.UrlEncode(p.GetValue(obj)?.ToString())
+            }).Where(x => x.Value.Present()) // call:predicate
+              .Select(x => $"{x.Key}={x.Value}");
+            return string.Join("&", projected);
+        }
+    }
+}

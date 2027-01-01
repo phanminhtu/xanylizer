@@ -256,6 +256,88 @@ def static_type_position_only_shadow(method, node, spelling, raw, codec, binding
     return seen_type
 
 
+def static_ref_type_position_shadow(method, invocation, spelling, raw, codec, bindings, owner, aliases, reference):
+    """Only known type roles and static receiver uses; require a direct explicit ref/out local."""
+    if (method.type not in ('method_declaration', 'property_declaration') or method.has_error or invocation.has_error or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', spelling) or bindings.static_imports(method)):
+        return False
+    target = bindings.resolve(reference)
+    if target not in bindings.classes or target in bindings.external_types:
+        return False
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    refs = []
+    for row in rows:
+        parts = [c for c in row.children if c.type != 'comment']
+        if row.type != 'argument' or row.child_by_field_name('name') or not parts:
+            return False
+        if len(parts) == 2 and parts[0].type in ('ref', 'out') and parts[1].type == 'identifier':
+            refs.append((parts[0].type, parts[1]))
+        elif len(parts) != 1:
+            return False
+    if not refs:
+        return False
+    # A local must be declared directly before the call in its own block.
+    # No field/property, captured variable or ref readonly storage.
+    current = invocation.parent
+    block = None
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'switch_section', 'for_statement', 'foreach_statement',
+                            'using_statement', 'catch_clause', 'labeled_statement'):
+            return False
+        if block is None and current.type == 'block':
+            block = current
+        current = current.parent
+    if current != method or not block:
+        return False
+    for mode, operand in refs:
+        name = raw[operand.start_byte:operand.end_byte].decode(codec).removeprefix('@')
+        entry = bindings.local_declarations(block, raw, codec).get(name)
+        if not entry:
+            return False
+        statement, declaration, variables, variable = entry
+        kind = declaration.child_by_field_name('type')
+        n = variable.child_by_field_name('name')
+        if (statement.end_byte > invocation.start_byte or len(variables) != 1 or
+                not kind or kind.type == 'implicit_type' or
+                any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children) or
+                mode == 'ref' and not any(c != n and c.type != 'comment' for c in variable.named_children)):
+            return False
+        value = bindings.value_type(kind, raw, codec, owner, method, aliases)
+        ident = bindings.resolve((owner, value[1:])) if value and value.startswith('@global::') else None
+        if ident not in bindings.classes and bindings.kinds.get(ident) != 'enum':
+            return False
+    locals_, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if locals_ is None or scoped is None or spelling in locals_ or spelling in scoped:
+        return False
+    pending, seen_type = [method], False
+    while pending:
+        item = pending.pop()
+        pending.extend(item.named_children)
+        if item.type not in ('identifier', 'implicit_parameter') or raw[item.start_byte:item.end_byte].decode(codec).removeprefix('@') != spelling:
+            continue
+        parent = item.parent
+        if item.type != 'identifier' or raw[item.start_byte:item.end_byte].decode(codec) != spelling:
+            return False
+        if parent.type == 'member_access_expression' and (parent.child_by_field_name('expression') == item or
+                                                         parent.child_by_field_name('name') == item):
+            continue
+        kind = item
+        if parent.type == 'qualified_name' and parent.child_by_field_name('qualifier') == item:
+            kind = parent
+            parent = parent.parent
+        if not ((parent.type in ('parameter','variable_declaration','object_creation_expression','catch_declaration') and
+                 parent.child_by_field_name('type') == kind) or
+                (parent.type == 'property_declaration' and parent.child_by_field_name('type') == kind)):
+            return False
+        resolved = bindings.resolve(bindings.reference(kind, owner, method, raw, codec, aliases))
+        if resolved != target and not (resolved and resolved.startswith(target + '+')):
+            return False
+        seen_type = True
+    return seen_type
+
+
 @lru_cache(maxsize=4096)
 def local_scope_ranges(method, raw, codec, excluded_query=None):
     """Index possible local shadows once; simple block declarations have ranges.
@@ -482,6 +564,7 @@ class ReceiverBindings:
         self.static_scalar_result_methods = {}
         self.callback_parameters = {}
         self.callback_parameter_groups = {}
+        self.callback_exact_arity_groups = {}
         self.source_copy_constructors = {}
         self.public_callback_parameters = set()
         self.source_extension_names = set()
@@ -494,6 +577,7 @@ class ReceiverBindings:
         self.public_members = set()
         self.instance_members = set()
         self.writable_members = set()
+        self.mutable_instance_fields = {}
         self.public_writable_members = set()
         self.assembly_instance_readable = set()
         self.assembly_instance_writable = set()
@@ -1275,10 +1359,17 @@ class ReceiverBindings:
             owner = self.resolve(self.bases.get(owner), base=True)
         return None
 
+    def declared_source_delegate_value(self, value, caller):
+        """A non-generic source delegate declaration with verified lexical visibility."""
+        if not value or not value.startswith('@global::') or any(c in value for c in ('!', '~', '<', '?')):
+            return False
+        target = self.resolve((caller, value[1:]))
+        return bool(target and self.kinds.get(target) == 'delegate' and not self.type_parameters.get(target))
+
     def source_delegate_value_read(self, owner, name, static_context):
-        """A readable source value whose exact CLR type derives from MulticastDelegate."""
+        """A readable source value of an exact declared source or CLR delegate type."""
         value = self.scalar_member(owner, name, owner, True if static_context else None)
-        return self.external_delegate_value(value)
+        return self.external_delegate_value(value) or self.declared_source_delegate_value(value, owner)
 
     def qualified_source_delegate_value_receiver(self, receiver, name, method, caller, raw, codec, aliases):
         """Prove a readable instance delegate value on a statically known source receiver."""
@@ -1295,7 +1386,8 @@ class ReceiverBindings:
         if not target:
             return None
         value = self.scalar_member(target, name, caller, False, reference)
-        return root if self.external_delegate_value(value) else None
+        return root if (self.external_delegate_value(value) or
+                        self.declared_source_delegate_value(value, caller)) else None
 
     def external_delegate_value(self, value):
         if not value or not value.startswith('@external::'):
@@ -5499,6 +5591,16 @@ class ReceiverBindings:
                 declaration = self.nested_open_generic_definition(returns, node, owner, raw, codec, aliases)
                 if declaration:
                     template = 'declaration::' + declaration
+        if template is None and returns and returns.type in ('identifier', 'qualified_name') and not self.type_parameters.get(owner):
+            # The exact selected generic declaration can also return a
+            # fixed source class unrelated to its method slot.
+            reference = self.reference(returns, owner, node, raw, codec, aliases)
+            target = self.resolve(reference)
+            if (target in self.types and chr(96) not in target and reference and
+                    not any(c in reference[1] for c in ('!', '~', '?', '<', '['))):
+                # The declaration pass may not have visited a nested type yet.
+                # Check its final class kind and slots after exact call selection.
+                template = 'fixed_source::' + target
         self.generic_source_methods.setdefault((owner, name), []).append(
             (len(names), bounds, signature, template, public, static))
 
@@ -5736,6 +5838,11 @@ class ReceiverBindings:
         if target is None or not templates[target]:
             return None
         template = templates[target]
+        if template.startswith('fixed_source::'):
+            result = template[len('fixed_source::'):]
+            if result not in self.classes or self.type_parameters.get(result) or not self.visible_type({result}, owner):
+                return None
+            return owner, 'global::' + result.replace('+', '.')
         inferred = dict(enumerate(type_arguments))
         value = inferred[int(template[1:])] if template.startswith('~') else substitute_external_parameter(template, inferred)
         if value in SCALAR_TYPES | {'object'}:
@@ -7797,6 +7904,39 @@ class ReceiverBindings:
         }
         candidates = self.framework_extension_candidates('OrderBy', order, method, namespaces, expected, metadata_slot=34)
         return (name, member) if candidates and 'System.Linq.Enumerable' in candidates else None
+
+    def bind_external_array_anonymous_selector(self, node, method, owner, raw, codec, aliases, namespaces):
+        """Verify ordinary Select input context from a nominal CLR array."""
+        from csharp_extension_binding import declared_array_element
+        selector = node.parent
+        shape = self.grouped_linq_lambda(selector)
+        argument = selector.parent if selector else None
+        args = argument.parent if argument and argument.type == 'argument' else None
+        call = args.parent if args and args.type == 'argument_list' else None
+        selected = self.grouped_linq_call(call, 'Select', 1, raw, codec)
+        if not shape or shape[1] != node or not selected or selected[1] != (selector,):
+            return None
+        source = selected[0]
+        element = declared_array_element(source, method, owner, raw, codec, self, aliases)
+        if (not element or not element.startswith('@external::') or
+                not self.exact_pair_slot(owner, element[1:]) or
+                self.external_types.get(element[11:], (None,))[0] != 'class' or
+                'System.Array' in self.types or
+                not self.external_extension_safe((owner, 'external::System.Array'), 'Select')):
+            return None
+        # CLR arrays convert to IEnumerable<T>; there is no implicit
+        # conversion to a different class/struct/queryable sequence.
+        reference = owner, 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + element[1:] + '>'
+        proven = self.framework_select_parameter_reference(
+            call, reference, method, owner, raw, codec, namespaces, require_enumerable_result=True)
+        if not proven:
+            return None
+        name = raw[shape[0].start_byte:shape[0].end_byte].decode(codec).removeprefix('@')
+        existing = self.contextual_parameters.get(selector.id)
+        if existing is not None and existing != (name, proven):
+            return None
+        self.contextual_parameters[selector.id] = name, proven
+        return proven
 
     def bind_data_row_anonymous_selector(self, node, method, owner, raw, codec, aliases, namespaces):
         """Attach the verified DataRow context of an anonymous Select body."""

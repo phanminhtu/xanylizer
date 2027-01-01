@@ -1,0 +1,14 @@
+using System.Data;
+using System.Linq;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run(DataColumn[] columns) {
+            var labels = columns.Select(c => new {
+                Label = c.ColumnName, Valid = c.AllowDBNull
+            }).Where(x => x.Valid)
+              .Select(x => $"{x.Label}");
+            Probe(); // call:probe
+        }
+    }
+}

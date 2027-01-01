@@ -1,0 +1,21 @@
+using System;
+using System.IO;
+namespace N
+{
+    class Widget : Exception {}
+    class Engine
+    {
+        Widget field = new Widget();
+        private bool Expand(Widget value) => true; // target:widget
+        private bool Expand(Stream value) => true; // target:stream
+        void Run()
+        {
+            var target = field;
+            Expand(target); // call:widget
+            Action action = new Action(() => {
+                if (target != null)
+                    Expand(target); // call:widget
+            });
+        }
+    }
+}

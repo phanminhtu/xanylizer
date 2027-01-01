@@ -1,0 +1,13 @@
+using System;
+using System.Linq;
+using System.Reflection;
+namespace N {
+    class Reader {
+        void Probe() {} // target:probe
+        void Run<T>() {
+            var props = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var projected = props.Select(p => new { Key = p.Name, Value = p.Name });
+            Probe(); // call:probe
+        }
+    }
+}

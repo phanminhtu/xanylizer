@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+namespace N {
+public class Table {}
+public class Catalog {
+    public Table this[Type type] => new Table();
+    public string this[string type] => type;
+}
+public static class Registry { public static Catalog Tables {get;} = new Catalog(); }
+public class Reader {
+    private List<T> Read<T>(Table table,string text,Uri[] args) where T:class => null; // target:read
+    public List<T> Read<T>(string text,params Uri[] args) where T:class => null; // target:other
+    public List<T> NoConstraint<T>(string text,params Uri[] args) =>
+        Read<T>( // skip
+            Registry.Tables[typeof(T)],text,args);
+    public List<T> WrongIndexer<T>(string text,params Uri[] args) where T:class =>
+        Read<T>( // skip
+            Registry.Tables["bad"],text,args);
+    public List<T> WrongArray<T>(string text,params Uri[] args) where T:class =>
+        Read<T>( // skip
+            Registry.Tables[typeof(T)],text,args[0]);
+}
+}

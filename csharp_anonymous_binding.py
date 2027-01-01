@@ -153,6 +153,260 @@ def static_byte_vector_scalar(node, method, owner, raw, codec, bindings, aliases
                                                      namespaces) else None
 
 
+def static_reflection_string_scalar(node, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Exact static string encoding of a proved string, including reflected object text."""
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    from csharp_scalar_binding import scalar_signature
+
+    def plain_call(call, name):
+        if not call or call.type != 'invocation_expression' or call.has_error:
+            return None
+        function, args = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+        member = function.child_by_field_name('name') if function and function.type == 'member_access_expression' else None
+        if not member or member.type != 'identifier' or spelling(member) != name or not args:
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if len(rows) != 1 or rows[0].type != 'argument' or rows[0].child_by_field_name('name'):
+            return None
+        values = [c for c in rows[0].children if c.type != 'comment']
+        receiver = function.child_by_field_name('expression')
+        return (receiver, values[0]) if receiver and len(values) == 1 and values[0].is_named else None
+
+    def spelling(part):
+        return raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') if part else None
+
+    def exact_group(typename, member, expected):
+        info = bindings.external_types.get(typename)
+        if (not info or typename in bindings.types or info[0] != 'class' or member not in info[2] or len(info) <= 37 or
+                not isinstance(info[37], dict)):
+            return False
+        rows = info[37].get(member, ())
+        return (isinstance(rows, (tuple,list)) and len(rows) == len(expected) and
+                all(isinstance(row,(tuple,list)) and len(row)==3 and type(row[0]) is int and
+                    isinstance(row[1],str) and isinstance(row[2],(tuple,list)) and
+                    all(isinstance(item,str) for item in row[2]) for row in rows) and
+                {(arity, result, tuple(formals)) for arity, result, formals in rows} == expected)
+
+    call = plain_call(node, 'UrlEncode')
+    if not call or not extension_context:
+        return None
+    qualifier, operand = call
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(qualifier, method, raw, codec)
+    name = spelling(qualifier)
+    if (qualifier.type != 'identifier' or lexical is None or scoped is None or name in lexical | scoped or
+            bindings.static_imports(method) or bindings.receiver(qualifier, method, owner, raw, codec, aliases) or
+            not bindings.unshadowed_qualifier(owner, name, require_type_name=False) or
+            bindings.value_type(qualifier, raw, codec, owner, method, aliases) != '@external::System.Web.HttpUtility' or
+            not exact_group('System.Web.HttpUtility','UrlEncode',{
+                (0,'#string',('#string',)), (0,'#string',('#string','System.Text.Encoding')),
+                (0,'#string',('#byte[]',)), (0,'#string',('#byte[]','#int','#int'))})):
+        return None
+    if primitive_receiver(operand, method, owner, raw, codec, bindings, aliases, extension_context) == 'string':
+        return 'string'
+    if operand.type != 'conditional_access_expression':
+        return None
+    condition = operand.child_by_field_name('condition')
+    parts = [c for c in operand.named_children if c != condition and c.type != 'comment']
+    if len(parts) != 1 or parts[0].type != 'invocation_expression':
+        return None
+    function, args = parts[0].child_by_field_name('function'), parts[0].child_by_field_name('arguments')
+    member = function.child_by_field_name('name') if function and function.type == 'member_binding_expression' else None
+    if not member or spelling(member) != 'ToString' or not args or any(c.type != 'comment' for c in args.named_children):
+        return None
+    call = plain_call(condition, 'GetValue')
+    if not call:
+        return None
+    receiver, value = call
+    # This conditional-access shape is only legal and statically typed if
+    # the reflected argument is an ordinary caller generic slot (boxing).
+    if receiver.type != 'identifier' or value.type != 'identifier' or method.type != 'method_declaration':
+        return None
+    selector = node
+    while selector and selector != method and selector.type != 'lambda_expression':
+        selector = selector.parent
+    if not selector or selector == method or bindings.contextual_parameters.get(selector.id) != (
+            spelling(receiver), (owner, 'external::System.Reflection.PropertyInfo')):
+        return None
+    signature = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                                bindings=bindings, owner=owner, aliases=aliases)
+    captured = spelling(value)
+    scope = anonymous_shadows(value, method, raw, codec)
+    if (not signature or signature.generic_arity != 1 or signature.constraints or signature.params or
+            any(signature.modes) or scope is None or captured in scope or captured not in signature.names or
+            signature[signature.names.index(captured)] != '~0'):
+        return None
+    if not exact_group('System.Reflection.PropertyInfo','GetValue',{
+            (0,'#object',('#object',)), (0,'#object',('#object','#object[]')),
+            (0,'#object',('#object','System.Reflection.BindingFlags','System.Reflection.Binder','#object[]','System.Globalization.CultureInfo'))}):
+        return None
+    obj = bindings.external_types.get('System.Object')
+    member_info = bindings.external_types.get('System.Reflection.MemberInfo')
+    if (not obj or obj[0] != 'class' or obj[1] or 'System.Object' in bindings.types or
+            len(obj) <= 11 or obj[11].get('ToString') is None or
+            obj[11]['ToString'][0] != 'string' or [tuple(s) for s in obj[11]['ToString'][1]] != [()] or
+            not member_info or member_info[0] != 'class' or member_info[1][:1] != ('System.Object',) or
+            'System.Reflection.MemberInfo' in bindings.types or any('GetValue' in i[2] for i in (obj,member_info))):
+        return None
+    return 'string'
+
+
+def framework_anonymous_enumerable_call(node, operation, method, bindings, namespaces):
+    """Check the exact framework operation on an IEnumerable of an anonymous shape.
+
+    The element's nominal CLR name does not exist in source. Check the
+    generic receiver definition and every visible competing signature
+    instead of inventing a stand-in element type.
+    """
+    tick = chr(96)
+    enumerable = 'System.Collections.Generic.IEnumerable' + tick + '1'
+    row_collection = 'System.Data.EnumerableRowCollection' + tick + '1'
+    typed = 'System.Data.TypedTableBase' + tick + '1'
+    parallel = 'System.Linq.ParallelQuery' + tick + '1'
+    queryable = 'System.Linq.IQueryable' + tick + '1'
+    immutable = 'System.Collections.Immutable.ImmutableArray' + tick + '1'
+    ancestor = bindings.grouped_linq_ancestry(enumerable)
+    if (not ancestor or any(bindings.external_types[name][0] != 'interface' or
+                           operation in bindings.external_types[name][2] for name in ancestor) or
+            ancestor != {enumerable, 'System.Collections.IEnumerable'}):
+        return False
+    if operation == 'Where':
+        arity, result_slot, output = 1, '$0', '#bool'
+    elif operation == 'Select':
+        arity, result_slot, output = 2, '$1', '$1'
+    else:
+        return False
+    fn2 = 'System.Func' + tick + '2<$0,' + output + '>'
+    fn3 = 'System.Func' + tick + '3<$0,#int,' + output + '>'
+    expr = 'System.Linq.Expressions.Expression' + tick + '1'
+    def signature(source, result, fn):
+        return arity, result + '<' + result_slot + '>', (source + '<$0>', fn)
+    expected = {
+        'System.Data.EnumerableRowCollectionExtensions': (signature(row_collection, row_collection, fn2),),
+        'System.Data.TypedTableBaseExtensions': (signature(typed, row_collection, fn2),),
+        'System.Linq.Enumerable': (signature(enumerable, enumerable, fn2), signature(enumerable, enumerable, fn3)),
+        'System.Linq.ParallelEnumerable': (signature(parallel, parallel, fn2), signature(parallel, parallel, fn3)),
+        'System.Linq.Queryable': (signature(queryable, queryable, expr + '<' + fn2 + '>'),
+                                  signature(queryable, queryable, expr + '<' + fn3 + '>')),
+        'System.Linq.ImmutableArrayExtensions': (signature(immutable, enumerable, fn2),),
+    }
+    candidates = bindings.framework_extension_candidates(operation, node, method, namespaces, expected)
+    if not candidates or 'System.Linq.Enumerable' not in candidates:
+        return False
+    alternatives = {
+        'System.Linq.Queryable': (queryable, 'interface'),
+        'System.Linq.ParallelEnumerable': (parallel, 'class'),
+        'System.Data.EnumerableRowCollectionExtensions': (row_collection, 'class'),
+        'System.Data.TypedTableBaseExtensions': (typed, 'class'),
+        'System.Linq.ImmutableArrayExtensions': (immutable, 'struct'),
+    }
+    return not any(definition in ancestor or definition in bindings.types or
+                   bindings.external_types.get(definition, (None,))[0] != kind
+                   for declaring, (definition, kind) in alternatives.items() if declaring in candidates)
+
+
+def framework_anonymous_array_pipeline(node, properties, method, owner, raw, codec, bindings, aliases, extension_context):
+    """Direct anonymous projection -> boolean Where -> interpolating Select.
+
+    Each callback uses its own lexical parameter. Record only declared
+    properties and a verified scalar extension predicate, never infer an
+    anonymous declaration or callback from the property names alone.
+    """
+    from csharp_extension_binding import cli_extension_absent
+    if not extension_context:
+        return None
+    extensions, namespaces = extension_context
+    if (not extensions.global_scope_complete or extensions.static_import or
+            not bindings.source_extension_inventory_complete):
+        return None
+
+    def outer_call(call, operation):
+        access = call.parent if call else None
+        outer = access.parent if access and access.type == 'member_access_expression' else None
+        found = bindings.grouped_linq_call(outer, operation, 1, raw, codec)
+        return (outer, found[1][0]) if found and found[0] == call else None
+
+    def spelling(part):
+        return raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') if part else None
+
+    def read(expression, parameter):
+        if not expression or expression.type != 'member_access_expression' or expression.has_error:
+            return None
+        receiver, member = expression.child_by_field_name('expression'), expression.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or spelling(receiver) != spelling(parameter) or not member or member.type != 'identifier':
+            return None
+        return next(((name, value, member) for name, value, _, _ in properties
+                     if name == spelling(member) and value in PRIMITIVES), None)
+
+    selector = node.parent
+    argument = selector.parent if selector else None
+    args = argument.parent if argument and argument.type == 'argument' else None
+    projection = args.parent if args and args.type == 'argument_list' else None
+    first = outer_call(projection, 'Where')
+    if not first:
+        return None
+    where, test = first
+    second = outer_call(where, 'Select')
+    if not second or not bindings.bind_external_array_anonymous_selector(
+            node, method, owner, raw, codec, aliases, namespaces):
+        return None
+    predicate = bindings.grouped_linq_lambda(test)
+    if not predicate or not framework_anonymous_enumerable_call(where, 'Where', method, bindings, namespaces):
+        return None
+    parameter, body = predicate
+    target = None
+    direct = read(body, parameter)
+    if direct and direct[1] == 'bool':
+        predicate_read = direct
+    elif body.type == 'invocation_expression':
+        fn, args = body.child_by_field_name('function'), body.child_by_field_name('arguments')
+        if not fn or fn.type != 'member_access_expression' or not args or any(c.type != 'comment' for c in args.named_children):
+            return None
+        member = fn.child_by_field_name('name')
+        predicate_read = read(fn.child_by_field_name('expression'), parameter)
+        if not member or member.type != 'identifier' or not predicate_read:
+            return None
+        # A complete scalar extension group with no CLR instance or
+        # imported CLI extension collision. Use the normal overload resolver.
+        name = spelling(member)
+        kind = predicate_read[1]
+        if (kind != 'string' or 'System.String' in bindings.types or 'System.Object' in bindings.types or
+                not bindings.external_extension_safe((owner,'external::System.String'), name) or
+                not cli_extension_absent(name, bindings, namespaces)):
+            return None
+        rows = [row for row in extensions.methods.get(name, ()) if row[0] in namespaces]
+        if len(rows) != 1:
+            return None
+        signature = rows[0][10]
+        if (not signature or list(signature) not in (['object'], ['string']) or signature.generic_arity or
+                signature.params or any(signature.modes) or any(signature.optional)):
+            return None
+        selected = extensions.resolve(name, kind, 0, namespaces, [], bindings=bindings, require_applicable=True)
+        if selected != rows[0][1] or extensions.scalar_returns.get(selected) != 'bool':
+            return None
+        target = body, member, selected
+    else:
+        return None
+    select, selector = second
+    shape = bindings.grouped_linq_lambda(selector)
+    if not shape or not framework_anonymous_enumerable_call(select, 'Select', method, bindings, namespaces):
+        return None
+    parameter, body = shape
+    if body.type != 'interpolated_string_expression' or body.has_error:
+        return None
+    reads = [predicate_read]
+    for part in body.named_children:
+        if part.type in ('interpolation_start', 'string_content'):
+            continue
+        if part.type != 'interpolation':
+            return None
+        values = [c for c in part.named_children if c.type not in ('interpolation_brace','comment')]
+        item = read(values[0], parameter) if len(values) == 1 else None
+        if not item:
+            return None
+        reads.append(item)
+    return (reads, target) if len(reads) > 1 else None
+
+
 def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, extension_context=None, depth=0):
     """Return a display key and property anchors, or no proof for the entire shape.
 
@@ -166,7 +420,8 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
     cache[node.id] = None
     grouped_values = {}
     if extension_context:
-        if not bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1]):
+        if (not bindings.bind_data_row_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1]) and
+                not bindings.bind_external_array_anonymous_selector(node, method, owner, raw, codec, aliases, extension_context[1])):
             grouped_values = bindings.framework_grouped_anonymous_values(
                 node, method, owner, raw, codec, aliases, extension_context[1]) or {}
 
@@ -194,6 +449,9 @@ def anonymous_shape(node, method, owner, raw, codec, bindings, aliases, cache, e
                                                              aliases, extension_context[1])
             if field:
                 return named_display_type(field, owner, bindings)
+        static = static_reflection_string_scalar(expression, method, owner, raw, codec, bindings, aliases, extension_context)
+        if static:
+            return static
         static = static_byte_vector_scalar(expression, method, owner, raw, codec, bindings, aliases, extension_context)
         if static:
             return static

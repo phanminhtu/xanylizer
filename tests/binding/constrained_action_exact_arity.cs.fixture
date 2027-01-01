@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using E;
+namespace N {
+    public enum Mode { One }
+    public class Base {
+        public string Render(Mode mode) => ""; // target:render
+        public void Render(ref StringBuilder sb, Mode mode) { sb.Append(Render(mode)); } // target:refRender
+    }
+    public static class Pipeline {
+        public static string Run<T>(this IEnumerable<T> items, Mode Mode) where T : Base {
+            string result = "";
+            items.Visit(item => result += item.Render(Mode)); // call:visit,render
+            return result;
+        }
+    }
+}
+namespace E {
+    static class Ext {
+        public static void Visit<T>(this IEnumerable<T> items, Action<T> action) {} // target:visit
+        public static void Visit<T>(this T[] items, Action<T> action) {}
+        public static void Visit<T>(this List<T> items, Action<T> action) {}
+    }
+}

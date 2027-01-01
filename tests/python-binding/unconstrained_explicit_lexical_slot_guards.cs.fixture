@@ -1,0 +1,16 @@
+namespace N {
+public static class Reader {
+    private class Result { public string Name {get;set;} } // target:name
+    private static Result Parse<T>(string input) where T:class => new Result(); // target:parse
+    public static string NoConstraint<T>(string input) {
+        var result = Parse<T>(input); // skip
+        return result.Name; // skip
+    }
+    private static Result Other<T>(string input) => new Result(); // target:other
+    private static Result Other<T>(object input) => new Result();
+    public static string Ambiguous<T>(string input) {
+        var result = Other<T>(input); // skip
+        return result.Name; // skip
+    }
+}
+}

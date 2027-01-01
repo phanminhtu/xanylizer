@@ -1,0 +1,17 @@
+namespace N {
+public static class Reader {
+    private class Result {
+        public string Name {get;set;} // target:name
+        public string Text {get;set;} // target:text
+    }
+    public static string Read<T>(string input) {
+        var result = Parse<T>(input); // call:parse
+        return result.Name + result.Text; // read:name,text
+    }
+    private static Result Parse<T>(string input) => new Result(); // target:parse
+}
+public class Container<T> where T:Container<T>,new() {
+    public static T Read(string input) => Load<T>(input); // call:load
+    public static T Load<T>(string input) => default(T); // target:load
+}
+}

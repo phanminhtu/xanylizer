@@ -85,7 +85,15 @@ def open_external_parameter(node, raw, codec, bindings, owner, context, aliases,
     if bindings.scoped_type(spelling, owner, context, len(parts)):
         return None
     definition = bindings.scoped_type(spelling, owner, context, len(parts), external=True)
-    if not definition or bindings.external_types[definition][0] != 'class':
+    if not definition:
+        return None
+    kind = bindings.external_types[definition][0]
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    # Admit only the exact open, single-slot framework sequence interface;
+    # arbitrary interfaces and nested open interface templates stay opaque.
+    if kind != 'class' and not (definition == enumerable and kind == 'interface' and
+                                len(parts) == 1 and parts[0].type == 'identifier' and
+                                text(parts[0], raw, codec).removeprefix('@') in generic_names):
         return None
     values, has_parameter = [], False
     for part in parts:
@@ -648,7 +656,12 @@ def open_caller_parameter(node, method, raw, codec, bindings, owner, aliases, sl
     parameters = method.child_by_field_name('parameters')
     matches = [p for p in parameters.named_children if p.type == 'parameter' and
                (n := p.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == name] if parameters else []
-    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+    if len(matches) != 1:
+        return None
+    modifiers = [text(c, raw, codec) for c in matches[0].named_children if c.type == 'modifier']
+    first = next((p for p in parameters.named_children if p.type == 'parameter'), None)
+    if modifiers and not (modifiers == ['this'] and matches[0] == first and
+                          any(c.type == 'modifier' and text(c, raw, codec) == 'static' for c in method.named_children)):
         return None
     kind = matches[0].child_by_field_name('type')
     value = open_external_parameter(kind, raw, codec, bindings, owner, method, aliases, [slot]) if kind else None
@@ -690,6 +703,17 @@ def open_caller_external_class_chain(value, bindings):
             return seen if not info[1] else None
         name = info[1][0] if info[1] else None
     return None
+
+
+def exact_open_sequence_identity(value, bindings):
+    """A verified exact open IEnumerable<method-slot-0> identity."""
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    info = bindings.external_types.get(enumerable)
+    parent = bindings.external_types.get('System.Collections.IEnumerable')
+    return bool(value == '@external::' + enumerable + '<#~0>' and
+                info and info[0] == 'interface' and tuple(info[1]) == ('System.Collections.IEnumerable',) and
+                parent and parent[0] == 'interface' and not parent[1] and
+                enumerable not in bindings.types and 'System.Collections.IEnumerable' not in bindings.types)
 
 
 def open_caller_nominal_result(node, method, raw, codec, bindings, owner, aliases, slot):
@@ -793,7 +817,8 @@ def implicit_open_caller_argument(invocation, method, raw, codec, bindings, owne
     if len(parts) != 1 or parts[0].type != 'identifier':
         return None
     value = open_caller_parameter(parts[0], method, raw, codec, bindings, owner, aliases, text(slots[0], raw, codec))
-    if not value or value.count('#~0') != 1 or not open_caller_external_class_chain(value, bindings):
+    if not value or value.count('#~0') != 1 or not (
+            open_caller_external_class_chain(value, bindings) or exact_open_sequence_identity(value, bindings)):
         return None
     result = ScalarArguments([value], [None])
     result.implicit_open_caller = True
@@ -1078,6 +1103,135 @@ def open_constructor_caller_argument(invocation, method, raw, codec, bindings, o
     return values
 
 
+def unconstrained_explicit_lexical_slot_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """An unconstrained own generic static target with an exact lexical T slot."""
+    from csharp_receiver_binding import local_names, anonymous_shadows, possible_shadows, static_scope
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type != 'generic_name' or invocation.has_error or method.has_error or
+            method.type != 'method_declaration' or owner not in bindings.classes or '+' in owner or
+            owner in bindings.base_types or owner in bindings.incomplete_type_bases or
+            not static_scope(method, raw, codec) or bindings.static_imports(method)):
+        return None
+    identifier = next((c for c in function.named_children if c.type == 'identifier'), None)
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+    method_slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    slots = [text(slot, raw, codec) for slot in method_slots if slot] if generic else list(bindings.type_parameters.get(owner, ()))
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (not identifier or len(slots) != 1 or len(actual) != 1 or actual[0].type != 'identifier' or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', slots[0]) or text(actual[0], raw, codec) != slots[0]):
+        return None
+    spelling = text(identifier, raw, codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if (lexical is None or scoped is None or spelling in lexical or spelling in scoped or
+            spelling in possible_shadows(method, raw, codec) or slots[0] in scoped):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [c for c in rows[0].children if c.type != 'comment'] if len(rows) == 1 and rows[0].type == 'argument' else []
+    if len(operands) != 1 or operands[0].type != 'identifier':
+        return None
+    operand = operands[0]
+    parameter = text(operand, raw, codec).removeprefix('@')
+    parameters = method.child_by_field_name('parameters')
+    matches = [p for p in parameters.named_children if p.type == 'parameter' and (n := p.child_by_field_name('name')) and
+               text(n, raw, codec).removeprefix('@') == parameter] if parameters else []
+    if len(matches) != 1 or any(c.type == 'modifier' for c in matches[0].named_children):
+        return None
+    value = value_type(matches[0].child_by_field_name('type'), raw, codec, bindings, owner, method, aliases)
+    receiver = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+    if value not in SCALAR_TYPES | {'object'} or not reference or reference[1] != '#' + value:
+        return None
+    group = bindings.generic_source_methods.get((owner, spelling), ())
+    if len(group) != 1 or (owner, spelling) in bindings.members or (owner, spelling) in bindings.nested_names:
+        return None
+    arity, bounds, signature, _, _, static = group[0]
+    if (arity != 1 or not static or not signature or signature.constraints or signature.params or
+            any(signature.modes) or list(signature) != [value]):
+        return None
+    result = ScalarArguments([value], [None], ('!caller',))
+    result.caller_generic_constraint = (0, None, False)
+    result.caller_generic_owner = owner
+    return result
+
+
+def declared_params_forwarding_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Normal-form forwarding of a declared external class params vector."""
+    from csharp_receiver_binding import local_names, anonymous_shadows, possible_shadows
+    function = invocation.child_by_field_name('function')
+    if (not function or function.type not in ('identifier', 'generic_name') or
+            invocation.has_error or method.has_error or method.type != 'method_declaration' or
+            owner not in bindings.classes or owner in bindings.incomplete_type_bases):
+        return None
+    name = function if function.type == 'identifier' else next((c for c in function.named_children if c.type == 'identifier'), None)
+    if not name:
+        return None
+    spelling = text(name, raw, codec).removeprefix('@')
+    lexical, scoped = local_names(method, raw, codec), anonymous_shadows(invocation, method, raw, codec)
+    if (lexical is None or scoped is None or spelling in lexical or spelling in scoped or
+            spelling in possible_shadows(method, raw, codec) or bindings.static_imports(method)):
+        return None
+    current = invocation.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'for_statement', 'foreach_statement', 'using_statement', 'catch_clause', 'query_expression'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    caller = scalar_signature(method, raw, codec, allow_static=True, allow_generic=True,
+                              bindings=bindings, owner=owner, aliases=aliases, allow_constraints=True)
+    if (not caller or not caller.params or any(caller.modes) or len(caller) != 2 or caller[0] != 'string' or
+            not caller[1].startswith('@external::') or not caller[1].endswith('[]') or
+            not bindings.exact_pair_slot(owner, caller[1][1:-2]) or
+            bindings.external_types.get(caller[1][11:-2], (None,))[0] != 'class'):
+        return None
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    operands = [[c for c in row.children if c.type != 'comment'] for row in rows if row.type == 'argument']
+    if len(rows) != len(operands) or len(rows) not in (2, 3) or any(len(parts) != 1 for parts in operands):
+        return None
+    for parts, parameter, kind in zip(operands[-2:], caller.names, caller):
+        operand = parts[0]
+        if operand.type != 'identifier' or text(operand, raw, codec).removeprefix('@') != parameter:
+            return None
+        receiver = bindings.receiver(operand, method, owner, raw, codec, aliases or {})
+        reference = bindings.receiver_reference(receiver, owner) if receiver and receiver[0] == 'type' else None
+        if not reference or reference[1] != ('#string' if kind == 'string' else kind[1:]):
+            return None
+    if function.type == 'identifier':
+        return ScalarArguments(list(caller), [None, None]) if len(rows) == 2 else None
+    generic = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    actuals = next((c for c in function.named_children if c.type == 'type_argument_list'), None)
+    slots = [p.child_by_field_name('name') for p in generic.named_children if p.type == 'type_parameter'] if generic else []
+    actual = [c for c in actuals.named_children if c.type != 'comment'] if actuals else []
+    if (caller.constraints != [(0, 'class', False)] or len(slots) != 1 or not slots[0] or len(actual) != 1 or
+            actual[0].type != 'identifier' or text(actual[0], raw, codec) != text(slots[0], raw, codec) or
+            not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', text(slots[0], raw, codec)) or
+            len(rows) != 3 or operands[0][0].type != 'element_access_expression'):
+        return None
+    result = bindings.source_indexer_result_reference(operands[0][0], method, owner, raw, codec, aliases or {})
+    target = bindings.resolve(result)
+    if (target not in bindings.classes or bindings.type_parameters.get(target) or chr(96) in target or
+            not result or any(c in result[1] for c in ('!', '~', '?', '<', '[', chr(96)))):
+        return None
+    values = ScalarArguments(['@global::' + target.replace('+', '.'), *caller], [None, None, None], ('!caller',))
+    values.caller_generic_constraint = caller.constraints[0]
+    values.caller_generic_owner = owner
+    values.caller_generic_array = True
+    return values
+
+
+
 def open_caller_generic_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Bind an explicit single caller slot without pretending it is a concrete type."""
     function = invocation.child_by_field_name('function')
@@ -1354,6 +1508,161 @@ def own_class_slot_arguments(invocation, method, raw, codec, bindings, owner, al
     return result
 
 
+def exact_captured_source_alias_argument(invocation, method, raw, codec, bindings, owner, aliases):
+    """One implicit alias of a proved closed source value captured in an ordinary lambda."""
+    from csharp_receiver_binding import anonymous_shadows, local_names
+    if (not bindings or owner not in bindings.classes or method.type != 'method_declaration' or
+            method.has_error or invocation.has_error or bindings.global_var_alias or
+            'var' in bindings.simple_type_names or any('var' in scope for scope in (aliases or {}).values())):
+        return None
+    function = invocation.child_by_field_name('function')
+    arguments = invocation.child_by_field_name('arguments')
+    rows = [c for c in arguments.named_children if c.type != 'comment'] if arguments else []
+    if not function or function.type != 'identifier' or len(rows) != 1 or rows[0].type != 'argument':
+        return None
+    operands = [c for c in rows[0].children if c.type != 'comment']
+    if len(operands) != 1 or operands[0].type != 'identifier':
+        return None
+    operand = operands[0]
+    name, spelling = text(function, raw, codec).removeprefix('@'), text(operand, raw, codec).removeprefix('@')
+    body = method.child_by_field_name('body')
+    if not body or body.type != 'block':
+        return None
+    current, lambda_ = invocation.parent, None
+    while current and current != method:
+        if current.type in ('anonymous_method_expression', 'local_function_statement', 'query_expression',
+                            'switch_statement', 'for_statement', 'foreach_statement', 'using_statement',
+                            'catch_clause', 'labeled_statement'):
+            return None
+        if current.type == 'lambda_expression':
+            if lambda_ is not None or any(c.type == 'modifier' and text(c, raw, codec) == 'static'
+                                         for c in current.named_children):
+                return None
+            lambda_ = current
+        elif lambda_ is not None and current.type == 'block' and current != body:
+            return None
+        current = current.parent
+    if current != method or lambda_ is None:
+        return None
+    class_body = method.parent
+    own_group = [node for node in class_body.named_children if node.type == 'method_declaration' and
+                 (n := node.child_by_field_name('name')) and text(n, raw, codec).removeprefix('@') == name]
+    names = local_names(body, raw, codec)
+    if not own_group or names is None or name in names:
+        return None
+    shadows = anonymous_shadows(operand, method, raw, codec)
+    call_shadows = anonymous_shadows(function, method, raw, codec)
+    entry = bindings.local_declarations(body, raw, codec).get(spelling)
+    if shadows is None or spelling in shadows or call_shadows is None or name in call_shadows or not entry:
+        return None
+    statement, declaration, variables, variable = entry
+    kind, var_name = declaration.child_by_field_name('type'), variable.child_by_field_name('name')
+    initializer = [c for c in variable.named_children if c != var_name and c.type != 'comment']
+    if (statement.end_byte > lambda_.start_byte or len(variables) != 1 or not kind or kind.type != 'implicit_type' or
+            len(initializer) != 1 or initializer[0].type != 'identifier' or
+            any(c.type not in ('variable_declaration', ';', 'comment') for c in statement.children)):
+        return None
+    root = bindings.receiver(initializer[0], method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference:
+        value = bindings.linq_source_member_value(initializer[0], method, owner, raw, codec, aliases or {})
+        reference = (owner, value[1:]) if value and value.startswith('@global::') else None
+    target = bindings.resolve(reference) if reference else None
+    if target not in bindings.classes or chr(96) in target or not reference or any(c in reference[1] for c in ('<', '!', '~', '?', '[')):
+        return None
+    result = ScalarArguments(['@global::' + target.replace('+', '.')], [None])
+    result.captured_source_alias = owner
+    return result
+
+
+def switch_ref_field_arguments(invocation, method, raw, codec, bindings, owner, aliases):
+    """Direct switch case, explicit initialized local and mutable source fields passed by ref."""
+    from csharp_receiver_binding import local_names, static_scope
+    args = invocation.child_by_field_name('arguments')
+    rows = [c for c in args.named_children if c.type != 'comment'] if args else []
+    if len(rows) < 2 or not all(c.type == 'argument' and any(p.type == 'ref' for p in c.children) for c in rows):
+        return None
+    if (method.type != 'method_declaration' or method.has_error or invocation.has_error or
+            static_scope(method, raw, codec) or owner not in bindings.classes):
+        return None
+    statement = invocation.parent
+    scope = statement.parent if statement and statement.type == 'expression_statement' else None
+    if not scope or scope.type != 'switch_section' or scope.has_error:
+        return None
+    current = scope.parent
+    while current and current != method:
+        if current.type in ('lambda_expression', 'anonymous_method_expression', 'local_function_statement',
+                            'query_expression', 'switch_section'):
+            return None
+        current = current.parent
+    if current != method:
+        return None
+    function = invocation.child_by_field_name('function')
+    instance = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+    if not instance or instance.type != 'identifier':
+        return None
+    root = bindings.receiver(instance, method, owner, raw, codec, aliases or {})
+    reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    target = bindings.resolve(reference) if reference else None
+    if target not in bindings.classes or bindings.type_parameters.get(target):
+        return None
+    names = local_names(method, raw, codec)
+    if names is None:
+        return None
+    values, found_local, found_field = [], False, False
+    for row in rows:
+        children = [c for c in row.children if c.type != 'comment']
+        if len(children) != 2 or children[0].type != 'ref' or children[1].type != 'identifier':
+            return None
+        operand = children[1]
+        spelling = text(operand, raw, codec).removeprefix('@')
+        entry = bindings.local_declarations(scope, raw, codec).get(spelling)
+        if entry:
+            decl_stmt, declaration, variables, variable = entry
+            kind = declaration.child_by_field_name('type')
+            n = variable.child_by_field_name('name')
+            if (decl_stmt.end_byte > statement.start_byte or len(variables) != 1 or not kind or
+                    kind.type == 'implicit_type' or
+                    any(c.type not in ('variable_declaration',';', 'comment') for c in decl_stmt.children) or
+                    not any(c != n and c.type != 'comment' for c in variable.named_children)):
+                return None
+            value = value_type(kind, raw, codec, bindings, owner, method, aliases)
+            if value not in SCALAR_TYPES | {'object'}:
+                return None
+            found_local = True
+        else:
+            if spelling in names:
+                return None
+            declaring, seen, value = owner, set(), None
+            while declaring in bindings.classes and declaring not in seen:
+                seen.add(declaring)
+                key = declaring, spelling
+                if key in bindings.scalar_members:
+                    field = bindings.mutable_instance_fields.get(key)
+                    if not field or declaring != owner and not field[1]:
+                        return None
+                    candidate = field[0]
+                    if candidate in SCALAR_TYPES | {'object'}:
+                        value = candidate
+                    elif (candidate.startswith('@external::') and candidate[11:] not in bindings.types and
+                          bindings.external_types.get(candidate[11:], (None,))[0] == 'struct'):
+                        value = candidate
+                    break
+                if (key in bindings.method_returns or key in bindings.nested_names or key in bindings.static_member_types or
+                        declaring in bindings.incomplete_type_bases or bindings.type_parameters.get(declaring)):
+                    return None
+                declaring = bindings.resolve(bindings.bases.get(declaring), base=True)
+            if value is None:
+                return None
+            found_field = True
+        values.append(value)
+    if not found_local or not found_field:
+        return None
+    result = ScalarArguments(values, [None] * len(values), [], ['ref'] * len(values))
+    result.switch_ref_fields = True
+    return result
+
+
 def own_fixed_capture_arguments(invocation, method, raw, codec, bindings, owner, aliases):
     """Identity types of ordinary captured locals/parameters in one lexical lambda."""
     from csharp_receiver_binding import anonymous_shadows, local_names
@@ -1525,6 +1834,8 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
             return list(proved)
     if (bindings and owner and contextual_pair is None and inferred_out is None and
             extension_context is None and (open_values := (open_caller_generic_arguments(
+                invocation, method, raw, codec, bindings, owner, aliases) or unconstrained_explicit_lexical_slot_argument(
+                invocation, method, raw, codec, bindings, owner, aliases) or declared_params_forwarding_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases) or open_constructor_caller_argument(
                 invocation, method, raw, codec, bindings, owner, aliases) or explicit_open_caller_forwarding(
                 invocation, method, raw, codec, bindings, owner, aliases) or exact_open_caller_single_argument(
@@ -1533,6 +1844,10 @@ def scalar_arguments(invocation, method, raw, codec, bindings=None, owner=None, 
                 invocation, method, raw, codec, bindings, owner, aliases) or own_class_slot_arguments(
                 invocation, method, raw, codec, bindings, owner, aliases))) is not None):
         return open_values
+    if bindings and owner and contextual_pair is None and inferred_out is None and extension_context is None:
+        captured_alias = exact_captured_source_alias_argument(invocation, method, raw, codec, bindings, owner, aliases)
+        if captured_alias is not None:
+            return captured_alias
     parameters = method.child_by_field_name('parameters')
     parameter_types, parameter_names = {}, set()
     first_parameter = next((c for c in parameters.named_children if c.type == 'parameter'), None) if parameters else None
@@ -2867,6 +3182,73 @@ def exact_closed_generic_class_identity_winner(arguments, targets, signatures, b
     return exact[0] if len(exact) == 1 else None
 
 
+def exact_closed_source_external_base_identity_winner(arguments, targets, signatures, bindings):
+    """An exact source class argument beats a different closed nominal formal.
+
+    Complete non-generic class ancestry is required; ordinary one-slot
+    overloads only. This does not decide any nonidentity conversion.
+    """
+    if (not bindings or not arguments or len(arguments) != 1 or any(getattr(arguments, 'names', ())) or
+            any(getattr(arguments, 'modes', ())) or getattr(arguments, 'type_arguments', ())):
+        return None
+    value = arguments[0]
+    if not value.startswith('@global::') or any(c in value for c in ('<', '!', '~', '?', '[')):
+        return None
+    actual = bindings.resolve(('', value[1:]))
+    if not actual or actual not in bindings.classes or chr(96) in actual:
+        return None
+    seen, current, external = set(), actual, None
+    while current:
+        if current in seen or current not in bindings.classes or chr(96) in current or current in bindings.incomplete_type_bases:
+            return None
+        seen.add(current)
+        if current not in bindings.base_types:
+            break
+        base = bindings.bases.get(current)
+        if base and base[1].startswith('external::') and not any(c in base[1] for c in ('<', '!', '~', '?', '[')):
+            external = base[1][10:]
+            break
+        current = bindings.resolve(base, base=True)
+        if not current:
+            return None
+    if external is None:
+        return None
+    while external:
+        if external in seen or external in bindings.types or chr(96) in external:
+            return None
+        seen.add(external)
+        info = bindings.external_types.get(external)
+        if not info or info[0] != 'class':
+            return None
+        if external == 'System.Object':
+            if info[1]:
+                return None
+            break
+        external = info[1][0] if info[1] else None
+        if not external:
+            return None
+    exact = []
+    for target in targets:
+        sig = signatures.get(target)
+        if (not isinstance(sig, ScalarSignature) or len(sig) != 1 or sig.generic_arity or sig.params or
+                sig.constraints or any(sig.modes) or any(sig.optional)):
+            return None
+        formal = sig[0]
+        if formal.startswith('@global::'):
+            typ = bindings.resolve(('', formal[1:]))
+            if typ not in bindings.classes or not typ or chr(96) in typ:
+                return None
+        elif formal.startswith('@external::'):
+            typ = formal[11:]
+            if typ in bindings.types or chr(96) in typ or bindings.external_types.get(typ, (None,))[0] != 'class':
+                return None
+        else:
+            return None
+        if formal == value:
+            exact.append(target)
+    return exact[0] if len(exact) == 1 else None
+
+
 def exact_source_identity_winner(arguments, targets, signatures, bindings):
     """Exact source class identity against closed nominal conversion competitors."""
     if (not bindings or not arguments or any(getattr(arguments, 'names', ())) or
@@ -2984,7 +3366,7 @@ def select_implicit_open_caller(arguments, targets, signatures, declaring, bindi
                     bindings.type_parameters.get(t) for t in hierarchy)):
             return None
     value = arguments[0]
-    if (not open_caller_external_class_chain(value, bindings) or
+    if (not (open_caller_external_class_chain(value, bindings) or exact_open_sequence_identity(value, bindings)) or
             not bindings.conversion_safe([value, *(t for sig in signatures.values() for t in sig or ())])):
         return None
     exact = []
@@ -3121,6 +3503,17 @@ def exact_open_caller_identity(arguments, targets, signatures, declaring):
 
 
 def select_overload(arguments, targets, signatures, require_scalar=False, bindings=None, receiver=None, declaring=None):
+    if hasattr(arguments, 'captured_source_alias'):
+        if not bindings or declaring != arguments.captured_source_alias or not bindings.conversion_safe([*arguments, *(t for sig in signatures.values() for t in sig or ())]):
+            return None
+        return exact_closed_source_external_base_identity_winner(arguments, targets, signatures, bindings)
+    if getattr(arguments, 'switch_ref_fields', False):
+        if len(targets) != 1:
+            return None
+        sig = signatures.get(targets[0])
+        return targets[0] if (isinstance(sig, ScalarSignature) and not sig.generic_arity and not sig.params and
+                              not sig.constraints and not any(sig.optional) and list(sig) == list(arguments) and
+                              tuple(sig.modes) == tuple(arguments.modes)) else None
     if hasattr(arguments, 'own_class_slot_identity'):
         if (not bindings or declaring != arguments.own_class_slot_identity or len(targets) != 1 or
                 len(arguments) != 1 or any(arguments.names) or any(arguments.modes) or arguments.type_arguments):
@@ -3201,6 +3594,8 @@ def select_overload(arguments, targets, signatures, require_scalar=False, bindin
         identity = exact_closed_generic_class_identity_winner(arguments, targets, signatures, bindings)
     if identity is None:
         identity = exact_source_identity_winner(arguments, targets, signatures, bindings)
+    if identity is None:
+        identity = exact_closed_source_external_base_identity_winner(arguments, targets, signatures, bindings)
     if identity is not None:
         return identity
     def external_conversions_known(types):

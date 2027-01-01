@@ -270,6 +270,7 @@ class ExtensionBindings:
         self.return_only_generic = set()
         self.explicit_nominal_zero_shapes = {}
         self.constrained_sequence_enum_shapes = {}
+        self.open_sequence_scalar_shapes = {}
 
     def global_import(self, spelling):
         if not re.match(r'global\b', spelling):
@@ -460,6 +461,23 @@ class ExtensionBindings:
                     exact_generic_slot(receiver_node, bound[0], 'System.Collections.Generic.IEnumerable' + chr(96) + '1',
                                        method, owner, raw, codec, bindings)):
                 self.constrained_sequence_enum_shapes[location] = bound[1], enum
+        # Exact one-slot unconstrained generic sequence extension with one
+        # ordinary scalar argument. No inference from a method's name.
+        if (bindings and generic and len(rows) == 2 and not params and not by_reference and
+                not method.has_error and 'static' in modifiers and modifiers & {'public', 'internal'} and
+                '+' not in owner and chr(96) not in owner and not any(optional) and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and
+                not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
+                        for c in method.named_children)):
+            slots = [p.child_by_field_name('name') for p in type_parameters.named_children if p.type == 'type_parameter']
+            formal = primitive_type(rows[1].child_by_field_name('type'), raw, codec)
+            enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+            if (len(slots) == 1 and slots[0] and formal in SCALAR_TYPES and
+                    bindings.external_types.get(enumerable, (None,))[0] == 'interface'):
+                slot = raw[slots[0].start_byte:slots[0].end_byte].decode(codec).removeprefix('@')
+                if exact_generic_slot(receiver_node, slot, enumerable, method, owner, raw, codec, bindings):
+                    self.open_sequence_scalar_shapes[location] = formal
         arity = len(full_signature) - 1 if params and full_signature else len(rows) - 1
         required = (sum(not item for item in full_signature.optional[1:]) if params and full_signature
                     else sum(not item for item in optional))
@@ -1871,6 +1889,38 @@ class ExtensionBindings:
                                    require_scalar=True, bindings=bindings)
         return candidates[selected][1] if selected is not None else None
 
+    def open_sequence_scalar_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Infer an extension's generic slot from the exact caller sequence formal."""
+        from csharp_scalar_binding import scalar_arguments
+        function = invocation.child_by_field_name('function')
+        if not function or function.type != 'member_access_expression' or not self.open_sequence_scalar_shapes:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        rows = [row for row in self.methods.get(spelling, ()) if namespaces and row[0] in namespaces]
+        if not any(row[1] in self.open_sequence_scalar_shapes for row in rows):
+            return None
+        if not exact_open_sequence_receiver(invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces, spelling):
+            return None
+        values = scalar_arguments(invocation, method, raw, codec, bindings, owner, aliases)
+        if values is None:
+            # A declared const or other exact primitive local can supply
+            # the scalar argument even when the ordinary binder abstains.
+            values = positional_primitive_arguments(invocation, lambda operand: primitive_receiver(
+                operand, method, owner, raw, codec, bindings, aliases))
+        if (values is None or len(values) != 1 or values[0] not in SCALAR_TYPES or
+                any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or getattr(values, 'type_arguments', ())):
+            return None
+        candidates = []
+        for row in rows:
+            shape = self.open_sequence_scalar_shapes.get(row[1])
+            if shape != values[0]:
+                return None  # An unproved visible overload may participate.
+            candidates.append(row[1])
+        return candidates[0] if len(candidates) == 1 else None
+
     def constrained_sequence_enum_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """A proven List<T> element satisfying the source class constraint and exact enum argument."""
         from csharp_scalar_binding import scalar_arguments
@@ -1917,6 +1967,12 @@ class ExtensionBindings:
                 representative = '@external::' + list_type + '<' + bound[1][1:] + '>'
                 element = bindings.nominal_sequence_element(representative, spelling)
         actual = bindings.resolve((owner, element)) if element and element.startswith('global::') else None
+        if not actual and exact_open_sequence_receiver(invocation, receiver, method, owner, raw, codec,
+                                                      bindings, aliases, namespaces, spelling):
+            bound = single_source_class_constraint(method, owner, raw, codec, bindings, aliases)
+            # Keep the caller's open slot; its exact class constraint entails
+            # the callee constraint without closing T to the class.
+            actual = bindings.resolve(('', bound[1][1:])) if bound else None
         if actual not in bindings.classes:
             return None
         candidates = []
@@ -2641,6 +2697,28 @@ def exact_generic_slot(node, slot, definition, method, owner, raw, codec, bindin
             bindings.scoped_type(prefix, owner, method, 1, external=True) == definition and definition not in bindings.types)
 
 
+def exact_open_sequence_receiver(invocation, receiver, method, owner, raw, codec, bindings, aliases, namespaces, spelling):
+    """Only a declared, unshadowed exact open IEnumerable<T> method formal."""
+    from csharp_scalar_binding import exact_open_sequence_identity
+    from csharp_assembly_types import valid_extension_namespace
+    ext = bindings.extension_bindings
+    if (invocation.has_error or method.has_error or not ext or ext.static_import or not ext.global_scope_complete or
+            not bindings.source_extension_inventory_complete or not namespaces or '' not in namespaces or
+            any(not valid_extension_namespace(scope) for scope in namespaces) or
+            any(imported.split('.')[0] in bindings.global_aliases for imported in ext.imports) or
+            not cli_extension_absent(spelling, bindings, namespaces)):
+        return False
+    generics = next((c for c in method.named_children if c.type == 'type_parameter_list'), None)
+    slots = [p.child_by_field_name('name') for p in generics.named_children if p.type == 'type_parameter'] if generics else []
+    if len(slots) != 1 or not slots[0]:
+        return False
+    slot = raw[slots[0].start_byte:slots[0].end_byte].decode(codec).removeprefix('@')
+    enumerable = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+    return (exact_open_sequence_identity('@external::' + enumerable + '<#~0>', bindings) and
+            bindings.external_extension_safe((owner, 'external::' + enumerable), spelling) and
+            open_formal_parameter(receiver, method, owner, raw, codec, bindings, aliases, slot, enumerable))
+
+
 def open_formal_parameter(node, method, owner, raw, codec, bindings, aliases, slot, definition, lambda_scope=None):
     """An exact declared generic method parameter, not a captured value guess."""
     from csharp_receiver_binding import anonymous_shadows, SCOPED_EXPRESSIONS, scope_shadows
@@ -2686,8 +2764,7 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
     rows = bindings.scalar_result_methods.get(key)
     if (target not in bindings.classes or target in bindings.incomplete_type_bases or
             bindings.type_parameters.get(target) or key in bindings.members or key in bindings.nested_names or
-            not rows or any(row is None or not row[2] and target != owner for row in rows) or
-            not bindings.callback_group_safe(target, name, method)):
+            not rows or not bindings.callback_group_safe(target, name, method)):
         return None
     def capture(part):
         if part.type != 'identifier' or raw[part.start_byte:part.end_byte].decode(codec).removeprefix('@') == parameter:
@@ -2704,6 +2781,15 @@ def constrained_action_member_call(node, name, effective, parameter, method, own
 
     values = positional_literal_arguments(node, raw, codec, capture)
     if values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())):
+        return None
+    arities = bindings.callback_exact_arity_groups.get(key, {})
+    if arities:
+        # A void/ref or otherwise unsupported overload cannot participate
+        # when its fully proved arity excludes the actual positional count.
+        # Unknown metadata and optional/params-compatible candidates block.
+        rows = [row for i, row in enumerate(rows) if row is not None or i not in arities or
+                arities[i][0] <= len(values) <= arities[i][1]]
+    if not rows or any(row is None or not row[2] and target != owner for row in rows):
         return None
     signatures = {i: row[0] for i, row in enumerate(rows)}
     selected = select_overload(values, list(signatures), signatures, require_scalar=True, bindings=bindings)
