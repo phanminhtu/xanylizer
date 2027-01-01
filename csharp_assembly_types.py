@@ -23,7 +23,7 @@ class ExtensionInventory(set):
         self.namespaces = {}
         self.scope_complete = True
         self.exact_shapes = {'ToList': [], 'Cast': [], 'OfType': [], 'AsEnumerable': [], 'Field': [], 'Select': [], 'Where': [], 'GroupBy': [], 'First': [],
-                             'FirstOrDefault': [], 'ToDictionary': [], 'Count': [], 'OrderBy': []}
+                             'FirstOrDefault': [], 'ToDictionary': [], 'Count': [], 'OrderBy': [], 'GetCustomAttribute': []}
 
     def record(self, name, namespace):
         self.add(name)
@@ -681,7 +681,23 @@ def assembly_types(data, member_names=(), extension_methods=None):
             flags[sequence] = number('H', entry)
         return owner if 1 in flags and not flags[1] & (1 | 2 | 0x10) else None
 
+    def attribute_method_constraint(row):
+        """Exact method slot zero constrained only to System.Attribute."""
+        width = coded(1, (2, 6))
+        slots = [i + 1 for i in range(rows[42])
+                 if integer(offsets[42] + i * sizes[42] + 4, width) == ((row << 1) | 1)]
+        if len(slots) != 1:
+            return False
+        slot = slots[0]
+        at = offsets[42] + (slot - 1) * sizes[42]
+        if number('H', at) != 0 or number('H', at + 2) != 0:
+            return False
+        constraints = [type_name(integer(offsets[44] + i * sizes[44] + index(42), type_size))
+                       for i in range(rows[44]) if integer(offsets[44] + i * sizes[44], index(42)) == slot]
+        return constraints == ['System.Attribute']
+
     datarow_signatures, grouped_signatures, anonymous_pipeline_signatures = {}, {}, {}
+    attribute_extension_signatures = {}
     for name, owner_index, row in exact_extension_rows:
         if name in ('AsEnumerable', 'Field', 'Select', 'Where'):
             shape = None
@@ -722,6 +738,21 @@ def assembly_types(data, member_names=(), extension_methods=None):
                         proof = framework_static_signature(method, row, require_unconstrained=(
                             declaring != 'System.MemoryExtensions' and declaring != 'System.Data.TypedTableBaseExtensions'))
                         anonymous_pipeline_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
+        elif name == 'GetCustomAttribute':
+            shape = None
+            if owner_index:
+                at = offsets[2] + (owner_index - 1) * sizes[2]
+                namespace = string(integer(at + 4 + string_size, string_size))
+                declaring = definitions[owner_index]
+                if valid_extension_namespace(namespace) and '|' not in declaring:
+                    shape = namespace + '|' + declaring
+                    if name in member_names:
+                        method = offsets[6] + (row - 1) * sizes[6]
+                        proof = framework_static_signature(method, row, require_unconstrained=False)
+                        if proof and proof[0]:
+                            proof = ((proof[0], '$0:Attribute', proof[2]) if proof[:2] == (1, '$0') and
+                                     attribute_method_constraint(row) else None)
+                        attribute_extension_signatures.setdefault(declaring, {}).setdefault(name, []).append(proof)
         elif name == 'ToList':
             shape = None
             if owner_index:
@@ -2528,6 +2559,16 @@ def assembly_types(data, member_names=(), extension_methods=None):
         padded = entry + defaults[len(entry) - 4:]
         padded += ({},) * max(0, 42 - len(padded))
         result[declaring] = padded[:41] + (proof,) + padded[42:]
+    for declaring, proof in attribute_extension_signatures.items():
+        if declaring not in result:
+            continue
+        entry = result[declaring]
+        defaults = ({}, {}, (), (None, ()), {}, None, None, {}, frozenset(), None,
+                    None, frozenset(), None, None, {}, None, {}, {}, None, {}, {}, {}, None,
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        padded = entry + defaults[len(entry) - 4:]
+        padded += ({},) * max(0, 43 - len(padded))
+        result[declaring] = padded[:42] + ({name: tuple(shapes) for name, shapes in proof.items()},) + padded[43:]
     return result
 
 

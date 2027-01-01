@@ -8,6 +8,43 @@ from csharp_syntax import parse_source
 
 
 class ScalarBindingTests(unittest.TestCase):
+    def test_reflection_attribute_result_requires_complete_constraints_and_candidates(self):
+        import copy
+        import json
+        import runpy
+        import tempfile
+        from pathlib import Path
+        root = Path(__file__).parent
+        fixture = root / 'tests/binding/reflection_attribute_callback_result.cs.fixture'
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        text = fixture.read_text().replace('// read:category', '// skip').replace('// read:title', '// skip')
+        original = json.loads(fixture.with_name('reflection_attribute_callback_result.json').read_text())
+        declaration = 'System.Reflection.CustomAttributeExtensions'
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / fixture.name
+            metadata = candidate.with_name('reflection_attribute_callback_result.json')
+            candidate.write_text(text)
+            for mode in ('missing', 'constraint', 'extra', 'unknown_ancestry'):
+                values = copy.deepcopy(original)
+                if mode == 'missing':
+                    values[declaration] = values[declaration][:42]
+                elif mode == 'constraint':
+                    group = values[declaration][42]['GetCustomAttribute']
+                    row = next(row for row in group if row[:2] == [1, '$0:Attribute'])
+                    row[1] = '$0'
+                elif mode == 'extra':
+                    values['System.Object'][29]['GetCustomAttribute'].append(
+                        'System.Reflection|System.Reflection.CustomAttributeExtensions')
+                else:
+                    values.pop('System.Reflection.ParameterInfo')
+                metadata.write_text(json.dumps(values))
+                self.assertEqual(run_case(candidate), 3)
+            metadata.write_text(json.dumps(original))
+            # Generic result must really satisfy the source Attribute
+            # constraint, not merely be a declared class.
+            candidate.write_text(text.replace('class LabelAttribute : Attribute', 'class LabelAttribute'))
+            self.assertEqual(run_case(candidate), 3)
+
     def test_source_list_enum_selector_requires_unique_shape_and_cli_inventory(self):
         import json
         import runpy

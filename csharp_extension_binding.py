@@ -1264,13 +1264,17 @@ class ExtensionBindings:
             candidates = exact
         if len(candidates) != 1 or len(possible_namespaces) != 1:
             return None
-        if slot.startswith('global::'):
+        if slot.startswith('global::') or slot == 'external::System.Reflection.PropertyInfo':
             arguments = invocation.child_by_field_name('arguments')
             argument = next(c for c in arguments.named_children if c.type == 'argument')
             expression = next(c for c in argument.named_children if c.type == 'lambda_expression')
             parameter = expression.child_by_field_name('parameters')
             parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
-            bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
+            proved = (parameter_name, (owner, slot))
+            if slot.startswith('global::'):
+                bindings.contextual_parameters[expression.id] = proved
+            else:
+                bindings.attribute_action_parameters[expression.id] = proved
         return [(invocation, name, candidates[0][1])]
 
     def concurrent_bag_sequence_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):

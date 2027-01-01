@@ -14,6 +14,7 @@ SCHEMA = (
     (int, type(None)), (dict,), (list, type(None)), (dict,), (dict,),
     (type(None),), (dict,), (dict,), (dict,), (type(None),), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,), (dict,),
     (dict,), (dict,), (dict,), (dict,),
+    (dict,),
 )
 
 
@@ -114,7 +115,7 @@ def _valid_slots(row):
                            item != sorted(set(item)) or value.get('CreateInstance') != '@external::System.Type')
                            for name, item in value.items()):
             return False
-        if i == 29 and any(name not in ('ToList', 'Cast', 'OfType', 'AsEnumerable', 'Field', 'Select', 'Where', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary', 'Count', 'OrderBy') or not _array(item,
+        if i == 29 and any(name not in ('ToList', 'Cast', 'OfType', 'AsEnumerable', 'Field', 'Select', 'Where', 'GroupBy', 'First', 'FirstOrDefault', 'ToDictionary', 'Count', 'OrderBy', 'GetCustomAttribute') or not _array(item,
                             lambda owner: type(owner) in (str, type(None)))
                            for name, item in value.items()):
             return False
@@ -163,6 +164,12 @@ def _valid_slots(row):
                            not _array(counts, lambda count: type(count) is int and 0 <= count <= 32) or
                            not counts or counts.count(0) > 1 or not any(count > 0 for count in counts) or
                            counts != sorted(counts) for name, counts in value.items()):
+            return False
+        if i == 42 and any(name != 'GetCustomAttribute' or not _array(rows_, lambda signature:
+                           signature is None or (isinstance(signature, list) and len(signature) == 3 and
+                           type(signature[0]) is int and 0 <= signature[0] <= 16 and
+                           isinstance(signature[1], str) and _strings(signature[2])))
+                           for name, rows_ in value.items()):
             return False
     return True
 

@@ -533,6 +533,7 @@ class ReceiverBindings:
         self.file_type_references = None
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
+        self.attribute_action_parameters = {}
         self.contextual_event_parameters = {}
         self.qualified_types = {}
         for name in self.types:
@@ -737,6 +738,7 @@ class ReceiverBindings:
         self.proven_source_slot_callback_calls = {}
         self.field_delegate_bindings = {}
         self.contextual_parameters = {}
+        self.attribute_action_parameters = {}
         self.contextual_event_parameters = {}
         self.collection_scopes = set()
         self.linq_scopes = set()
@@ -6010,6 +6012,69 @@ class ReceiverBindings:
         return values
 
 
+    def framework_attribute_result_reference(self, invocation, method, owner, raw, codec, aliases):
+        """Exact CLR MemberInfo.GetCustomAttribute<TAttribute>() source result."""
+        function = invocation.child_by_field_name('function')
+        receiver, name = (function.child_by_field_name('expression'), function.child_by_field_name('name')) if (
+            function and function.type == 'member_access_expression') else (None, None)
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'generic_name' or invocation.has_error:
+            return None
+        identifier = next((n for n in name.named_children if n.type == 'identifier'), None)
+        if not identifier or raw[identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@') != 'GetCustomAttribute':
+            return None
+        kinds = next((n for n in name.named_children if n.type == 'type_argument_list'), None)
+        kinds = [n for n in kinds.named_children if n.type != 'comment'] if kinds else []
+        args = invocation.child_by_field_name('arguments')
+        if len(kinds) != 1 or not args or any(n.type != 'comment' for n in args.named_children):
+            return None
+        # The contextual external element is recorded only after the
+        # enclosing Action overload is selected, and is consumed solely by
+        # this reflection proof. Do not broaden generic receiver inference.
+        spelling = raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@')
+        reference = None
+        current = receiver.parent
+        while current and current != method:
+            if current.type == 'block' and spelling in self.local_declarations(current, raw, codec):
+                break
+            if current.type in ('lambda_expression', 'anonymous_method_expression'):
+                parameter = self.attribute_action_parameters.get(current.id)
+                if parameter and parameter[0] == spelling:
+                    reference = parameter[1]
+                break
+            if current.type in ('local_function_statement', 'query_expression') or (
+                    current.type in ('for_statement', 'foreach_statement', 'using_statement', 'catch_clause') and
+                    scope_shadows(current, spelling, raw, codec) is not False):
+                break
+            current = current.parent
+        if reference is None:
+            result = self.receiver(receiver, method, owner, raw, codec, aliases)
+            reference = self.receiver_reference(result, owner) if result and result[0] == 'type' else None
+        names = ('System.Reflection.Assembly', 'System.Reflection.Module',
+                 'System.Reflection.MemberInfo', 'System.Reflection.ParameterInfo')
+        if (not reference or reference[1] not in ('external::System.Reflection.MemberInfo',
+                                                   'external::System.Reflection.PropertyInfo') or
+                not self.external_extension_safe(reference, 'GetCustomAttribute') or
+                not self.implicit_conversion('@' + reference[1], '@external::System.Reflection.MemberInfo') or
+                not all(self.impossible_external_class_conversion('@' + reference[1], '@external::' + n)
+                        for n in names if n != 'System.Reflection.MemberInfo')):
+            return None
+        target_ref = self.reference(kinds[0], owner, method, raw, codec, aliases)
+        target = self.resolve(target_ref)
+        attr = self.external_types.get('System.Attribute')
+        if (target not in self.classes or self.type_parameters.get(target) or target in self.incomplete_type_bases or
+                not attr or attr[0] != 'class' or 'System.Attribute' in self.types or
+                not self.implicit_conversion('@global::' + target.replace('+', '.'), '@external::System.Attribute')):
+            return None
+        signatures = ([(0, 'System.Attribute', (n, 'System.Type')) for n in names] +
+                      [(1, '$0:Attribute', (n,)) for n in names] +
+                      [(0, 'System.Attribute', (n, 'System.Type', '#bool')) for n in names[2:]] +
+                      [(1, '$0:Attribute', (n, '#bool')) for n in names[2:]])
+        declaring = 'System.Reflection.CustomAttributeExtensions'
+        namespaces = self.grouped_linq_namespaces(invocation, owner, raw, codec)
+        candidates = self.framework_extension_candidates('GetCustomAttribute', invocation, method, namespaces,
+                                                         {declaring: signatures}, metadata_slot=42)
+        return (owner, 'global::' + target.replace('+', '.')) if candidates == {declaring} else None
+
     def generic_source_result_reference(self, invocation, method, owner, raw, codec, aliases):
         if invocation.id not in self.generic_result_cache:
             self.generic_result_cache[invocation.id] = None
@@ -7296,6 +7361,7 @@ class ReceiverBindings:
             return ('type', reference) if reference and self.resolve(reference) else None
         if node.type == 'invocation_expression':
             reference = (self.generic_source_result_reference(node, method, owner, raw, codec, aliases) or
+                         self.framework_attribute_result_reference(node, method, owner, raw, codec, aliases) or
                          self.linq_element_result(node, method, owner, raw, codec, aliases))
             function = node.child_by_field_name('function')
             if not reference and function and function.type == 'member_access_expression' and text(
