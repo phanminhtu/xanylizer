@@ -1832,10 +1832,10 @@ class ReceiverBindings:
             typename = target[1][0] if target[1] else None
         return True
 
-    def same_external_value_member(self, value, qualifier, name, called=False, count=None):
-        """Prove a same-name value is needed for an exact CLI instance member."""
-        if not value or not qualifier or not name:
-            return False
+    def same_external_nominal_type(self, value, qualifier):
+        """Exact same-name external value/type identity, excluding source collisions."""
+        if not value or not qualifier:
+            return None
         def nominal(reference):
             spelling = reference[1]
             if not spelling.startswith(('external::', 'global::')):
@@ -1843,12 +1843,25 @@ class ReceiverBindings:
             target = spelling.split('::', 1)[1]
             return target if target not in self.types and target in self.external_types else None
         target = nominal(value)
-        if not target or target != nominal(qualifier):
+        return target if target and target == nominal(qualifier) else None
+
+    def same_external_value_member(self, value, qualifier, name, called=False, count=None, arguments=None):
+        """Prove a same-name value is needed for an exact CLI instance member."""
+        target = self.same_external_nominal_type(value, qualifier)
+        if not target or not name:
             return False
         if not called and self.external_member((value[0], 'external::' + target), name):
             return True
         if called and count != 0:
-            return False
+            # Exact DateTime formatting overload: all declared ToString
+            # signatures are non-static CLI instance methods in slot 11.
+            # Only the actual string argument and exact nominal identity
+            # can prove that this qualifier denotes the value.
+            return (target == 'System.DateTime' and name == 'ToString' and count == 1 and
+                    arguments == ['string'] and
+                    not any(getattr(arguments, 'names', ())) and not any(getattr(arguments, 'modes', ())) and
+                    not getattr(arguments, 'type_arguments', ()) and
+                    self.external_scalar_method_result((value[0], 'external::' + target), name, arguments) == 'string')
         # Public instance zero-argument method or public instance event, as
         # proved by the existing CLI signature/MethodSemantics inventory.
         current, seen = target, set()

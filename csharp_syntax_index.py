@@ -2102,13 +2102,19 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                     qualifier_name = projected[part.start_byte:part.end_byte].decode(codec).removeprefix('@')
                                     point_argument = (bindings.point_to_client_argument(parent_node.parent, parent, owner, projected, codec, aliases)
                                                       if called and call_count == 1 and qualifier_name == 'PointToClient' else None)
+                                    scalar_call_arguments = None
+                                    if called and call_count == 1 and qualifier_name == 'ToString':
+                                        scalar_call_arguments = (scalar_arguments(parent_node.parent, parent, projected, codec,
+                                                                                  bindings, owner, aliases) or
+                                                                 contextual_scalar_arguments(parent_node.parent, parent, owner,
+                                                                                             projected, codec, bindings, aliases))
                                     qualifier = (qualifier_name, called, location['line'], location['column'],
                                                  bindings.reference(node, owner, parent, projected, codec, aliases), call_count,
-                                                 point_argument)
+                                                 point_argument, scalar_call_arguments)
                                 else:
-                                    qualifier = (None, False, 0, 0, None, None, None)
+                                    qualifier = (None, False, 0, 0, None, None, None, None)
                             elif parent_node.type == 'member_access_expression':
-                                qualifier = (None, False, 0, 0, None, None, None)
+                                qualifier = (None, False, 0, 0, None, None, None, None)
                             imports = bindings.static_imports(parent)
                             if constant_case:
                                 constant_case_sites.add((owner, file, at['line'], at['column']))
@@ -3232,6 +3238,7 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                                 if receiver[0] == 'unqualified' and name in bindings.simple_type_names
                                 and receiver[1][2] and receiver[1][2][1]}
         value_call_sites = set()
+        external_value_call_sites = set()
         for target_owner, target, owner, file, line, column, enclosing_line, enclosing_column, arguments, receiver_kind, arity, count in calls:
             if isinstance(target_owner, tuple) and target_owner[0] in ('extension', 'array_extension', 'array_lambda_extension',
                                                                      'strict_scalar_extension', 'scoped_substring_extension', 'sequence_extension', 'nominal_result_extension', 'verified_selector_extension', 'nullable_extension'):
@@ -3755,9 +3762,11 @@ def _build_index(project, evaluated, replace=False, persistent=None):
         for (receiver, target, owner, file, line, column, enclosing_line, enclosing_column,
              count, namespaces, arguments) in source_extensions:
             same_name = False
+            external_name_reference = None
             if receiver[0] == 'name':
                 caller, spelling, type_reference, instance = receiver[1]
                 same_name = bool(instance and same_name_instance_type(caller, spelling, type_reference))
+                external_name_reference = type_reference if instance else None
                 receiver = ('member', (caller, spelling)) if instance else None
             reference = receiver_ref(receiver, owner)
             primitive = (reference[1][1:] if has_indexer(receiver) and reference and
@@ -3790,6 +3799,8 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     edges.append((target_owner, target_id, owner, enclosing, file, line, column, 0))
                     if same_name:
                         value_call_sites.add((file, line, column, owner))
+                    if bindings.same_external_nominal_type(reference, external_name_reference):
+                        external_value_call_sites.add((file, line, column, owner))
         member_ids = {}
         for owner_key, rows in rows_by_owner.items():
             for i, (name, kind, *_) in enumerate(rows):
@@ -3890,13 +3901,15 @@ def _build_index(project, evaluated, replace=False, persistent=None):
             if unqualified and receiver[1][2]:
                 reference = bindings.members.get(key)
                 if reference and reference[1].removeprefix('global::').rsplit('.', 1)[-1] == name:
-                    member_name, called, member_line, member_column, type_reference, call_count, point_argument = receiver[1][2]
+                    member_name, called, member_line, member_column, type_reference, call_count, point_argument, scalar_call_arguments = receiver[1][2]
                     same = same_name_instance_type(owner, name, type_reference)
                     # An exact public instance getter, event or zero-argument
                     # method requires the source value. Static/unknown members
                     # do not prove a source field/property read.
-                    external_instance = bindings.same_external_value_member(reference, type_reference, member_name,
-                                                                            called, call_count)
+                    external_instance = (bindings.same_external_value_member(reference, type_reference, member_name,
+                                                                             called, call_count, scalar_call_arguments) or
+                                         called and (file, member_line, member_column, owner) in external_value_call_sites and
+                                         bindings.same_external_nominal_type(reference, type_reference))
                     if not external_instance:
                         if not same or not member_name:
                             continue

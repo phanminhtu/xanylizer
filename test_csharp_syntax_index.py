@@ -534,6 +534,30 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 1)
 
+    def test_same_name_datetime_reads_require_exact_instance_signature_or_selected_extension(self):
+        import runpy
+        base = Path(__file__).resolve().parent
+        fixture = base / 'tests/binding/same_name_external_nonzero_call_reads.cs.fixture'
+        source = fixture.read_text(encoding='utf-8')
+        metadata_path = fixture.with_name('same_name_external_nonzero_call_reads.json')
+        run_case = runpy.run_path(str(base / 'tools' / 'test-binding-cases.py'))['run_case']
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / fixture.name
+            info = case.with_name(metadata_path.name)
+            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            bad = source.replace('ToString("yyyyMMdd"); // read:date', 'ToString(3); // skip')
+            case.write_text(bad, encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+            metadata['System.DateTime'][11].pop('ToString')
+            info.write_text(json.dumps(metadata), encoding='utf-8')
+            case.write_text(source.replace('ToString("yyyyMMdd"); // read:date', 'ToString("yyyyMMdd"); // skip'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+            info.write_text(metadata_path.read_text(encoding='utf-8'), encoding='utf-8')
+            case.write_text(source.replace('return DateTime // read:date', 'return DateTime // skip').replace(
+                '.Encode(1); // call:encode', '.Encode(1); // skip').replace('this object value', 'object value'), encoding='utf-8')
+            self.assertEqual(run_case(case), 4)
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
