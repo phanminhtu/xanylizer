@@ -1825,6 +1825,50 @@ def single_nominal_source_arguments(invocation, method, raw, codec, bindings, ow
                     not bindings.conversion_safe([actual,formal]) or not bindings.implicit_conversion(actual,formal)):
                 return None
     elif callback and operand.type == 'identifier':
+        # A captured var with an exact own static parameterless source
+        # factory has the factory's declared compile-time type. Require
+        # the single unshadowed factory group and the local's preceding
+        # direct declaration in an ancestor block of this callback.
+        from csharp_receiver_binding import local_scope_ranges
+        spelling = text(operand, raw, codec).removeprefix('@')
+        function = invocation.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        receiver_root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {}) if receiver and receiver.type == 'identifier' else None
+        receiver_ref = bindings.receiver_reference(receiver_root, owner) if receiver_root and receiver_root[0] == 'type' else None
+        if (receiver_ref and bindings.resolve(receiver_ref) == owner and owner in bindings.classes and
+                not bindings.type_parameters.get(owner) and owner not in bindings.incomplete_type_bases):
+            current = callback.parent
+            while current and current != method:
+                if current.type in ('local_function_statement', 'query_expression', 'switch_statement', 'for_statement',
+                                    'foreach_statement', 'using_statement', 'catch_clause'):
+                    break
+                if current.type == 'block' and (captured := bindings.local_declarations(current, raw, codec).get(spelling)):
+                    statement, declaration, variables, variable = captured
+                    kind = declaration.child_by_field_name('type')
+                    name_node = variable.child_by_field_name('name')
+                    initializer = [c for c in variable.named_children if c != name_node and c.type != 'comment']
+                    ranges = local_scope_ranges(method, raw, codec)
+                    shadows = anonymous_shadows(operand, method, raw, codec)
+                    if (kind and kind.type == 'implicit_type' and statement.end_byte <= callback.start_byte and
+                            len(variables) == 1 and len(initializer) == 1 and initializer[0].type == 'invocation_expression' and
+                            ranges and ranges.get(spelling) == ((current.start_byte, current.end_byte),) and
+                            shadows is not None and spelling not in shadows and
+                            all(c.type in ('variable_declaration',';', 'comment') for c in statement.children)):
+                        called = initializer[0].child_by_field_name('function')
+                        arglist = initializer[0].child_by_field_name('arguments')
+                        if called and called.type == 'identifier' and arglist and not any(c.type != 'comment' for c in arglist.named_children):
+                            factory = text(called, raw, codec).removeprefix('@')
+                            key = owner, factory
+                            entry = bindings.method_returns.get(key)
+                            names = local_names(method, raw, codec)
+                            if (entry and names is not None and factory not in names and not bindings.static_imports(method) and
+                                    bindings.scalar_members.get(key) is None and key not in bindings.members and key not in bindings.nested_names and
+                                    entry[1] and entry[2] == (0, 0) and exact_class('@' + entry[0][1])):
+                                values = ScalarArguments(['@' + entry[0][1]], [None])
+                                values.exact_nominal_fallback = True
+                                return values
+                    break
+                current = current.parent
         # Ordinary declared local capture is independent of the delegate's
         # contextual parameter. Require one preceding initialized method
         # body declaration, and the same lexical static type at this use.

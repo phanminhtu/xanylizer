@@ -18,6 +18,26 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_captured_var_factory_requires_unique_static_exact_return_and_scope(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/captured_static_nominal_result.cs.fixture'
+        source = original.read_text().replace('// call:apply', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(original.with_name('captured_static_nominal_result.json').read_text())
+            for variant in (
+                    source.replace('private static XDocument', 'private XDocument'),
+                    source.replace('private static XDocument', 'private static object'),
+                    source.replace('private static XDocument GetSettings()', 'private static XDocument GetSettings<T>()'),
+                    source.replace('private static XDocument GetSettings()', 'private static XDocument GetSettings(int count = 0)'),
+                    source.replace('private void Apply', 'private static XDocument GetSettings(int count) => null;\n        private void Apply'),
+                    source.replace('Window[] windows)', 'Window[] windows, Func<XDocument> GetSettings)'),
+                    source.replace('Save += () =>', 'Save += static () =>')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 1)
+
     def test_mixed_static_instance_external_identity_and_loop_typeof_require_proof(self):
         import runpy
         root = Path(__file__).resolve().parent

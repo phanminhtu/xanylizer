@@ -1,0 +1,32 @@
+{
+  "System.Object": [
+    "class",
+    [],
+    [],
+    ""
+  ],
+  "System.IDisposable": [
+    "interface",
+    [],
+    [
+      "Dispose"
+    ],
+    ""
+  ],
+  "System.Xml.Linq.XDocument": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ],
+  "System.Exception": [
+    "class",
+    [
+      "System.Object"
+    ],
+    [],
+    ""
+  ]
+}
