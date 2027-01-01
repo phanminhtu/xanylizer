@@ -969,13 +969,16 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                         callback = None
                         callback_signature = None
                         callback_bounds = parameter_range(node, allow_params=True)
-                        if callback_bounds and callback_bounds[0] == callback_bounds[1] and not any(c.type in ('type_parameter_list',
+                        if callback_bounds and not any(c.type in ('type_parameter_list',
                                 'explicit_interface_specifier') for c in node.named_children):
                             sig = scalar_signature(node, projected, codec, allow_static=True,
                                                    bindings=bindings, owner=owner, aliases=aliases)
-                            if sig and not sig.params and not any(sig.modes) and not any(sig.optional):
+                            if sig and not sig.params and not any(sig.modes):
+                                # A complete optional signature is still
+                                # exact when every formal is supplied. Keep
+                                # the old one-argument proof unchanged.
                                 callback_signature = tuple(sig), 'static' in modifiers
-                                if len(sig) == 1:
+                                if len(sig) == 1 and not any(sig.optional):
                                     callback = sig[0], 'static' in modifiers
                         callback_key = owner, spelling
                         bindings.callback_parameter_groups.setdefault(callback_key, []).append(
@@ -2930,7 +2933,9 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                     row = rows_by_owner[declaring][candidate]
                     signature = all_signatures.get((declaring, *row[2:5]))
                     if (signature and list(signature) == arguments and not signature.generic_arity and
-                            not signature.params and not any(signature.optional) and not any(signature.modes)):
+                            not signature.params and not any(signature.modes)):
+                        # All formals, including optional ones, were proved
+                        # supplied by the enclosing callback selection.
                         exact.append(candidate)
                 enclosing = ids.get((owner, file, enclosing_line, enclosing_column))
                 if len(exact) == 1 and enclosing is not None:

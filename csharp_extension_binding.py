@@ -3209,7 +3209,9 @@ def multi_callback_requires_element(node, parameter, element, method, owner, raw
         if not row:
             return False
         formals, static = row
-        if not bindings.conversion_safe((*actuals, *formals)):
+        # The declaration inventory now retains optional signatures. An
+        # omitted argument still needs a separate applicability proof.
+        if len(formals) != len(actuals) or not bindings.conversion_safe((*actuals, *formals)):
             return False
         signatures.append((formals, static))
     exact = [row for row in signatures if tuple(actuals) == row[0] and
