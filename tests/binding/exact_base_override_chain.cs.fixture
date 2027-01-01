@@ -1,0 +1,19 @@
+namespace N {
+    class Root : System.Exception {
+        protected virtual void Click(string value) {}
+        public virtual void Move(int value) {}
+    }
+    class Toolbar : Root {
+        protected override void Click(string value) {} // target:click
+        public override void Move(int value) {} // target:move
+    }
+    class Monthly : Toolbar {}
+    class Room : Monthly {
+        protected override void Click(string value) {
+            base.Click(value); // call:click
+        }
+        public override void Move(int value) {
+            base.Move(value); // call:move
+        }
+    }
+}

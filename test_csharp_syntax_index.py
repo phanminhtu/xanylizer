@@ -18,6 +18,31 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_exact_base_override_chain_rejects_opaque_or_nonoverride_groups(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/exact_base_override_chain.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('exact_base_override_chain.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            # A different (nonidentity) overload on a nearer base may
+            # leave a deeper exact signature applicable; do not guess.
+            case.write_text(source.replace('protected override void Click(string value) {}',
+                'protected override void Click(string value) {}\n        protected void Click(object value) {}').replace(
+                    '// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(source.replace('protected override void Click(string value) {}',
+                'protected new virtual void Click(string value) {}').replace('// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+            metadata['System.Exception'][2] = ['Click']
+            companion.write_text(json.dumps(metadata))
+            case.write_text(source.replace('// call:click', '// skip'))
+            self.assertEqual(run_case(case), 2)
+
     def test_constructor_initializer_intrinsics_require_metadata_and_unambiguous_null(self):
         import runpy
         root = Path(__file__).resolve().parent
