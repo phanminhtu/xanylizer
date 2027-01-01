@@ -7798,6 +7798,39 @@ class ReceiverBindings:
         candidates = self.framework_extension_candidates('OrderBy', order, method, namespaces, expected, metadata_slot=34)
         return (name, member) if candidates and 'System.Linq.Enumerable' in candidates else None
 
+    def bind_external_array_anonymous_selector(self, node, method, owner, raw, codec, aliases, namespaces):
+        """Verify ordinary Select input context from a nominal CLR array."""
+        from csharp_extension_binding import declared_array_element
+        selector = node.parent
+        shape = self.grouped_linq_lambda(selector)
+        argument = selector.parent if selector else None
+        args = argument.parent if argument and argument.type == 'argument' else None
+        call = args.parent if args and args.type == 'argument_list' else None
+        selected = self.grouped_linq_call(call, 'Select', 1, raw, codec)
+        if not shape or shape[1] != node or not selected or selected[1] != (selector,):
+            return None
+        source = selected[0]
+        element = declared_array_element(source, method, owner, raw, codec, self, aliases)
+        if (not element or not element.startswith('@external::') or
+                not self.exact_pair_slot(owner, element[1:]) or
+                self.external_types.get(element[11:], (None,))[0] != 'class' or
+                'System.Array' in self.types or
+                not self.external_extension_safe((owner, 'external::System.Array'), 'Select')):
+            return None
+        # CLR arrays convert to IEnumerable<T>; there is no implicit
+        # conversion to a different class/struct/queryable sequence.
+        reference = owner, 'external::System.Collections.Generic.IEnumerable' + chr(96) + '1<' + element[1:] + '>'
+        proven = self.framework_select_parameter_reference(
+            call, reference, method, owner, raw, codec, namespaces, require_enumerable_result=True)
+        if not proven:
+            return None
+        name = raw[shape[0].start_byte:shape[0].end_byte].decode(codec).removeprefix('@')
+        existing = self.contextual_parameters.get(selector.id)
+        if existing is not None and existing != (name, proven):
+            return None
+        self.contextual_parameters[selector.id] = name, proven
+        return proven
+
     def bind_data_row_anonymous_selector(self, node, method, owner, raw, codec, aliases, namespaces):
         """Attach the verified DataRow context of an anonymous Select body."""
         expression = node.parent

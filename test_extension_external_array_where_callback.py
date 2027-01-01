@@ -37,5 +37,81 @@ class ExternalArrayWhereCallbackTests(unittest.TestCase):
                 file.with_name('guard.json').write_text(json.dumps(data))
                 self.assertEqual(run_case(file), 3)
 
+class ExternalArrayAnonymousSelectorTests(unittest.TestCase):
+    def test_unknown_select_inventory_and_array_member_abstain(self):
+        fixture = ROOT / 'tests/binding/anonymous_external_array_selector.cs.fixture'
+        source = fixture.read_text().replace('Value = p.Name });', 'Value = p.Name }); // skip')
+        metadata = json.loads(fixture.with_name('anonymous_external_array_selector.json').read_text())
+        for problem in ('select', 'array', 'source'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                if problem == 'select':
+                    data['System.Object'][29].pop('Select')
+                elif problem == 'array':
+                    data['System.Array'][2].append('Select')
+                else:
+                    text = text.replace('class Reader {', '''
+    static class Alternate {
+        public static R Select<R>(this PropertyInfo[] source, Func<Item,R> callback) => default;
+    }
+    class Item { public int Name { get; set; } }
+    class Reader {''')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 2)
+
+class ReflectionScalarAnonymousSelectorTests(unittest.TestCase):
+    def test_unknown_scalar_groups_abstain(self):
+        fixture = ROOT / 'tests/binding/anonymous_reflection_scalar_selector.cs.fixture'
+        source = fixture.read_text().replace('?.ToString()) });', '?.ToString()) }); // skip')
+        metadata = json.loads(fixture.with_name('anonymous_reflection_scalar_selector.json').read_text())
+        for typename, slot, member in (
+                ('System.Reflection.PropertyInfo',37,'GetValue'),
+                ('System.Web.HttpUtility',37,'UrlEncode'),
+                ('System.Object',11,'ToString')):
+            with self.subTest(typename=typename), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                data[typename][slot].pop(member)
+                file.write_text(source)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 2)
+
+class AnonymousReflectionPipelineTests(unittest.TestCase):
+    def test_unknown_or_competing_pipeline_scope_abstains(self):
+        fixture = ROOT / 'tests/binding/anonymous_reflection_scalar_pipeline.cs.fixture'
+        source = fixture.read_text().replace('// call:predicate','// skip').replace(
+            '.Select(x => $"{x.Key}={x.Value}");', '.Select(x => $"{x.Key}={x.Value}"); // skip')
+        metadata = json.loads(fixture.with_name('anonymous_reflection_scalar_pipeline.json').read_text())
+        for problem in ('where_inventory', 'select_inventory', 'source_where', 'predicate_collision',
+                        'cli_predicate_collision', 'static_import'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / 'guard.cs.fixture'
+                data = json.loads(json.dumps(metadata))
+                text = source
+                if problem in ('where_inventory', 'select_inventory'):
+                    data['System.Object'][29].pop('Where' if problem == 'where_inventory' else 'Select')
+                elif problem == 'source_where':
+                    text = text.replace('static class Predicates {', '''
+    static class Alternate {
+        public static System.Collections.Generic.IEnumerable<T> Where<T>(
+            this System.Collections.Generic.IEnumerable<T> source, Func<T,bool> predicate) => source;
+    }
+    static class Predicates {''')
+                elif problem == 'predicate_collision':
+                    text = text.replace('static class Predicates {', '''
+    static class Predicates {
+        public static bool Present(this string value) => true;''')
+                elif problem == 'cli_predicate_collision':
+                    data['System.Object'][22].append('Present')
+                    data['System.Object'][26]['Present'] = ['System.Linq']
+                else:
+                    text = text.replace('using System.Linq;', 'using System.Linq;\nusing static System.Math;')
+                file.write_text(text)
+                file.with_name('guard.json').write_text(json.dumps(data))
+                self.assertEqual(run_case(file), 2)
+
 if __name__ == '__main__':
     unittest.main()

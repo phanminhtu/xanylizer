@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from csharp_assembly_types import reference_types
-from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape
+from csharp_anonymous_binding import anonymous_properties_syntax, anonymous_shape, framework_anonymous_array_pipeline
 from csharp_extension_binding import multi_callback_requires_element, PRIMITIVES, ExtensionBindings, array_lambda_receiver, contextual_scalar_arguments, declared_array_call, dictionary_element_reference, nullable_receiver, primitive_receiver, primitive_type, visible_namespaces
 from csharp_scalar_binding import (own_fixed_capture_arguments, own_params_capture_argument, indexer_scalar_arguments, incompatible_leading_argument, method_has_return_only_type_parameter, scalar_arguments, scalar_cannot_infer, scalar_inference_blockers,
                                    scalar_signature, scoped_using_object_arguments, select_overload, typed_nearest_object_arguments_match, type_shadow_array_arguments)
@@ -1319,6 +1319,26 @@ def _build_index(project, evaluated, replace=False, persistent=None):
                             at = source_position(raw, anchor, codec, file)
                             anonymous_accesses.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
                                                        enclosing['line'], enclosing['column'], 1))
+                        pipeline = framework_anonymous_array_pipeline(
+                            node, properties, parent, owner, projected, codec, bindings, aliases,
+                            (extensions, extension_scope(owner, node)))
+                        if pipeline:
+                            reads, predicate = pipeline
+                            for spelling, _, anchor in reads:
+                                at = source_position(raw, anchor, codec, file)
+                                anonymous_accesses.append((synthetic, '.' + spelling, owner, file, at['line'], at['column'],
+                                                           enclosing['line'], enclosing['column'], 1))
+                            if predicate:
+                                call, identifier, location = predicate
+                                at = source_position(raw, identifier, codec, file)
+                                # The expression may already have been visited.
+                                # Never add a competing route at the same site.
+                                if not any(row[3:6] == (file, at['line'], at['column']) for row in calls):
+                                    selector_bound.add(call.id)
+                                    calls.append((('verified_selector_extension', location), '.' + projected[
+                                                  identifier.start_byte:identifier.end_byte].decode(codec).removeprefix('@'),
+                                                  owner, file, at['line'], at['column'], enclosing['line'], enclosing['column'],
+                                                  None, 'member_access_expression', None, 0))
             if node.type in ('class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration'):
                 owners = [(end - begin, key) for begin, end, key in types if begin <= node.start_byte < end]
                 base_list = next((c for c in node.named_children if c.type == 'base_list'), None)
