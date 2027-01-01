@@ -3608,6 +3608,45 @@ def byte_append_format_argument(node, parameter, method, owner, raw, codec, bind
                 bindings.external_extension_safe((owner, 'external::System.Object'), 'AppendFormat'))
 
 
+def same_object_extension_callback_use(node, element, raw, codec, bindings, namespaces):
+    """Both contextual receiver views select exactly the same object extension."""
+    if (node.type != 'identifier' or not element or not element.startswith('@external::') or
+            any(c in element for c in ('<', '!', '~', '?', '[', chr(96))) or
+            element[11:] in bindings.types or
+            bindings.external_types.get(element[11:], (None,))[0] != 'class'):
+        return False
+    function = node.parent
+    call = function.parent if function and function.type == 'member_access_expression' else None
+    if (not call or call.type != 'invocation_expression' or call.has_error or
+            call.child_by_field_name('function') != function or
+            function.child_by_field_name('expression') != node):
+        return False
+    name, args = function.child_by_field_name('name'), call.child_by_field_name('arguments')
+    if not name or name.type != 'identifier' or not args or any(c.type != 'comment' for c in args.named_children):
+        return False
+    spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    ext = bindings.extension_bindings
+    if (not ext or not namespaces or '' not in namespaces or ext.static_import or
+            not ext.global_scope_complete or not bindings.source_extension_inventory_complete or
+            not cli_extension_absent(spelling, bindings, namespaces) or
+            not bindings.external_extension_safe(('', 'external::System.Object'), spelling)):
+        return False
+    # Do not erase an overload that is specific to the actual element.
+    # Require one fully declared positional non-generic object extension.
+    rows = [row for row in ext.methods.get(spelling, ()) if row[0] in namespaces]
+    if len(rows) != 1:
+        return False
+    row = rows[0]
+    signature = row[10]
+    if (row[2] != 'object' or not signature or list(signature) != ['object'] or signature.generic_arity or
+            signature.params or any(signature.modes) or any(signature.optional) or
+            ext.scalar_returns.get(row[1]) not in PRIMITIVES):
+        return False
+    actual = ext.resolve_external_class(spelling, element, 0, namespaces, [], bindings)
+    common = ext.resolve(spelling, 'object', 0, namespaces, [], bindings=bindings, require_applicable=True)
+    return actual == common == row[1]
+
+
 def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bindings, aliases, namespaces=None,
                                       element_value=None):
     """Prove each parameter use accepts both the element and object delegates."""
@@ -3626,7 +3665,7 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
         return False
     parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
     lexical_parameter_safe = False
-    if element_value in ('string', 'byte'):
+    if element_value in ('string', 'byte') or element_value and element_value.startswith('@external::'):
         from csharp_receiver_binding import anonymous_shadows, local_names
         lexical, scoped, inner = (local_names(method, raw, codec),
                                   anonymous_shadows(invocation, method, raw, codec),
@@ -3640,6 +3679,9 @@ def array_action_object_key_or_unused(invocation, method, owner, raw, codec, bin
         if node.type == 'identifier' and raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@') == parameter_name:
             if (lexical_parameter_safe and element_value == 'byte' and
                     byte_append_format_argument(node, parameter_name, method, owner, raw, codec, bindings, aliases)):
+                continue
+            if lexical_parameter_safe and same_object_extension_callback_use(
+                    node, element_value, raw, codec, bindings, namespaces):
                 continue
             # The built-in string+string and string+object operations both
             # produce a string. Prove the independent operand's static
@@ -3803,6 +3845,10 @@ def array_lambda_receiver(receiver, method, owner, raw, codec, bindings, aliases
                  array_lambda_member(receiver, parameter, element, owner, raw, codec, bindings)
                  if receiver.type == 'member_access_expression' else
                  array_lambda_indexer(receiver, parameter, element, method, owner, raw, codec, bindings, aliases))
+    if (primitive not in PRIMITIVES and receiver.type == 'identifier' and non_generic_safe and
+            raw[receiver.start_byte:receiver.end_byte].decode(codec).removeprefix('@') == parameter and
+            same_object_extension_callback_use(receiver, element, raw, codec, bindings, namespaces)):
+        primitive = 'object'  # The same source target in both receiver views.
     return (name, count, non_generic_safe, primitive) if primitive in PRIMITIVES else None
 
 
