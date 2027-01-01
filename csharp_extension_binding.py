@@ -3531,10 +3531,17 @@ def external_array_invocation(invocation, method, owner, raw, codec, bindings, a
         reference = owner, 'external::System.Type'
     else:
         root = bindings.receiver(receiver, method, owner, raw, codec, aliases or {})
-        if not root or root[0] != 'type':
-            return None
-        reference = bindings.receiver_reference(root, owner)
-    if not reference or not reference[1].startswith('external::'):
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+    if not reference and receiver.type in ('identifier', 'member_access_expression'):
+        # An exact source field/getter with external nominal static type
+        # may not appear in the ordinary local receiver table. Reuse its
+        # lexical/source access proof; an unknown local is not a member.
+        value = bindings.linq_source_member_value(receiver, method, owner, raw, codec, aliases or {})
+        if (value and value.startswith('@external::') and value[11:] not in bindings.types and
+                bindings.external_types.get(value[11:], (None,))[0] == 'class'):
+            reference = owner, value[1:]
+    if (not reference or not reference[1].startswith('external::') or
+            reference[1][10:] in bindings.types):
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
     if not bindings.external_array_overloads(reference, spelling):
