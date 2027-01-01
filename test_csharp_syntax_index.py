@@ -18,6 +18,27 @@ from query_index import Index
 @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                      importlib.util.find_spec('tree_sitter_c_sharp'), 'Requires Tree-sitter C#')
 class SyntaxIndexTests(unittest.TestCase):
+    def test_static_field_positional_requires_exact_delegate_and_no_unknown_arguments(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools/test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/static_field_lambda_positional.cs.fixture'
+        source = original.read_text()
+        metadata = json.loads(original.with_name('static_field_lambda_positional.json').read_text())
+        skipped = source.replace('// call:apply', '// skip').replace('// call:other', '// skip')
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            companion = case.with_name('negative.json')
+            companion.write_text(json.dumps(metadata))
+            case.write_text(skipped.replace('static (form, band, name, e)', '(form, band, name, e)'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped.replace('Apply(form, name, e.TypedValue.Value)', 'Apply(form, name, Unknown(e))').replace('Apply(form, name, e)', 'Apply(form, name, Unknown(e))'))
+            self.assertEqual(run_case(case), 2)
+            case.write_text(skipped)
+            metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][10] = None
+            companion.write_text(json.dumps(metadata))
+            self.assertEqual(run_case(case), 2)
+
     def test_source_enum_dictionary_scalar_operand_requires_exact_key_and_cli_slot(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -36,6 +57,35 @@ class SyntaxIndexTests(unittest.TestCase):
             metadata['System.Collections.Generic.Dictionary' + chr(96) + '2'][9] = None
             companion.write_text(json.dumps(metadata))
             self.assertEqual(run_case(case), 2)
+    def test_own_protected_capture_requires_closed_lexical_scope_and_unique_signature(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        run_case = runpy.run_path(str(root / 'tools' / 'test-binding-cases.py'))['run_case']
+        original = root / 'tests/binding/own_protected_capture.cs.fixture'
+        source = original.read_text()
+        metadata = original.with_name('own_protected_capture.json').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'negative.cs.fixture'
+            case.with_name('negative.json').write_text(metadata)
+            room_skipped = source.replace('// call:array,room', '// call:array').replace('// call:room', '// skip')
+            update_skipped = source.replace('// call:array,update', '// call:array').replace('// call:update', '// skip')
+            for variant in (
+                    room_skipped.replace('DateTime from = DateTime.Now;', 'var from = DateTime.Now;'),
+                    room_skipped.replace('protected virtual int Room(DateTime',
+                                         'protected virtual int Room(object a, object b, object c) => 0;\n        protected virtual int Room(DateTime'),
+                    update_skipped.replace('void Next(Arg input)', 'void Next(ref Arg input)'),
+                    update_skipped.replace('types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input))',
+                                           'types.Visit(static item => ((Parent)Activator.CreateInstance(item)).Update(input))').replace(
+                        'Parallel.ForEach(types, item => {', 'Parallel.ForEach(types, static item => {', 1),
+                    update_skipped.replace('Next(Arg input)', 'Next(Arg other)').replace(
+                        'types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input))',
+                        'types.Visit(input => ((Parent)Activator.CreateInstance(input)).Update(input))').replace(
+                        'Parallel.ForEach(types, item => {\n                var instance',
+                        'Parallel.ForEach(types, input => {\n                var instance', 1),
+                    update_skipped.replace('protected virtual int Update(Arg', 'protected virtual int Update(object')):
+                case.write_text(variant)
+                self.assertEqual(run_case(case), 4)
+
     def test_captured_ref_arguments_reject_var_static_and_other_section(self):
         import runpy
         root = Path(__file__).resolve().parent
@@ -214,6 +264,29 @@ class SyntaxIndexTests(unittest.TestCase):
                 case.write_text(bad, encoding='utf-8')
                 self.assertEqual(run_case(case), 2)
 
+    def test_external_generic_nested_absence_requires_complete_base_slots_and_inventory(self):
+        base = Path(__file__).resolve().parent
+        metadata = json.loads((base / 'tests/binding/lexical_nested_type_generic_cli_base.json').read_text())
+        types = {name: tuple(info) for name, info in metadata.items()}
+        bindings = ReceiverBindings(['N.Outer'], external_types=types)
+        reference = ('N.Outer', 'external::System.ComponentModel.BindingList' + chr(96) + '1<global::N.Outer>')
+        self.assertTrue(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        self.assertFalse(bindings.external_nested_type_absent(
+            ('N.Outer', 'external::System.ComponentModel.BindingList' + chr(96) + '1<global::N.Outer,#int>'), 'Descriptor'))
+        parent = 'System.Collections.ObjectModel.Collection' + chr(96) + '1'
+        original = types[parent]
+        types[parent] = original[:15] + (['Descriptor'],) + original[16:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[parent] = original[:15]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[parent] = original
+        child = 'System.ComponentModel.BindingList' + chr(96) + '1'
+        original = types[child]
+        types[child] = original[:7] + ((None, ()),) + original[8:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+        types[child] = original[:7] + (((parent, (1,)), ()),) + original[8:]
+        self.assertFalse(bindings.external_nested_type_absent(reference, 'Descriptor'))
+
     def test_exact_closed_nonpublic_access_requires_visibility_identity_and_modes(self):
         from csharp_scalar_binding import ScalarArguments, ScalarSignature
         from csharp_syntax_index import exact_closed_nonpublic_instance_access
@@ -233,6 +306,10 @@ class SyntaxIndexTests(unittest.TestCase):
                                caller='N.Model+Nested'), 'private')
         self.assertIsNone(check(metadata={'supported': True, 'lexical_private': True}))
         self.assertIsNone(check(metadata={'supported': True}))  # protected/unknown
+        protected = {'supported': True, 'lexical_protected_virtual': True}
+        self.assertEqual(check(metadata=protected, caller='N.Model'), 'protected')
+        self.assertIsNone(check(metadata=protected, caller='N.Model+Nested'))
+        self.assertIsNone(check(metadata=protected, caller='N.Other'))
         self.assertIsNone(check(metadata=dict(info, override=True)))
         self.assertIsNone(check(metadata=dict(info, static=True)))
         self.assertIsNone(check(receiver=('N.Other', 'global::N.Other')))

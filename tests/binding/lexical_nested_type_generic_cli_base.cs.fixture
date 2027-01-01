@@ -1,0 +1,18 @@
+using System.ComponentModel;
+namespace N {
+    class Outer {
+        private sealed class Descriptor {
+            internal Entry Item { get; } = new Entry(); // target:item
+        }
+        public sealed class Rows : BindingList<Outer>, ITypedList {
+            public PropertyDescriptorCollection GetItemProperties(PropertyDescriptor[] accessors) => null;
+            public string GetListName(PropertyDescriptor[] accessors) => "";
+            public Entry Get(object item) {
+                return item is Descriptor child ? child.Item : null; // read:item
+            }
+            public string Name(object item) =>
+                item is Descriptor child ? child.Item.Name : ""; // read:item,name
+        }
+    }
+    public class Entry { public string Name { get; set; } } // target:name
+}

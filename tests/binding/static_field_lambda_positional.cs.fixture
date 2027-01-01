@@ -1,0 +1,16 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+namespace N
+{
+    class Formatter
+    {
+        private static readonly Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>> rules =
+            new Dictionary<string,Action<Formatter,int,string,CustomAttributeNamedArgument>>() {
+                ["one"] = static (form, band, name, e) => Apply(form, name, e.TypedValue.Value), // call:apply
+                ["two"] = static (form, band, name, e) => Apply(form, name, e), // call:other
+            };
+        private static void Apply(Formatter f, string name, object value) {} // target:apply
+        private static void Apply(Formatter f, string name, CustomAttributeNamedArgument value) {} // target:other
+    }
+}

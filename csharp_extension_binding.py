@@ -255,6 +255,7 @@ class ExtensionBindings:
         self.hashset_actions = set()
         self.dictionary_projection_actions = {}
         self.closed_dictionary_signatures = {}
+        self.concurrent_bag_sequence_shapes = {}
         self.scalar_returns = {}
         self.nominal_returns = {}
         self.byte_vector_returns = set()
@@ -403,6 +404,29 @@ class ExtensionBindings:
                 if (exact and not exact.params and not any(exact.optional) and not any(exact.modes) and
                         all(value == receiver_type for value in exact)):
                     self.closed_dictionary_signatures[location] = tuple(exact)
+        # Exact one-slot ConcurrentBag<T> receiver overloads. The
+        # IEnumerable<T> and T argument alternatives must share the same
+        # method slot; do not infer from textual collection names.
+        if (bindings and generic and len(rows) == 2 and not params and not by_reference and
+                not method.has_error and 'static' in modifiers and modifiers & {'public', 'internal'} and
+                '+' not in owner and chr(96) not in owner and not any(optional) and
+                [raw[c.start_byte:c.end_byte].decode(codec) for c in rows[0].named_children
+                 if c.type == 'modifier'] == ['this'] and
+                not any(c.type in ('type_parameter_constraints_clause', 'explicit_interface_specifier')
+                        for c in method.named_children)):
+            slots = [p.child_by_field_name('name') for p in type_parameters.named_children if p.type == 'type_parameter']
+            bag = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
+            sequence = 'System.Collections.Generic.IEnumerable' + chr(96) + '1'
+            if len(slots) == 1 and slots[0] and bindings.external_types.get(bag, (None,))[0] == 'class':
+                slot = raw[slots[0].start_byte:slots[0].end_byte].decode(codec).removeprefix('@')
+                argument = rows[1].child_by_field_name('type')
+                if exact_generic_slot(receiver_node, slot, bag, method, owner, raw, codec, bindings):
+                    if (argument and argument.type == 'identifier' and
+                            raw[argument.start_byte:argument.end_byte].decode(codec).removeprefix('@') == slot):
+                        self.concurrent_bag_sequence_shapes[location] = 'item'
+                    elif (bindings.external_types.get(sequence, (None,))[0] == 'interface' and
+                          exact_generic_slot(argument, slot, sequence, method, owner, raw, codec, bindings)):
+                        self.concurrent_bag_sequence_shapes[location] = 'sequence'
         # A constrained object extension is a real competitor for an
         # inherited nominal receiver and an exact enum argument.
         if (bindings and receiver in ('object', 'generic') and generic and not params and not by_reference and
@@ -955,6 +979,69 @@ class ExtensionBindings:
             parameter_name = raw[parameter.start_byte:parameter.end_byte].decode(codec).removeprefix('@')
             bindings.contextual_parameters[expression.id] = (parameter_name, (owner, slot))
         return [(invocation, name, candidates[0][1])]
+
+    def concurrent_bag_sequence_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
+        """Exact closed bag + List<T> overload, with identity method-slot inference."""
+        from csharp_receiver_binding import generic_parts
+        from csharp_assembly_types import valid_extension_namespace
+        if (not self.concurrent_bag_sequence_shapes or self.static_import or invocation.has_error or
+                not namespaces or '' not in namespaces or not self.global_scope_complete or
+                not bindings.source_extension_inventory_complete or
+                any(not valid_extension_namespace(scope) for scope in namespaces) or
+                any(imported.split('.')[0] in bindings.global_aliases for imported in self.imports)):
+            return None
+        function, args = invocation.child_by_field_name('function'), invocation.child_by_field_name('arguments')
+        if not function or function.type != 'member_access_expression' or not args:
+            return None
+        receiver, name = function.child_by_field_name('expression'), function.child_by_field_name('name')
+        if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        candidates = [row for row in self.methods.get(spelling, ()) if row[0] in namespaces]
+        if (not any(row[1] in self.concurrent_bag_sequence_shapes for row in candidates) or
+                spelling in OBJECT_MEMBERS or not cli_extension_absent(spelling, bindings, namespaces)):
+            return None
+        bag = 'System.Collections.Concurrent.ConcurrentBag' + chr(96) + '1'
+        root = bindings.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = bindings.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        slots = generic_parts(reference[1]) if reference else None
+        if (not slots or slots[0] != 'external::' + bag or len(slots[1]) != 1 or
+                bag in bindings.types or not bindings.external_extension_safe((owner, slots[0]), spelling)):
+            return None
+        slot = slots[1][0]
+        # A nominal source class cannot be a base class of genuine CLR
+        # List<T>. The ordinary argument conversion may nevertheless use
+        # user-defined operators, so exclude them on both complete class
+        # paths before ruling out the competing plain T overload.
+        source = bindings.resolve((owner, slot)) if slot.startswith('global::') else None
+        hierarchy = bindings.source_hierarchy(source) if source in bindings.classes else None
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        list_info = bindings.external_types.get(list_name)
+        obj = bindings.external_types.get('System.Object')
+        if (not hierarchy or hierarchy & bindings.user_conversions or not list_info or
+                len(list_info) <= 14 or list_info[14] is not False or
+                not obj or len(obj) <= 14 or obj[14] is not False):
+            return None
+        arguments = [c for c in args.named_children if c.type != 'comment']
+        children = [c for c in arguments[0].children if c.type != 'comment'] if len(arguments) == 1 else []
+        if (len(arguments) != 1 or arguments[0].type != 'argument' or arguments[0].child_by_field_name('name') or
+                len(children) != 1 or children[0].type not in ('identifier', 'invocation_expression')):
+            return None
+        actual = bindings.source_same_owner_list_argument(children[0], method, owner, raw, codec, aliases)
+        if not actual or bindings.nominal_sequence_element('@' + actual[1]) != slot:
+            return None
+        parts = generic_parts(actual[1])
+        if not parts or parts[0] != 'external::' + list_name or parts[1] != [slot]:
+            return None
+        possible = []
+        for row in candidates:
+            shape = self.concurrent_bag_sequence_shapes.get(row[1])
+            if shape == 'item':
+                continue
+            if shape != 'sequence':
+                return None
+            possible.append(row)
+        return [(invocation, name, possible[0][1])] if len(possible) == 1 else None
 
     def closed_dictionary_identity_call(self, invocation, method, owner, raw, codec, bindings, aliases, namespaces):
         """Bind a closed CLR Dictionary extension only with identity arguments."""

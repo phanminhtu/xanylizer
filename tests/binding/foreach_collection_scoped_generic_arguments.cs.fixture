@@ -1,0 +1,17 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+namespace N {
+public class Filter {}
+public class Base {
+    public List<T> Read<T>(object value=null,string name=null,Expression<Func<T,bool>> predicate=null,Filter filter=null) where T:class => null; // target:read
+}
+public class Model : Base {}
+public static class Settings { public const string Field = "Field"; } // target:field
+public class Caller {
+    public void Delete(object value) {
+        foreach(Model item in new Model().Read<Model>(value, Settings.Field)) // call:read
+            Console.WriteLine(item);
+    }
+}
+}

@@ -1,0 +1,37 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using E;
+namespace N {
+    class Arg {}
+    class Parent {
+        protected virtual int Update(Arg input) => 0; // target:update
+        protected virtual int Room(DateTime from, DateTime to, string hotel) => 0; // target:room
+        Type[] types => new[] { typeof(Parent) };
+        public void Next(Arg input) {
+            types.Visit(item => ((Parent)Activator.CreateInstance(item)).Update(input)); // call:array,update
+            Parallel.ForEach(types, item => {
+                var instance = (Parent)Activator.CreateInstance(item);
+                instance.Update(input); // call:update
+            });
+        }
+        public void Rooms() {
+            DateTime from = DateTime.Now;
+            DateTime to = DateTime.Now;
+            string hotel = "";
+            types.Visit(item => ((Parent)Activator.CreateInstance(item)).Room(from,to,hotel)); // call:array,room
+            Parallel.ForEach(types, item => {
+                var instance = (Parent)Activator.CreateInstance(item);
+                instance.Room(from,to,hotel); // call:room
+            });
+        }
+    }
+}
+namespace E {
+    static class Extensions {
+        public static void Visit<T>(this T[] values, Action<T> action) {} // target:array
+        public static void Visit<T>(this IEnumerable<T> values, Action<T> action) {}
+        public static void Visit(this IEnumerable values, Action<object> action) {}
+    }
+}

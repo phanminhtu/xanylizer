@@ -1,0 +1,19 @@
+using System;
+using System.Data;
+namespace N {
+public static class Mapper {
+    private static T Read<T>(DataTable table) where T:new() => new T(); // target:read
+    private static T Read<T>(DataRow row) where T:new() => new T(); // target:other
+    private static T Build<T>(DataTable table) where T:new() => new T(); // target:build
+    public static T NoConstraint<T>(DataTable table) => Build<T>(table); // skip
+    public static T AmbiguousGroup<T>(DataTable table) where T:new() => Read<T>(table); // skip
+    public static T Shadow<T>(DataTable table) where T:new() {
+        Func<DataRow,T> f = table => Build<T>(table); // skip
+        return f(null);
+    }
+    public static T UnknownCapture<T>(DataTable table) where T:new() {
+        Func<int,T> f = _ => Other<T>(table); // skip
+        return f(0);
+    }
+}
+}

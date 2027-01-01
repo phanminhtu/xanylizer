@@ -472,6 +472,7 @@ class ReceiverBindings:
         self.static_sequence_returns = {}
         self.source_zero_sequence_returns = {}
         self.grouped_source_returns = {}
+        self.protected_virtual_list_returns = set()
         self.scalar_result_methods = {}
         self.nominal_result_methods = {}
         self.closed_dictionary_result_methods = {}
@@ -1067,15 +1068,35 @@ class ReceiverBindings:
         """A complete external class path has no nested type with this name."""
         if not reference or not reference[1].startswith('external::'):
             return False
-        current, seen = reference[1][10:], set()
+        parts = generic_parts(reference[1])
+        current, arity = ((parts[0][10:], len(parts[1])) if parts else (reference[1][10:], 0))
+        seen = set()
         while current and current not in seen:
             info = self.external_types.get(current)
-            if not info or info[0] != 'class' or len(info) <= 15 or name in info[15]:
+            match = re.search(r'`(\d+)$', current)
+            if (not info or current in self.types or info[0] != 'class' or len(info) <= 15 or
+                    name in info[15] or (int(match.group(1)) if match else 0) != arity or len(seen) >= 64):
                 return False
             seen.add(current)
+            generic_base = info[7][0] if len(info) >= 8 and isinstance(info[7], (tuple, list)) and len(info[7]) == 2 else None
             if current == 'System.Object':
-                return True
-            current = info[1][0] if info[1] else None
+                return not info[1] and not generic_base
+            if not info[1]:
+                return False
+            if info[1][0] is None:
+                # A generic CLR base is encoded separately from the nominal
+                # parent. Only a proved direct VAR substitution may continue
+                # this nested-name absence search through its definition.
+                if (not isinstance(generic_base, (tuple, list)) or len(generic_base) != 2 or
+                        not isinstance(generic_base[0], str) or not isinstance(generic_base[1], (tuple, list)) or
+                        not generic_base[1] or
+                        not all(type(i) is int and 0 <= i < arity for i in generic_base[1])):
+                    return False
+                current, arity = generic_base[0], len(generic_base[1])
+            elif generic_base:
+                return False
+            else:
+                current, arity = info[1][0], 0
         return False
 
     def nested_type_visible(self, target, caller=None):
@@ -4310,6 +4331,65 @@ class ReceiverBindings:
                 return reference
         return None
 
+    def source_same_owner_list_argument(self, node, method, owner, raw, codec, aliases):
+        """Exact declared List<T>, or same-owner instance List-return result."""
+        from csharp_scalar_binding import scalar_arguments, own_fixed_capture_arguments
+        list_name = 'System.Collections.Generic.List' + chr(96) + '1'
+        if node.type == 'identifier':
+            direct = self.declared_nominal_collection_reference(
+                node, method, owner, raw, codec, aliases, frozenset({list_name}), allow_nominal=True)
+            if direct:
+                return direct
+            spelling = raw[node.start_byte:node.end_byte].decode(codec).removeprefix('@')
+            current, call = node.parent, None
+            while current and current != method:
+                if current.type in SCOPED_EXPRESSIONS:
+                    return None
+                if current.type == 'block':
+                    entry = self.local_declarations(current, raw, codec).get(spelling)
+                    if entry:
+                        statement, declaration, variables, variable = entry
+                        kind = declaration.child_by_field_name('type')
+                        if (not kind or kind.type != 'implicit_type' or statement.end_byte > node.start_byte or
+                                len(variables) != 1 or self.global_var_alias or 'var' in self.simple_type_names or
+                                any('var' in scope for scope in aliases.values()) or
+                                any(c.type not in ('variable_declaration', ';') for c in statement.children)):
+                            return None
+                        value_name = variable.child_by_field_name('name')
+                        values = [c for c in variable.named_children if c != value_name and c.type != 'comment']
+                        call = values[0] if len(values) == 1 else None
+                        break
+                current = current.parent
+        else:
+            call = node
+        if (not call or call.type != 'invocation_expression' or call.has_error or
+                owner not in self.classes or self.type_parameters.get(owner) or owner in self.base_types or
+                owner in self.incomplete_type_bases):
+            return None
+        function = call.child_by_field_name('function')
+        receiver = function.child_by_field_name('expression') if function and function.type == 'member_access_expression' else None
+        name = function.child_by_field_name('name') if receiver else None
+        if not receiver or not name or name.type != 'identifier':
+            return None
+        root = self.receiver(receiver, method, owner, raw, codec, aliases)
+        reference = self.receiver_reference(root, owner) if root and root[0] == 'type' else None
+        if not reference or self.resolve(reference) != owner:
+            return None
+        spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+        key = owner, spelling
+        rows = self.grouped_source_returns.get(key, ())
+        if (len(rows) != 1 or len(self.nominal_result_methods.get(key, ())) != 1 or
+                key in self.nested_names or key in self.members):
+            return None
+        signature, value = rows[0]
+        values = scalar_arguments(call, method, raw, codec, self, owner, aliases, nominal_context=True)
+        if values is None and key in self.protected_virtual_list_returns:
+            values = own_fixed_capture_arguments(call, method, raw, codec, self, owner, aliases)
+        if (values is None or any(getattr(values, 'names', ())) or any(getattr(values, 'modes', ())) or
+                getattr(values, 'type_arguments', ()) or tuple(values) != tuple(signature)):
+            return None
+        return owner, value[1:]
+
     def grouped_source_collection(self, node, method, owner, raw, codec, aliases):
         """Exact closed List/IEnumerable or a same-owner exact List-return call.
 
@@ -5977,6 +6057,64 @@ class ReceiverBindings:
                 return None
             current = current.parent
         return None
+
+    def field_static_positional_arguments(self, invocation, field, owner, raw, codec, aliases):
+        """Exact fixed positional arguments from a proven static field delegate body."""
+        from csharp_method_candidates import SCALAR_TYPES
+
+        function = invocation.child_by_field_name('function')
+        args = invocation.child_by_field_name('arguments')
+        if not function or function.type != 'identifier' or not args or invocation.has_error:
+            return None
+        spelling = raw[function.start_byte:function.end_byte].decode(codec).removeprefix('@')
+        if ((owner, spelling) not in self.method_returns or (owner, spelling) in self.members or
+                (owner, spelling) in self.nested_names or self.static_imports(field)):
+            return None
+        parameters = self.field_lambda_context(invocation, field, owner, raw, codec, aliases)
+        shadows = anonymous_shadows(invocation, field, raw, codec)
+        if not parameters or shadows is None or spelling in shadows:
+            return None
+        expression = invocation.parent
+        while expression and expression != field and expression.type != 'lambda_expression':
+            expression = expression.parent
+        if not expression or expression.type != 'lambda_expression' or not any(
+                c.type == 'modifier' and raw[c.start_byte:c.end_byte].decode(codec) == 'static'
+                for c in expression.named_children):
+            return None
+        rows = [c for c in args.named_children if c.type != 'comment']
+        if not rows or any(c.type != 'argument' or c.child_by_field_name('name') for c in rows):
+            return None
+        values = []
+        for row in rows:
+            operands = [c for c in row.children if c.type != 'comment']
+            if len(operands) != 1 or operands[0].type not in ('identifier', 'member_access_expression'):
+                return None
+            operand = root = operands[0]
+            while root.type == 'member_access_expression':
+                root = root.child_by_field_name('expression')
+                if not root:
+                    return None
+            name = raw[root.start_byte:root.end_byte].decode(codec).removeprefix('@')
+            reference = parameters.get(name) if root.type == 'identifier' else None
+            if not reference:
+                return None
+            if operand != root:
+                if not reference[1].startswith('external::'):
+                    return None
+                reference = self.external_expression_reference(operand, field, owner, raw, codec, aliases,
+                                                               root=(name, reference))
+            if not reference:
+                return None
+            value = reference[1]
+            if (value.startswith('#') and value[1:] in SCALAR_TYPES | {'object'}):
+                values.append(value[1:])
+            elif value.startswith('external::') and value[10:] not in self.types and self.external_types.get(value[10:], (None,))[0] in ('class', 'struct', 'interface'):
+                values.append('@' + value)
+            elif value.startswith('global::') and self.resolve(reference) in self.classes and not any(c in value for c in ('<', '!', '~')):
+                values.append('@' + value)
+            else:
+                return None
+        return values
 
     def field_static_out_arguments(self, invocation, field, owner, raw, codec, aliases):
         """Exact object getter + typed out int in a proved static field lambda."""

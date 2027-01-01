@@ -1,0 +1,13 @@
+using System;
+using System.Data;
+namespace N {
+public static class Mapper {
+    public static T Map<T>(DataRow row) where T : new() =>
+        Read<T>(row.Table)(row); // call:read
+    internal static Func<DataRow,T> Read<T>(DataTable table) where T : new() { // target:read
+        Func<int,Func<DataRow,T>> create = _ => Build<T>(table); // call:build
+        return create(0);
+    }
+    private static Func<DataRow,T> Build<T>(DataTable table) where T : new() => row => new T(); // target:build
+}
+}
