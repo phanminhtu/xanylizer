@@ -228,3 +228,25 @@ wrong argument shapes, and the desktop char→params expansion abstain.
 
 - Direct whole auto-property initializer static getter reads can prove a fully guarded CLR qualifier from a complete source/CLR ancestry and exact auto-accessor shape. Nested or expression-body initializers abstain.
 - The first explicit by-value `this` parameter of a static ordinary method in a static nonnested nongeneric source class retains its exact declared external receiver type; byref, scoped, captured, opaque and invalid contexts abstain.
+
+### Prioritizing ambiguous member names
+
+The broad candidate planner uses direct explicit receiver spellings when present
+in the existing SQLite columns. A fully qualified spelling (or C# intrinsic
+keyword) matching a discovered declaring owner receives full ranking weight;
+a simple spelling uniquely matching one candidate owner receives half weight.
+Other occurrences retain the distributed name-frequency score. The broad
+candidate DB may also retain a syntactically fully qualified receiver as a
+`qualified_receiver_syntax` hint (not a type binding). Root lexical types of
+chains, implicit types, conditional accesses and source-bound positions are not
+used as direct receiver hints. Suggestions report the two hint counts.
+This affects ranking only; the exact catalog and binder still must prove each
+reference independently. Existing required requests remain preserved.
+
+### Exact scoped and inferred receiver groups
+
+- An explicitly typed single local declared by an ordinary `using (...)` resource declaration may supply its CLR receiver within the guarded resource body, including an ordinary nested loop collection expression. Multiple/inferred resources, opaque captures and shadows abstain.
+- Static dictionary delegate field lambdas can use the exact declared Action parameter slots through the existing field-lambda context proof; only an ordinary statically declared callback, local scope and direct receiver/key slot are accepted.
+- A single immutable `var` initializer that is an exactly selected external getter/indexer chain can retain its declared external receiver identity. Exact static source scalar getter/field proofs may supply a supported indexer key. Unstable aliases or opaque/instance source getters abstain.
+
+- A qualified explicitly declared closed List receiver from complete source property/field evidence, ordinary non-shadowing loops, exact typed for index keys and bounded class-slot member chains retains exact generic Add/Item/Count identity. Exact interpolated string argument selects only a proved List<string> receiver; opaque aliases and captures abstain.

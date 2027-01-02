@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from csharp_assembly_types import assembly_types
 from csharp_candidate_index import build, query
-from csharp_external_request_plan import plan, read_requests
+from csharp_external_request_plan import plan, read_requests, receiver_hints
 from csharp_syntax_index import build_index
 from test_csharp_external_catalog import fixture
 
@@ -22,6 +22,21 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(payload['defined'],{})
         payload=assembly_types(fixture(forward=True),identity_requests={},identity_discovery_names={'Read'})
         self.assertEqual(payload['discovered'],{})
+
+    def test_receiver_spelling_disambiguates_without_claiming_resolution(self):
+        owners={'Vendor.Target','Other.Target','Vendor.Unique','System.Int32'}
+        qualified,simple=receiver_hints(owners,{
+            ('global::Vendor.Target','parameter_candidate'):7,
+            ('Vendor.Target','qualified_receiver_syntax'):3,
+            ('Target','parameter_candidate'):99,  # ambiguous simple spelling
+            ('Unique','local_candidate'):4,
+            ('Vendor.Unique[]','parameter_candidate'):99,
+            ('int','field_candidate'):2,
+            ('Vendor.Unique?','parameter_candidate'):99,
+            ('Unique','qualified_receiver_syntax'):99,
+        })
+        self.assertEqual(dict(qualified),{'Vendor.Target':10,'System.Int32':2})
+        self.assertEqual(dict(simple),{'Vendor.Unique':4})
 
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'),'Requires Tree-sitter C#')
@@ -58,6 +73,7 @@ class DiscoveryTests(unittest.TestCase):
                 ranked=plan(project,evaluated,broad,max_groups=1)
             self.assertEqual(result['Requests'],['Example.Thing::Size','Example.Thing::Read'])
             self.assertEqual(ranked['Requests'],['Example.Thing::Read'])
+            self.assertEqual(ranked['Suggestions'][0]['QualifiedReceiverHints'],2)
             self.assertTrue(ranked['Truncated'])
             self.assertEqual(ranked,plan(project,evaluated,broad,max_groups=1))
             self.assertEqual(plan(project,evaluated,broad,owner_prefixes=['Other'])['Requests'],[])

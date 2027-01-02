@@ -61,3 +61,32 @@ def explicit_creation_type(initializer):
         return None
     kind = initializer.child_by_field_name('type')
     return kind if kind and kind.type in ('identifier', 'qualified_name', 'alias_qualified_name', 'predefined_type') else None
+
+
+def selected_initializer_receiver(node, method, owner, raw, codec, bindings, aliases, catalog, depth):
+    """Retain the exact TypeDef of an independently selected getter/indexer initializer."""
+    from csharp_external_property_binding import (METHOD_KINDS, SCOPE_BLOCKERS, spelling,
+        ordinary_outer_loop_receiver, selected_external_receiver)
+    if (depth >= 16 or not node or node.type != 'identifier' or node.has_error or
+            not method or method.has_error or method.type not in METHOD_KINDS):
+        return None
+    name = spelling(node,raw,codec)
+    if not name or not name.isidentifier():
+        return None
+    current = node.parent
+    while current and current != method:
+        if current.type in SCOPE_BLOCKERS and not ordinary_outer_loop_receiver(current,node,raw,codec):
+            return None
+        if current.type == 'block':
+            entry = bindings.local_declarations(current,raw,codec).get(name)
+            if entry:
+                statement,declaration,variables,variable = entry
+                if (statement.has_error or statement.end_byte > node.start_byte or len(variables)!=1 or
+                        any(c.type not in ('variable_declaration',';','comment') for c in statement.children)):
+                    return None
+                value = inferred_local_initializer(node,method,statement,declaration,variable,raw,codec,bindings,aliases)
+                if not value or value.type not in ('member_access_expression','element_access_expression'):
+                    return None
+                return selected_external_receiver(value,method,owner,raw,codec,bindings,aliases,catalog,depth+1)
+        current=current.parent
+    return None

@@ -96,8 +96,13 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
     def scoped(value):
         if value.type!='identifier':
             return None
+        from csharp_external_foreach_receiver import exact_explicit_foreach_value
+        element=exact_explicit_foreach_value(value,method,owner,raw,codec,bindings,aliases)
+        if element:
+            return exact_argument(element,bindings)
         return declared_value_shape(value,method,owner,raw,codec,bindings,aliases,
-                    lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'))
+                    lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'),
+                    allow_ordinary_loops=True)
 
     def typed(value):
         if value.type!='object_creation_expression' or value.has_error:
@@ -113,6 +118,19 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
 
     args=positional_literal_arguments(node,raw,codec,scoped_value=scoped,typed_value=typed)
     if args is None:
-        return None
+        # The complete ordinary List<string>.Add group has one closed
+        # string formal; a plain interpolated string is target-converted
+        # to that string, never to an inferred handler/other overload.
+        if (definition!='System.Collections.Generic.List'+chr(96)+'1' or
+                spelling_name!='Add' or owner_arguments!=('#string',) or
+                len(catalog.members(definition,spelling_name))!=1):
+            return None
+        arguments_node=node.child_by_field_name('arguments')
+        rows=[c for c in arguments_node.named_children if c.type!='comment'] if arguments_node else []
+        operands=[c for c in rows[0].children if c.type!='comment'] if len(rows)==1 and rows[0].type=='argument' else []
+        if (len(operands)!=1 or operands[0].type!='interpolated_string_expression' or
+                operands[0].has_error or rows[0].child_by_field_name('name')):
+            return None
+        args=['string']
     arguments=tuple(exact_argument(value,bindings) for value in args)
     return bind_external_generic_scalar_method(catalog,definition,owner_arguments,spelling_name,arguments)

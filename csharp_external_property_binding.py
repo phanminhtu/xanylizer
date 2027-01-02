@@ -97,6 +97,47 @@ def ordinary_extension_parameter(parameter, method, owner, raw, codec, parameter
     return True
 
 
+def static_field_lambda_receiver(node, field, owner, raw, codec, bindings, aliases):
+    """Exact lexical parameter of a proved static field's static delegate lambda.
+
+    Reuse the declaration/Dictionary initializer/Action slot proof used by
+    the source engine; only this lambda's own identifier parameters qualify.
+    Captured expressions, nested callbacks and opaque local scopes abstain.
+    """
+    if (not node or node.type != 'identifier' or not field or field.type != 'variable_declarator' or
+            field.has_error or not field.parent or field.parent.type != 'variable_declaration' or
+            not field.parent.parent or field.parent.parent.type != 'field_declaration' or
+            not any(c.type == 'modifier' and spelling(c,raw,codec) == 'static' for c in field.parent.parent.children)):
+        return None
+    name = spelling(node,raw,codec)
+    if not name or not name.isidentifier() or name == '_':
+        return None
+    current = node.parent
+    while current and current != field:
+        if current.type == 'lambda_expression':
+            body = current.child_by_field_name('body')
+            if (current.has_error or not body or not body.start_byte <= node.start_byte < body.end_byte or
+                    not any(c.type == 'modifier' and spelling(c,raw,codec) == 'static' for c in current.children)):
+                return None
+            shadows = local_names(body,raw,codec)
+            if shadows is None or name in shadows:
+                return None
+            parameters = bindings.field_lambda_context(node,field,owner,raw,codec,aliases)
+            reference = parameters.get(name) if parameters is not None else None
+            if not reference or reference[0] != owner or not isinstance(reference[1],str):
+                return None
+            slot = reference[1]
+            value = slot[1:] if slot.startswith('#') else '@'+slot if slot.startswith('external::') else None
+            return external_owner(value,bindings)
+        if current.type in SCOPE_BLOCKERS:
+            if not ordinary_outer_loop_receiver(current,node,raw,codec):
+                return None
+        if current.type in ('initializer_expression','with_expression','anonymous_object_creation_expression'):
+            return None
+        current = current.parent
+    return None
+
+
 def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases, allow_inferred=True,
                                allow_small_integral=False):
     """Exact compile-time CLI owner from explicit ordinary lexical declarations.
@@ -104,12 +145,25 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     Ref, constructed generic, arbitrary inferred/cast, captured and opaque scopes
     abstain. An exact direct source value member may supply its declared type.
     """
+    if method and method.type == 'variable_declarator':
+        return static_field_lambda_receiver(node,method,owner,raw,codec,bindings,aliases)
     if (not node or node.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS):
         return None
     current, blocks = node.parent, []
+    checked_using = False
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
+            if not checked_using and node.type == 'identifier' and current.type in ('using_statement','foreach_statement','for_statement'):
+                checked_using = True
+                using = current
+                while using and using != method and using.type != 'using_statement':
+                    using = using.parent
+                if using and using.type == 'using_statement':
+                    from csharp_external_using_receiver import exact_using_resource
+                    selected = exact_using_resource(node,method,owner,raw,codec,bindings,aliases)
+                    if selected:
+                        return selected
             if current.type == 'foreach_statement' and node.type == 'identifier':
                 from csharp_external_foreach_receiver import exact_explicit_foreach_value, exact_foreach_value
                 element=exact_explicit_foreach_value(node,method,owner,raw,codec,bindings,aliases)
@@ -301,6 +355,9 @@ def selected_external_receiver(node, method, owner, raw, codec, bindings, aliase
     """An exact nominal TypeDef from a proved ordinary getter or indexer read."""
     if depth >= 16 or not node:
         return None
+    if node.type == 'identifier':
+        from csharp_external_var_receiver import selected_initializer_receiver
+        return selected_initializer_receiver(node,method,owner,raw,codec,bindings,aliases,catalog,depth)
     if node.type == 'member_access_expression':
         previous = bind_external_property(node, method, owner, raw, codec, bindings, aliases, catalog, depth)
     elif node.type == 'element_access_expression':

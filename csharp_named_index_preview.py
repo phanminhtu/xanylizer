@@ -221,6 +221,14 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
         return (signature is not None and count <= len(signature) and
                 all(p[3] for p in signature[count:]))
 
+    def same_lexical_nominal(kind, spelling):
+        # Only a direct ordinary identifier in a type position. No var,
+        # dynamic, generic/array/pointer/function types or opaque escapes.
+        if (kind and kind.type=='identifier' and re.fullmatch(r'[A-Za-z_]\w*',spelling,flags=re.ASCII) and
+                spelling not in ('var','dynamic','nint','nuint')):
+            return ('same_lexical_nominal',spelling)
+        return None
+
     def literal_kind(node):
         if node.type in ('integer_literal','real_literal'):
             return numeric_literal_type(node.type,text(node))
@@ -236,7 +244,8 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
     local_cache = {}
     def explicit_local(name, at, method):
         # A single explicitly typed local, declared in an enclosing block
-        # or the same switch section before the use. No var, ref, using,
+        # or the same switch section before the use, or a single ordinary
+        # using statement's declared resource inside its block. No ref,
         # deconstruction, multiple declarations or sibling-section guess.
         key = method.id,name
         if key not in local_cache:
@@ -247,13 +256,23 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
         if variable is None or not variable.parent or not variable.parent.parent:
             return None
         declaration,statement = variable.parent,variable.parent.parent
-        scope = statement.parent
         kind = declaration.child_by_field_name('type')
-        if (declaration.type!='variable_declaration' or statement.type!='local_declaration_statement' or
-                not scope or scope.type not in ('block','switch_section') or statement.end_byte>at.start_byte or
-                not kind or kind.type not in ('predefined_type','identifier','qualified_name','alias_qualified_name') or
-                any(c.type not in ('variable_declaration',';','comment') for c in statement.children) or
+        if (declaration.type!='variable_declaration' or not kind or
+                kind.type not in ('predefined_type','identifier','qualified_name','alias_qualified_name') or
                 len([n for n in declaration.named_children if n.type=='variable_declarator'])!=1):
+            return None
+        if statement.type=='local_declaration_statement':
+            scope=statement.parent
+            if (not scope or scope.type not in ('block','switch_section') or statement.end_byte>at.start_byte or
+                    any(c.type not in ('variable_declaration',';','comment') for c in statement.children)):
+                return None
+        elif statement.type=='using_statement':
+            scope=statement.child_by_field_name('body')
+            parts=[c.type for c in statement.children if c.type!='comment']
+            if (not scope or scope.type!='block' or declaration.end_byte>at.start_byte or
+                    parts!=['using','(','variable_declaration',')','block']):
+                return None
+        else:
             return None
         current = at.parent
         while current and current != scope:
@@ -543,7 +562,11 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
             def argument_kind(node):
                 if node.type=='identifier':
                     value,kind=lexical_kind(node)
-                    return value if kind and kind.type=='predefined_type' else own_field_kind(node) if not kind else None
+                    if kind and kind.type=='predefined_type':
+                        return value
+                    if own_unqualified and kind:
+                        return same_lexical_nominal(kind,value)
+                    return own_field_kind(node) if not kind else None
                 if node.type=='binary_expression' and text(node.child_by_field_name('operator'))=='+':
                     left,right=node.child_by_field_name('left'),node.child_by_field_name('right')
                     # Only two independently proved strings: no object,
@@ -557,7 +580,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     return exact_source_property(member_node,caller_owner,caller,kind) if kind else None
                 return literal_kind(node)
             kinds=[argument_kind(n) for n in operands]
-            if any(k not in SCALAR_TYPES for k in kinds):
+            if any(k not in SCALAR_TYPES and not isinstance(k,tuple) for k in kinds):
                 skip('unsupported_argument_type')
                 continue
             # Reject any other lexical declaration of the receiver or an
@@ -687,9 +710,18 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     continue
             signature = positional_parameters(target_method,target_raw,target_codec,
                                               allow_optional=own_unqualified or static_qualifier)
+            # For a same-class, same-file ordinary method, caller and
+            # target formal type positions have the identical lexical type
+            # lookup context. Both methods exclude generic parameters;
+            # the existing full exact own-group/anchor checks still apply.
+            # This is identity only, never conversion or external lookup.
+            same_context = (own_unqualified and target_class_anchor==caller_anchor and target_file==relative)
+            def formal_kind(spelling,node):
+                if node.type=='predefined_type':
+                    return spelling
+                return same_lexical_nominal(node,spelling) if same_context else None
             if (not accepts_positional_count(signature,len(rows)) or
-                    [t for t,_,_,_ in signature[:len(rows)]] != kinds or
-                    any(k.type != 'predefined_type' for _,_,k,_ in signature[:len(rows)])):
+                    [formal_kind(t,k) for t,_,k,_ in signature[:len(rows)]] != kinds):
                 skip('unsupported_or_nonidentity_signature')
                 continue
             edits.extend({'byte':arg.start_byte,'text':formal_name + ': '} for arg,(_,formal_name,_,_) in zip(rows,signature))

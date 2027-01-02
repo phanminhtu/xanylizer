@@ -19,7 +19,7 @@ from project_evidence import msbuild_evidence, pe_info
 
 
 def candidate_names(path, project, max_names=128):
-    """Use only indexed name counts; never read application source or payloads."""
+    """Use only indexed name/count/type columns; no source or payload reads."""
     path=Path(path).resolve(strict=True)
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as con:
         con.execute('PRAGMA query_only=ON')
@@ -40,8 +40,23 @@ def candidate_names(path, project, max_names=128):
                 name='Item'
             if MEMBER.fullmatch(name) and name!='.ctor':
                 counts[name]+=count
+        # A directly accessed identifier may carry an explicit lexical type.
+        # Do not use the root type of a chain (x.Child.Name != x.Name),
+        # source-bound positions, conditionals, patterns, or implicit types.
+        hints=defaultdict(Counter)
+        for name,spelling,evidence,count in con.execute(
+                "SELECT name,declared_type,type_evidence,COUNT(*) FROM candidates "
+                "WHERE binding_status='unbound_candidate' AND anchor='matched' AND declared_type IS NOT NULL "
+                "AND ((form IN ('member','indexer') AND expression_kind='identifier' AND type_mode='explicit' "
+                "AND type_evidence IN ('local_candidate','parameter_candidate','field_candidate','foreach_candidate')) "
+                "OR (form='member' AND type_evidence='qualified_receiver_syntax')) "
+                "GROUP BY name,declared_type,type_evidence"):
+            if name=='this[]':
+                name='Item'
+            if isinstance(name,str) and MEMBER.fullmatch(name):
+                hints[name][(spelling,evidence)]+=count
     chosen=sorted(counts,key=lambda n:(-counts[n],n))[:max_names]
-    return {name:counts[name] for name in chosen},meta,len(counts)
+    return {name:counts[name] for name in chosen},meta,len(counts),{name:hints[name] for name in chosen}
 
 
 def discover_groups(items,project,names,owner_prefixes=()):
@@ -80,6 +95,40 @@ def discover_groups(items,project,names,owner_prefixes=()):
     return groups
 
 
+_KEYWORD_OWNERS = dict(zip(
+    ('bool','byte','sbyte','short','ushort','int','uint','long','ulong','char','float','double','decimal','string','object'),
+    ('Boolean','Byte','SByte','Int16','UInt16','Int32','UInt32','Int64','UInt64','Char','Single','Double','Decimal','String','Object')))
+
+
+def receiver_hints(owners, hints):
+    """Return qualified and unique-simple spelling counts, not resolutions.
+
+    Even a fully qualified spelling is only evidence to prioritize a group.
+    Aliases, source shadows and inheritance are still independently bound by
+    the exact external collector. Never use a chain-root lexical type.
+    """
+    by_simple=defaultdict(set)
+    for owner in owners:
+        by_simple[owner.rsplit('.',1)[-1]].add(owner)
+    qualified,simple=Counter(),Counter()
+    for (spelling,evidence),count in hints.items():
+        if not isinstance(spelling,str):
+            continue
+        global_name=spelling.startswith('global::')
+        spelling=spelling.removeprefix('global::')
+        if evidence!='qualified_receiver_syntax' and not global_name and spelling in _KEYWORD_OWNERS:
+            spelling='System.'+_KEYWORD_OWNERS[spelling]
+        if not OWNER.fullmatch(spelling):
+            continue
+        if spelling in owners and ('.' in spelling or global_name):
+            qualified[spelling]+=count
+        elif evidence!='qualified_receiver_syntax' and not global_name and '.' not in spelling:
+            choices=by_simple[spelling]
+            if len(choices)==1:
+                simple[next(iter(choices))]+=count
+    return qualified,simple
+
+
 def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixes=(),required=()):
     project=Path(project).resolve()
     if (type(max_groups) is not int or not 1<=max_groups<=1000 or
@@ -95,17 +144,23 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
     if 'ReferencePath' not in evidence['items']:
         raise ValueError('Evaluated ReferencePath required.')
     data=json.loads(Path(evaluated).read_bytes())
-    names,meta,total_names=candidate_names(candidates,project,max_names)
+    names,meta,total_names,hints=candidate_names(candidates,project,max_names)
     from csharp_preprocessor import symbol_names
     if sorted(symbol_names(evidence['properties'].get('DefineConstants',''))) != sorted(meta['preprocessor_symbols']):
         raise ValueError('Candidate index preprocessor symbols differ from evaluated project.')
     groups=discover_groups(data['Items']['ReferencePath'],project,names,owner_prefixes)
     rows=[]
     for name,owners in groups.items():
+        qualified,simple=receiver_hints(owners,hints[name])
+        # Distribute unhinted occurrences as before. A simple spelling is
+        # intentionally half-weighted: it may be an alias/source shadow.
+        weighted=lambda owner: Fraction(qualified[owner])+Fraction(simple[owner],2)
+        residual=max(Fraction(0),Fraction(names[name])-sum(weighted(o) for o in owners))
         for owner in owners:
             request=owner+'::'+name
             if request not in required:
-                rows.append((Fraction(names[name],len(owners)),names[name],len(owners),owner,name,request))
+                rows.append((weighted(owner)+residual/len(owners),names[name],len(owners),owner,name,request,
+                             qualified[owner],simple[owner]))
     rows.sort(key=lambda r:(-r[0],-r[1],r[2],r[3],r[4]))
     selected=rows[:max_groups]
     return {'Format':'ExternalMemberRequestPlan/v1',
@@ -117,8 +172,10 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
             'TotalSyntaxNames':total_names,'ConsideredSyntaxNames':len(names),
             'CandidateGroups':len(rows),'Truncated':len(rows)>len(selected) or total_names>max_names,
             'OwnerPrefixes':list(owner_prefixes),
+            'Ranking':'direct_receiver_spelling_then_distributed_name_frequency',
             'RequiredGroups':required,
-            'Suggestions':[{'Request':r[5],'SyntaxCount':r[1],'CandidateOwners':r[2]} for r in selected],
+            'Suggestions':[{'Request':r[5],'SyntaxCount':r[1],'CandidateOwners':r[2],
+                            'QualifiedReceiverHints':r[6],'UniqueSimpleReceiverHints':r[7]} for r in selected],
             'Requests':required+[r[5] for r in selected]}
 
 

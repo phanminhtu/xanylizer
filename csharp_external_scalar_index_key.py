@@ -51,6 +51,36 @@ def direct_for_receiver(node,method,owner,raw,codec,bindings,aliases):
         ('identifier','predefined_type','qualified_name','alias_qualified_name'),allow_for_body=True)
 
 
+def exact_source_scalar_key(node,method,owner,raw,codec,bindings,aliases):
+    """Direct exact source field/property scalar, including unshadowed static keys."""
+    from csharp_external_property_binding import declared_external_receiver, ordinary_outer_loop_receiver
+    receiver = node.child_by_field_name('expression')
+    member = node.child_by_field_name('name')
+    if (not receiver or receiver.type != 'identifier' or not member or member.type != 'identifier' or
+            node.has_error or not method or method.has_error):
+        return None
+    current=node.parent
+    while current and current != method:
+        if current.type in SCOPE_BLOCKERS and not ordinary_outer_loop_receiver(current,receiver,raw,codec):
+            return None
+        current=current.parent
+    if current != method:
+        return None
+    # Existing exact instance source-value proof is independent.
+    ref=declared_external_receiver(node,method,owner,raw,codec,bindings,aliases)
+    if ref:
+        return CLR_TO_SCALAR.get(ref)
+    reference=bindings.source_type_qualifier_reference(receiver,method,owner,raw,codec,aliases)
+    target=bindings.resolve(reference) if reference else None
+    name=spelling(member,raw,codec)
+    if (not target or target not in bindings.classes or target in bindings.external_types or
+            '+' in target or bindings.type_parameters.get(target) or
+            (target,name) not in bindings.scalar_members or (target,name) in bindings.nested_names):
+        return None
+    value=bindings.scalar_member(target,name,owner,True,reference)
+    return CLR_TO_SCALAR.get(external_owner(value,bindings))
+
+
 def scalar_index_key(node,method,owner,raw,codec,bindings,aliases,depth=0):
     if depth >= 4:
         return None
@@ -62,6 +92,8 @@ def scalar_index_key(node,method,owner,raw,codec,bindings,aliases,depth=0):
         if not ref:
             ref = direct_for_receiver(node,method,owner,raw,codec,bindings,aliases)
         return CLR_TO_SCALAR.get(ref)
+    if node.type == 'member_access_expression':
+        return exact_source_scalar_key(node,method,owner,raw,codec,bindings,aliases)
     if node.type != 'element_access_expression' or node.has_error:
         return None
     array = node.child_by_field_name('expression')

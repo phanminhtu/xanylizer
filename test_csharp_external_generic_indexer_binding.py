@@ -72,6 +72,15 @@ class GenericIndexerTests(unittest.TestCase):
         self.assertIsNone(self.bind('var x=a[0];',params='List<T> a',generic='<T>'))
         self.assertIsNone(self.bind('var x=d[item];',params='Dictionary<Model,int> d, Model item'))
 
+    def test_nonshadowing_loops_and_reference_slot_write_receiver(self):
+        self.bindings.add_type('Model','class',False,None)
+        self.assertEqual(self.bind('for(int i=0;i<1;i++){ a[i].Value=1; }'),(0x17000001,'Read'))
+        self.assertEqual(self.bind('for(int i=0;i<1;i++){ a[i]=item; }'),(0x17000001,'Write'))
+        self.assertEqual(self.bind('a[0].Value=1;'),(0x17000001,'Read'))
+        self.assertIsNone(self.bind('b[0].Value=1;'))  # no reference-class slot
+        self.assertIsNone(self.bind('System.Action f=()=>a[0].Value=1;'))
+        self.assertIsNone(self.bind('for(int i=0;i<1;i++){ var x=a[i+1]; }'))
+
     def test_malformed_slot_group_abstains(self):
         for key,value in (('OwnerParameterSlots',[0]),('OwnerReturnSlot',1),('GenericIndexer',False),
                           ('ReturnType','!!0'),('GenericOwnerArity',2),('DeclaringTypeToken',0x06000001)):

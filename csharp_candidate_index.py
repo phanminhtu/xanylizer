@@ -19,7 +19,7 @@ import zlib
 from csharp_preprocessor import preprocess
 from csharp_syntax import parse_source, source_position
 from csharp_structural_index import (facets, field, lexical_candidate, nodes,
-                                    scope_inventory, text_of)
+                                    scope_inventory, text_of, receiver_of)
 from query_index import Index
 
 
@@ -193,6 +193,17 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False, inc
         else:
             anchor, call = choices[0]
             row.update(facets(anchor, call, raw, codec, file, inventory, block_counts))
+            if (include_external_names and row['expression']['form']=='member' and
+                    row['type'].get('evidence')=='unknown'):
+                # Preserve only a simple fully qualified receiver spelling.
+                # This is a syntax hint, not a type resolution: obj.Child
+                # may still be a value expression. The planner uses it only
+                # if it literally names a discovered CLR declaring owner.
+                receiver,_=receiver_of(anchor)
+                spelling=text_of(raw,codec,receiver)
+                if spelling and re.fullmatch(r'(?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+',spelling,re.ASCII):
+                    row['type']={'declared':spelling,'mode':'syntax_hint','category':'unknown',
+                                 'evidence':'qualified_receiver_syntax'}
             row['anchor'] = 'matched'
             ident = row['identifier']
             if ident.get('name'):

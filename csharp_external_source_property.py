@@ -71,7 +71,7 @@ def record_source_class_inventory(bindings, owner, node, raw, codec):
     inventory[owner] = frozenset(names)
 
 
-def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False, return_declared_value=False):
+def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False, return_declared_value=False, allow_outer_loop=False):
     inventory = getattr(bindings, 'external_source_class_names', None)
     if (not inventory or not receiver or receiver.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS or not isinstance(name, str) or not name):
@@ -86,6 +86,14 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 if not element and allow_inferred:
                     element=exact_foreach_value(receiver,method,owner,raw,codec,bindings,aliases)
                 if not element:
+                    if not allow_outer_loop:
+                        return None
+                    from csharp_external_property_binding import ordinary_outer_loop_receiver
+                    if not ordinary_outer_loop_receiver(current,receiver,raw,codec):
+                        return None
+            elif allow_outer_loop:
+                from csharp_external_property_binding import ordinary_outer_loop_receiver
+                if not ordinary_outer_loop_receiver(current,receiver,raw,codec):
                     return None
             else:
                 return None
@@ -224,7 +232,7 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 if not kind and initializer and initializer.type in ('identifier','member_access_expression','invocation_expression'):
                     return source_external_property_owner(initializer, method, owner, raw, codec,
                                                           bindings, aliases, name, allow_inferred=False,
-                                                          return_declared_value=return_declared_value)
+                                                          return_declared_value=return_declared_value, allow_outer_loop=allow_outer_loop)
             current = exact_source_type(kind)
             if not current:
                 return None
@@ -266,6 +274,8 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 return None
             value = bindings.scalar_member(initial, name, owner, False,
                                               (owner, 'global::' + initial.replace('+', '.')))
+            if callable(return_declared_value):
+                return return_declared_value(value) if value == row[0] else None
             result = external_owner(value, bindings) if value == row[0] else None
             return result if bindings.external_types.get(result, (None,))[0] in ('class', 'interface') else None
         # base.Name intentionally starts at the immediate base, even

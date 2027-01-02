@@ -59,6 +59,17 @@ class Reader {
                                         'Items': {'Compile': [{'Identity': 'A.cs'}]}}), encoding='utf-8')
         return build_index(project, evidence), source
 
+    def test_opt_in_qualified_receiver_hint_does_not_reinterpret_chain_root(self):
+        raw=b'class C { void M(Vendor.Root x) { x.Child.Read(); global::Vendor.Target.Pick(); } }'
+        rows=list(discover(raw,'A.cs',[],set(),set(),{},include_external_names=True))
+        read=next(r for r in rows if r['identifier']['name']=='Read')
+        pick=next(r for r in rows if r['identifier']['name']=='Pick')
+        self.assertEqual(read['expression']['kind'],'member_access_expression')
+        self.assertEqual(read['type']['declared'],'Vendor.Root')
+        self.assertEqual(pick['type']['evidence'],'qualified_receiver_syntax')
+        self.assertEqual(pick['type']['declared'],'global::Vendor.Target')
+        self.assertFalse(list(discover(raw,'A.cs',[],set(),set(),{})))
+
     def test_python_only_candidate_index_exact_name_status_and_facets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

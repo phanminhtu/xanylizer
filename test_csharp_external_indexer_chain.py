@@ -75,6 +75,35 @@ class ExternalIndexerChainTests(unittest.TestCase):
            ('Number','Write'),('Item','Read'),('Item','Read'),('Value','Read'),
            ('Item','Write'),('Item','Read'),('Value','Read')])
 
+    def test_var_selected_chain_receiver_preserves_identity(self):
+        types,catalog=self.model()
+        raw=b"""namespace Sample { class C {
+          void Run(Example.Holder h, int n) {
+            var a = h.Value[0];
+            _ = a[n].Number;
+            for(int i=0;i<n;i++) { a[0].Number = 1; }
+          }
+        } }"""
+        self.assertEqual(self.operations(raw,types,catalog),
+          [('Item','Read'),('Value','Read'),('Number','Read'),('Item','Read'),
+           ('Number','Write'),('Item','Read')])
+        for bad in (
+          'var a=h.Value[0]; a=h.Value[1]; _=a[0].Number;',
+          'var a=h.Value[0]; Mutate(ref a); _=a[0].Number;',
+          'var a=h.Value[0]; System.Action f=()=>{_=a[0].Number;};',
+          'var a=h.Unknown[0]; _=a[0].Number;',
+          'var a=h.Value[1L]; _=a[0].Number;',
+          'var a=Factory(); _=a[0].Number;',
+          'var a=h.Value[0]; { int a=0; _=a[0].Number; }',
+          'var a=h.Value[0]; for(var a=0;a<n;a++) { _=a[0].Number; }'):
+            with self.subTest(bad=bad):
+                raw=f'namespace Sample {{ class C {{ void Run(Example.Holder h,int n) {{{bad}}} }} }}'.encode()
+                self.assertNotIn(('Number','Read'),self.operations(raw,types,catalog))
+        changed=copy.deepcopy(catalog)
+        changed['Members'][2]['DefiningReference']['Sha256']='f'*64
+        raw=b'namespace Sample { class C { void Run(Example.Holder h) { var a=h.Value[0]; _=a[0].Number; } } }'
+        self.assertNotIn(('Number','Read'),self.operations(raw,types,changed))
+
     def test_unknown_key_intermediate_or_reference_abstains(self):
         types,catalog=self.model()
         raw=b'namespace Sample { class C { void Run(Example.Holder h) { _ = h.Value[0].Number; } } }'

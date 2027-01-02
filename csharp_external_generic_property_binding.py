@@ -52,16 +52,34 @@ def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, 
 
     if node and node.type=='invocation_expression':
         return prove_call(node)
+    if node and node.type=='member_access_expression':
+        expression,name=node.child_by_field_name('expression'),node.child_by_field_name('name')
+        if expression and expression.type != 'this':
+            if expression.type not in ('identifier','member_access_expression') or not name or name.type!='identifier':
+                return None
+            declared_names=getattr(bindings,'external_source_value_names',None)
+            member=spelling(name,raw,codec)
+            if declared_names is not None and member not in declared_names:
+                return None
+            from csharp_external_source_property import source_external_property_owner
+            return source_external_property_owner(expression,method,owner,raw,codec,bindings,aliases,member,
+                   allow_inferred=False,return_declared_value=prove,allow_outer_loop=True)
     return declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove,
-        ('generic_name','qualified_name','alias_qualified_name'), prove_call=prove_call)
+        ('generic_name','qualified_name','alias_qualified_name'), prove_call=prove_call,allow_ordinary_loops=True)
 
-def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove, type_kinds, allow_for_body=False, prove_call=None):
+def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove, type_kinds, allow_for_body=False, prove_call=None, allow_ordinary_loops=False):
     """Exact direct lexical declaration or existing source value type evidence."""
     if not node or node.has_error or not method or method.has_error or method.type not in METHOD_KINDS:
         return None
     current, blocks = node.parent, []
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
+            if allow_ordinary_loops:
+                from csharp_external_property_binding import ordinary_outer_loop_receiver
+                if not ordinary_outer_loop_receiver(current,node,raw,codec):
+                    return None
+                current=current.parent
+                continue
             from csharp_receiver_binding import scope_shadows
             body = current.child_by_field_name('body')
             if (not allow_for_body or current.type != 'for_statement' or node.type != 'identifier' or

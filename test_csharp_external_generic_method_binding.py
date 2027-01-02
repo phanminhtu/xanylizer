@@ -62,6 +62,14 @@ class GenericMethodTests(unittest.TestCase):
         self.assertIsNone(self.bind('a.Add(item);',params='List<T> a, T item',generic='<T>'))
         self.assertIsNone(self.bind('a.Add("x");',params='List<object> a'))
 
+    def test_nonshadowing_loop_and_interpolated_target_string(self):
+        self.assertEqual(self.bind('for(int i=0;i<1;i++){ a.Add(n); }'),0x06000001)
+        self.assertEqual(self.bind('var z=new List<string>(); for(int i=0;i<1;i++){ z.Add($"x{n}"); }'),0x06000001)
+        self.assertIsNone(self.bind('a.Add($"x{n}");'))
+        self.assertIsNone(self.bind('a.Add($"x{n}");',params='List<object> a, int n'))
+        self.assertIsNone(self.bind('a.Add(n);',params='List<int> a, long n'))
+        self.assertIsNone(self.bind('System.Action f=()=>a.Add(n);'))
+
     def test_malformed_owner_slot_and_declaring_token(self):
         for key,value in (('OwnerParameterSlots',[1]),('ParameterTypes',['!!0']),('GenericOwnerArity',2),
                           ('RequiredParameters',False),('DeclaringTypeToken',0x06000001),('IsStatic',True)):

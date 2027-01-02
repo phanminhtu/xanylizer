@@ -65,7 +65,7 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
         return None
     receiver=node.child_by_field_name('expression')
     subscript=node.child_by_field_name('subscript')
-    if not receiver or not subscript or receiver.type not in ('identifier','invocation_expression'):
+    if not receiver or not subscript or receiver.type not in ('identifier','invocation_expression','member_access_expression'):
         return None
     proved=declared_closed_generic_receiver(receiver,method,owner,raw,codec,bindings,aliases,include_arguments=True)
     if not proved:
@@ -76,12 +76,17 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
         return None
 
     def scoped(value):
+        from csharp_external_scalar_index_key import scalar_index_key
+        exact=scalar_index_key(value,method,owner,raw,codec,bindings,aliases)
+        if exact:
+            return exact
         if value.type!='identifier':
             return None
         return declared_value_shape(value,method,owner,raw,codec,bindings,aliases,
-                     lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'))
+                     lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'),
+                     allow_ordinary_loops=True)
 
-    args=positional_literal_arguments(node,raw,codec,scoped_value=scoped)
+    args=positional_literal_arguments(node,raw,codec,scoped_value=scoped,allow_element=True)
     if args is None:
         return None
     arguments=tuple(exact_argument(value,bindings) for value in args)
@@ -90,15 +95,23 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
         return None
     if operation!='Read' and bindings.external_types[definition][0] not in ('class','interface'):
         return None
-    # Do not reason about the returned slot as a receiver in a write chain.
-    # The direct indexer write/readwrite and ordinary reads are exact.
+    row=bind_external_generic_scalar_indexer(catalog,definition,owner_arguments,arguments,operation)
+    if row is None:
+        return None
+    # A proved reference-class result is read even when a member reached
+    # through it is written. Value-type and unknown slots still abstain.
     if operation=='Read':
         current=node.parent
         while current and current!=method:
             if current.type=='assignment_expression':
                 left=current.child_by_field_name('left')
                 if left and left!=node and left.start_byte<=node.start_byte<left.end_byte:
-                    return None
+                    slot=row.get('OwnerReturnSlot')
+                    if type(slot) is not int:
+                        return None
+                    result=owner_arguments[slot]
+                    if not (result.startswith('global::') and bindings.resolve(('',result)) in bindings.classes or
+                            result.startswith('external::') and bindings.external_types.get(result[10:],(None,))[0]=='class'):
+                        return None
             current=current.parent
-    row=bind_external_generic_scalar_indexer(catalog,definition,owner_arguments,arguments,operation)
-    return (row,operation,node) if row is not None else None
+    return row,operation,node

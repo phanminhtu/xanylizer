@@ -37,4 +37,32 @@ class ScalarKeys(unittest.TestCase):
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[,] names'))
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[][] names'))
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,ref string[] names'))
+class SourceScalarKeyTests(unittest.TestCase):
+    def test_static_source_scalar_key_requires_unshadowed_exact_declaration(self):
+        from csharp_external_scalar_index_key import exact_source_scalar_key
+        def prove(body,entry=('string',True,True,True,True,False),parameters=''):
+            raw=f'namespace Demo {{ class C {{ void Run({parameters}) {{ {body} }} }} }}'.encode()
+            codec,tree=parse_source(raw)
+            bindings=ReceiverBindings(['Demo.C','Demo.Keys'],external_types={
+                'System.String':('class',(),frozenset()),'System.Int32':('struct',(),frozenset())})
+            bindings.classes.update(['Demo.C','Demo.Keys'])
+            bindings.scalar_members[('Demo.Keys','Id')]=entry
+            aliases=bindings.aliases(tree,raw,codec); stack=[tree.root_node]; method=node=None
+            while stack:
+                current=stack.pop()
+                if current.type=='method_declaration':method=current
+                if current.type=='member_access_expression':node=current
+                stack.extend(current.named_children)
+            return exact_source_scalar_key(node,method,'Demo.C',raw,codec,bindings,aliases)
+        self.assertEqual(prove('_=Keys.Id;'),'string')
+        self.assertEqual(prove('for(int i=0;i<2;i++) { _=Keys.Id; }'),'string')
+        self.assertEqual(prove('_=Keys.Id;',('int',True,True,True,True,False)),'int')
+        for entry in (None,('string',False,True,True,True,False),
+                      ('string',True,False,True,True,False),
+                      ('string',True,True,False,False,False)):
+            self.assertIsNone(prove('_=Keys.Id;',entry))
+        self.assertIsNone(prove('int Keys=0; _=Keys.Id;'))
+        self.assertIsNone(prove('_=Keys.Id;',parameters='int Keys'))
+        self.assertIsNone(prove('System.Action f=()=>{ _=Keys.Id; };'))
+
 if __name__=='__main__':unittest.main()
