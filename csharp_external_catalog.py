@@ -339,11 +339,13 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         result['GenericMethods'] = True
     if generic_indexers:
         result['GenericIndexers'] = True
+    hierarchy_forwarding_cache={}
     if hierarchy_names:
         from csharp_external_inherited import make_hierarchy
-        result['Hierarchy'] = make_hierarchy(parsed, hierarchy_names, allow_nested=nominal_properties, alias_only=alias_only)
+        result['Hierarchy'] = make_hierarchy(parsed, hierarchy_names, allow_nested=nominal_properties, alias_only=alias_only,
+                                             resolve_forwarders=resolve_forwarders,forwarding_cache=hierarchy_forwarding_cache)
     if qualifier_names:
         from csharp_external_inherited import make_qualifier_hierarchy
         result['QualifierHierarchy'] = make_qualifier_hierarchy(parsed, qualifier_names,
-                                      resolve_forwarders=resolve_forwarders, alias_only=alias_only)
+                                      resolve_forwarders=resolve_forwarders, alias_only=alias_only,forwarding_cache=hierarchy_forwarding_cache)
     return result

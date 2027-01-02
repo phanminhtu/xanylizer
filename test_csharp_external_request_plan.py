@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -112,10 +113,46 @@ class DiscoveryTests(unittest.TestCase):
             output=root/'analysis-out/plan.json'
             output.write_text(json.dumps(result))
             self.assertEqual(read_requests(output),result)
+
+            # The same evaluated inputs may be serialized differently. A stale
+            # strict plan must fail, whereas explicit prior *names* may be
+            # recataloged and rebound against the current independent evidence.
+            evaluated.write_text(json.dumps(json.loads(evaluated.read_text()),indent=2,sort_keys=True))
+            current_plan=root/'analysis-out/current-plan.json'
+            current_plan.write_text(json.dumps(plan(project,evaluated,broad,max_groups=1)))
+            tool=Path(__file__).with_name('xanylizer.py')
+            cmd=[sys.executable,str(tool),'external-index','--project',str(project),
+                 '--msbuild-json',str(evaluated)]
+            strict=root/'analysis-out/strict.json'
+            fail=subprocess.run(cmd+['--request-plan',str(output),'--output',str(strict)],
+                                capture_output=True,text=True)
+            self.assertNotEqual(fail.returncode,0)
+            self.assertIn('External request plan inputs changed',fail.stderr)
+            self.assertFalse(strict.exists())
+            explicit=root/'analysis-out/explicit.json'
+            prior=root/'analysis-out/prior.json'
+            union=root/'analysis-out/union.json'
+            for path,opts in (
+                    (explicit,['--member','Example.Thing::Read','--member','Example.Thing::Size',
+                               '--inherit-property','Read','--inherit-property','Size']),
+                    (prior,['--prior-requests',str(output),'--inherit-plan']),
+                    (union,['--request-plan',str(current_plan),'--prior-requests',str(output),
+                            '--prior-requests',str(output),'--member','Example.Thing::Read','--inherit-plan'])):
+                subprocess.run(cmd+opts+['--output',str(path)],check=True,capture_output=True)
+            self.assertEqual(explicit.read_bytes(),prior.read_bytes())
+            self.assertEqual(explicit.read_bytes(),union.read_bytes())
+            self.assertEqual(len(json.loads(prior.read_bytes())['Positions']),3)
+            self.assertNotEqual(json.loads(prior.read_bytes())['EvidenceSha256'],result['EvidenceSha256'])
             result['Requests'].append('Other::Unsupported')
             output.write_text(json.dumps(result))
             with self.assertRaisesRegex(ValueError,'Invalid external member request plan'):
                 read_requests(output)
+            invalid=root/'analysis-out/invalid.json'
+            fail=subprocess.run(cmd+['--prior-requests',str(output),'--output',str(invalid)],
+                                capture_output=True,text=True)
+            self.assertNotEqual(fail.returncode,0)
+            self.assertIn('Invalid external member request plan',fail.stderr)
+            self.assertFalse(invalid.exists())
 
 
 if __name__=='__main__':

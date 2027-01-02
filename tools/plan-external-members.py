@@ -20,12 +20,13 @@ def main():
     p.add_argument('--max-names',type=int,default=128)
     p.add_argument('--owner-prefix',action='append',default=[])
     p.add_argument('--member',action='append',default=[],help='Preserve existing explicit request; repeat')
+    p.add_argument('--receiver-hints',type=Path,help='Optional same-snapshot source V2 receiver request hint sidecar')
     args=p.parse_args()
     try:
         if args.output.exists() or args.output.is_symlink() or args.output.parent.is_symlink():
             raise ValueError('Output must be a new ordinary file.')
         result=plan(args.project,args.msbuild_json,args.candidates,args.max_groups,args.max_names,
-                    args.owner_prefix,args.member)
+                    args.owner_prefix,args.member,receiver_hint_sidecar=args.receiver_hints)
         with args.output.open('x',encoding='utf8') as f:
             json.dump(result,f,sort_keys=True,separators=(',',':'))
             f.write('\n')

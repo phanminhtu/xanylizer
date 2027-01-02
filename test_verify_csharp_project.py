@@ -130,10 +130,15 @@ public class Node {
             with tempfile.TemporaryDirectory() as preserved:
                 output.rename(Path(preserved)/'analysis-out')
                 run(sys.executable, str(RUNNER), '--project', str(project), '--dll',
-                    str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), '--require-complete', '--external-oracle')
+                    str(Path(os.environ['XANYLIZER_TEST_DLL']).resolve()), '--require-complete', '--external-oracle',
+                    '--receiver-hints',str(output/'receiver-hints.json'))
                 self.assertEqual((output/'index.json').read_bytes(),before)
                 self.assertEqual((output/'python-syntax'/'index.json').read_bytes(),python_before)
                 self.assertEqual({p.name:p.read_bytes() for p in (output/'types').glob('*.json')},shards)
+                hints=json.loads((output/'receiver-hints.json').read_bytes())
+                self.assertEqual(hints['IndexDigest'],hashlib.sha256(python_before).hexdigest())
+                self.assertEqual(hints['EvidenceSha256'],hashlib.sha256((output/'msbuild-python.json').read_bytes()).hexdigest())
+                self.assertIn({'Request':'System.DateTime::ToString','Count':1},hints['Suggestions'])
                 compared = json.loads((output/'csharp-verification-summary.json').read_text())
                 for key in ('invocations','recall','member_accesses','compiler_inputs'):
                     self.assertEqual(compared[key],summary[key])
@@ -143,6 +148,23 @@ public class Node {
                 payload = json.loads((output/'external-member-oracle.json').read_text())
                 self.assertTrue(any(t['MetadataOwner']=='System.DateTime' and t['MetadataName']=='ToString'
                                     for t in payload['Targets']))
+
+    def test_receiver_hints_destination_is_new_and_outside_v2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            project=root/'Sample.csproj'
+            project.write_text('<Project />')
+            with tempfile.TemporaryDirectory() as other:
+                existing=Path(other)/'existing.json'
+                existing.write_text('preserve')
+                for bad in (existing,root/'analysis-out'/'python-syntax'/'hints.json',root/'untracked.json'):
+                    result=subprocess.run([sys.executable,str(RUNNER),'--project',str(project),
+                                           '--dll',str(root/'missing.dll'),'--receiver-hints',str(bad)],
+                                          capture_output=True,text=True)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertIn('Receiver hints must be a new .json file',result.stderr)
+                self.assertEqual(existing.read_text(),'preserve')
+                self.assertFalse((root/'analysis-out').exists())
 
     def test_existing_index_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
