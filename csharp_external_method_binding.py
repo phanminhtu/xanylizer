@@ -504,6 +504,10 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     reference = (declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
                  if not implicit_this and receiver.type in ('identifier', 'member_access_expression','invocation_expression') else None)
     static = False
+    if (not reference and not implicit_this and spelling in ('GetLength','GetLongLength','GetLowerBound','GetUpperBound') and
+            catalog.members('System.Array',spelling)):
+        from csharp_external_array_property import declared_array_receiver
+        reference=declared_array_receiver(receiver,method,owner,raw,codec,bindings,aliases)
     if not reference and inherited_enabled:
         from csharp_external_source_property import source_external_property_owner
         reference = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases,
@@ -540,6 +544,11 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         if exact is None and static:
             exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases,
                                                allow_inferred=False, allow_small_integral=True)
+        if exact is None and reference=='System.Array':
+            from csharp_external_scalar_index_key import scalar_index_key
+            key=scalar_index_key(value,method,owner,raw,codec,bindings,aliases)
+            if key=='int':
+                return key
         return CLR_TO_SCALAR.get(exact) or expression_value(value)
 
     arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped_value,

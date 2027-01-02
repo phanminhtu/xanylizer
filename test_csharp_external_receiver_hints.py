@@ -83,6 +83,11 @@ class C { void M(Alias x, Source own) {
                 result=plan(project,evaluated,candidates,max_groups=1,receiver_hint_sidecar=hint_file)
             self.assertEqual(result['Requests'],['Example.Thing::Read'])
             self.assertEqual(result['Suggestions'][0]['ProvedReceiverOwnerHints'],2)
+            inherited=plan(project,evaluated,candidates,max_groups=1,receiver_hint_sidecar=hint_file,
+                           inherit_receiver_hints=True)
+            self.assertEqual(inherited['Requests'],result['Requests'])
+            self.assertEqual(inherited['Suggestions'][0]['ProvedReceiverOwnerHints'],2)
+            self.assertEqual(inherited['Suggestions'][0]['InheritedDeclaringOwnerHints'],0)
             narrow_before=plan(project,evaluated,candidates,max_groups=1,max_names=1)
             narrow_after=plan(project,evaluated,candidates,max_groups=1,max_names=1,receiver_hint_sidecar=hint_file)
             self.assertNotEqual(narrow_before['Requests'],['Example.Thing::Read'],narrow_before)

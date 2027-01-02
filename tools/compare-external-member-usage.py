@@ -314,6 +314,7 @@ def validate_coanchor_proof(usage, targets):
     """
     arity_proof = ('ConstructorArity' in usage.get('Catalog', {}) or
                    'AttributeConstructors' in usage.get('Catalog', {}) or
+                   'ConstructorEnumTypes' in usage.get('Catalog', {}) or
                    any('ConstructorArityBlockers' in row for row in targets))
     if not arity_proof and "IndexerCoanchors" not in usage and usage.get("Catalog", {}).get("Indexers") is not True:
         return
@@ -577,7 +578,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         require(valid_operation(catalog_ids[key], pos[3]), "Unsupported Python emitted operation")
         require(not (catalog_ids[key].get("TrimGroup") is True and catalog_ids[key].get("ParameterTypes")==["System.Char[]"]),
                 "Python emitted unsupported String.Trim vector competitor")
-        require(not constructor_row(catalog_ids[key]) or not catalog_ids[key]["NominalParameters"],
+        require(not constructor_row(catalog_ids[key]) or
+                catalog_ids[key]["NominalParameters"]==[p['Index'] for p in catalog_ids[key].get('ConstructorEnumParameters',())],
                 "Python constructor emission uses unsupported nominal parameter")
         if catalog_ids[key].get("Indexer") is True:
             indexed=catalog_ids[key]

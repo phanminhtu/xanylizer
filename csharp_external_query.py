@@ -2,7 +2,8 @@
 
 A caller may pin the exact sidecar bytes with a trusted SHA-256. This verifies
 snapshot identity, not the provenance or semantic completeness of its creator.
-No persistent cache, implicit source refresh, or overload aggregation.
+No implicit source refresh or overload aggregation. Optional separately pinned
+compact query projections are generated only from fully validated sidecars.
 """
 import copy
 import hashlib
@@ -28,6 +29,64 @@ def read_json(raw):
     return json.loads(raw, object_pairs_hook=_unique_object, parse_constant=invalid)
 
 
+LOOKUP_FORMAT = 'ExternalMemberUsageLookup/v1'
+
+
+def _pin(raw, expected_sha256, label, required=False):
+    digest=hashlib.sha256(raw).hexdigest()
+    if (required or expected_sha256 is not None) and (
+            not _hash(expected_sha256) or digest != expected_sha256):
+        raise ValueError(label+' SHA-256 differs from the requested snapshot.')
+    return digest
+
+
+def _validation_engine():
+    # Cache provenance must match the validators that originally accepted
+    # the complete sidecar, including the intentionally removed graphs.
+    digest=hashlib.sha256(LOOKUP_FORMAT.encode())
+    for name in ('csharp_external_query.py','csharp_external_usage.py','csharp_external_catalog.py',
+                 'csharp_external_inherited.py','csharp_external_linq_binding.py','csharp_external_trim.py'):
+        digest.update(name.encode())
+        digest.update(Path(__file__).with_name(name).read_bytes())
+    return digest.hexdigest()
+
+
+def build_lookup(sidecar_path, output_path, expected_sha256):
+    """Publish an immutable, independently pinned query-only projection."""
+    output=Path(output_path)
+    if output.exists() or output.is_symlink() or output.parent.is_symlink():
+        raise ValueError('Lookup output must be a new ordinary file.')
+    raw=Path(sidecar_path).read_bytes()
+    original_sha=_pin(raw,expected_sha256,'Sidecar',required=True)
+    data=read_json(raw)
+    _validate_sidecar(data,_owned_catalog=True)
+    # Both graphs were independently validated above. Query group and
+    # identity/position results never depend on either graph's entries.
+    # Keep the qualifier graph when the catalog format explicitly requires
+    # it (attribute or enum constructor mode); never weaken a catalog constraint.
+    data['Catalog'].pop('Hierarchy',None)
+    if (data['Catalog'].get('AttributeConstructors') is not True and
+            not data['Catalog'].get('ConstructorEnumTypes')):
+        data['Catalog'].pop('QualifierHierarchy',None)
+    # Target list equality was just verified. It is redundant in the
+    # projection; reconstruct it from the identical catalog member list.
+    data.pop('Targets')
+    lookup={'Format':LOOKUP_FORMAT,'SidecarSha256':original_sha,
+            'ValidationEngineSha256':_validation_engine(),'Projection':data}
+    # Validate the actual projected data too, without publishing a malformed
+    # lookup if a present/future catalog mode depends on the omitted graphs.
+    data['Targets']=list(data['Catalog']['Members'])
+    _validate_sidecar(data,_owned_catalog=True)
+    data.pop('Targets')
+    result=(json.dumps(lookup,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\n').encode('utf8')
+    with output.open('xb') as stream:
+        stream.write(result)
+    return {'Format':'ExternalMemberUsageLookupBuild/v1','SidecarSha256':original_sha,
+            'LookupSha256':hashlib.sha256(result).hexdigest(),'SidecarBytes':len(raw),
+            'LookupBytes':len(result),'Targets':len(data['Catalog']['Members']),
+            'Positions':len(data['Positions'])}
+
+
 class ExternalUsageSession:
     """Validate once, index immutable snapshot by exact target and catalog group.
 
@@ -37,10 +96,10 @@ class ExternalUsageSession:
     def __init__(self, raw, expected_sha256=None):
         if type(raw) is not bytes:
             raise ValueError('Immutable sidecar bytes required.')
-        self._sha256 = hashlib.sha256(raw).hexdigest()
-        if expected_sha256 is not None and (not _hash(expected_sha256) or self._sha256 != expected_sha256):
-            raise ValueError('Sidecar SHA-256 differs from the requested snapshot.')
-        data = read_json(raw)
+        self._sha256 = _pin(raw,expected_sha256,'Sidecar')
+        self._load(read_json(raw))
+
+    def _load(self,data):
         self._collector = _validate_sidecar(data, _owned_catalog=True)
         self._positions = [[] for _ in self._collector._targets]
         for row in data['Positions']:
@@ -51,6 +110,30 @@ class ExternalUsageSession:
     @classmethod
     def open(cls, path, expected_sha256=None):
         return cls(Path(path).read_bytes(), expected_sha256)
+
+    @classmethod
+    def open_lookup(cls, sidecar_path, lookup_path, expected_sha256, expected_lookup_sha256):
+        # The original bytes are still hashed and pinned on every open.
+        # Read both immutable snapshots before trusting any projection field.
+        original_sha=_pin(Path(sidecar_path).read_bytes(),expected_sha256,'Sidecar',required=True)
+        raw=Path(lookup_path).read_bytes()
+        _pin(raw,expected_lookup_sha256,'Lookup',required=True)
+        lookup=read_json(raw)
+        if (not isinstance(lookup,dict) or set(lookup)!={'Format','SidecarSha256','ValidationEngineSha256','Projection'} or
+                lookup['Format']!=LOOKUP_FORMAT or lookup['SidecarSha256']!=original_sha or
+                lookup['ValidationEngineSha256']!=_validation_engine()):
+            raise ValueError('Lookup snapshot or validation engine differs; rebuild the lookup.')
+        data=lookup['Projection']
+        if (not isinstance(data,dict) or 'Targets' in data or not isinstance(data.get('Catalog'),dict) or
+                not isinstance(data['Catalog'].get('Members'),list) or 'Hierarchy' in data['Catalog'] or
+                'QualifierHierarchy' in data['Catalog'] and data['Catalog'].get('AttributeConstructors') is not True and
+                not data['Catalog'].get('ConstructorEnumTypes')):
+            raise ValueError('Invalid compact external usage projection.')
+        data['Targets']=list(data['Catalog']['Members'])
+        result=cls.__new__(cls)
+        result._sha256=original_sha
+        result._load(data)
+        return result
 
     @property
     def snapshot(self):

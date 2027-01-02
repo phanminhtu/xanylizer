@@ -23,12 +23,13 @@ class ScalarKeys(unittest.TestCase):
         return (bound[0]['MetadataToken'],bound[1]) if bound else None
     def test_loop_and_arrays(self):
         for body,expected in [('for(int i=0;i<n;i++){map[i]=1;}',(0x17000001,'Write')),
+            ('for(var i=0;i<n;i++){map[i]=1;}',(0x17000001,'Write')),
             ('var a=map[names[n]];',(0x17000002,'Read')),
             ('for(int i=0;i<n;i++){map[names[indexes[i]]]=1;}',(0x17000002,'Write')),
             ('int[] a=indexes; var b=map[a[0]];',(0x17000001,'Read'))]:
             with self.subTest(body=body): self.assertEqual(self.bind(body),expected)
     def test_negatives(self):
-        for body in ('for(var i=0;i<n;i++){map[i]=1;}','for(long i=0;i<n;i++){map[i]=1;}',
+        for body in ('for(var i=0L;i<n;i++){map[i]=1;}','for(var i=Get();i<n;i++){map[i]=1;}','for(long i=0;i<n;i++){map[i]=1;}',
           'for(int i=0;i<n;i++)map[i]=1;','var a=map[names[n+1]];',
           'var a=map[names[^1]];','var a=map[names[1L]];','var a=map[names[0,1]];',
           'var a=map[names[Get()]];','var a=map[Get()[0]];',
@@ -37,6 +38,21 @@ class ScalarKeys(unittest.TestCase):
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[,] names'))
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[][] names'))
         self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,ref string[] names'))
+    def test_exact_selected_getter_as_read_write_index_key(self):
+        self.catalog.catalog['Members'].append({'MetadataOwner':'Example.Key','MetadataName':'Name',
+            'Kind':'Property','Attribution':'exact','IsStatic':False,'MetadataToken':0x17000006,
+            'GetterMetadataToken':0x06000006,'ParameterTypes':[],'ReturnType':'System.String'})
+        p='Example.Map map, Example.Key k'
+        for body,expected in [('var a=map[k.Name];',(0x17000002,'Read')),
+                              ('map[k.Name]=1;',(0x17000002,'Write')),
+                              ('map[k.Name+"suffix"]=1;',(0x17000002,'Write'))]:
+            with self.subTest(body=body):
+                self.assertEqual(self.bind(body,p),expected)
+        for body in ('map[k.Unknown]=1;','map[k.Name+Get()]=1;',
+                     'map[k.Name+1]=1;','map[k?.Name]=1;','map[k.Name.ToString()]=1;'):
+            with self.subTest(body=body):
+                self.assertIsNone(self.bind(body,p))
+
 class SourceScalarKeyTests(unittest.TestCase):
     def test_static_source_scalar_key_requires_unshadowed_exact_declaration(self):
         from csharp_external_scalar_index_key import exact_source_scalar_key

@@ -154,8 +154,43 @@ def _validate_type_identity(row,refs):
     _validate_forwarding(value,refs)
 
 
+def supported_constructor_nominals(row):
+    nominal=row.get('NominalParameters')
+    return isinstance(nominal,list) and nominal==[p['Index'] for p in row.get('ConstructorEnumParameters',())]
+
+
 def _member(row):
     key=identity(row)
+    if 'ConstructorEnumParameters' in row:
+        parameters=row.get('ParameterTypes')
+        nominal=row.get('NominalParameters')
+        proofs=row['ConstructorEnumParameters']
+        if (row.get('Constructor') is not True or row['MetadataName']!='.ctor' or
+                not isinstance(parameters,list) or not isinstance(nominal,list) or
+                not isinstance(proofs,list) or not proofs):
+            raise ValueError('Invalid constructor enum proof.')
+        indices=[]
+        for proof in proofs:
+            if (not isinstance(proof,dict) or set(proof)!={'Index','TypeIdentity','Members'} or
+                    type(proof['Index']) is not int or proof['Index'] not in nominal or
+                    not 0<=proof['Index']<len(parameters)):
+                raise ValueError('Invalid constructor enum formal slot.')
+            formal=proof['TypeIdentity']
+            fields=proof['Members']
+            if (not isinstance(formal,dict) or formal.get('Attribution')!='exact' or
+                    formal.get('TypeKind')!='enum' or formal.get('MetadataOwner')!=parameters[proof['Index']] or
+                    not _identifier(formal.get('MetadataOwner'),OWNER) or
+                    not _token(formal.get('MetadataToken'),0x02) or
+                    not isinstance(fields,list) or not fields or
+                    any(not isinstance(f,dict) or set(f)!={'Name','MetadataToken'} or
+                        not _identifier(f['Name'],MEMBER) or f['Name']=='.ctor' or
+                        not _token(f['MetadataToken'],0x04) for f in fields) or
+                    len({f['Name'] for f in fields})!=len(fields) or
+                    [f['MetadataToken'] for f in fields]!=sorted({f['MetadataToken'] for f in fields})):
+                raise ValueError('Invalid exact constructor enum type/member evidence.')
+            indices.append(proof['Index'])
+        if indices!=sorted(set(indices)):
+            raise ValueError('Duplicate or unordered constructor enum proof.')
     if 'GetterIsPublic' in row and (row['GetterIsPublic'] is not False or row['Kind'] != 'Property' or
             row.get('Indexer') is not True or row.get('GenericIndexer') is True):
         raise ValueError('Invalid non-public indexer competitor evidence.')
@@ -313,6 +348,12 @@ def validate_catalog(catalog):
     if (not isinstance(catalog,dict) or catalog.get('Format')!='ExternalMemberCatalog/v1' or
             any(not isinstance(catalog.get(k),list) for k in ('References','Members','Unresolved'))):
         raise ValueError('Expected ExternalMemberCatalog/v1.')
+    constructor_enums=catalog.get('ConstructorEnumTypes',[])
+    if ('ConstructorEnumTypes' in catalog and (not isinstance(constructor_enums,list) or not constructor_enums or
+            any(not _identifier(n,OWNER) for n in constructor_enums) or constructor_enums!=sorted(set(constructor_enums)) or
+            catalog.get('NominalProperties') is not True or not isinstance(catalog.get('QualifierHierarchy'),dict))):
+        raise ValueError('Constructor enum mode requires exact listed nominal and qualifier evidence.')
+    enum_domains={}
     if 'AttributeConstructors' in catalog and (catalog['AttributeConstructors'] is not True or
             not isinstance(catalog.get('QualifierHierarchy'),dict)):
         raise ValueError('Attribute constructors require exact qualifier ancestry.')
@@ -389,6 +430,14 @@ def validate_catalog(catalog):
             raise ValueError('Target does not match a catalog reference.')
         _validate_forwarding(row,refs)
         _validate_type_identity(row,refs)
+        for proof in row.get('ConstructorEnumParameters',()):
+            formal=proof['TypeIdentity']
+            domain=formal['MetadataOwner']
+            if (domain not in constructor_enums or _catalog_reference_key(formal) not in refs or
+                    formal['DefiningReference']['EmbedInteropTypes'] or 'global' not in formal['DefiningReference']['Aliases'] or
+                    enum_domains.setdefault(domain,(formal,proof['Members']))!=(formal,proof['Members'])):
+                raise ValueError('Conflicting or ineligible constructor enum domain.')
+            _validate_forwarding(formal,refs)
         if key in keys or key[:4] in tokens:
             raise ValueError('Duplicate or ambiguous catalog target.')
         keys.add(key)
@@ -561,7 +610,7 @@ class ExternalUsageCollector:
             if trim_competitor(row):
                 raise ValueError('Unsupported String.Trim vector competitor emission.')
         constructor=row.get('Constructor') is True
-        expected=(operation=='Read' and row.get('RequiredParameters') is True and row.get('NominalParameters')==[]
+        expected=(operation=='Read' and row.get('RequiredParameters') is True and supported_constructor_nominals(row)
                   if constructor else operation=='Invocation' if row['Kind']=='Method'
                   else operation in ('Read','Write','ReadWrite'))
         if row.get('Indexer') is True and (self.catalog.get('Indexers') is not True or
@@ -775,14 +824,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False,constructor_arity=False,attribute_constructors=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False,constructor_arity=False,attribute_constructors=False,constructor_enums=()):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers,constructor_arity=constructor_arity,attribute_constructors=attribute_constructors)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers,constructor_arity=constructor_arity,attribute_constructors=attribute_constructors,constructor_enums=constructor_enums)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:

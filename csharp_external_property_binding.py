@@ -269,6 +269,47 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     return external_owner(bindings.linq_source_member_value(node, method, owner, raw, codec, aliases), bindings)
 
 
+def ordinary_index_key_path(node,left):
+    """Prove a read-only direct getter path into one ordinary index key.
+
+    Preserve the former receiver-chain rule. A by-value scalar key is read
+    even when the indexer is the assignment target; never treat invocation
+    arguments, ref/out, assignments, mutating unary or opaque paths as keys.
+    """
+    cursor=node
+    keyed=False
+    concat=False
+    while cursor != left:
+        outer=cursor.parent
+        if not outer:
+            return None
+        if (outer.type in ('member_access_expression','element_access_expression') and
+                outer.child_by_field_name('expression')==cursor):
+            cursor=outer
+            continue
+        if not keyed and outer.type=='binary_expression':
+            op=outer.child_by_field_name('operator')
+            if (not op or op.type!='+' or cursor not in
+                    (outer.child_by_field_name('left'),outer.child_by_field_name('right'))):
+                return None
+            concat=True
+            cursor=outer
+            continue
+        if not keyed and outer.type=='argument':
+            values=[c for c in outer.children if c.type!='comment']
+            subscript=outer.parent
+            indexer=subscript.parent if subscript else None
+            if (values!=[cursor] or not subscript or subscript.type!='bracketed_argument_list' or
+                    not indexer or indexer.type!='element_access_expression' or
+                    indexer.child_by_field_name('subscript')!=subscript):
+                return None
+            keyed=True
+            cursor=indexer
+            continue
+        return None
+    return 'key' if keyed else None if concat else 'receiver'
+
+
 def external_property_operation(node, method, raw, codec):
     """Classify a direct ordinary property occurrence, not a guessed lvalue."""
     parent = node.parent
@@ -292,15 +333,10 @@ def external_property_operation(node, method, raw, codec):
             if left and left != node and left.start_byte <= node.start_byte < left.end_byte:
                 # A property used solely as the receiver of an ordinary
                 # member/indexer receiver chain on the left is a getter read.
-                # Do not extend this to casts, argument/index keys,
-                # tuple assignments, or unproved lvalue transformations.
-                receiver_path = node
-                while receiver_path != left:
-                    outer = receiver_path.parent
-                    if (not outer or outer.type not in ('member_access_expression', 'element_access_expression') or
-                            outer.child_by_field_name('expression') != receiver_path):
-                        return None
-                    receiver_path = outer
+                # A direct by-value index key is likewise a read. All
+                # other argument/cast/opaque lvalue paths still abstain.
+                if not ordinary_index_key_path(node,left):
+                    return None
         current = current.parent
     if current != method:
         return None
@@ -363,8 +399,12 @@ def selected_external_receiver(node, method, owner, raw, codec, bindings, aliase
         return None
     if node.type == 'identifier':
         from csharp_external_var_receiver import selected_initializer_receiver
-        return selected_initializer_receiver(node,method,owner,raw,codec,bindings,aliases,catalog,depth)
-    if node.type == 'member_access_expression':
+        identity=selected_initializer_receiver(node,method,owner,raw,codec,bindings,aliases,catalog,depth)
+        if identity:
+            return identity
+        from csharp_external_implicit_property import bind_implicit_external_property
+        previous=bind_implicit_external_property(node,method,owner,raw,codec,bindings,aliases,catalog)
+    elif node.type == 'member_access_expression':
         previous = bind_external_property(node, method, owner, raw, codec, bindings, aliases, catalog, depth)
     elif node.type == 'element_access_expression':
         from csharp_external_indexer_binding import bind_external_indexer
@@ -390,17 +430,26 @@ def exact_receiver_reference(row, identity):
 
 def bind_external_property(access_node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
     """Return (exact catalog row, Read/Write/ReadWrite) or abstain."""
-    if _depth >= 16 or not access_node or access_node.type != 'member_access_expression' or access_node.has_error:
+    if _depth >= 16 or not access_node or access_node.has_error:
+        return None
+    if access_node.type == 'identifier':
+        from csharp_external_implicit_property import bind_implicit_external_property
+        return bind_implicit_external_property(access_node,method,owner,raw,codec,bindings,aliases,catalog)
+    if access_node.type != 'member_access_expression':
         return None
     receiver, member = access_node.child_by_field_name('expression'), access_node.child_by_field_name('name')
     if not receiver or not member or member.type != 'identifier':
         return None
     actual = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases)
     name = spelling(member, raw, codec)
+    if not actual and name in ('Length','LongLength','Rank') and catalog.members('System.Array',name):
+        from csharp_external_array_property import declared_array_receiver
+        actual=declared_array_receiver(receiver,method,owner,raw,codec,bindings,aliases)
     if (not actual and name and getattr(bindings, 'external_source_class_names', None) and
             name in (getattr(catalog, 'catalog', {}).get('Hierarchy') or {}).get('Names', ())):
         from csharp_external_source_property import source_external_property_owner
-        actual = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name)
+        actual = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name,
+                                               allow_outer_loop=True, allow_foreach_header=True)
     receiver_identity = None
     if not actual:
         receiver_identity = selected_external_receiver(receiver, method, owner, raw, codec,
@@ -467,6 +516,10 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
         elif not exact_receiver_reference(row, receiver_identity):
             return None
     operation = external_property_operation(access_node, method, raw, codec)
+    if operation is None and actual=='System.Array' and name in ('Length','LongLength','Rank') and row.get('SetterIsPublic') is None:
+        from csharp_external_array_property import array_index_key_read
+        if array_index_key_read(access_node,method,raw,codec):
+            operation='Read'
     if not operation or static and operation != 'Read':
         return None
     if operation in ('Write', 'ReadWrite') and (

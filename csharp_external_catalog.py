@@ -125,7 +125,7 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False, constructor_arity=False, attribute_constructors=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False, constructor_arity=False, attribute_constructors=False,constructor_enums=()):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
@@ -164,6 +164,11 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in inheritance_names) or
             not set(inheritance_names) <= set().union(*requested.values())):
         raise ValueError('Inherited name proofs require explicit requested names.')
+    if (not isinstance(constructor_enums,(list,tuple,set,frozenset)) or
+            any(not isinstance(n,str) or not OWNER.fullmatch(n) for n in constructor_enums) or
+            constructor_enums and not (nominal_properties and qualifier_ancestry)):
+        raise ValueError('Constructor enum proof requires explicit CLI types, nominal properties and qualifier ancestry.')
+    constructor_enums=frozenset(constructor_enums)
     if type(attribute_constructors) is not bool or attribute_constructors and not qualifier_ancestry:
         raise ValueError('Attribute constructor mode requires exact qualifier ancestry.')
     if type(constructor_arity) is not bool:
@@ -180,6 +185,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                                      if OWNER.fullmatch(owner) and owner.endswith('Attribute') and '.ctor' in members
                                      for simple in (owner.rsplit('.',1)[-1],)
                                      for name in (simple.removesuffix('Attribute'),simple+'Attribute') if name)
+    qualifier_names |= frozenset(part for owner in constructor_enums
+                                 for part in (owner.rsplit('.',1)[-1],owner.split('.',1)[0]))
     inventory_names = hierarchy_names | qualifier_names
     parsed, references, seen = [], [], {}
     alias_only = False
@@ -208,7 +215,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 raise ValueError('Expected managed CLI reference.')
             payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=inventory_names,
                                      identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers,
-                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions, identity_nested_methods=nested_methods, identity_generic_indexers=generic_indexers, identity_constructor_arity=constructor_arity)
+                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions, identity_nested_methods=nested_methods, identity_generic_indexers=generic_indexers, identity_constructor_arity=constructor_arity,identity_constructor_enums=constructor_enums)
         except (OSError, UnicodeError, struct.error, OverflowError, ValueError) as error:
             raise ValueError(f'Cannot decode reference {path.name}: {error}') from error
         identity = payload['assembly']
@@ -294,6 +301,19 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                         row.update(Constructor=True, NominalParameters=member['nominal_parameters'])
                         if 'constructor_arity_blockers' in member:
                             row['ConstructorArityBlockers']=member['constructor_arity_blockers']
+                        enum_parameters=[]
+                        for index,descriptor in member.get('constructor_enum_formals',()):
+                            proof=_resolve_nominal_type(descriptor,reference,parsed,
+                                                       resolve_forwarders=resolve_forwarders,alias_only=alias_only)
+                            if not proof or proof['TypeKind']!='enum':
+                                continue
+                            fields=[payload['nominal_types'][proof['MetadataOwner']].get('enum_members')
+                                    for ref,payload in parsed if ref=={k:proof[k] for k in ('DefiningReference','AssemblyIdentity','ModuleMvid')}
+                                    and proof['MetadataOwner'] in payload['nominal_types']]
+                            if len(fields)==1 and fields[0]:
+                                enum_parameters.append({'Index':index,'TypeIdentity':proof,'Members':fields[0]})
+                        if enum_parameters:
+                            row['ConstructorEnumParameters']=enum_parameters
                 if forwarding_proof is not None:
                     row.update(forwarding_proof)
                 if kind == 'Property':
@@ -321,6 +341,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 group_rows.append(row)
             if not group_failed:
                 result['Members'].extend(group_rows)
+    if constructor_enums:
+        result['ConstructorEnumTypes']=sorted(constructor_enums)
     if attribute_constructors:
         result['AttributeConstructors'] = True
     if constructor_arity:

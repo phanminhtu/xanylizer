@@ -68,7 +68,7 @@ class ExtensionInventory(set):
 _NUMBER_READERS = {fmt: struct.Struct('<'+fmt).unpack_from for fmt in ('B','H','I','Q')}
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False, identity_discovery_names=None, identity_constructor_arity=False, identity_discovery_types=None):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False, identity_discovery_names=None, identity_constructor_arity=False, identity_discovery_types=None, identity_constructor_enums=()):
     def number(fmt, offset):
         return _NUMBER_READERS[fmt](data, offset)[0]
 
@@ -432,7 +432,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             if not 0 <= count <= 32 or start >= end or number('B', start) != 1:
                 return None
             start += 1
-            arguments, nominal = [], []
+            arguments, nominal, enum_formals = [], [], []
             for i in range(count):
                 if start >= end:
                     return None
@@ -468,9 +468,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     return None
                 arguments.append(value)
                 nominal.append(i)
+                if element==0x11 and value in identity_constructor_enums:
+                    descriptor=exact_type_identity(encoded)
+                    if descriptor:
+                        enum_formals.append((i,{**descriptor,'value_type':True}))
             if start != end:
                 return None
-            return tuple(arguments), tuple(nominal)
+            return tuple(arguments), tuple(nominal), tuple(enum_formals)
 
         def required_parameters(row, count):
             # Keep declaration identity even when invocation applicability
@@ -941,6 +945,49 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 return None
             return members
 
+        enum_constant_fields=None
+        def exact_enum_members(o):
+            nonlocal enum_constant_fields
+            if enum_constant_fields is None:
+                enum_constant_fields={}
+                width=coded(2,(4,8,23))
+                for j in range(rows[11]):
+                    at=offsets[11]+j*sizes[11]
+                    parent=integer(at+2,width)
+                    if parent&3!=0:
+                        continue
+                    field=parent>>2
+                    if not 1<=field<=rows[4]:
+                        return None
+                    code=number('B',at)
+                    enum_constant_fields[field]=code if field not in enum_constant_fields else None
+            start=details[o][2]
+            limit=details[o+1][2] if o+1<len(details) else rows[4]+1
+            result=[]; names=set()
+            for row in range(start,limit):
+                at=offsets[4]+(row-1)*sizes[4]
+                flags=number('H',at)
+                name=string(integer(at+2,string_size))
+                if name in names:
+                    return None
+                names.add(name)
+                if flags!=0x8056:  # public static literal HasDefault
+                    continue
+                if not re.fullmatch(r'[A-Za-z_]\w*',name,re.ASCII) or enum_constant_fields.get(row) not in range(4,12):
+                    return None
+                blob_index=integer(at+2+string_size,blob_size)
+                if not blobs or not 0<blob_index<blobs_size:
+                    return None
+                length,cursor=compressed(blobs+blob_index,blobs+blobs_size)
+                end=cursor+length
+                if end>blobs+blobs_size or length<3 or bytes(data[cursor:cursor+2])!=b'\x06\x11':
+                    return None
+                encoded,cursor=compressed(cursor+2,end)
+                if cursor!=end or encoded!=(o<<2):
+                    return None
+                result.append({'Name':name,'MetadataToken':0x04000000|row})
+            return sorted(result,key=lambda v:v['MetadataToken']) if result else None
+
         output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
         if identity_discovery_names is not None:
             # Declaration-name candidates only, never a bound reference or
@@ -979,7 +1026,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             output['discovered'] = {owner: sorted(groups) for owner, groups in sorted(found.items())}
             if identity_discovery_types is not None:
                 output['discovered_types'] = sorted(discovered_types)
-            return output
+            # Opt-in planner additionally needs the existing exact class
+            # name/base inventory from the *same* decoded reference bytes.
+            if not identity_hierarchy_names:
+                return output
         if identity_nominal_properties:
             # Complete, public top-level nongeneric nominal TypeDef identities
             # from these exact bytes. Never treat a TypeRef or forwarder as a
@@ -1005,6 +1055,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         else 'enum' if base_name == 'System.Enum' else 'struct' if base_name == 'System.ValueType' else 'class')
                 type_rows[name] = {'token': 0x02000000 | o, 'kind': kind,
                                    'base': exact_type_identity(base) if kind in ('enum', 'struct') else None}
+                if kind=='enum' and name in identity_constructor_enums:
+                    members=exact_enum_members(o)
+                    if members:
+                        type_rows[name]['enum_members']=members
                 if nested_identity:
                     type_rows[name]['enclosing_tokens'] = [0x02000000 | p for p in nested_identity[1]]
             output['nominal_types'] = type_rows
@@ -1258,12 +1312,14 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     if not method_rows or props or details[o][0] & (0x20 | 0x80):
                         continue
                     members, signatures = [], set()
+                    enum_group=(identity_constructor_enums and all(fixed_constructor_arity(row) is not None
+                                                                  for row in all_named_methods))
                     if complete_group:
                         for row in method_rows:
                             info = constructor_signature(row)
                             if not info:
                                 break
-                            args, nominal = info
+                            args, nominal, enum_formals = info
                             if args in signatures or not required_parameters(row, len(args)):
                                 break
                             signatures.add(args)
@@ -1272,6 +1328,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                                             'required_parameters': True, 'constructor': True,
                                             'nominal_parameters': list(nominal),
                                             'metadata_token': 0x06000000 | row})
+                            if enum_group and enum_formals:
+                                members[-1]['constructor_enum_formals']=enum_formals
                         if len(members) == len(method_rows):
                             groups[name] = members
                             continue
@@ -1290,7 +1348,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         if not info:
                             blocked.add(count)
                             continue
-                        args,nominal = info
+                        args,nominal,enum_formals = info
                         if args in signatures:
                             blocked.add(count)
                         signatures.add(args)
@@ -1298,6 +1356,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                                            'return_type':'System.Void','parameter_types':list(args),
                                            'required_parameters':True,'constructor':True,
                                            'nominal_parameters':list(nominal),'metadata_token':0x06000000|row}
+                        if enum_group and enum_formals:
+                            candidates[row]['constructor_enum_formals']=enum_formals
                     blockers = [{'MetadataToken':0x06000000|row,'Arity':count}
                                 for row,count in arities.items() if count in blocked]
                     members = [dict(value, constructor_arity_blockers=blockers)

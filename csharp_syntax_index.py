@@ -1159,6 +1159,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                             properties.get('ImplicitUsings', '').lower() in ('enable', 'true'))
     bindings = ReceiverBindings((row['key'] for row in catalog['types']), implicit_collections, external_types)
     if external_usage is not None:
+        if any(row['MetadataOwner']=='System.Array' for row in external_usage.catalog['Members']):
+            bindings.external_array_members={}
         external_usage.stage('source_and_reference_prepass')
     external_simple_names = {name.rsplit('.', 1)[-1] for name in external_types
                              if '+' not in name and chr(96) not in name}
@@ -1319,7 +1321,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                     kind = 'struct'
                 bindings.add_type(owner, kind, base_list, base, modifiers,
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
-                if kind == 'class' and external_usage is not None and (external_usage.catalog.get('Hierarchy') is not None or
+                if kind == 'class' and external_usage is not None and (hasattr(bindings,'external_array_members') or
+                        external_usage.catalog.get('Hierarchy') is not None or
                         external_usage.catalog.get('QualifierHierarchy') is not None or
                         any(external_usage.catalog.get(flag) is True for flag in
                             ('GenericProperties','GenericMethods','GenericIndexers','NominalProperties'))):
@@ -1667,6 +1670,11 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 key = owner, spelling
                 value = (scalar, bool(modifiers & {'static', 'const'}), readable, public,
                          assembly_readable, protected_readable) if scalar else None
+                if hasattr(bindings,'external_array_members'):
+                    from csharp_external_array_property import record_array_member
+                    record_array_member(bindings,key,kind,node,projected,codec,aliases,
+                                        bool(modifiers & {'static','const'}),readable and 'fixed' not in modifiers,
+                                        public,assembly_readable,protected_readable)
                 if key in bindings.scalar_members:
                     bindings.scalar_element_members.pop(key, None)
                 elif (reference and reference[1].startswith('#') and reference[1].endswith('[]') and
@@ -1952,6 +1960,12 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 elif node.type == 'member_access_expression':
                     p = node.parent
                     if not (p and p.type == 'invocation_expression' and p.child_by_field_name('function') == node):
+                        access_node, kind = node, 'Property'
+                elif node.type == 'identifier' and node.parent and node.parent.type in ('member_access_expression','element_access_expression') and node.parent.child_by_field_name('expression') == node:
+                    # Exact unqualified inherited value as a chain receiver;
+                    # binder independently proves ordinary lexical/CLR lookup.
+                    from csharp_external_implicit_property import implicit_property_public_anchor
+                    if implicit_property_public_anchor(node):
                         access_node, kind = node, 'Property'
                 if access_node is not None:
                     name = access_node if access_node.type == 'identifier' else access_node.child_by_field_name('name')
@@ -5595,7 +5609,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
         if request_hints is not None:
             from csharp_external_receiver_hints import collect,document
             staged_hints=document(manifest,(folder / 'index.json').read_bytes(),evidence['sha256'],
-                                  collect(bindings,calls,accesses,edges,hint_calls))
+                                  collect(bindings,calls,accesses,edges,hint_calls),
+                                  source_collisions=bindings.types & bindings.external_types.keys())
         # Reject changes observed while indexing before publishing the new directory.
         if git('rev-parse', 'HEAD') != commit or any(
                 hashlib.sha256((root / file).read_bytes()).hexdigest() != digest for file, digest in sources.items()):

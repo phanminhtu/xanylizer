@@ -35,6 +35,7 @@ def main():
     parser.add_argument('--trace-output',type=Path,help='New bounded property proof trace JSON; no source text')
     parser.add_argument('--constructor-arity',action='store_true',help='Opt in to direct exact constructor arities without omitted competitors')
     parser.add_argument('--attribute-constructors',action='store_true',help='Opt in to exact member attribute constructor Read edges (requires --qualifier-ancestry)')
+    parser.add_argument('--constructor-enum',action='append',default=[],help='Explicit CLI enum type for exact constructor arguments')
     args=parser.parse_args()
     if bool(args.trace_positions)!=bool(args.trace_output):
         parser.error('--trace-positions and --trace-output must be supplied together')
@@ -72,7 +73,7 @@ def main():
             raise ValueError('Keep the model cache outside the checkout and outputs; do not use a symbolic link.')
         collector=collector_from_evidence(project,args.msbuild_json.resolve(),requests,
                                           inheritance_names=args.inherit_property+args.inherit_method,nominal_properties=args.nominal_properties,
-                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity,attribute_constructors=args.attribute_constructors)
+                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity,attribute_constructors=args.attribute_constructors,constructor_enums=args.constructor_enum)
         if plan is not None:
             evidence=collector._evidence
             if any(plan.get(key)!=evidence[evidence_key] for key,evidence_key in (
