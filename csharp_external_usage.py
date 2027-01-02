@@ -217,6 +217,12 @@ def _member(row):
         if not trim_row_shape(row):
             raise ValueError('Invalid exact String.Trim overload declaration.')
         return key
+    if ('ResourceObjectGroup' in row or 'CultureTypeIdentity' in row or
+            (row.get('MetadataOwner'),row.get('MetadataName'))==('System.Resources.ResourceManager','GetObject')):
+        from csharp_external_resource_lookup import resource_row_shape
+        if not resource_row_shape(row):
+            raise ValueError('Invalid exact ResourceManager.GetObject declaration.')
+        return key
     types=row.get('ParameterTypes')
     result=row.get('ReturnType')
     supported = INTRINSICS
@@ -249,7 +255,15 @@ def _member(row):
             raise ValueError('Invalid exact nested nominal method declaration.')
         supported=supported | {formal['MetadataOwner']}
     generic=_identifier(row['MetadataOwner'],GENERIC_OWNER)
-    if generic or 'GenericOwnerArity' in row or 'DeclaringTypeToken' in row:
+    generic_constructor = generic and constructor
+    if generic_constructor:
+        if (row['MetadataOwner']!='System.Collections.Generic.List`1' or
+                row.get('GenericOwnerArity')!=1 or type(row.get('GenericOwnerArity')) is not int or
+                not _token(row.get('DeclaringTypeToken'),0x02) or row.get('OwnerParameterSlots')!=[] or
+                types or not row.get('ConstructorArityBlockers') or row.get('RequiredParameters') is not True or
+                any(k in row for k in ('Indexer','GenericIndexer','OwnerReturnSlot','ReturnTypeIdentity','SelfTypeToken','SelfTypeKind'))):
+            raise ValueError('Invalid exact generic zero-argument constructor declaration.')
+    elif generic or 'GenericOwnerArity' in row or 'DeclaringTypeToken' in row:
         if (not generic or constructor or indexer and not generic_indexer or row['IsStatic'] or
                 type(row.get('GenericOwnerArity')) is not int or
                 row['GenericOwnerArity']!=int(row['MetadataOwner'].rsplit(chr(96),1)[1]) or
@@ -410,6 +424,13 @@ def validate_catalog(catalog):
                     'global' not in formal['DefiningReference']['Aliases'] or 'EnclosingTypeTokens' in formal):
                 raise ValueError('Nested method requires exact nominal class formal and opt-in.')
             _validate_forwarding(formal,refs)
+        if row.get('ResourceObjectGroup') is True:
+            if catalog.get('NominalProperties') is not True:
+                raise ValueError('ResourceManager.GetObject requires exact nominal catalog mode.')
+            formal=row.get('CultureTypeIdentity')
+            if formal is not None:
+                _validate_type_identity({'Kind':'Property','ReturnType':'System.Globalization.CultureInfo',
+                                         'ReturnTypeIdentity':formal},refs)
         nested_value=row.get('ReturnTypeIdentity')
         if nested_value is not None and not isinstance(nested_value,dict):
             raise ValueError('Invalid exact nominal return identity.')
@@ -461,6 +482,10 @@ def validate_catalog(catalog):
             from csharp_external_trim import complete_trim_group
             if not complete_trim_group(group):
                 raise ValueError('Incomplete exact String.Trim overload group.')
+        if any('ResourceObjectGroup' in row for row in group):
+            from csharp_external_resource_lookup import complete_resource_group
+            if not complete_resource_group(group):
+                raise ValueError('Incomplete exact ResourceManager.GetObject group.')
         if any(row.get('NestedMethod') is True for row in group) and len(group)!=1:
             raise ValueError('Nested method proof requires a single complete declaration.')
     for operation,arity_marker in (('Where','PredicateArity'),('Select','ProjectionArity')):
@@ -477,6 +502,7 @@ def validate_catalog(catalog):
                 _identifier(row.get('MetadataOwner'),GENERIC_OWNER) and (
                     not (catalog.get('GenericProperties') is True and row.get('MetadataName') in ('Count','Capacity') or
                          catalog.get('GenericMethods') is True and row.get('MetadataName') in ('Add','Remove','Contains') or
+                         catalog.get('GenericMethods') is True and catalog.get('ConstructorArity') is True and row.get('MetadataOwner')=='System.Collections.Generic.List`1' and row.get('MetadataName')=='.ctor' or
                          catalog.get('GenericIndexers') is True and row.get('MetadataName')=='Item')) or
                 not _identifier(row.get('MetadataName'),MEMBER) or
                 not isinstance(row.get('Reason'),str) or not row['Reason']):
@@ -961,7 +987,8 @@ def _validate_sidecar(data,*,_owned_catalog=False):
     if expected!=observed:
         raise ValueError('Sidecar catalog/physical reference evidence differs.')
     if any('global' not in r[2] for r in inputs) and (any(
-            'ForwardingChains' in row or 'ForwardingChains' in (row.get('ReturnTypeIdentity') or {})
+            'ForwardingChains' in row or 'ForwardingChains' in (row.get('ReturnTypeIdentity') or {}) or
+            'ForwardingChains' in (row.get('CultureTypeIdentity') or {})
             for row in collector.catalog['Members']) or any(
                 'ForwardingChains' in row for graph in ('Hierarchy','QualifierHierarchy') for row in
                 collector.catalog.get(graph,{}).get('Owners',{}).values())):

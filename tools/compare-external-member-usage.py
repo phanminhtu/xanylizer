@@ -228,6 +228,13 @@ def validate_generic_property(row, catalog):
     token = row.get("DeclaringTypeToken")
     require(type(token) is int and token >> 24 == 2 and bool(token & 0xffffff),
             "Invalid generic declaring TypeDef token")
+    if constructor_row(row):
+        require(owner=="System.Collections.Generic.List`1" and catalog.get("GenericMethods") is True and
+                catalog.get("ConstructorArity") is True and row.get("ParameterTypes")==[] and
+                row.get("OwnerParameterSlots")==[] and row.get("ConstructorArityBlockers") and
+                not any(k in row for k in ("Indexer","GenericIndexer","OwnerReturnSlot","ReturnTypeIdentity")),
+                "Invalid exact generic zero-argument constructor proof")
+        return
     if row.get("GenericIndexer") is True:
         require(catalog.get("GenericIndexers") is True and catalog.get("Indexers") is True and
                 row.get("Kind")=="Property" and row.get("Indexer") is True and row.get("RequiredParameters") is True and
@@ -457,6 +464,17 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         validate_indexer(row, catalog)
         validate_nested_method(row,catalog,catalog_refs)
         validate_generic_property(row, catalog)
+        if ("ResourceObjectGroup" in row or "CultureTypeIdentity" in row or
+                (row.get("MetadataOwner"),row.get("MetadataName"))==("System.Resources.ResourceManager","GetObject")):
+            sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+            from csharp_external_resource_lookup import resource_row_shape
+            require(catalog.get("NominalProperties") is True and resource_row_shape(row),
+                    "Invalid exact ResourceManager.GetObject declaration")
+            formal=row.get("CultureTypeIdentity")
+            if formal is not None:
+                formal_ref=reference_key(formal,formal.get("DefiningReference"))
+                require(formal_ref in catalog_refs and not formal_ref[-1] and "global" in formal_ref[-2],
+                        "ResourceManager.GetObject CultureInfo identity lacks eligible reference")
         linq=validate_linq_extension(row,catalog)
         if linq is not None:
             operation,arity=linq
@@ -487,6 +505,13 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         from csharp_external_trim import complete_trim_group
         require(all(r in trim_group for r in members if "TrimGroup" in r or "TrimGroupSize" in r) and complete_trim_group(trim_group),
                 "Incomplete exact String.Trim overload group")
+    resource_group=[r for r in members if (r.get("MetadataOwner"),r.get("MetadataName"))==("System.Resources.ResourceManager","GetObject")]
+    if resource_group:
+        sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+        from csharp_external_resource_lookup import complete_resource_group
+        from csharp_external_usage import validate_catalog
+        require(complete_resource_group(resource_group),"Incomplete exact ResourceManager.GetObject group")
+        validate_catalog(catalog)
     nested_groups={(r["MetadataOwner"],r["MetadataName"]) for r in members if r.get("NestedMethod") is True}
     require(all(sum((r["MetadataOwner"],r["MetadataName"])==group for r in members)==1 for group in nested_groups),
             "Incomplete or conflicting exact nested method group")

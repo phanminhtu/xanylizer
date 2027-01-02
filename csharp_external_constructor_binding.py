@@ -43,13 +43,21 @@ def bind_external_constructor(node, method, owner, raw, codec, bindings, aliases
     if current != method:
         return None
     kind = node.child_by_field_name("type")
-    if not kind or kind.type not in ("identifier", "qualified_name", "alias_qualified_name", "predefined_type"):
+    if not kind or kind.type not in ("identifier", "qualified_name", "alias_qualified_name", "predefined_type", "generic_name"):
         return None
     type_text = raw[kind.start_byte:kind.end_byte].decode(codec)
     if ("::" in type_text and not type_text.startswith("global::") or
             not type_text.startswith("global::") and bindings.static_imports(method)):
         return None
-    reference = external_owner(bindings.value_type(kind, raw, codec, owner, method, aliases), bindings)
+    value_type = bindings.value_type(kind, raw, codec, owner, method, aliases)
+    from csharp_external_generic_property_binding import closed_generic_owner
+    generic = closed_generic_owner(value_type, bindings, caller=owner)
+    if generic:
+        if generic != ('System.Collections.Generic.List`1',1):
+            return None
+        reference = generic[0]
+    else:
+        reference = external_owner(value_type, bindings)
     if not reference or not catalog.members(reference, ".ctor"):
         return None
     if bindings.external_types[reference][0] not in ("class", "struct"):
@@ -69,6 +77,14 @@ def bind_external_constructor(node, method, owner, raw, codec, bindings, aliases
     # No target-typed new, named/ref/out arguments, omitted parentheses, or
     # nominal / nullable / dynamic conversion guesses.
     arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped)
+    if generic:
+        # A valid explicit collection initializer with no parentheses has
+        # the same zero-argument constructor call. Never infer target type.
+        if (arguments is None and not node.child_by_field_name('arguments') and
+                node.child_by_field_name('initializer')):
+            arguments = []
+        if arguments != []:
+            return None
     row = (bind_external_scalar_constructor(catalog, reference, tuple(SCALARS[value] for value in arguments))
            if arguments is not None and all(value in SCALARS for value in arguments) else None)
     if row is None and getattr(catalog,'catalog',{}).get('ConstructorEnumTypes'):

@@ -496,7 +496,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             return seen - {0} == set(range(1, count + 1))
 
         constructor_parameter_attributes = None
-        def fixed_constructor_arity(row):
+        def fixed_constructor_arity(row, list_generic=False):
             """Exact number of required ordinary formals, even if their
             identity or accessibility is unsupported. Never a target row."""
             at = offsets[6] + (row - 1) * sizes[6]
@@ -526,6 +526,22 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     element = number('B', cursor)
                     cursor += 1
                 if element in primitive and element != 1:
+                    continue
+                if list_generic and element == 0x15:
+                    # Only List<T>'s known ordinary IEnumerable<T> signature.
+                    # Keep solely as an arity blocker; never expose a generic
+                    # nominal constructor target or infer its conversions.
+                    if cursor >= end or number('B', cursor) != 0x12:
+                        return None
+                    encoded, cursor = compressed(cursor + 1, end)
+                    if type_name(encoded) != 'System.Collections.Generic.IEnumerable`1':
+                        return None
+                    argc, cursor = compressed(cursor, end)
+                    if argc != 1 or cursor >= end or number('B', cursor) != 0x13:
+                        return None
+                    slot, cursor = compressed(cursor + 1, end)
+                    if slot != 0:
+                        return None
                     continue
                 if element not in (0x11, 0x12):
                     return None  # no params array, custom modifier or opaque shape
@@ -1294,6 +1310,27 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         groups[name] = exact_indexer_group(o, owner, name, props, method_start, end_methods,
                                                            accessor_names, generic_arity=arity)
                     continue
+                if arity and name == '.ctor' and identity_generic_methods and identity_constructor_arity and owner == 'System.Collections.Generic.List`1':
+                    # Publish only the exact zero-argument target after every
+                    # other constructor is proved fixed and nonzero arity.
+                    if props or accessor_names or not complete_group or not method_rows or details[o][0] & (0x20 | 0x80):
+                        continue
+                    arities = {row: fixed_constructor_arity(row, list_generic=True) for row in all_named_methods}
+                    zeros = [row for row, count in arities.items() if count == 0]
+                    if len(zeros) != 1 or any(count is None for count in arities.values()) or len(arities) < 2:
+                        continue
+                    row = zeros[0]
+                    info = constructor_signature(row)
+                    if not info or info[0] or info[1] or row not in method_rows:
+                        continue
+                    groups[name] = [{'kind':'method','name':name,'static':False,'return_type':'System.Void',
+                                     'parameter_types':[],'required_parameters':True,'constructor':True,
+                                     'nominal_parameters':[],'generic_owner_arity':arity,
+                                     'declaring_type_token':0x02000000 | o,'owner_parameter_slots':[],
+                                     'metadata_token':0x06000000 | row,
+                                     'constructor_arity_blockers':[{'MetadataToken':0x06000000|r,'Arity':count}
+                                                                   for r,count in arities.items() if r != row]}]
+                    continue
                 if arity and (not identity_generic_properties or name not in ('Count', 'Capacity') or len(props) != 1 or all_named_methods):
                     continue
                 if not arity and identity_indexers and props and not all_named_methods:
@@ -1366,6 +1403,45 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                         groups[name]=members
                     continue
                 if (method_rows or (identity_hierarchy_names or identity_nominal_properties) and all_named_methods) and props:
+                    continue
+                if owner=='System.Resources.ResourceManager' and name=='GetObject' and identity_nominal_properties:
+                    # The complete ordinary public group in desktop/modern
+                    # CLR refs: GetObject(string) and GetObject(string,CultureInfo).
+                    # Preserve the actual nominal formal, never approximate an
+                    # applicability competitor by arity or a guessed conversion.
+                    if (not complete_group or props or accessor_names or len(method_rows)!=2 or
+                            len(all_named_methods)!=2):
+                        continue
+                    members,signatures=[],set()
+                    for row in method_rows:
+                        at=offsets[6]+(row-1)*sizes[6]
+                        flags=number('H',at+6)
+                        if (flags & (0x10|0x800|0x1000) or row in generic_methods or associated_methods.get(row)):
+                            break
+                        sig=signature(integer(at+8+string_size,blob_size),{0x20},allow_nominal=True)
+                        if not sig or sig[1]!='System.Object' or not required_parameters(row,len(sig[2])):
+                            break
+                        args=sig[2]
+                        formal=None
+                        if args==('System.String',):
+                            names=['System.String']
+                        elif (len(args)==2 and args[0]=='System.String' and isinstance(args[1],dict) and
+                                args[1].get('owner')=='System.Globalization.CultureInfo' and args[1].get('value_type') is False):
+                            names=['System.String','System.Globalization.CultureInfo']
+                            formal=args[1]
+                        else:
+                            break
+                        if tuple(names) in signatures:
+                            break
+                        signatures.add(tuple(names))
+                        member={'kind':'method','name':name,'static':False,'return_type':'System.Object',
+                                'parameter_types':names,'required_parameters':True,'resource_object_group':True,
+                                'metadata_token':0x06000000|row}
+                        if formal is not None:
+                            member['culture_formal']=formal
+                        members.append(member)
+                    if len(members)==2 and signatures=={('System.String',),('System.String','System.Globalization.CultureInfo')}:
+                        groups[name]=members
                     continue
                 if owner == 'System.String' and name == 'Trim' and method_rows:
                     # The exact CLR vector overload is retained as an opaque

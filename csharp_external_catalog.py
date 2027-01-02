@@ -156,7 +156,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             raise ValueError('Unsupported owner/member request.')
         if not members or any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in members):
             raise ValueError('Unsupported owner/member request.')
-        allowed_generic = ({'Count', 'Capacity'} if generic_properties else set()) | ({'Add','Remove','Contains'} if generic_methods else set()) | ({'Item'} if generic_indexers else set())
+        allowed_generic = ({'Count', 'Capacity'} if generic_properties else set()) | ({'Add','Remove','Contains'} if generic_methods else set()) | ({'Item'} if generic_indexers else set()) | ({'.ctor'} if generic_methods and constructor_arity and owner=='System.Collections.Generic.List`1' else set())
         if GENERIC_OWNER.fullmatch(owner) and not set(members) <= allowed_generic:
             raise ValueError('Only opted-in bounded generic member groups are supported.')
         requested[owner] = set(members)
@@ -287,6 +287,17 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                     row['RequiredParameters'] = member['required_parameters']
                     if member.get('trim_group'):
                         row.update(TrimGroup=True,TrimGroupSize=member['trim_group'])
+                    if member.get('resource_object_group'):
+                        row['ResourceObjectGroup']=True
+                        if 'culture_formal' in member:
+                            proof=_resolve_nominal_type(member['culture_formal'],reference,parsed,
+                                                       resolve_forwarders=resolve_forwarders,alias_only=alias_only)
+                            if not proof or proof['TypeKind']!='class' or proof['MetadataOwner']!='System.Globalization.CultureInfo':
+                                result['Unresolved'].append({'MetadataOwner':owner,'MetadataName':name,
+                                                             'Reason':'unproved_resource_culture_formal'})
+                                group_failed=True
+                                break
+                            row['CultureTypeIdentity']=proof
                     if 'owner_parameter_slots' in member:
                         row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'], OwnerParameterSlots=member['owner_parameter_slots'])
                     if member.get('linq_extension'):
