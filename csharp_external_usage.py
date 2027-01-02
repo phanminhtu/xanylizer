@@ -470,14 +470,14 @@ def validate_catalog(catalog):
             elif 'DeclaringNestedTypeToken' in value or 'EnclosingTypeTokens' in value:
                 raise ValueError('Unexpected nested hierarchy proof.')
             if 'ForwardedVia' in value or 'ForwardingChains' in value:
-                if graph_key!='QualifierHierarchy':
-                    raise ValueError('Only qualifier ancestry may use forwarded class proof.')
+                if nested_owner:
+                    raise ValueError('Only top-level hierarchy declarations may use forwarded class proof.')
                 definition=next((reference for reference in catalog['References']
                                  if (reference['AssemblyIdentity'],reference['ModuleMvid'],
                                      reference['DefiningReference']['Sha256'])==
                                     (value['AssemblyIdentity'],value['ModuleMvid'],value['ReferenceSha256'])),None)
                 if not definition:
-                    raise ValueError('Missing qualifier class defining reference.')
+                    raise ValueError('Missing hierarchy class defining reference.')
                 _validate_forwarding({**definition,**value},refs)
             base=value.get('Base')
             if base is not None and (not isinstance(base,dict) or not _identifier(base.get('MetadataOwner'),OWNER) or
@@ -857,9 +857,11 @@ def _validate_sidecar(data,*,_owned_catalog=False):
     observed=sorted(_reference(r['DefiningReference']) for r in collector.catalog['References'])
     if expected!=observed:
         raise ValueError('Sidecar catalog/physical reference evidence differs.')
-    if any('global' not in r[2] for r in inputs) and any(
+    if any('global' not in r[2] for r in inputs) and (any(
             'ForwardingChains' in row or 'ForwardingChains' in (row.get('ReturnTypeIdentity') or {})
-            for row in collector.catalog['Members']):
+            for row in collector.catalog['Members']) or any(
+                'ForwardingChains' in row for graph in ('Hierarchy','QualifierHierarchy') for row in
+                collector.catalog.get(graph,{}).get('Owners',{}).values())):
         raise ValueError('Forwarded proof cannot use an alias-only compiler reference universe.')
     files={_file(f) for f in data['SourceFiles']}
     if len(files)!=len(data['SourceFiles']) or list(sorted(files))!=data['SourceFiles']:

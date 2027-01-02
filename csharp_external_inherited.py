@@ -1,13 +1,14 @@
 """Optional exact public external class member ancestry.
 
 A direct declaration name, including an inaccessible/unsupported one, is
-a hard blocker. Source names, ambiguous owners, forwarded owners, unknown
-base identity and nonpublic/generic/nested owners are never guessed.
+a hard blocker. Source names, ambiguous owners, unresolved forwarders,
+unknown base identities and opaque declarations are never guessed. Explicit
+forwarder resolution uses only independently converged physical chains.
 """
 from csharp_external_catalog import OWNER, MEMBER, NESTED_OWNER, _assembly_display, _exact_nested_definition
 
 
-def make_hierarchy(parsed, names, allow_nested=False, alias_only=False):
+def make_hierarchy(parsed, names, allow_nested=False, alias_only=False, resolve_forwarders=False, forwarding_cache=None):
     owners, blocked, forwarded = {}, set(), set()
     identity_counts = {}
     for reference, _ in parsed:
@@ -46,11 +47,14 @@ def make_hierarchy(parsed, names, allow_nested=False, alias_only=False):
                 owners[owner].update(nested)
     for owner in blocked | forwarded:
         owners.pop(owner, None)
-    return {'Format': 'ExternalClassHierarchy/v1', 'Names': sorted(names),
+    graph={'Format': 'ExternalClassHierarchy/v1', 'Names': sorted(names),
             'Owners': owners, 'BlockedOwners': sorted(blocked), 'ForwardedOwners': sorted(forwarded)}
+    if resolve_forwarders and not alias_only:
+        return _extend_forwarded_hierarchy(graph,parsed,names,alias_only,forwarding_cache)
+    return graph
 
 
-def make_qualifier_hierarchy(parsed, names, resolve_forwarders=False, alias_only=False):
+def make_qualifier_hierarchy(parsed, names, resolve_forwarders=False, alias_only=False, forwarding_cache=None):
     """Exact absence graph, including only independently converged facades."""
     graph = make_hierarchy(parsed, names)
     excluded={reference['DefiningReference']['Sha256'] for reference,_ in parsed
@@ -62,7 +66,13 @@ def make_qualifier_hierarchy(parsed, names, resolve_forwarders=False, alias_only
     graph['BlockedOwners']=sorted(set(graph['BlockedOwners']))
     if not resolve_forwarders or alias_only:
         return graph
+    return _extend_forwarded_hierarchy(graph,parsed,names,alias_only,forwarding_cache)
+
+
+def _extend_forwarded_hierarchy(graph,parsed,names,alias_only,forwarding_cache):
+    """Only independently converged top-level facade chains; never guess bases."""
     from csharp_external_forwarders import resolve_forwarded_owner
+    cache=forwarding_cache if forwarding_cache is not None else {}
     remaining = set(graph['ForwardedOwners'])
     blocked = set(graph['BlockedOwners'])
     # Avoid quadratic copying of complete declaration catalogs. Project
@@ -77,12 +87,16 @@ def make_qualifier_hierarchy(parsed, names, resolve_forwarders=False, alias_only
         if len(definitions) != 1:
             continue
         reference, info = definitions[0]
-        projected = [(ref, {'assembly': payload['assembly'],
-                            'defined': {owner:info} if ref == reference else {},
-                            'forwarded': [owner] if owner in exports[ref['DefiningReference']['Sha256']] else [],
-                            'forwarded_targets': payload.get('forwarded_targets', {})})
-                     for ref, payload in parsed]
-        resolved, _ = resolve_forwarded_owner(projected,owner,alias_only=alias_only)
+        if not OWNER.fullmatch(owner):
+            continue
+        if owner not in cache:
+            projected = [(ref, {'assembly': payload['assembly'],
+                                'defined': {owner:info} if ref == reference else {},
+                                'forwarded': [owner] if owner in exports[ref['DefiningReference']['Sha256']] else [],
+                                'forwarded_targets': payload.get('forwarded_targets', {})})
+                         for ref, payload in parsed]
+            cache[owner]=resolve_forwarded_owner(projected,owner,alias_only=alias_only)[0]
+        resolved=cache[owner]
         if not resolved or resolved[0] != reference:
             continue
         base = info.get('base')
@@ -135,6 +149,7 @@ class ExternalPropertyHierarchy:
 
     def __init__(self, catalog, *, _validated=False):
         self.catalog = catalog
+        self._validated = _validated
         self.hierarchy = catalog.get('Hierarchy')
         if not isinstance(self.hierarchy, dict) or self.hierarchy.get('Format') != 'ExternalClassHierarchy/v1':
             self.hierarchy = None
@@ -160,15 +175,18 @@ class ExternalPropertyHierarchy:
                 return None
             seen.add(current)
             owner = h['Owners'].get(current)
-            if not isinstance(owner, dict):
+            if (not isinstance(owner, dict) or not self._validated and
+                    ('ForwardingChains' in owner or 'ForwardedVia' in owner)):
                 return None
             identity = (owner.get('AssemblyIdentity'), owner.get('ModuleMvid'), owner.get('ReferenceSha256'))
             if identity not in self.references:
                 return None
             if previous is not None:
                 base, prior = previous
-                if (base.get('AssemblyIdentity') != identity[0] or
-                        base.get('SameModule') is True and identity != prior):
+                expected=base.get('AssemblyIdentity')
+                if (base.get('SameModule') is True and identity != prior or
+                        expected != identity[0] and (base.get('SameModule') is True or
+                            not self._validated or expected not in owner.get('ForwardedVia',()))):
                     return None
             declared = owner.get('DeclaredNames')
             if not isinstance(declared, list) or any(not isinstance(x, str) for x in declared):

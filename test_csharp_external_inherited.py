@@ -184,6 +184,53 @@ class ExternalInheritedPropertyTests(unittest.TestCase):
         bindings.external_source_class_names['Parent']=None
         self.assertFalse(complete_static_qualifier_ancestry(bindings,'Child','Color',catalog))
 
+    def test_explicit_forwarded_hierarchy_exact_base_and_guards(self):
+        from test_csharp_external_forwarders import node
+        from csharp_external_inherited import make_hierarchy,make_qualifier_hierarchy
+        from csharp_external_usage import ExternalUsageCollector
+        owner='Example.Thing'
+        real=node(1,'Concrete',defined=True)
+        facade=node(2,'Facade',forward=real[1]['assembly'])
+        derived=node(3,'Derived')
+        for reference,payload in (real,facade,derived):
+            payload.update(hierarchy={},hierarchy_blocked=[],hierarchy_forwarded=[])
+        real[1]['hierarchy'][owner]={'declared':['Value'],'base':None}
+        facade[1]['hierarchy_forwarded']=[owner]
+        derived[1]['hierarchy']['Example.Leaf']={'declared':[],
+            'base':{'owner':owner,'assembly':facade[1]['assembly'],'same_module':False}}
+        parsed=[real,facade,derived]
+        cache={}
+        direct=make_hierarchy(parsed,{'Value'})
+        self.assertNotIn(owner,direct['Owners'])
+        graph=make_hierarchy(parsed,{'Value'},resolve_forwarders=True,forwarding_cache=cache)
+        self.assertEqual(graph['ForwardedOwners'],[])
+        self.assertEqual(graph['Owners'][owner]['ForwardedVia'],[facade[0]['AssemblyIdentity']])
+        self.assertEqual(make_qualifier_hierarchy(parsed,{'Value'},resolve_forwarders=True,forwarding_cache=cache),graph)
+        prop={**real[0],'Kind':'Property','Attribution':'exact','MetadataOwner':owner,
+              'MetadataName':'Value','MetadataToken':0x17000001,'DocumentationId':'P:Example.Thing.Value',
+              'ParameterTypes':[],'IsStatic':False,'ReturnType':'System.String',
+              'GetterMetadataToken':0x06000001,'SetterMetadataToken':None,'SetterIsPublic':None}
+        catalog={'Format':'ExternalMemberCatalog/v1','Members':[prop],
+                 'References':[r for r,_ in parsed],'Unresolved':[],'Hierarchy':graph}
+        self.assertEqual(ExternalUsageCollector(catalog).inherited_property('Example.Leaf','Value'),prop)
+        self.assertIsNone(ExternalPropertyHierarchy(catalog).property('Example.Leaf','Value'))
+        for mutation in ('wrong_version','same_module','hidden'):
+            bad=copy.deepcopy(catalog)
+            leaf=bad['Hierarchy']['Owners']['Example.Leaf']
+            if mutation=='wrong_version':
+                leaf['Base']['AssemblyIdentity']='Other'
+            elif mutation=='same_module':
+                leaf['Base']['SameModule']=True
+            else:
+                leaf['DeclaredNames']=['Value']
+            self.assertIsNone(ExternalUsageCollector(bad).inherited_property('Example.Leaf','Value'))
+        bad=copy.deepcopy(catalog)
+        bad['Hierarchy']['Owners'][owner]['ForwardingChains'][0][-1]=copy.deepcopy(facade[0])
+        with self.assertRaises(ValueError):ExternalUsageCollector(bad)
+        self.assertNotIn(owner,make_hierarchy(parsed,{'Value'},resolve_forwarders=True,alias_only=True)['Owners'])
+        wrong=copy.deepcopy(parsed);wrong[1][1]['forwarded_targets'][owner]=None
+        self.assertNotIn(owner,make_hierarchy(wrong,{'Value'},resolve_forwarders=True)['Owners'])
+
     def test_wrong_assembly_ref_or_forwarded_duplicate_owner_abstains(self):
         for defect in ('wrong_version','retargetable'):
             with self.subTest(defect=defect):

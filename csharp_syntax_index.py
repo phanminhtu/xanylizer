@@ -1024,14 +1024,16 @@ def validate_previous(output, project, root):
         raise ValueError('Previous index contains unrecognized files.')
 
 
-def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None, designer_inventory=None):
+def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None, designer_inventory=None, request_hints=None):
+    if request_hints is not None and not isinstance(request_hints,dict):
+        raise ValueError('Receiver request hints require an optional dictionary sink.')
     if designer_inventory is not None:
-        if replace or model_cache is not None or external_usage is not None:
+        if replace or model_cache is not None or external_usage is not None or request_hints is not None:
             raise ValueError('Designer inventory is a separate read-only pass.')
         return _build_index(project, evaluated, designer_inventory=designer_inventory)
     if external_usage is not None:
-        if replace:
-            raise ValueError('External usage collection does not replace the source index.')
+        if replace or request_hints is not None:
+            raise ValueError('External usage collection does not replace the source index or produce request hints.')
         if model_cache is None:
             return _build_index(project, evaluated, external_usage=external_usage)
         # Reuse only the same content-addressed syntax models and exact
@@ -1045,13 +1047,13 @@ def build_index(project, evaluated, replace=False, model_cache=None, external_us
         with PersistentFileModels(model_cache, project) as persistent:
             return _build_index(project, evaluated, persistent=persistent, external_usage=external_usage)
     if model_cache is None:
-        return _build_index(project, evaluated, replace)
+        return _build_index(project, evaluated, replace, request_hints=request_hints)
     from csharp_file_model_cache import PersistentFileModels
     with PersistentFileModels(model_cache, project) as persistent:
-        return _build_index(project, evaluated, replace, persistent)
+        return _build_index(project, evaluated, replace, persistent, request_hints=request_hints)
 
 
-def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None, designer_inventory=None):
+def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None, designer_inventory=None, request_hints=None):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
@@ -5574,6 +5576,10 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
             'SymbolCount': sum(counts.values()), 'ReferenceCount': reference_count, 'Types': entries,
         }
         (folder / 'index.json').write_text(json.dumps(manifest, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+        if request_hints is not None:
+            from csharp_external_receiver_hints import collect,document
+            staged_hints=document(manifest,(folder / 'index.json').read_bytes(),evidence['sha256'],
+                                  collect(bindings,calls,accesses,edges))
         # Reject changes observed while indexing before publishing the new directory.
         if git('rev-parse', 'HEAD') != commit or any(
                 hashlib.sha256((root / file).read_bytes()).hexdigest() != digest for file, digest in sources.items()):
@@ -5611,6 +5617,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 folder.rename(output)
         finally:
             lock.unlink()
+    if request_hints is not None:
+        request_hints.clear()
+        request_hints.update(staged_hints)
     return output / 'index.json'
 
 
@@ -5620,9 +5629,22 @@ def main():
     parser.add_argument('--evaluated', type=Path, required=True)
     parser.add_argument('--replace', action='store_true', help='Replace a verified previous Python syntax index')
     parser.add_argument('--model-cache', type=Path, help='Reuse syntax models and exact CLR metadata (not binding results)')
+    parser.add_argument('--receiver-hints', type=Path, help='Write advisory external receiver request hints to a new sidecar')
     args = parser.parse_args()
     try:
-        print(build_index(args.project, args.evaluated, args.replace, args.model_cache))
+        hints={} if args.receiver_hints is not None else None
+        if hints is not None:
+            sidecar=args.receiver_hints
+            source_index=args.project.resolve().parent/'analysis-out'/'python-syntax'
+            if (sidecar.exists() or sidecar.is_symlink() or sidecar.parent.is_symlink() or not sidecar.parent.is_dir() or
+                    sidecar.resolve().is_relative_to(source_index)):
+                raise ValueError('Receiver hints must be a new file outside the V2 directory.')
+        index=build_index(args.project, args.evaluated, args.replace, args.model_cache,request_hints=hints)
+        if hints is not None:
+            with sidecar.open('x',encoding='utf-8') as stream:
+                json.dump(hints,stream,sort_keys=True,separators=(',',':'))
+                stream.write('\n')
+        print(index)
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, 'Syntax index failed: ' + str(error) + '\n')
 

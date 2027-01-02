@@ -47,14 +47,16 @@ def evaluate_project(project, configuration=None, framework=None, compiler_input
     return json.dumps(data, ensure_ascii=False)
 
 
-def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False, model_cache=None):
+def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False, model_cache=None, request_hints=None):
     project = project_path(project)
     if project.suffix.lower() != '.csproj':
         raise ValueError('The Python C# engine requires a .csproj project.')
     if evaluated:
         if configuration or framework or compiler_inputs:
             raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
-        return build_index(project, evaluated, replace, model_cache)
+        return build_index(project, evaluated, replace, model_cache,request_hints=request_hints)
+    if request_hints is not None:
+        raise ValueError('Receiver request hints require a reusable --evaluated export.')
     evidence = evaluate_project(project, configuration, framework, compiler_inputs)
     with tempfile.TemporaryDirectory() as directory:
         export = Path(directory) / 'msbuild.json'
@@ -73,11 +75,24 @@ def main():
                         help='Build the project before indexing to include generated Compile items and constants')
     parser.add_argument('--replace', action='store_true')
     parser.add_argument('--model-cache', type=Path, help='Persistent syntax declaration and CLR metadata cache')
+    parser.add_argument('--receiver-hints', type=Path,help='Advisory external receiver groups in a new sidecar; requires --evaluated')
     args = parser.parse_args()
     try:
+        hints={} if args.receiver_hints is not None else None
+        if hints is not None:
+            sidecar=args.receiver_hints
+            output=project_path(args.project).parent/'analysis-out'/'python-syntax'
+            if (sidecar.exists() or sidecar.is_symlink() or sidecar.parent.is_symlink() or not sidecar.parent.is_dir() or
+                    sidecar.resolve().is_relative_to(output)):
+                raise ValueError('Receiver hints must be a new file outside the V2 directory.')
         path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace,
-                             args.compiler_inputs, args.model_cache)
+                             args.compiler_inputs, args.model_cache,request_hints=hints)
         result = {'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax', 'complete': False}
+        if hints is not None:
+            with sidecar.open('x',encoding='utf-8') as stream:
+                json.dump(hints,stream,sort_keys=True,separators=(',',':'))
+                stream.write('\n')
+            result['receiver_hints']=str(sidecar.resolve())
         if args.model_cache:
             manifest = json.loads(path.read_text(encoding='utf-8'))
             result['model_cache'] = manifest['PythonFileModelCache']

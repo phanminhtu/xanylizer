@@ -6,6 +6,7 @@ catalog and binder must independently prove every position.
 from collections import Counter, defaultdict
 from contextlib import closing
 from fractions import Fraction
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -102,7 +103,7 @@ def discovery_window(counts,markers,max_names):
     return {n for n,c in counts.items() if c>threshold or c==threshold and n<=boundary}
 
 
-def discover_groups(items,project,names,owner_prefixes=(),prefix_types=()):
+def discover_groups(items,project,names,owner_prefixes=(),prefix_types=(),*,reference_hashes=None):
     """Read exact evaluated global CLR bytes but publish only owner/name hints."""
     groups=defaultdict(set)
     witnessed=Counter()
@@ -122,10 +123,16 @@ def discover_groups(items,project,names,owner_prefixes=(),prefix_types=()):
                 raise ValueError('Conflicting reference metadata.')
             continue
         seen[path]=flags
-        if 'global' not in aliases or embed=='true':
+        if 'global' not in aliases:
+            continue
+        if embed=='true' and reference_hashes is None:
             continue
         try:
             raw=path.read_bytes()
+            if reference_hashes is not None:
+                reference_hashes[str(path)]=hashlib.sha256(raw).hexdigest()
+            if embed=='true':
+                continue
             if pe_info(raw)['format']!='managed_pe':
                 raise ValueError('Expected managed CLI reference.')
             payload=assembly_types(raw,identity_requests={},identity_discovery_names=names,
@@ -175,7 +182,7 @@ def receiver_hints(owners, hints):
     return qualified,simple
 
 
-def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixes=(),required=()):
+def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixes=(),required=(),*,receiver_hint_sidecar=None):
     project=Path(project).resolve()
     if (type(max_groups) is not int or not 1<=max_groups<=1000 or
             type(max_names) is not int or not 1<=max_names<=512 or
@@ -195,17 +202,42 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
     if sorted(symbol_names(evidence['properties'].get('DefineConstants',''))) != sorted(meta['preprocessor_symbols']):
         raise ValueError('Candidate index preprocessor symbols differ from evaluated project.')
     eligible=discovery_window(counts,markers,max_names)
+    proved={}
+    if receiver_hint_sidecar is not None:
+        from csharp_external_receiver_hints import read_hints
+        proved=read_hints(receiver_hint_sidecar,meta,evidence['sha256'])
+        # Also prioritize the bounded top names with direct receiver proof.
+        # This admits rarer real uses otherwise crowded out by qualifier or
+        # source-only name counts. Still intersect exact declaration discovery.
+        names_by_hint=Counter()
+        for request,count in proved.items():
+            owner,_,name=request.partition('::')
+            if (name in counts and request not in required and
+                    (not owner_prefixes or any(owner==p or owner.startswith(p+'.') for p in owner_prefixes))):
+                names_by_hint[name]+=count
+        eligible.update(sorted(names_by_hint,key=lambda n:(-names_by_hint[n],n))[:max_names])
     possible=set()
     for name,chain,depth,_ in markers:
         if name in eligible:
             possible.update(possible_prefix_types(chain,depth))
-    groups,witnessed=discover_groups(data['Items']['ReferencePath'],project,eligible,owner_prefixes,possible)
+    if receiver_hint_sidecar is None:
+        groups,witnessed=discover_groups(data['Items']['ReferencePath'],project,eligible,owner_prefixes,possible)
+    else:
+        reference_hashes={}
+        groups,witnessed=discover_groups(data['Items']['ReferencePath'],project,eligible,owner_prefixes,possible,
+                                         reference_hashes=reference_hashes)
+        # Verify that references used for the source proof are still those
+        # actually read by discovery; the sidecar's bytes remain advisory.
+        if read_hints(receiver_hint_sidecar,meta,evidence['sha256'],reference_hashes)!=proved:
+            raise ValueError('Receiver request hints changed during planning.')
+    discovered_hint_counts={name:sum(proved.get(owner+'::'+name,0) for owner in owners
+                                     if owner+'::'+name not in required) for name,owners in groups.items()}
     prefix_counts=Counter()
     for name,chain,depth,count in markers:
         if name in eligible and matches_prefix_type(name,chain,depth,witnessed):
             prefix_counts[name]+=count
     effective={n:Fraction(counts[n])-_PREFIX_DISCOUNT*prefix_counts[n] for n in eligible}
-    chosen=sorted(eligible,key=lambda n:(-effective[n],n))[:max_names]
+    chosen=sorted(eligible,key=lambda n:(-discovered_hint_counts.get(n,0),-effective[n],n))[:max_names]
     names={n:effective[n] for n in chosen}
     total_names=len(counts)
     hints=defaultdict(Counter)
@@ -225,8 +257,8 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
             request=owner+'::'+name
             if request not in required:
                 rows.append((weighted(owner)+residual/len(owners),names[name],len(owners),owner,name,request,
-                             qualified[owner],simple[owner]))
-    rows.sort(key=lambda r:(-r[0],-r[1],r[2],r[3],r[4]))
+                             qualified[owner],simple[owner],proved.get(request,0)))
+    rows.sort(key=lambda r:(-r[8],-r[0],-r[1],r[2],r[3],r[4]))
     selected=rows[:max_groups]
     return {'Format':'ExternalMemberRequestPlan/v1',
             'Coverage':'ranked_declaration_candidates_not_usage',
@@ -237,12 +269,15 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
             'TotalSyntaxNames':total_names,'ConsideredSyntaxNames':len(names),
             'CandidateGroups':len(rows),'Truncated':len(rows)>len(selected) or total_names>max_names,
             'OwnerPrefixes':list(owner_prefixes),
-            'Ranking':'direct_receiver_spelling_then_prefix_discounted_name_frequency' if meta.get('planning_prefix_context') is True
-                      else 'direct_receiver_spelling_then_distributed_name_frequency',
+            'Ranking':(('proved_receiver_owner_then_' if receiver_hint_sidecar is not None else '')+
+                       ('direct_receiver_spelling_then_prefix_discounted_name_frequency' if meta.get('planning_prefix_context') is True
+                        else 'direct_receiver_spelling_then_distributed_name_frequency')),
             'RequiredGroups':required,
             'Suggestions':[{'Request':r[5],'SyntaxCount':counts[r[4]],'CandidateOwners':r[2],
                             'QualifierPrefixHints':prefix_counts[r[4]],'EffectiveSyntaxCount':float(r[1]),
-                            'QualifiedReceiverHints':r[6],'UniqueSimpleReceiverHints':r[7]} for r in selected],
+                            'QualifiedReceiverHints':r[6],'UniqueSimpleReceiverHints':r[7],
+                            **({'ProvedReceiverOwnerHints':r[8]} if receiver_hint_sidecar is not None else {})}
+                           for r in selected],
             'Requests':required+[r[5] for r in selected]}
 
 
