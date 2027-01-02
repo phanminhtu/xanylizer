@@ -1608,3 +1608,5 @@ B56 candidate improves planner relevance by discounting only witnessed qualified
 - Opt-in attribute constructor proof adds exact Read anchors only on explicit ordinary attribute syntax with verified name/suffix, shadow rules, CLR System.Attribute ancestry, and unique scalar constructor selection; unsupported child Unknown and named/opaque arguments remain separate.
 
 B57 candidate adds optional exact receiver owner/name hints emitted during the existing source-index pass, verified source/evaluated/reference identity, and advisory planner priority for independently discovered declarations. Prior request names may be retained explicitly across evaluated evidence changes without treating prior evidence as current or scanning again. Exact forwarded hierarchy proof permits only all-observed converged concrete CLR identity; unknown, aliases and ambiguity abstain. Source V2 default unchanged; exact actual gates required.
+
+B58 candidate adds a bounded exact static Convert.ToString common String-return proof for fixed one-formal calls; no inner Convert reference emitted. Complete metadata group, qualifier and identity argument proof required.

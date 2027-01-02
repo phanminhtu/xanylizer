@@ -5,6 +5,72 @@ from csharp_scalar_binding import numeric_literal_type
 
 MAX_DEPTH=12
 
+CONVERT_FORMALS=frozenset(('#object','#bool','#char','#sbyte','#byte','#short','#ushort',
+    '#int','#uint','#long','#ulong','#float','#double','#string','System.Decimal','System.DateTime'))
+CONVERT_SIGNATURES=({(value,) for value in CONVERT_FORMALS} |
+    {(value,'System.IFormatProvider') for value in CONVERT_FORMALS} |
+    {(value,'#int') for value in ('#byte','#short','#int','#long')})
+
+
+def exact_convert_string_group(group):
+    """Both desktop and modern CLR ordinary Convert.ToString group, in full."""
+    return (isinstance(group,(list,tuple)) and len(group)==len(CONVERT_SIGNATURES) and
+        all(isinstance(row,(list,tuple)) and len(row)==3 and type(row[0]) is int and
+            row[0]==0 and row[1]=='#string' and isinstance(row[2],(tuple,list)) and
+            all(isinstance(formal,str) for formal in row[2]) for row in group) and
+        {tuple(row[2]) for row in group}==CONVERT_SIGNATURES)
+
+
+def convert_string_result(node,method,owner,raw,codec,bindings,aliases,catalog,recurse):
+    """Receiver type only, no inner edge: exact one-argument static conversion.
+
+    Every complete MethodDef group signature returns String. Require a fixed
+    exact one-formal argument identity too, never infer conversion/params,
+    unknown nominal or user-defined applicability.
+    """
+    from csharp_external_method_binding import static_external_qualifier
+    from csharp_scalar_binding import positional_literal_arguments
+    function=node.child_by_field_name('function')
+    if not function or function.type!='member_access_expression':
+        return None
+    qualifier,name=function.child_by_field_name('expression'),function.child_by_field_name('name')
+    if (not qualifier or not name or name.type!='identifier' or
+            raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')!='ToString'):
+        return None
+    current=node.parent
+    while current and current!=method:
+        if current.type in SCOPE_BLOCKERS or current.type in ('conditional_access_expression','member_binding_expression'):
+            return None
+        current=current.parent
+    if current!=method or bindings.qualified_types.get('System.Convert') or 'System' in bindings.types:
+        return None
+    if static_external_qualifier(qualifier,method,owner,raw,codec,bindings,aliases,catalog)!='System.Convert':
+        return None
+    info=bindings.external_types.get('System.Convert',())
+    group=info[37].get('ToString') if len(info)>37 and isinstance(info[37],dict) else None
+    if (not info or info[0]!='class' or info[1][:1]!=('System.Object',) or
+            'System.Convert' in bindings.types or not exact_convert_string_group(group)):
+        return None
+
+    def value(operand):
+        exact=declared_external_receiver(operand,method,owner,raw,codec,bindings,aliases,
+                                        allow_inferred=False,allow_small_integral=True)
+        if exact=='System.Decimal':
+            return 'decimal'
+        if exact=='System.DateTime':
+            return '@external::System.DateTime'
+        return CLR_TO_SCALAR.get(exact or recurse(operand))
+
+    args=positional_literal_arguments(node,raw,codec,scoped_value=value,invocation_value=value,
+                                     binary_value=value,allow_element=True)
+    if args is None or len(args)!=1:
+        return None
+    argument=args[0]
+    formal= 'System.Decimal' if argument=='decimal' else 'System.DateTime' if argument=='@external::System.DateTime' else '#'+argument
+    if formal not in CONVERT_FORMALS:
+        return None
+    return external_owner('string',bindings)
+
 
 def scalar_expression_owner(node,method,owner,raw,codec,bindings,aliases,catalog,depth=0):
     if (depth>=MAX_DEPTH or not node or node.has_error or not method or method.has_error or
@@ -42,6 +108,9 @@ def _prove(node,method,owner,raw,codec,bindings,aliases,catalog,depth):
         exact=external_owner(value,bindings)
         if exact in CLR_TO_SCALAR:
             return exact
+        converted=convert_string_result(node,method,owner,raw,codec,bindings,aliases,catalog,recurse)
+        if converted:
+            return converted
         row=bind_external_invocation(node,method,owner,raw,codec,bindings,aliases,catalog,_depth=depth+1)
         if not row or row.get('Kind')!='Method' or row.get('RequiredParameters') is not True:
             return None

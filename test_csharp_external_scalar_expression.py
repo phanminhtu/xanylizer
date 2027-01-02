@@ -1,6 +1,8 @@
 """Selected exact scalar expression results and bounded ordinary argument use."""
+import os
+from pathlib import Path
 import unittest
-from csharp_external_scalar_expression import scalar_expression_owner
+from csharp_external_scalar_expression import scalar_expression_owner, exact_convert_string_group, CONVERT_SIGNATURES
 from csharp_external_method_binding import bind_external_invocation
 from csharp_external_property_binding import bind_external_property
 from csharp_receiver_binding import ReceiverBindings
@@ -51,6 +53,26 @@ class ScalarExpressionTests(unittest.TestCase):
                                     ('s.Length-1','System.Int32')]:
             with self.subTest(expression=expression):
                 self.assertEqual(scalar_expression_owner(*self.expression(expression)),expected)
+
+    def test_complete_convert_group_is_required(self):
+        group=[(0,'#string',signature) for signature in sorted(CONVERT_SIGNATURES)]
+        self.assertTrue(exact_convert_string_group(group))
+        for changed in (group[:-1],group+[group[0]],
+                        [(1,group[0][1],group[0][2])]+group[1:],
+                        [(0,'#object',group[0][2])]+group[1:],
+                        [(0,'#string',('Other',))]+group[1:]):
+            self.assertFalse(exact_convert_string_group(changed))
+
+    def test_genuine_convert_group_metadata_when_available(self):
+        from csharp_assembly_types import assembly_types
+        for variable in ('XANY_CONVERT_NET48_REFERENCE','XANY_CONVERT_NET9_REFERENCE'):
+            path=os.environ.get(variable)
+            if not path:
+                continue
+            with self.subTest(variable=variable):
+                info=assembly_types(Path(path).read_bytes(),{'ToString','ToInt32'})['System.Convert']
+                self.assertTrue(exact_convert_string_group(info[37]['ToString']))
+                self.assertIn('ToInt32',info[37])
 
     def test_abstain_unknown_dynamic_or_nonidentity(self):
         for expression in ('o.Trim()','s.Substring(1L)','s.Substring(i,2*3)','s.Trim((char[])null)',
