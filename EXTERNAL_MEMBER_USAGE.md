@@ -467,3 +467,27 @@ supports the ordinary Object.ToString declaration, not a runtime override.
 
 - Ordinary local functions admit only exactly declared own parameters/locals as external receivers; captured outer fields/locals and opaque inferred scope abstain.
 - A direct exact unqualified inherited getter followed by a direct exact indexer can publish a shared anchor only with serialized strict getter-first span evidence and identical returned TypeDef/next owner identity. Exact query validator checks all evidence; arbitrary same-anchor conflicts remain rejected. Compact lookup engine pin includes the getter identity validator.
+
+With both attribute-constructor mode and explicit constructor enum domains
+enabled, a direct positional enum field such as
+`[DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]`
+can use the same exact CLI TypeDef/FieldDef proof. In the special suffix
+lookup case where the exact short type is the proved non-attribute CLR enum
+and the matching suffix class is its attribute, the non-attribute enum is
+not an eligible attribute-name candidate. This exception requires the
+exact enum constructor formal evidence, not a spelling heuristic. Ordinary
+attribute-name ambiguity remains fail-closed.
+
+Enum qualifiers in argument expression position also require absence of
+lexical value/type shadows. Only direct named enum constants with exact
+identity apply; no enum conversion, numeric narrowing, OR combinations,
+aliases, named arguments or duplicate Unknown edges are produced.
+
+The explicitly requested ResourceManager.GetObject group retains both genuine
+public ordinary signatures (string) and (string,CultureInfo) and exact
+same-module CultureInfo TypeDef evidence. The binder accepts only an exact
+string key and optional exact lexical CultureInfo argument (when matching the
+two-argument declaration), including direct same-owner readable static source
+fields/properties in static contexts. ComponentResourceManager's inherited
+method requires the ordinary hierarchy proof. Unknown, null, derived nominal
+conversion, source-shadowed and incomplete overload groups abstain.

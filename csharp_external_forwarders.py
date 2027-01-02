@@ -36,6 +36,7 @@ def _assembly_key(identity):
 _COMPAT_FACADE_TARGETS = {
     ('mscorlib','4.0.0.0','neutral','b77a5c561934e089'): 'System.Runtime',
     ('System.Data','4.0.0.0','neutral','b77a5c561934e089'): 'System.Data.Common',
+    ('System','4.0.0.0','neutral','b77a5c561934e089'): 'System.ComponentModel.TypeConverter',
     ('System.Drawing','4.0.0.0','neutral','b03f5f7f11d50a3a'): 'System.Drawing.Primitives',
 }
 _NETSTANDARD = ('netstandard','2.1.0.0','neutral','cc7b13ffcd2ddd51')

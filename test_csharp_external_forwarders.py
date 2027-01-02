@@ -95,6 +95,23 @@ class ExternalForwarderTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(resolve_forwarded_owner(bad,OWNER)[0])
 
+    def test_system_component_facade_zero_version_requires_exact_witness(self):
+        def with_token(ref,token):
+            reference,payload=ref
+            payload['assembly']['public_key_token']=token
+            reference['AssemblyIdentity']=reference['AssemblyIdentity'].replace('0123456789abcdef',token)
+            return ref
+        target=with_token(node(1,'System.ComponentModel.TypeConverter',version='9.0.0.0',defined=True),'b03f5f7f11d50a3a')
+        zero={**target[1]['assembly'],'version':'0.0.0.0'}
+        facade=with_token(node(2,'System',version='4.0.0.0',forward=zero),'b77a5c561934e089')
+        witness=with_token(node(3,'netstandard',version='2.1.0.0',forward=target[1]['assembly']),'cc7b13ffcd2ddd51')
+        selected,reason=resolve_forwarded_owner([target,facade,witness],OWNER)
+        self.assertIsNone(reason)
+        self.assertEqual(selected[0],target[0])
+        self.assertIsNone(resolve_forwarded_owner([target,facade],OWNER)[0])
+        wrong=with_token(node(4,'System',version='4.0.0.0',forward={**zero,'name':'System.Runtime'}),'b77a5c561934e089')
+        self.assertIsNone(resolve_forwarded_owner([target,wrong,witness],OWNER)[0])
+
     def test_default_forwarder_blocker_and_malformed_export_decoder(self):
         forward=assembly_types(fixture(forward=True),identity_requests={OWNER:{'Read'}},identity_forwarders=True)
         self.assertEqual(forward['forwarded_targets'],{OWNER:None})
