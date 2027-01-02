@@ -51,6 +51,7 @@ commands = {
     'type-uses': 'csharp_type_uses.py',
     'type-catalog': 'csharp_type_catalog.py',
     'project-evidence': 'project_evidence.py',
+    'evaluated-seal': 'csharp_evaluated_seal.py',
     'syntax': 'csharp_syntax.py',
     'files': None,
     'projects': None,

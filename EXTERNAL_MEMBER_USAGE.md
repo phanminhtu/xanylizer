@@ -457,3 +457,13 @@ modes are unchanged.
 
 - Exact selected external/source scalar getter or safe two-string concatenation may supply an ordinary scalar indexer key, including a getter read on the left index assignment. For `var` loop index, only a directly inferred literal Int32 declaration is accepted.
 - Exact source-to-CLR property roots retain lexical proof in ordinary nonshadowing loop bodies and collection headers. An unqualified inherited getter used as an ordinary member receiver is emitted only with exact complete class/CLR ancestry and lexical type/value shadow guards; unqualified indexer anchor uses the getter internally without publishing conflicting coanchor getter evidence.
+
+Ordinary identifier receivers may also use the existing exact positive
+declaration-pattern proof: the right side of a proved short-circuit condition
+or a dominated branch/negative-return guard supplies the declared static
+type. Opaque assigned-pattern, anonymous captures and nonpositive paths
+continue to abstain. A proved Object-valued DataRowView indexer therefore
+supports the ordinary Object.ToString declaration, not a runtime override.
+
+- Ordinary local functions admit only exactly declared own parameters/locals as external receivers; captured outer fields/locals and opaque inferred scope abstain.
+- A direct exact unqualified inherited getter followed by a direct exact indexer can publish a shared anchor only with serialized strict getter-first span evidence and identical returned TypeDef/next owner identity. Exact query validator checks all evidence; arbitrary same-anchor conflicts remain rejected. Compact lookup engine pin includes the getter identity validator.
