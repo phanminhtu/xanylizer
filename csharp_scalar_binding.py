@@ -381,7 +381,7 @@ def coalesce_throw_left(node, raw, codec):
 
 def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_value=None,
                                  type_arguments=None, typed_value=None, allow_named=False, out_identifier=None,
-                                 allow_tuple=False, ref_identifier=None, allow_element=False, invocation_value=None, allow_coalesce_throw=False):
+                                 allow_tuple=False, ref_identifier=None, allow_element=False, invocation_value=None, allow_coalesce_throw=False, binary_value=None):
     """Literal arguments, optionally with separately proved scoped values/names."""
     function = invocation.child_by_field_name('function')
     if function and function.type in ('member_access_expression', 'member_binding_expression'):
@@ -417,6 +417,8 @@ def positional_literal_arguments(invocation, raw, codec, scoped_value=None, out_
             return homogeneous_implicit_array(node, literal)
         if invocation_value and node.type == 'invocation_expression':
             return invocation_value(node)
+        if binary_value and node.type == 'binary_expression':
+            return binary_value(node)
         if scoped_value and (node.type in ('identifier', 'member_access_expression', 'this') or
                              allow_element and node.type == 'element_access_expression'):
             return scoped_value(node)

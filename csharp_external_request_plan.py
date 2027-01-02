@@ -18,8 +18,8 @@ from csharp_external_catalog import MEMBER, OWNER, NESTED_OWNER, GENERIC_OWNER
 from project_evidence import msbuild_evidence, pe_info
 
 
-def candidate_names(path, project, max_names=128):
-    """Use only indexed name/count/type columns; no source or payload reads."""
+def candidate_names(path, project):
+    """Use only indexed name/count/type/role columns; never source or payload reads."""
     path=Path(path).resolve(strict=True)
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as con:
         con.execute('PRAGMA query_only=ON')
@@ -40,28 +40,72 @@ def candidate_names(path, project, max_names=128):
                 name='Item'
             if MEMBER.fullmatch(name) and name!='.ctor':
                 counts[name]+=count
+        role_enabled=meta.get('planning_prefix_context') is True
+        markers=[]
+        if role_enabled:
+            for name,chain,depth,count in con.execute(
+                    "SELECT name,planning_chain,planning_depth,COUNT(*) FROM candidates "
+                    "WHERE binding_status='unbound_candidate' AND anchor='matched' AND operation='Read' "
+                    "AND planning_chain IS NOT NULL GROUP BY name,planning_chain,planning_depth"):
+                if valid_prefix_marker(name,chain,depth):
+                    markers.append((name,chain,depth,count))
         # A directly accessed identifier may carry an explicit lexical type.
-        # Do not use the root type of a chain (x.Child.Name != x.Name),
-        # source-bound positions, conditionals, patterns, or implicit types.
-        hints=defaultdict(Counter)
-        for name,spelling,evidence,count in con.execute(
-                "SELECT name,declared_type,type_evidence,COUNT(*) FROM candidates "
+        # A qualified receiver spelling is only an advisory hint.
+        hints=[]
+        role_columns='planning_chain,planning_depth' if role_enabled else 'NULL,NULL'
+        for name,spelling,evidence,chain,depth,count in con.execute(
+                "SELECT name,declared_type,type_evidence,"+role_columns+",COUNT(*) FROM candidates "
                 "WHERE binding_status='unbound_candidate' AND anchor='matched' AND declared_type IS NOT NULL "
                 "AND ((form IN ('member','indexer') AND expression_kind='identifier' AND type_mode='explicit' "
                 "AND type_evidence IN ('local_candidate','parameter_candidate','field_candidate','foreach_candidate')) "
                 "OR (form='member' AND type_evidence='qualified_receiver_syntax')) "
-                "GROUP BY name,declared_type,type_evidence"):
+                "GROUP BY name,declared_type,type_evidence,"+role_columns):
             if name=='this[]':
                 name='Item'
             if isinstance(name,str) and MEMBER.fullmatch(name):
-                hints[name][(spelling,evidence)]+=count
-    chosen=sorted(counts,key=lambda n:(-counts[n],n))[:max_names]
-    return {name:counts[name] for name in chosen},meta,len(counts),{name:hints[name] for name in chosen}
+                hints.append((name,spelling,evidence,chain,depth,count))
+    return counts,meta,markers,hints
 
 
-def discover_groups(items,project,names,owner_prefixes=()):
+_PREFIX_DISCOUNT=Fraction(31,32)
+
+
+def valid_prefix_marker(name,chain,depth):
+    if not isinstance(chain,str) or len(chain)>512 or not OWNER.fullmatch(chain):
+        return False
+    parts=chain.split('.')
+    return type(depth) is int and 1<=depth<len(parts)<=32 and parts[depth-1]==name
+
+
+def possible_prefix_types(chain,depth):
+    parts=chain.split('.')
+    # A type prefix must still be the receiver of at least one further member.
+    return {'.'.join(parts[:n]) for n in range(max(2,depth),len(parts))}
+
+
+def matches_prefix_type(name,chain,depth,types):
+    return valid_prefix_marker(name,chain,depth) and bool(possible_prefix_types(chain,depth)&types)
+
+
+def discovery_window(counts,markers,max_names):
+    # Each potential prefix may reduce its own weight but cannot increase
+    # it. The max_names-th largest lower bound safely limits the metadata
+    # name scan before the witnessed prefix discounts are known.
+    potential=Counter()
+    for name,_,_,count in markers:
+        potential[name]+=count
+    lower={n:Fraction(c)-_PREFIX_DISCOUNT*potential[n] for n,c in counts.items()}
+    if not lower:
+        return set()
+    boundary=sorted(lower,key=lambda n:(-lower[n],n))[min(max_names,len(lower))-1]
+    threshold=lower[boundary]
+    return {n for n,c in counts.items() if c>threshold or c==threshold and n<=boundary}
+
+
+def discover_groups(items,project,names,owner_prefixes=(),prefix_types=()):
     """Read exact evaluated global CLR bytes but publish only owner/name hints."""
     groups=defaultdict(set)
+    witnessed=Counter()
     seen={}
     for item in items:
         aliases=item.get('Aliases','') or ''
@@ -84,15 +128,17 @@ def discover_groups(items,project,names,owner_prefixes=()):
             raw=path.read_bytes()
             if pe_info(raw)['format']!='managed_pe':
                 raise ValueError('Expected managed CLI reference.')
-            payload=assembly_types(raw,identity_requests={},identity_discovery_names=names)
+            payload=assembly_types(raw,identity_requests={},identity_discovery_names=names,
+                                   identity_discovery_types=prefix_types)
         except (OSError,UnicodeError,struct.error,OverflowError,ValueError) as error:
             raise ValueError(f'Cannot discover declarations in {path.name}: {error}') from error
+        witnessed.update(payload.get('discovered_types',()))
         for owner, members in payload['discovered'].items():
             if owner_prefixes and not any(owner==p or owner.startswith(p+'.') for p in owner_prefixes):
                 continue
             for member in members:
                 groups[member].add(owner)
-    return groups
+    return groups,{owner for owner,count in witnessed.items() if count==1}
 
 
 _KEYWORD_OWNERS = dict(zip(
@@ -144,13 +190,32 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
     if 'ReferencePath' not in evidence['items']:
         raise ValueError('Evaluated ReferencePath required.')
     data=json.loads(Path(evaluated).read_bytes())
-    names,meta,total_names,hints=candidate_names(candidates,project,max_names)
+    counts,meta,markers,hint_rows=candidate_names(candidates,project)
     from csharp_preprocessor import symbol_names
     if sorted(symbol_names(evidence['properties'].get('DefineConstants',''))) != sorted(meta['preprocessor_symbols']):
         raise ValueError('Candidate index preprocessor symbols differ from evaluated project.')
-    groups=discover_groups(data['Items']['ReferencePath'],project,names,owner_prefixes)
+    eligible=discovery_window(counts,markers,max_names)
+    possible=set()
+    for name,chain,depth,_ in markers:
+        if name in eligible:
+            possible.update(possible_prefix_types(chain,depth))
+    groups,witnessed=discover_groups(data['Items']['ReferencePath'],project,eligible,owner_prefixes,possible)
+    prefix_counts=Counter()
+    for name,chain,depth,count in markers:
+        if name in eligible and matches_prefix_type(name,chain,depth,witnessed):
+            prefix_counts[name]+=count
+    effective={n:Fraction(counts[n])-_PREFIX_DISCOUNT*prefix_counts[n] for n in eligible}
+    chosen=sorted(eligible,key=lambda n:(-effective[n],n))[:max_names]
+    names={n:effective[n] for n in chosen}
+    total_names=len(counts)
+    hints=defaultdict(Counter)
+    for name,spelling,hint_evidence,chain,depth,count in hint_rows:
+        if name in names and not matches_prefix_type(name,chain,depth,witnessed):
+            hints[name][(spelling,hint_evidence)]+=count
     rows=[]
     for name,owners in groups.items():
+        if name not in names:
+            continue
         qualified,simple=receiver_hints(owners,hints[name])
         # Distribute unhinted occurrences as before. A simple spelling is
         # intentionally half-weighted: it may be an alias/source shadow.
@@ -172,9 +237,11 @@ def plan(project,evaluated,candidates,max_groups=100,max_names=128,owner_prefixe
             'TotalSyntaxNames':total_names,'ConsideredSyntaxNames':len(names),
             'CandidateGroups':len(rows),'Truncated':len(rows)>len(selected) or total_names>max_names,
             'OwnerPrefixes':list(owner_prefixes),
-            'Ranking':'direct_receiver_spelling_then_distributed_name_frequency',
+            'Ranking':'direct_receiver_spelling_then_prefix_discounted_name_frequency' if meta.get('planning_prefix_context') is True
+                      else 'direct_receiver_spelling_then_distributed_name_frequency',
             'RequiredGroups':required,
-            'Suggestions':[{'Request':r[5],'SyntaxCount':r[1],'CandidateOwners':r[2],
+            'Suggestions':[{'Request':r[5],'SyntaxCount':counts[r[4]],'CandidateOwners':r[2],
+                            'QualifierPrefixHints':prefix_counts[r[4]],'EffectiveSyntaxCount':float(r[1]),
                             'QualifiedReceiverHints':r[6],'UniqueSimpleReceiverHints':r[7]} for r in selected],
             'Requests':required+[r[5] for r in selected]}
 

@@ -745,6 +745,8 @@ class ReceiverBindings:
             self.external_foreach_cache.clear()
         if hasattr(self, "external_explicit_foreach_cache"):
             self.external_explicit_foreach_cache.clear()
+        if hasattr(self, "external_scalar_expression_cache"):
+            self.external_scalar_expression_cache.clear()
         self.block_pattern_guards = {}
         self.assigned_pattern_receivers.clear()
         self.block_out_locals = {}

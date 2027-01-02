@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from csharp_assembly_types import assembly_types
-from csharp_candidate_index import build, query
-from csharp_external_request_plan import plan, read_requests, receiver_hints
+from csharp_candidate_index import build, query, discover
+from csharp_external_request_plan import (plan, read_requests, receiver_hints,
+                                         matches_prefix_type, discovery_window)
 from csharp_syntax_index import build_index
 from test_csharp_external_catalog import fixture
 
@@ -37,6 +38,37 @@ class DiscoveryTests(unittest.TestCase):
         })
         self.assertEqual(dict(qualified),{'Vendor.Target':10,'System.Int32':2})
         self.assertEqual(dict(simple),{'Vendor.Unique':4})
+
+    def test_prefix_context_does_not_relabel_bound_or_real_members(self):
+        raw=b"""class C { void M(Obj value) {
+            _=System.Drawing.Color.Red;
+            _=global::System.Drawing.Color.Red;
+            _=value.System.Drawing;
+        } }"""
+        rows=list(discover(raw,'Case.cs',[],set(),{'System'}, {},False,True))
+        markers=[(r['identifier']['name'],r.get('planning_prefix')) for r in rows]
+        self.assertEqual([name for name,marker in markers if marker],['System','Drawing','Color','Drawing','Color'])
+        self.assertEqual([name for name,marker in markers if not marker],['Red','Red','System','Drawing'])
+        aliases=b'using System=Demo; class C {void M(){_=System.Drawing.Color.Red;}}'
+        self.assertFalse(any(r.get('planning_prefix') for r in discover(aliases,'Case.cs',[],set(),{'System'}, {},False,True)))
+        # A source-bound root is not an unqualified namespace hint.
+        line=2  # root System on second line
+        root=next(r for r in rows if r['identifier']['name']=='System' and r['line']==line)
+        bound={(root['line'],root['column'],'Read'):[{'id':'C#1','owner':'C','name':'System','kind':'Property'}]}
+        proven=list(discover(raw,'Case.cs',[],set(),{'System'},bound,False,True))
+        self.assertFalse(any(r.get('planning_prefix') for r in proven if r['line']==line))
+
+    def test_prefix_discount_needs_type_witness_and_retains_budget_candidates(self):
+        chain='System.Drawing.Color.Red'
+        self.assertTrue(matches_prefix_type('Drawing',chain,2,{'System.Drawing.Color'}))
+        self.assertTrue(matches_prefix_type('Color',chain,3,{'System.Drawing.Color'}))
+        self.assertFalse(matches_prefix_type('Drawing',chain,2,{'System.Drawing.Other'}))
+        self.assertFalse(matches_prefix_type('Red',chain,4,{'System.Drawing.Color'}))
+        counts={'System':100,'Drawing':95,'Bright':7,'Other':2}
+        markers=[('System',chain,1,99),('Drawing',chain,2,95)]
+        # Bright must enter the window despite not making raw top-two.
+        self.assertIn('Bright',discovery_window(counts,markers,2))
+        self.assertNotIn('Other',discovery_window(counts,markers,2))
 
     @unittest.skipUnless(importlib.util.find_spec('tree_sitter') and
                          importlib.util.find_spec('tree_sitter_c_sharp'),'Requires Tree-sitter C#')

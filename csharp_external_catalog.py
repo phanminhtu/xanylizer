@@ -125,7 +125,7 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False, constructor_arity=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False, constructor_arity=False, attribute_constructors=False):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
@@ -164,6 +164,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in inheritance_names) or
             not set(inheritance_names) <= set().union(*requested.values())):
         raise ValueError('Inherited name proofs require explicit requested names.')
+    if type(attribute_constructors) is not bool or attribute_constructors and not qualifier_ancestry:
+        raise ValueError('Attribute constructor mode requires exact qualifier ancestry.')
     if type(constructor_arity) is not bool:
         raise ValueError('Constructor arity mode must be explicit.')
     if type(qualifier_ancestry) is not bool:
@@ -173,6 +175,11 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
         if name != ".ctor") if nested_methods else frozenset())
     qualifier_names = frozenset(name for owner in requested if OWNER.fullmatch(owner)
                                 for name in (owner.rsplit('.',1)[-1],owner.split('.',1)[0])) if qualifier_ancestry else frozenset()
+    if attribute_constructors:
+        qualifier_names |= frozenset(name for owner,members in requested.items()
+                                     if OWNER.fullmatch(owner) and owner.endswith('Attribute') and '.ctor' in members
+                                     for simple in (owner.rsplit('.',1)[-1],)
+                                     for name in (simple.removesuffix('Attribute'),simple+'Attribute') if name)
     inventory_names = hierarchy_names | qualifier_names
     parsed, references, seen = [], [], {}
     alias_only = False
@@ -314,6 +321,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 group_rows.append(row)
             if not group_failed:
                 result['Members'].extend(group_rows)
+    if attribute_constructors:
+        result['AttributeConstructors'] = True
     if constructor_arity:
         result['ConstructorArity'] = True
     if linq_extensions:

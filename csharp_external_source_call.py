@@ -43,7 +43,7 @@ def record_source_call_result(bindings, declaring, name, node, raw, codec, alias
     rows[key]=(reference,signature,value,'static' in flags) if key not in rows else None
 
 
-def source_call_result(node, method, owner, raw, codec, bindings, aliases):
+def source_call_result(node, method, owner, raw, codec, bindings, aliases, scalar_value=None):
     """Return exact declared nominal value after one ordinary own call."""
     from csharp_external_property_binding import METHOD_KINDS, SCOPE_BLOCKERS, spelling
     inventory=getattr(bindings,'external_source_class_names',None)
@@ -113,7 +113,7 @@ def source_call_result(node, method, owner, raw, codec, bindings, aliases):
             break
     if bindings.inherited_call_return(owner,name)!=entry:
         return None
-    values=positional_literal_arguments(node,raw,codec)
+    values=positional_literal_arguments(node,raw,codec,scoped_value=scalar_value,invocation_value=scalar_value,binary_value=scalar_value,allow_element=scalar_value is not None)
     if (values is None or any(getattr(values,'names',())) or any(getattr(values,'modes',())) or
             getattr(values,'type_arguments',()) or any(type(v) is not str or v=='null' for v in values) or
             tuple(values)!=tuple(row[1]) or entry[2]!=(len(values),len(values))):

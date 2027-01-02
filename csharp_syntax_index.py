@@ -1030,9 +1030,20 @@ def build_index(project, evaluated, replace=False, model_cache=None, external_us
             raise ValueError('Designer inventory is a separate read-only pass.')
         return _build_index(project, evaluated, designer_inventory=designer_inventory)
     if external_usage is not None:
-        if replace or model_cache is not None:
-            raise ValueError('External usage collection does not replace or cache the source index.')
-        return _build_index(project, evaluated, external_usage=external_usage)
+        if replace:
+            raise ValueError('External usage collection does not replace the source index.')
+        if model_cache is None:
+            return _build_index(project, evaluated, external_usage=external_usage)
+        # Reuse only the same content-addressed syntax models and exact
+        # CLR member-name metadata selection as the independent source
+        # builder. Every semantic declaration/use pass is rebuilt.
+        model_cache = Path(model_cache).absolute()
+        if (model_cache.is_symlink() or model_cache.resolve().is_relative_to(Path(project).resolve().parent) or
+                model_cache.resolve() == Path(evaluated).resolve()):
+            raise ValueError('Keep external model cache outside the project and evaluated evidence.')
+        from csharp_file_model_cache import PersistentFileModels
+        with PersistentFileModels(model_cache, project) as persistent:
+            return _build_index(project, evaluated, persistent=persistent, external_usage=external_usage)
     if model_cache is None:
         return _build_index(project, evaluated, replace)
     from csharp_file_model_cache import PersistentFileModels
@@ -1913,6 +1924,14 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                             method, owner, _ = context
                             external_usage.observe(node, method, owner, raw, projected, codec,
                                                    bindings, aliases, file, anchors[0], 'Constructor')
+                elif node.type == 'attribute' and external_usage.catalog.get('AttributeConstructors') is True:
+                    from csharp_external_attribute_binding import member_attribute_owner
+                    name = node.child_by_field_name('name')
+                    context = member_attribute_owner(node, types) if name else None
+                    if context:
+                        declaration, owner = context
+                        external_usage.observe(node, declaration, owner, raw, projected, codec,
+                                               bindings, aliases, file, name, 'AttributeConstructor')
                 elif node.type == 'element_access_expression' and external_usage.requested('Item','Indexer'):
                     context = member_context(node, types, projected, codec, bindings, aliases)
                     if context:
@@ -3755,6 +3774,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
 
     if external_usage is not None:
         external_usage.stage('targeted_collection')
+        if persistent is not None:
+            external_usage.model_cache_stats = persistent.stats()
+            external_usage.metadata_cache_stats = metadata_cache.stats() if metadata_cache is not None else None
         return external_usage.finish(project, evaluated, sources, reference_hashes,
                                      commit, fingerprint, dirty, symbols)
     for owner, name, reference, file, line, column in positional:

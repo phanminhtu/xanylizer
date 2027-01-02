@@ -466,11 +466,11 @@ def bind_explicit_interface_cast(node, receiver, spelling, method, owner, raw, c
     return bind_external_scalar_method(catalog,target,spelling,(),static=False,proven_rows=rows)
 
 
-def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases, catalog):
+def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases, catalog, _depth=0):
     """Return an exact catalog row for an ordinary explicitly typed call."""
     from csharp_external_property_binding import declared_external_receiver
 
-    if not node or node.type != 'invocation_expression' or node.has_error:
+    if _depth>=12 or not node or node.type != 'invocation_expression' or node.has_error:
         return None
     if method is not None and method.type == 'variable_declarator':
         selected = static_field_invocation(node, method, owner, raw, codec, bindings, aliases, catalog)
@@ -489,7 +489,7 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         selected=bind_explicit_interface_cast(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
         if selected:
             return selected
-    if not implicit_this and getattr(catalog,'catalog',{}).get('NestedMethods') is True:
+    if _depth==0 and not implicit_this and getattr(catalog,'catalog',{}).get('NestedMethods') is True:
         from csharp_external_nested_method import bind_external_nested_invocation
         nested=bind_external_nested_invocation(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
         if nested:
@@ -508,6 +508,12 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         from csharp_external_source_property import source_external_property_owner
         reference = source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases,
                                                     spelling, implicit_this=implicit_this)
+    scalar_names=getattr(catalog,'scalar_receiver_names',None)
+    if (not reference and not implicit_this and (scalar_names is None or spelling in scalar_names['Method']) and
+            receiver.type in ('invocation_expression','member_access_expression','element_access_expression',
+                              'parenthesized_expression','string_literal','verbatim_string_literal','raw_string_literal')):
+        from csharp_external_scalar_expression import scalar_expression_owner
+        reference = scalar_expression_owner(receiver,method,owner,raw,codec,bindings,aliases,catalog,_depth+1)
     if not reference and not implicit_this:
         reference = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases, catalog)
         static = True
@@ -522,17 +528,23 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if not rows:
         return None
 
+    def expression_value(value):
+        from csharp_external_scalar_expression import scalar_expression_owner
+        exact=scalar_expression_owner(value,method,owner,raw,codec,bindings,aliases,catalog,_depth+1)
+        return CLR_TO_SCALAR.get(exact)
+
     def scoped_value(value):
-        if value.type != 'identifier':
+        if value.type not in ('identifier','member_access_expression','element_access_expression'):
             return None
         exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases)
         if exact is None and static:
             exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases,
                                                allow_inferred=False, allow_small_integral=True)
-        return CLR_TO_SCALAR.get(exact)
+        return CLR_TO_SCALAR.get(exact) or expression_value(value)
 
     arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped_value,
-                                            typed_value=lambda value: explicit_integral_cast_literal(value,raw,codec))
+                                            typed_value=lambda value: explicit_integral_cast_literal(value,raw,codec),
+                                            invocation_value=expression_value,binary_value=expression_value,allow_element=True)
     if arguments is None or any(value not in SCALARS for value in arguments):
         return None
     argument_types = tuple(SCALARS[value] for value in arguments)

@@ -313,6 +313,7 @@ def validate_coanchor_proof(usage, targets):
     the exact serialized span/edge proof, never reads source or trusts names.
     """
     arity_proof = ('ConstructorArity' in usage.get('Catalog', {}) or
+                   'AttributeConstructors' in usage.get('Catalog', {}) or
                    any('ConstructorArityBlockers' in row for row in targets))
     if not arity_proof and "IndexerCoanchors" not in usage and usage.get("Catalog", {}).get("Indexers") is not True:
         return

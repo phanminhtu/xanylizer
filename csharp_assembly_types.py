@@ -65,9 +65,12 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False, identity_discovery_names=None, identity_constructor_arity=False):
+_NUMBER_READERS = {fmt: struct.Struct('<'+fmt).unpack_from for fmt in ('B','H','I','Q')}
+
+
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False, identity_discovery_names=None, identity_constructor_arity=False, identity_discovery_types=None):
     def number(fmt, offset):
-        return struct.unpack_from('<' + fmt, data, offset)[0]
+        return _NUMBER_READERS[fmt](data, offset)[0]
 
     pe = number('I', 0x3c)
     sections, optional_size = number('H', pe + 6), number('H', pe + 20)
@@ -118,9 +121,11 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
     guid_size = 4 if flags & 2 else 2
     blob_size = 4 if flags & 4 else 2
 
-    def index(table_id):
-        return 4 if rows[table_id] >= 65536 else 2
+    # Table row counts are fixed once the header is read. Reuse their
+    # index widths and coded-index widths throughout this metadata parse.
+    index = tuple(4 if count >= 65536 else 2 for count in rows).__getitem__
 
+    @lru_cache(maxsize=None)
     def coded(bits, tables):
         return 4 if max(rows[t] for t in tables) >= (1 << (16 - bits)) else 2
 
@@ -159,8 +164,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
     if cursor > table + table_size:
         raise ValueError('Invalid CLI table sizes.')
 
+    unpack_h, unpack_i = _NUMBER_READERS['H'], _NUMBER_READERS['I']
+
     def integer(at, width):
-        return number('H' if width == 2 else 'I', at)
+        return (unpack_h if width == 2 else unpack_i)(data, at)[0]
 
     @lru_cache(maxsize=None)
     def string(value):
@@ -941,12 +948,16 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             # account for every overload and accessor for each chosen group.
             names = frozenset(identity_discovery_names)
             found = {}
+            type_names = frozenset(identity_discovery_types or ())
+            discovered_types = set()
             for o in range(1, len(definitions)):
                 owner = definitions[o]
                 flags, _, _, method_start = details[o]
                 if (o in nested_children or o in generic_types or flags & 7 != 1 or
                         not owner or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', owner, re.ASCII)):
                     continue
+                if owner in type_names:
+                    discovered_types.add(owner)
                 end_methods = details[o+1][3] if o+1 < len(details) else rows[6]+1
                 direct = set()
                 for row in range(method_start, end_methods):
@@ -966,6 +977,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 if direct:
                     found.setdefault(owner, set()).update(direct)
             output['discovered'] = {owner: sorted(groups) for owner, groups in sorted(found.items())}
+            if identity_discovery_types is not None:
+                output['discovered_types'] = sorted(discovered_types)
             return output
         if identity_nominal_properties:
             # Complete, public top-level nongeneric nominal TypeDef identities

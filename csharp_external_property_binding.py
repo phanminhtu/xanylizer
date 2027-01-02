@@ -407,6 +407,12 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
                                                        bindings, aliases, catalog, _depth+1)
         if receiver_identity:
             actual = receiver_identity['MetadataOwner']
+    scalar_names=getattr(catalog,'scalar_receiver_names',None)
+    if (not actual and (scalar_names is None or name in scalar_names['Property']) and
+            receiver.type in ('invocation_expression','member_access_expression','element_access_expression',
+                              'parenthesized_expression','string_literal','verbatim_string_literal','raw_string_literal')):
+        from csharp_external_scalar_expression import scalar_expression_owner
+        actual=scalar_expression_owner(receiver,method,owner,raw,codec,bindings,aliases,catalog,_depth+1)
     static = False
     static_names = getattr(catalog, 'static_property_names', None)
     if not actual and name and (static_names is None or name in static_names):

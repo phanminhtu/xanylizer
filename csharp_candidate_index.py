@@ -19,7 +19,7 @@ import zlib
 from csharp_preprocessor import preprocess
 from csharp_syntax import parse_source, source_position
 from csharp_structural_index import (facets, field, lexical_candidate, nodes,
-                                    scope_inventory, text_of, receiver_of)
+                                    scope_inventory, text_of, receiver_of, receiver_root)
 from query_index import Index
 
 
@@ -31,7 +31,7 @@ CREATE TABLE candidates (
     operation TEXT NOT NULL, name TEXT, binding_status TEXT NOT NULL,
     anchor TEXT NOT NULL, form TEXT, expression_kind TEXT, argument_count INTEGER,
     statement_kind TEXT, scopes TEXT NOT NULL, block_count INTEGER, declared_type TEXT,
-    type_mode TEXT, type_category TEXT, type_evidence TEXT, payload BLOB NOT NULL
+    type_mode TEXT, type_category TEXT, type_evidence TEXT, planning_chain TEXT, planning_depth INTEGER, payload BLOB NOT NULL
 );
 """
 INDEXES = """
@@ -41,8 +41,8 @@ CREATE INDEX candidate_operation ON candidates(operation, form, argument_count);
 CREATE INDEX candidate_type ON candidates(declared_type, type_mode, type_category);
 """
 COLUMNS = ("file,line,column_no,operation,name,binding_status,anchor,form,expression_kind,"
-           "argument_count,statement_kind,scopes,block_count,declared_type,type_mode,type_category,type_evidence,payload")
-INSERT = "INSERT INTO candidates(" + COLUMNS + ") VALUES(" + ",".join("?" for _ in range(18)) + ")"
+           "argument_count,statement_kind,scopes,block_count,declared_type,type_mode,type_category,type_evidence,planning_chain,planning_depth,payload")
+INSERT = "INSERT INTO candidates(" + COLUMNS + ") VALUES(" + ",".join("?" for _ in range(20)) + ")"
 
 
 def key_name(name):
@@ -130,6 +130,51 @@ def bare_value_role(node):
             parent.type == 'property_declaration' and field(parent, 'value') == node)
 
 
+_SIMPLE_DOTTED = re.compile(r'(?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+', re.ASCII)
+
+
+def qualified_prefix_candidate(anchor, raw, codec, file, inventory, aliases, bound_positions):
+    """Advisory dotted receiver-prefix context, never a bound type identity.
+
+    A bare root or intermediate member can be a namespace/type segment.
+    Exclude known lexical/source-bound roots, aliases and opaque expressions.
+    A terminal member is never a prefix. The planner must independently find
+    a public CLR TypeDef prefix before applying only a ranking discount.
+    """
+    parent=anchor.parent
+    if parent and parent.type=='member_access_expression' and field(parent,'name')==anchor:
+        current=parent
+    elif parent and parent.type=='member_access_expression' and field(parent,'expression')==anchor:
+        current=anchor
+    else:
+        return None
+    prefix=text_of(raw,codec,current).removeprefix('global::')
+    if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*',prefix,re.ASCII):
+        return None
+    chain=current
+    while chain.parent and chain.parent.type=='member_access_expression' and field(chain.parent,'expression')==chain:
+        if field(chain.parent,'name') is None or field(chain.parent,'name').type!='identifier':
+            break
+        chain=chain.parent
+    if chain==current or len(prefix.split('.'))>16:
+        return None
+    spelling=text_of(raw,codec,chain)
+    if not spelling or len(spelling)>512 or not _SIMPLE_DOTTED.fullmatch(spelling):
+        return None
+    root,_=receiver_root(chain)
+    if root is None:
+        return None
+    if root.type=='identifier':
+        root_name=text_of(raw,codec,root)
+        pos=source_position(raw,root,codec,file)
+        if (root_name in aliases or (pos['line'],pos['column']) in bound_positions or
+                lexical_candidate(inventory,root,anchor,raw,codec,file)['evidence']!='unknown'):
+            return None
+    elif root.type!='alias_qualified_name' or not spelling.startswith('global::'):
+        return None
+    return spelling.removeprefix('global::'),len(prefix.split('.'))
+
+
 def discover(raw, file, symbols, methods, values, bound, unbound_only=False, include_external_names=False):
     projected, _ = preprocess(raw, symbols)
     codec, tree = parse_source(projected)
@@ -137,6 +182,9 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False, inc
         raise ValueError('Syntax projection has errors: ' + file)
     all_nodes = list(nodes(tree.root_node))
     inventory = scope_inventory(all_nodes, raw, codec)
+    alias_names = {text_of(raw,codec,field(n,'name')) for n in all_nodes
+                   if n.type=='using_directive' and field(n,'name') is not None}
+    bound_positions = {(line,col) for line,col,_ in bound}
     block_counts = {}
     found = defaultdict(list)
 
@@ -205,6 +253,10 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False, inc
                     row['type']={'declared':spelling,'mode':'syntax_hint','category':'unknown',
                                  'evidence':'qualified_receiver_syntax'}
             row['anchor'] = 'matched'
+            if include_external_names and not indexed and row['operation']=='Read':
+                marker=qualified_prefix_candidate(anchor,raw,codec,file,inventory,alias_names,bound_positions)
+                if marker:
+                    row['planning_prefix']={'chain':marker[0],'depth':marker[1]}
             ident = row['identifier']
             if ident.get('name'):
                 ident['name'] = ident['name'].removeprefix('@')
@@ -222,6 +274,7 @@ def db_row(row):
     return (row['file'], row['line'], row['column'], row['operation'], i.get('name'), row['binding_status'],
             row['anchor'], e.get('form'), e.get('kind'), a.get('count'), s.get('kind'), '|' + scopes + '|',
             s.get('block_count'), t.get('declared'), t.get('mode'), t.get('category'), t.get('evidence'),
+            row.get('planning_prefix',{}).get('chain'),row.get('planning_prefix',{}).get('depth'),
             zlib.compress(json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), level=1))
 
 
@@ -365,6 +418,7 @@ def build(path, output, unbound_only=False, previous=None, include_external_name
                     'file_model_reuse': reuse}
             if include_external_names:
                 meta['include_external_names'] = True
+                meta['planning_prefix_context'] = True
             con.executemany('INSERT INTO meta VALUES(?,?)', ((k,json.dumps(v)) for k,v in meta.items()))
         return {**meta, 'path': str(output), 'total': sum(counts.values())}
     except BaseException:

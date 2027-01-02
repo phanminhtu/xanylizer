@@ -242,6 +242,16 @@ chains, implicit types, conditional accesses and source-bound positions are not
 used as direct receiver hints. Suggestions report the two hint counts.
 This affects ranking only; the exact catalog and binder still must prove each
 reference independently. Existing required requests remain preserved.
+A new broad candidate DB also records planning-only dotted receiver prefixes.
+If an unbound matched prefix has no known lexical/source-bound root or local
+alias and a unique public top-level CLR TypeDef from the evaluated references
+matches its receiver chain, that prefix occurrence contributes 1/32 of its
+normal name-frequency weight. This is not a namespace/type binding; candidate
+rows and ordinary value-member occurrences remain queryable unchanged.
+Suggestions report raw SyntaxCount, QualifierPrefixHints, and
+EffectiveSyntaxCount. The planner chooses the name budget after discounting;
+older DBs without prefix contexts keep the previous ranking.
+
 
 ### Exact scoped and inferred receiver groups
 
@@ -253,3 +263,56 @@ reference independently. Existing required requests remain preserved.
 
 - Direct ordinary foreach collection expressions can retain an exact previously declared nonshadowed receiver, including a single explicit var creation or one-hop alias; await/ref/deconstruction/opaque header scopes abstain.
 - A closed List slot with an exact nested nongeneric source DTO can supply its member identities only when its full containing type chain and accessibility are verified. No generic enclosing, opaque, inaccessible or ambiguous source type proof.
+
+### Reusing trusted local syntax and CLR metadata models
+
+The external collector accepts the same opt-in model DB as `syntax-index`:
+
+```console
+python xanylizer.py syntax-index Example.csproj --evaluated evaluated.json \
+  --model-cache /outside/project/models.sqlite
+python xanylizer.py external-index --project Example.csproj \
+  --msbuild-json evaluated.json --member 'System.String::Length' \
+  --model-cache /outside/project/models.sqlite --output external-usage.json
+```
+
+Use only a trusted local DB outside the project checkout and output files.
+Syntax reuse requires the exact raw and preprocessed file hashes and parser
+fingerprint; CLR metadata reuse additionally requires the actual assembly SHA
+and **identical** selected member-name inventory. Source and external passes
+can have different inventories, so a shared DB may reuse syntax but not CLR
+metadata on the first external pass. It never substitutes a superset, skips
+source/reference byte checks, or reuses semantic declarations/bindings.
+The external member identity catalog is still independently decoded from
+reference bytes on each run. Cold cache writes can take longer; warm hits are
+reported in the CLI timing/telemetry only, and don't change the exact sidecar,
+trace output, or existing source V2 index.
+
+### Exact scalar expression chains
+
+A bounded expression receiver can use the intrinsic result of a previously
+proved ordinary catalog MethodDef, PropertyDef or indexed getter, rather than
+guessing from the member name. Ordinary scalar source call arguments and
+exact Int32 addition/subtraction are supported only after their operands
+independently prove the required static type. Unknown delegates, conditional
+access, other arithmetic, nominal-conversion and unsupported call shapes
+abstain. The transient per-file proof cache does not change the default
+source V2 index or persisted sidecar data.
+
+### Opt-in explicit attribute constructor edges
+
+With `--qualifier-ancestry` and `--attribute-constructors`, explicit
+`OwnerAttribute::.ctor` requests also prove member-level attribute uses.
+The independent Python collector resolves ordinary or fully-qualified attribute
+names including the C# `Attribute` suffix rule, demands a unique eligible
+namespace/type with complete lexical and inherited type-name absence, and
+proves exact CLI ancestry to `System.Attribute` in the same framework core
+reference as `System.Object`. Only positional literal string, Boolean,
+Int32, and zero-argument exact public ordinary constructors are emitted.
+Alias/escaped names, ambiguous exact/suffix types, named arguments, conversions,
+null, opaque scopes and targeted or non-member attribute lists abstain.
+
+The edge is `Read` at the complete attribute name start, matching Roslyn's
+`AttributeSyntax` position. No additional `Unknown` edge is emitted for the
+child simple name. The oracle's unsupported operation count remains independent.
+This mode does not affect ordinary object creation or the default source index.

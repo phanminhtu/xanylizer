@@ -425,6 +425,43 @@ class ExternalUsageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ExternalUsageCollector(modified)
 
+    def test_external_model_cache_shares_syntax_not_semantic_results(self):
+        from csharp_syntax_index import build_index
+        from csharp_external_property_trace import PropertyTrace
+        cache=Path(self.evidence_dir.name)/'shared-models.sqlite'
+        def collect(use_cache):
+            collector=collector_from_evidence(self.project,self.evaluated,self.requests)
+            collector.property_trace=PropertyTrace([{'File':'Case.cs','Line':1,'Column':50}])
+            result=build_index(self.project,self.evaluated,external_usage=collector,
+                               model_cache=cache if use_cache else None)
+            return result,collector
+        uncached,baseline=collect(False)
+        self.assertTrue(uncached['Positions'])
+        self.assertFalse((self.root/'analysis-out').exists())
+        manifest=build_index(self.project,self.evaluated,model_cache=cache)
+        source_before={f.relative_to(manifest.parent):f.read_bytes()
+                       for f in manifest.parent.rglob('*') if f.is_file()}
+        first,shared=collect(True)
+        self.assertEqual(shared.model_cache_stats['hits'],1)
+        # External selections include MoveNext and may not reuse source CLR
+        # metadata. Never reuse a superset or another selection.
+        self.assertEqual(shared.metadata_cache_stats['misses'],1)
+        warm,repeated=collect(True)
+        self.assertEqual(repeated.model_cache_stats['hits'],1)
+        self.assertEqual(repeated.metadata_cache_stats['hits'],1)
+        self.assertEqual(uncached,first)
+        self.assertEqual(uncached,warm)
+        self.assertEqual(baseline.property_trace.positions[('Case.cs',1,50)]['Status'],'observed')
+        self.assertEqual(baseline.property_trace.positions,shared.property_trace.positions)
+        self.assertEqual(baseline.property_trace.positions,repeated.property_trace.positions)
+        changed={f.relative_to(manifest.parent):f.read_bytes()
+                 for f in manifest.parent.rglob('*') if f.is_file()}
+        self.assertEqual(source_before,changed)
+        with self.assertRaisesRegex(ValueError,'outside'):
+            build_index(self.project,self.evaluated,model_cache=self.root/'unsafe.sqlite',
+                        external_usage=collector_from_evidence(self.project,self.evaluated,self.requests))
+        self.assertFalse((self.root/'unsafe.sqlite').exists())
+
     def test_default_index_unchanged_opt_in_does_not_publish(self):
         from csharp_syntax_index import build_index
         # Hook ownership and no-output behavior tested independently of

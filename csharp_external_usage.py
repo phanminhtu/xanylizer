@@ -313,6 +313,9 @@ def validate_catalog(catalog):
     if (not isinstance(catalog,dict) or catalog.get('Format')!='ExternalMemberCatalog/v1' or
             any(not isinstance(catalog.get(k),list) for k in ('References','Members','Unresolved'))):
         raise ValueError('Expected ExternalMemberCatalog/v1.')
+    if 'AttributeConstructors' in catalog and (catalog['AttributeConstructors'] is not True or
+            not isinstance(catalog.get('QualifierHierarchy'),dict)):
+        raise ValueError('Attribute constructors require exact qualifier ancestry.')
     if 'ConstructorArity' in catalog and catalog['ConstructorArity'] is not True:
         raise ValueError('Constructor arity catalog mode must be explicitly true.')
     if 'Indexers' in catalog and catalog['Indexers'] is not True:
@@ -497,8 +500,13 @@ class ExternalUsageCollector:
                            row['MetadataName']!='.ctor' and row.get('Indexer') is not True} for kind in ('Method','Property')}
         self.static_property_names=frozenset(row['MetadataName'] for row in self.catalog['Members']
                                              if row['Kind']=='Property' and row.get('IsStatic') is True)
+        self.scalar_receiver_names={kind:frozenset(row['MetadataName'] for row in self.catalog['Members']
+                                      if row['Kind']==kind and row['MetadataOwner'] in INTRINSICS and
+                                      row.get('IsStatic') is False) for kind in ('Method','Property')}
         self._names['Constructor']={row['MetadataName'] for row in self.catalog['Members']
                                     if row.get('Constructor') is True}
+        self.attribute_type_names={row['MetadataOwner'].rsplit('.',1)[-1] for row in self.catalog['Members']
+                                   if row.get('Constructor') is True and row['MetadataOwner'].endswith('Attribute')}
         self._names['Indexer']={row['MetadataName'] for row in self.catalog['Members']
                                 if row.get('Indexer') is True}
         self._hierarchy=None
@@ -634,6 +642,13 @@ class ExternalUsageCollector:
             operation='Read'
             if row is not None and (anchor!=name or anchor.type!='new'):
                 raise ValueError('Constructor proof changed the exact new-keyword anchor.')
+        elif kind=='AttributeConstructor':
+            from csharp_external_attribute_binding import bind_external_attribute_constructor
+            selected=bind_external_attribute_constructor(node,method,owner,projected,codec,bindings,aliases,self)
+            row,anchor=selected if selected else (None,None)
+            operation='Read'
+            if row is not None and (anchor!=name or anchor!=node.child_by_field_name('name')):
+                raise ValueError('Attribute constructor proof changed the exact name anchor.')
         elif kind=='Indexer':
             from csharp_external_indexer_binding import bind_external_indexer
             selected=bind_external_indexer(node,method,owner,projected,codec,bindings,aliases,self)
@@ -760,14 +775,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False,constructor_arity=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False,constructor_arity=False,attribute_constructors=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers,constructor_arity=constructor_arity)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers,constructor_arity=constructor_arity,attribute_constructors=attribute_constructors)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:
