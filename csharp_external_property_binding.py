@@ -147,9 +147,17 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     """
     if method and method.type == 'variable_declarator':
         return static_field_lambda_receiver(node,method,owner,raw,codec,bindings,aliases)
+    local_function = bool(method and method.type == 'local_function_statement')
     if (not node or node.has_error or not method or method.has_error or
-            method.type not in METHOD_KINDS):
+            method.type not in METHOD_KINDS and not local_function):
         return None
+    if local_function:
+        # An ordinary local function owns its explicitly declared parameters
+        # and block locals. Do not infer captured outer storage, this/source
+        # member values or an unproved local function call result.
+        if not method.parent or method.parent.type != 'block' or node.type != 'identifier':
+            return None
+        allow_inferred = False
     current, blocks = node.parent, []
     checked_using = False
     while current and current != method:
@@ -261,11 +269,28 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
                 blocked_modifier and not ordinary_extension_parameter(parameter,method,owner,raw,codec,parameters,bindings)):
             return None
         return explicit_type(parameter.child_by_field_name('type'))
+    # A local function may capture the containing method's names. Only its
+    # own declaration proofs above are admitted; never guess a source field.
+    if local_function:
+        return None
     # Indexer and accessor implicit declarations, local functions, patterns,
     # and unsupported local declarations must not reinterpret a source field.
     names = local_names(method, raw, codec)
-    if names is None or name in names:
+    if names is None:
         return None
+    if name in names:
+        # Reuse the existing definitely-positive declaration pattern proof.
+        # The outer scope walk already rejects anonymous/captured scopes.
+        # Do not guess an opaque local or alter the assigned-pattern state
+        # of the source-reference engine.
+        marker=(node.id,method.id)
+        assigned=marker in bindings.assigned_pattern_receivers
+        kind=bindings.positive_pattern_kind(node,method,raw,codec)
+        if marker in bindings.assigned_pattern_receivers:
+            if not assigned:
+                bindings.assigned_pattern_receivers.discard(marker)
+            return None
+        return explicit_type(kind) if kind else None
     return external_owner(bindings.linq_source_member_value(node, method, owner, raw, codec, aliases), bindings)
 
 
