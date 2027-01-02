@@ -80,6 +80,23 @@ def ordinary_outer_loop_receiver(loop, node, raw, codec):
     return True
 
 
+def ordinary_extension_parameter(parameter, method, owner, raw, codec, parameters, bindings):
+    """The by-value `this` modifier does not alter its explicit lexical type."""
+    modifiers = [spelling(c, raw, codec) for c in parameter.children if c.type == 'modifier']
+    if modifiers != ['this'] or any(c.type in ('ref','out','in','params','this','scoped') for c in parameter.children):
+        return False
+    first = next((c for c in parameters.named_children if c.type == 'parameter'), None)
+    container = method.parent.parent if method.parent and method.parent.type == 'declaration_list' else None
+    if (first != parameter or method.type != 'method_declaration' or
+            not any(c.type == 'modifier' and spelling(c,raw,codec) == 'static' for c in method.children) or
+            not container or container.type != 'class_declaration' or container.has_error or
+            owner not in bindings.classes or owner in bindings.external_types or '+' in owner or
+            bindings.type_parameters.get(owner) or
+            not any(c.type == 'modifier' and spelling(c,raw,codec) == 'static' for c in container.children)):
+        return False
+    return True
+
+
 def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases, allow_inferred=True,
                                allow_small_integral=False):
     """Exact compile-time CLI owner from explicit ordinary lexical declarations.
@@ -178,9 +195,10 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
         parameter = matches[0]
         body = method.child_by_field_name('body')
         body_names = local_names(body, raw, codec) if body else set()
+        blocked_modifier = any(c.type == 'modifier' or c.type in ('ref', 'out', 'in', 'params', 'this', 'scoped')
+                               for c in parameter.children)
         if (body_names is None or name in body_names or
-                any(c.type == 'modifier' or c.type in ('ref', 'out', 'in', 'params', 'this', 'scoped')
-                    for c in parameter.children)):
+                blocked_modifier and not ordinary_extension_parameter(parameter,method,owner,raw,codec,parameters,bindings)):
             return None
         return explicit_type(parameter.child_by_field_name('type'))
     # Indexer and accessor implicit declarations, local functions, patterns,

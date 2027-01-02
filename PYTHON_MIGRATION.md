@@ -1596,3 +1596,5 @@ B50 candidate extends strict framework facade resolution using a unique versione
 B51 candidate adds the exact explicit CLR interface-cast receiver shape and non-public indexer competitor identity evidence. Actual STAR gate still required; no default engine or edit validation change.
 
 B52 candidate adds opt-in independent automatic request planning from broad syntax candidate names and evaluated physical CLR metadata, preserving explicitly required groups. The plan does not infer symbol bindings; the existing exact catalog/usage pipeline and Roslyn comparison remain independent. It also adds opt-in constructor arity partition and exact String.Trim group handling, retaining full competitor evidence. Actual verification required; default Roslyn and source edit validation unchanged.
+
+B53 candidate proves direct auto-property static getter initializers and explicit by-value extension receiver parameters. No inferred or arbitrary conversion proof; existing exact oracle gates required.

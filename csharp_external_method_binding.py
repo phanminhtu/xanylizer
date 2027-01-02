@@ -235,6 +235,35 @@ def explicit_integral_cast_literal(node, raw, codec):
     return result[0] if result and node.type=='cast_expression' else None
 
 
+def direct_auto_property_initializer(receiver, prop):
+    """A simple qualified getter used as an auto-property's whole initializer.
+
+    Accessor bodies, expression-bodied properties and any intermediate runtime
+    scope are outside this proof. The syntax alone proves only the context,
+    never the actual qualifier's declaration identity.
+    """
+    if (not receiver or not prop or prop.type != 'property_declaration' or prop.has_error or
+            not receiver.parent or receiver.parent.type != 'member_access_expression' or
+            receiver.parent != prop.child_by_field_name('value') or
+            receiver.parent.child_by_field_name('expression') != receiver):
+        return False
+    accessors = prop.child_by_field_name('accessors')
+    if not accessors or not any(c.type == '=' for c in prop.children):
+        return False
+    declared = []
+    for accessor in accessors.named_children:
+        if accessor.type == 'comment':
+            continue
+        if accessor.type != 'accessor_declaration' or any(c.type not in (
+                'get','set','init',';','modifier','attribute_list','comment') for c in accessor.children):
+            return False
+        kinds = [c.type for c in accessor.children if c.type in ('get','set','init')]
+        if len(kinds) != 1 or sum(c.type == ';' for c in accessor.children) != 1:
+            return False
+        declared.append(kinds[0])
+    return set(declared) in ({'get'}, {'get','set'}, {'get','init'}) and len(declared) == len(set(declared))
+
+
 def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases, catalog=None):
     """Exact keyword/global:: qualifier, or an unshadowed simple CLI type."""
     if not node or node.has_error or not method or method.has_error:
@@ -251,8 +280,9 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
         # Only ordinary top-level source classes, no partial/unknown external
         # base search or nested source type lookup. The declaration prepass
         # inventories all ordinary fields/properties/events/method groups.
+        auto_initializer = direct_auto_property_initializer(node, method)
         if (not re.fullmatch(r'[A-Za-z_]\w*', text, flags=re.ASCII) or
-                method.type not in ('method_declaration', 'constructor_declaration') or
+                method.type not in ('method_declaration', 'constructor_declaration') and not auto_initializer or
                 owner not in bindings.classes or
                 owner in bindings.incomplete_type_bases or '+' in owner or '`' in owner or
                 text in bindings.simple_type_names or text in bindings.global_aliases or
@@ -268,7 +298,13 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
             current = current.parent
         if bindings.receiver(node, method, owner, raw, codec, aliases):
             return None
-        if owner in bindings.base_types:
+        if auto_initializer:
+            if (getattr(bindings, 'external_qualifier_namespaces_invalid', False) or
+                    not hasattr(bindings, 'external_qualifier_namespaces') or
+                    any(namespace.rsplit('.', 1)[-1] == text for namespace in
+                        bindings.namespaces | bindings.external_qualifier_namespaces)):
+                return None
+        if auto_initializer or owner in bindings.base_types:
             if not complete_static_qualifier_ancestry(bindings,owner,text,catalog):
                 return None
         elif (not bindings.unshadowed_qualifier(owner,text,require_type_name=False) or

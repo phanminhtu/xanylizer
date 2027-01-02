@@ -223,3 +223,8 @@ is intentionally not inferred. Only a fixed parameterless or exact char
 identity call may emit, and a fixed candidate wins over possible params
 expansion. Unknown/inaccessible/duplicate declarations, incomplete groups,
 wrong argument shapes, and the desktop char→params expansion abstain.
+
+### Additional exact initializer and extension receiver shapes
+
+- Direct whole auto-property initializer static getter reads can prove a fully guarded CLR qualifier from a complete source/CLR ancestry and exact auto-accessor shape. Nested or expression-body initializers abstain.
+- The first explicit by-value `this` parameter of a static ordinary method in a static nonnested nongeneric source class retains its exact declared external receiver type; byref, scoped, captured, opaque and invalid contexts abstain.
