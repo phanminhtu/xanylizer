@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 from csharp_external_catalog import external_member_catalog
-from csharp_external_generic_property_binding import bind_external_generic_property,closed_generic_owner
+from csharp_external_generic_property_binding import bind_external_generic_property,closed_generic_owner,exact_source_generic_slot
 from csharp_receiver_binding import ReceiverBindings
 from csharp_syntax import parse_source
 
@@ -34,6 +34,22 @@ class GenericPropertyTests(unittest.TestCase):
             self.assertEqual(closed_generic_owner('@external::'+LIST+'<'+arg+'>',self.bindings),(LIST,1))
         for arg in ('!T','#dynamic','#int?','global::Missing','external::Missing','external::'+LIST+'<#int>','#int[]'):
             self.assertIsNone(closed_generic_owner('@external::'+LIST+'<'+arg+'>',self.bindings))
+
+    def test_nested_source_slots_require_lexical_visibility_and_complete_ancestry(self):
+        types=['Outer','Outer+Datum','Outer+Public','Other','Generic','Generic+Datum','Missing+Datum']
+        bound=ReceiverBindings(types,external_types={LIST:('class',(),frozenset())})
+        for name in types:
+            bound.add_type(name,'class',False,None,modifiers=('public',) if name=='Outer+Public' else (),
+                           parameters=('T',) if name=='Generic' else ())
+        self.assertEqual(exact_source_generic_slot('global::Outer.Datum',bound,'Outer'),'global::Outer+Datum')
+        self.assertEqual(exact_source_generic_slot('global::Outer+Datum',bound,'Outer'),'global::Outer+Datum')
+        self.assertIsNone(exact_source_generic_slot('global::Outer.Datum',bound,'Other'))
+        self.assertEqual(exact_source_generic_slot('global::Outer.Public',bound,'Other'),'global::Outer+Public')
+        self.assertIsNone(exact_source_generic_slot('global::Generic.Datum',bound,'Generic'))
+        self.assertIsNone(exact_source_generic_slot('global::Missing.Datum',bound,'Missing'))
+        value='@external::'+LIST+'<global::Outer.Datum>'
+        self.assertEqual(closed_generic_owner(value,bound,caller='Outer'),(LIST,1))
+        self.assertIsNone(closed_generic_owner(value,bound,caller='Other'))
 
     def bind(self,body,params='List<int> a, List<Model> b',generic=''):
         raw=f'using System.Collections.Generic; class Model {{}} class C {{ void Build{generic}({params}) {{ {body} }} }}'.encode()

@@ -1600,3 +1600,5 @@ B52 candidate adds opt-in independent automatic request planning from broad synt
 B53 candidate proves direct auto-property static getter initializers and explicit by-value extension receiver parameters. No inferred or arbitrary conversion proof; existing exact oracle gates required.
 
 B54 candidate adds exact resource/using receiver scopes, static delegate field-lambda parameter slots, selected getter/indexer-chain var aliases and guarded scalar keys, and explicit nominal same-context named preview arguments. The opt-in request planner weighs direct lexical receiver spelling hints to target ambiguous names more effectively, not as semantic proof. All previous groups remain required; compiler validation and default Roslyn unchanged.
+
+B55 candidate extends guarded lexical receiver proof in ordinary foreach collection headers and exact nested nongeneric source DTO generic slots. Current exact catalog/binder comparison remains required.

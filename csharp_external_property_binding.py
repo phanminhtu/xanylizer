@@ -173,7 +173,13 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
                 if selected:
                     return selected
             if not ordinary_outer_loop_receiver(current, node, raw, codec):
-                return None
+                if current.type != 'foreach_statement' or node.type != 'identifier':
+                    return None
+                # Collection expression precedes the iteration variable's
+                # ordinary scope. Reuse the narrow non-shadowing proof.
+                from csharp_external_using_receiver import ordinary_foreach_collection
+                if not ordinary_foreach_collection(current,node,spelling(node,raw,codec),raw,codec):
+                    return None
         if current.type == 'block':
             blocks.append(current)
         current = current.parent

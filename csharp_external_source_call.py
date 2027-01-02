@@ -30,7 +30,7 @@ def record_source_call_result(bindings, declaring, name, node, raw, codec, alias
         return
     if any(c in value for c in ('<','!','~','?','[',chr(96))):
         from csharp_external_generic_property_binding import closed_generic_owner
-        exact = closed_generic_owner(value, bindings)
+        exact = closed_generic_owner(value, bindings, caller=declaring)
         if exact != ('System.Collections.Generic.List'+chr(96)+'1',1):
             return
     flags = {raw[c.start_byte:c.end_byte].decode(codec) for c in node.named_children if c.type=='modifier'}

@@ -1,11 +1,11 @@
 """Opt-in exact closed generic instance method selection (owner VAR slots only)."""
 from csharp_external_method_binding import SCALARS, CLR_TO_SCALAR
-from csharp_external_generic_property_binding import declared_closed_generic_receiver, declared_value_shape
+from csharp_external_generic_property_binding import declared_closed_generic_receiver, declared_value_shape, exact_source_generic_slot
 from csharp_external_property_binding import spelling
 from csharp_scalar_binding import positional_literal_arguments
 
 
-def exact_argument(value, bindings):
+def exact_argument(value, bindings, caller=''):
     """Canonical identity of one scalar or simple non-generic nominal value."""
     if not isinstance(value,str):
         return None
@@ -15,12 +15,9 @@ def exact_argument(value, bindings):
         return value
     if value.startswith('@'):
         value=value[1:]
-    if any(c in value for c in '<>!~?[+'+chr(96)):
-        return None
     if value.startswith('global::'):
-        target=bindings.resolve(('',value))
-        if target and target in bindings.types and not bindings.type_parameters.get(target):
-            return 'global::'+target
+        return exact_source_generic_slot(value,bindings,caller)
+    if any(c in value for c in '<>!~?[+'+chr(96)):
         return None
     if value.startswith('external::'):
         target=value[10:]
@@ -89,7 +86,7 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
     if not proved:
         return None
     definition,type_arguments=proved
-    owner_arguments=tuple(exact_argument(value,bindings) for value in type_arguments)
+    owner_arguments=tuple(exact_argument(value,bindings,owner) for value in type_arguments)
     if any(value is None for value in owner_arguments) or not catalog.members(definition,spelling_name):
         return None
 
@@ -99,9 +96,9 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
         from csharp_external_foreach_receiver import exact_explicit_foreach_value
         element=exact_explicit_foreach_value(value,method,owner,raw,codec,bindings,aliases)
         if element:
-            return exact_argument(element,bindings)
+            return exact_argument(element,bindings,owner)
         return declared_value_shape(value,method,owner,raw,codec,bindings,aliases,
-                    lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'),
+                    lambda v:exact_argument(v,bindings,owner),('identifier','qualified_name','alias_qualified_name','predefined_type'),
                     allow_ordinary_loops=True)
 
     def typed(value):
@@ -114,7 +111,7 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
         if ("::" in text and not text.startswith("global::") or
                 not text.startswith("global::") and bindings.static_imports(method)):
             return None
-        return exact_argument(bindings.value_type(kind,raw,codec,owner,method,aliases),bindings)
+        return exact_argument(bindings.value_type(kind,raw,codec,owner,method,aliases),bindings,owner)
 
     args=positional_literal_arguments(node,raw,codec,scoped_value=scoped,typed_value=typed)
     if args is None:
@@ -132,5 +129,5 @@ def bind_external_generic_invocation(node,method,owner,raw,codec,bindings,aliase
                 operands[0].has_error or rows[0].child_by_field_name('name')):
             return None
         args=['string']
-    arguments=tuple(exact_argument(value,bindings) for value in args)
+    arguments=tuple(exact_argument(value,bindings,owner) for value in args)
     return bind_external_generic_scalar_method(catalog,definition,owner_arguments,spelling_name,arguments)

@@ -250,3 +250,6 @@ reference independently. Existing required requests remain preserved.
 - A single immutable `var` initializer that is an exactly selected external getter/indexer chain can retain its declared external receiver identity. Exact static source scalar getter/field proofs may supply a supported indexer key. Unstable aliases or opaque/instance source getters abstain.
 
 - A qualified explicitly declared closed List receiver from complete source property/field evidence, ordinary non-shadowing loops, exact typed for index keys and bounded class-slot member chains retains exact generic Add/Item/Count identity. Exact interpolated string argument selects only a proved List<string> receiver; opaque aliases and captures abstain.
+
+- Direct ordinary foreach collection expressions can retain an exact previously declared nonshadowed receiver, including a single explicit var creation or one-hop alias; await/ref/deconstruction/opaque header scopes abstain.
+- A closed List slot with an exact nested nongeneric source DTO can supply its member identities only when its full containing type chain and accessibility are verified. No generic enclosing, opaque, inaccessible or ambiguous source type proof.

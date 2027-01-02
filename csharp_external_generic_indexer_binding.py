@@ -1,6 +1,6 @@
 """Opt-in exact direct closed generic indexers with owner VAR slots only."""
 from csharp_external_method_binding import CLR_TO_SCALAR
-from csharp_external_generic_property_binding import declared_closed_generic_receiver, declared_value_shape
+from csharp_external_generic_property_binding import declared_closed_generic_receiver, declared_value_shape, source_slot_spelling
 from csharp_external_generic_method_binding import exact_argument
 from csharp_external_property_binding import external_property_operation
 from csharp_scalar_binding import positional_literal_arguments
@@ -12,7 +12,8 @@ def bind_external_generic_scalar_indexer(catalog, definition, owner_arguments, a
     if (not isinstance(payload,dict) or payload.get('Indexers') is not True or
             payload.get('GenericIndexers') is not True or not owner_arguments or
             any(not isinstance(v,str) or not (v.startswith('#') and v[1:] in CLR_TO_SCALAR.values() or
-                v.startswith(('global::','external::')) and not any(c in v for c in '<>!~?[+'+chr(96))) for v in owner_arguments) or
+                source_slot_spelling(v) or
+                v.startswith('external::') and not any(c in v for c in '<>!~?[+'+chr(96))) for v in owner_arguments) or
             arguments is None or not arguments or any(not isinstance(v,str) or not v.startswith('#') or
                                                        v[1:] not in CLR_TO_SCALAR.values() for v in arguments) or
             operation not in ('Read','Write','ReadWrite')):
@@ -71,7 +72,7 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
     if not proved:
         return None
     definition,type_arguments=proved
-    owner_arguments=tuple(exact_argument(value,bindings) for value in type_arguments)
+    owner_arguments=tuple(exact_argument(value,bindings,owner) for value in type_arguments)
     if any(v is None for v in owner_arguments):
         return None
 
@@ -83,13 +84,13 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
         if value.type!='identifier':
             return None
         return declared_value_shape(value,method,owner,raw,codec,bindings,aliases,
-                     lambda v:exact_argument(v,bindings),('identifier','qualified_name','alias_qualified_name','predefined_type'),
+                     lambda v:exact_argument(v,bindings,owner),('identifier','qualified_name','alias_qualified_name','predefined_type'),
                      allow_ordinary_loops=True)
 
     args=positional_literal_arguments(node,raw,codec,scoped_value=scoped,allow_element=True)
     if args is None:
         return None
-    arguments=tuple(exact_argument(value,bindings) for value in args)
+    arguments=tuple(exact_argument(value,bindings,owner) for value in args)
     operation=external_property_operation(node,method,raw,codec)
     if operation is None:
         return None
@@ -110,7 +111,7 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
                     if type(slot) is not int:
                         return None
                     result=owner_arguments[slot]
-                    if not (result.startswith('global::') and bindings.resolve(('',result)) in bindings.classes or
+                    if not (result.startswith('global::') and result[8:] in bindings.classes or
                             result.startswith('external::') and bindings.external_types.get(result[10:],(None,))[0]=='class'):
                         return None
             current=current.parent
