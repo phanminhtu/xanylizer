@@ -63,6 +63,38 @@ class ExternalForwarderTests(unittest.TestCase):
         b=node(3,'B',forward=a[1]['assembly'])
         self.assertIsNone(resolve_forwarded_owner([real,a,b],OWNER)[0])
 
+    def test_framework_zero_version_requires_exact_independent_witness(self):
+        def identities(ref, token):
+            reference,payload=ref
+            payload['assembly']['public_key_token']=token
+            reference['AssemblyIdentity']=reference['AssemblyIdentity'].replace('0123456789abcdef',token)
+            return ref
+        runtime=identities(node(1,'System.Runtime',version='9.0.0.0',defined=True),'b03f5f7f11d50a3a')
+        witness=identities(node(2,'netstandard',version='2.1.0.0',forward=runtime[1]['assembly']),'cc7b13ffcd2ddd51')
+        zero={**runtime[1]['assembly'],'version':'0.0.0.0'}
+        facade=identities(node(3,'mscorlib',version='4.0.0.0',forward=zero),'b77a5c561934e089')
+        inputs=[runtime,witness,facade]
+        result,reason=resolve_forwarded_owner(inputs,OWNER)
+        self.assertIsNone(reason)
+        self.assertEqual(result[0],runtime[0])
+        self.assertEqual(len(result[2]['ForwardingChains']),2)
+        bad_cases=[
+            [runtime,facade],
+            [runtime,witness,facade,node(4,'System.Runtime',version='8.0.0.0')],
+            [runtime,witness,identities(node(3,'mscorlib',version='4.0.0.0',
+                forward={**zero,'version':'8.0.0.0'}),'b77a5c561934e089')],
+            [runtime,witness,identities(node(3,'mscorlib',version='4.0.0.0',
+                forward={**zero,'public_key_token':'ffffffffffffffff'}),'b77a5c561934e089')],
+            [runtime,witness,node(3,'UnknownFacade',version='4.0.0.0',forward=zero)],
+            [runtime,identities(node(2,'netstandard',version='2.1.0.0',
+                forward=zero),'cc7b13ffcd2ddd51'),facade],
+            [runtime,identities(node(2,'netstandard',version='2.1.0.0',
+                forward=runtime[1]['assembly'],aliases=['global','alias']),'cc7b13ffcd2ddd51'),facade],
+        ]
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                self.assertIsNone(resolve_forwarded_owner(bad,OWNER)[0])
+
     def test_default_forwarder_blocker_and_malformed_export_decoder(self):
         forward=assembly_types(fixture(forward=True),identity_requests={OWNER:{'Read'}},identity_forwarders=True)
         self.assertEqual(forward['forwarded_targets'],{OWNER:None})

@@ -3,7 +3,7 @@
 The caller must provide verified compiler-reference metadata and a catalog
 validated against those same inputs. This module never changes V2/source edges.
 """
-from csharp_receiver_binding import SCOPED_EXPRESSIONS, local_names, local_scope_ranges
+from csharp_receiver_binding import SCOPED_EXPRESSIONS, local_names, local_scope_ranges, scope_shadows
 from csharp_external_catalog import NESTED_OWNER
 
 
@@ -40,7 +40,48 @@ def external_owner(value, bindings):
     return name
 
 
-def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases, allow_inferred=True):
+def ordinary_outer_loop_receiver(loop, node, raw, codec):
+    """Permit existing lexical proofs through ordinary non-shadowing loop bodies.
+
+    The loop itself never supplies a receiver. A loop-declared variable is
+    delegated to its own exact proof, and unknown header scopes abstain.
+    """
+    if loop.type not in ('for_statement', 'foreach_statement') or loop.has_error:
+        return False
+    body = loop.child_by_field_name('body')
+    if not body or not body.start_byte <= node.start_byte < body.end_byte:
+        return False
+    if node.type == 'identifier':
+        name = spelling(node, raw, codec)
+    elif node.type == 'member_access_expression':
+        expression, member = node.child_by_field_name('expression'), node.child_by_field_name('name')
+        if not expression or expression.type != 'this' or not member or member.type != 'identifier':
+            return False
+        name = spelling(member, raw, codec)
+    else:
+        return False
+    if not name or not name.isidentifier() or scope_shadows(loop, name, raw, codec) is not False:
+        return False
+    pending = [child for child in loop.named_children if child != body]
+    while pending:
+        item = pending.pop()
+        if item.type == 'identifier' and not spelling(item, raw, codec).isidentifier():
+            return False
+        pending.extend(item.named_children)
+    if loop.type == 'foreach_statement':
+        variable = loop.child_by_field_name('left')
+        kind = loop.child_by_field_name('type')
+        if (not variable or variable.type != 'identifier' or not kind or
+                kind.type not in ('implicit_type','identifier','qualified_name','alias_qualified_name','predefined_type') or
+                not spelling(variable, raw, codec).isidentifier() or
+                any(c.type in ('await', 'ref', 'readonly') for c in loop.children) or
+                spelling(variable, raw, codec) == name):
+            return False
+    return True
+
+
+def declared_external_receiver(node, method, owner, raw, codec, bindings, aliases, allow_inferred=True,
+                               allow_small_integral=False):
     """Exact compile-time CLI owner from explicit ordinary lexical declarations.
 
     Ref, constructed generic, arbitrary inferred/cast, captured and opaque scopes
@@ -52,13 +93,16 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     current, blocks = node.parent, []
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
-            if current.type=='foreach_statement' and node.type=='identifier':
+            if current.type == 'foreach_statement' and node.type == 'identifier':
                 from csharp_external_foreach_receiver import exact_explicit_foreach_value, exact_foreach_value
                 element=exact_explicit_foreach_value(node,method,owner,raw,codec,bindings,aliases)
                 if not element and allow_inferred:
                     element=exact_foreach_value(node,method,owner,raw,codec,bindings,aliases)
-                return external_owner(element,bindings)
-            return None
+                selected=external_owner(element,bindings)
+                if selected:
+                    return selected
+            if not ordinary_outer_loop_receiver(current, node, raw, codec):
+                return None
         if current.type == 'block':
             blocks.append(current)
         current = current.parent
@@ -69,9 +113,18 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
         return external_owner(source_call_result(node,method,owner,raw,codec,bindings,aliases),bindings)
     if node.type == 'member_access_expression':
         expression, name = node.child_by_field_name('expression'), node.child_by_field_name('name')
-        if not expression or expression.type != 'this' or not name or name.type != 'identifier':
+        if not expression or not name or name.type != 'identifier':
             return None
-        return external_owner(bindings.linq_source_member_value(node, method, owner, raw, codec, aliases), bindings)
+        if expression.type == 'this':
+            return external_owner(bindings.linq_source_member_value(node, method, owner, raw, codec, aliases), bindings)
+        declared_names = getattr(bindings, 'external_source_value_names', None)
+        if (expression.type in ('identifier', 'member_access_expression') and
+                (declared_names is None or spelling(name, raw, codec) in declared_names)):
+            from csharp_external_source_property import source_external_property_owner
+            return source_external_property_owner(expression, method, owner, raw, codec, bindings, aliases,
+                                                   spelling(name, raw, codec), allow_inferred=False,
+                                                   return_declared_value=True)
+        return None
     if node.type != 'identifier':
         return None
     name = spelling(node, raw, codec)
@@ -81,6 +134,10 @@ def declared_external_receiver(node, method, owner, raw, codec, bindings, aliase
     def explicit_type(kind):
         if not kind or kind.type not in ('identifier', 'qualified_name', 'alias_qualified_name', 'predefined_type'):
             return None
+        if allow_small_integral and kind.type == 'predefined_type':
+            keyword = spelling(kind, raw, codec)
+            if keyword in ('byte','sbyte','short','ushort'):
+                return external_owner(keyword, bindings)
         return external_owner(bindings.value_type(kind, raw, codec, owner, method, aliases), bindings)
 
     # The nearest lexical local must itself be a complete, ordinary,

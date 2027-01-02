@@ -71,7 +71,7 @@ def record_source_class_inventory(bindings, owner, node, raw, codec):
     inventory[owner] = frozenset(names)
 
 
-def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False):
+def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False, return_declared_value=False):
     inventory = getattr(bindings, 'external_source_class_names', None)
     if (not inventory or not receiver or receiver.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS or not isinstance(name, str) or not name):
@@ -223,7 +223,8 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 kind = explicit_creation_type(initializer)
                 if not kind and initializer and initializer.type in ('identifier','member_access_expression','invocation_expression'):
                     return source_external_property_owner(initializer, method, owner, raw, codec,
-                                                          bindings, aliases, name, allow_inferred=False)
+                                                          bindings, aliases, name, allow_inferred=False,
+                                                          return_declared_value=return_declared_value)
             current = exact_source_type(kind)
             if not current:
                 return None
@@ -250,8 +251,23 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
         return None
 
     seen = set()
+    initial = current
     while safe_source_class(current) and current not in seen and len(seen)<64:
         seen.add(current)
+        if return_declared_value and name in inventory[current]:
+            from csharp_external_property_binding import external_owner
+            key = current, name
+            row = bindings.scalar_members.get(key)
+            # One complete readable source field/property declaration. Its
+            # exact static result type, not any source implementation or
+            # runtime value, is the next external receiver.
+            if (not row or row[1] or not row[2] or key in bindings.nested_names or
+                    key in bindings.method_returns):
+                return None
+            value = bindings.scalar_member(initial, name, owner, False,
+                                              (owner, 'global::' + initial.replace('+', '.')))
+            result = external_owner(value, bindings) if value == row[0] else None
+            return result if bindings.external_types.get(result, (None,))[0] in ('class', 'interface') else None
         # base.Name intentionally starts at the immediate base, even
         # when the calling source class overrides/hides Name.
         if not type_only and not skip_own and (name in inventory[current] or (current,name) in bindings.nested_names or
@@ -264,6 +280,8 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 any(c in reference[1] for c in ('<','!','~','?','[',chr(96)))):
             return None
         if reference[1].startswith('external::'):
+            if return_declared_value:
+                return None  # Only a source declaration can prove this result.
             external = reference[1][10:]
             info = bindings.external_types.get(external)
             return external if external not in bindings.types and info and info[0]=='class' else None

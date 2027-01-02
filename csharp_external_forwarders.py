@@ -4,6 +4,8 @@ Resolution is independent of Roslyn and consumes only already decoded
 physical reference identities. Every observed global facade for the owner
 must lead to the same uniquely defined concrete reference; unknown, missing,
 alias-only, interop, ambiguous, retargetable and cyclic chains abstain.
+Only known desktop compatibility facade zero-version references may bind
+to a uniquely versioned framework definition corroborated by netstandard.
 """
 import re
 
@@ -25,6 +27,42 @@ def _assembly_key(identity):
             token is not None and (not isinstance(token,str) or not re.fullmatch(r'[0-9a-f]{16}',token))):
         return None
     return name,version,culture,token
+
+
+# Genuine .NET compatibility facades emit AssemblyRef Version=0.0.0.0
+# for these framework targets; netstandard 2.1 simultaneously forwards the
+# same type to the concrete versioned AssemblyDef. Do not approximate an
+# ordinary assembly reference by simple name or relax nonzero versions.
+_COMPAT_FACADE_TARGETS = {
+    ('mscorlib','4.0.0.0','neutral','b77a5c561934e089'): 'System.Runtime',
+    ('System.Data','4.0.0.0','neutral','b77a5c561934e089'): 'System.Data.Common',
+    ('System.Drawing','4.0.0.0','neutral','b03f5f7f11d50a3a'): 'System.Drawing.Primitives',
+}
+_NETSTANDARD = ('netstandard','2.1.0.0','neutral','cc7b13ffcd2ddd51')
+_FRAMEWORK_TOKEN = 'b03f5f7f11d50a3a'
+
+
+def _compat_zero_version_target(parsed, owner, source, target, concrete, names, identities):
+    expected = _COMPAT_FACADE_TARGETS.get(source)
+    if not expected or target != (expected,'0.0.0.0','neutral',_FRAMEWORK_TOKEN):
+        return None
+    declaration = _assembly_key(parsed[concrete][1]['assembly'])
+    if (not declaration or declaration[0] != expected or declaration[1] == '0.0.0.0' or
+            declaration[2:] != target[2:] or int(declaration[1].split('.')[0]) < 5 or
+            names.get(expected.casefold()) != [concrete] or identities.get(declaration) != [concrete]):
+        return None
+    # Exact independent versioned facade witness. The ordinary all-facade
+    # traversal will also verify both paths, every identity and their scope.
+    witnesses = identities.get(_NETSTANDARD, ())
+    if len(witnesses) != 1:
+        return None
+    ref, payload = parsed[witnesses[0]]
+    if (owner not in payload['forwarded'] or owner in payload['defined'] or
+            ref['DefiningReference']['Aliases'] != ['global'] or
+            ref['DefiningReference']['EmbedInteropTypes'] or
+            _assembly_key(payload.get('forwarded_targets', {}).get(owner)) != declaration):
+        return None
+    return concrete
 
 
 def resolve_forwarded_owner(parsed,owner,alias_only=False):
@@ -76,8 +114,14 @@ def resolve_forwarded_owner(parsed,owner,alias_only=False):
                 return None,'forwarding_unsupported_export'
             candidates=identities.get(target,())
             if len(candidates)!=1:
-                return None,'forwarding_ambiguous_or_missing_assembly'
-            current=candidates[0]
+                if candidates:
+                    return None,'forwarding_ambiguous_or_missing_assembly'
+                alternate = _compat_zero_version_target(parsed,owner,key,target,concrete,names,identities)
+                if alternate is None:
+                    return None,'forwarding_ambiguous_or_missing_assembly'
+                current=alternate
+            else:
+                current=candidates[0]
         else:
             return None,'forwarding_cycle_or_depth'
     if len(chains)!=len(starts):

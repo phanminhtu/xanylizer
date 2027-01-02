@@ -148,3 +148,7 @@ Optional `--trace-positions` (max 16 exact file/line/column anchors) and `--trac
 - External hierarchy blocker membership is precomputed only after validated catalog ingestion; no change to exact member evidence, usage bytes or trace ordering.
 
 - Parsed XML documentation comments are not member declarations; they no longer mark an otherwise complete partial class inventory opaque. Actual hidden or unsupported members remain conservative blockers.
+
+- Ordinary non-shadowing `for`/`foreach` bodies retain existing exact lexical external receivers; opaque loop headers, shadowed locals, unsupported scopes and captures still abstain.
+- An exact explicit selected, nonstatic source field/property on a complete declared source-class inventory can supply its declared external CLR result for a property chain; no opaque or competing declarations.
+- Unique ordinary static method groups permit exact byte/sbyte/short/ushort widening to int only when no competing same-arity member exists. Identity overloads remain preferred; no general conversion or overload guessing.

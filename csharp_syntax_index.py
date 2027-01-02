@@ -1308,7 +1308,7 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 if kind == 'class' and external_usage is not None and (external_usage.catalog.get('Hierarchy') is not None or
                         external_usage.catalog.get('QualifierHierarchy') is not None or
                         any(external_usage.catalog.get(flag) is True for flag in
-                            ('GenericProperties','GenericMethods','GenericIndexers'))):
+                            ('GenericProperties','GenericMethods','GenericIndexers','NominalProperties'))):
                     from csharp_external_source_property import record_source_class_inventory
                     record_source_class_inventory(bindings, owner, node, projected, codec)
                 if kind == 'class' and ('abstract' in modifiers or any(
@@ -1728,6 +1728,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
     source_call_names = {name for _, name in bindings.method_returns} | set(extensions.methods)
     bindings.enable_final_type_cache()
     if external_usage is not None:
+        bindings.external_source_value_names = frozenset(
+            name for (_, name), row in bindings.scalar_members.items()
+            if row and not row[1] and row[2] and row[0].startswith('@external::'))
         external_usage.stage('declaration_binding_prepass')
 
     for entry in catalog['files']:

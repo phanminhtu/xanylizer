@@ -57,6 +57,28 @@ def bind_external_scalar_method(catalog, reference, name, argument_types, static
     return matches[0] if len(matches) == 1 and matches[0].get('IsStatic') is static else None
 
 
+def bind_unique_static_int_widening(catalog, reference, name, argument_types, rows):
+    """A complete fixed-arity static group, with one candidate and only exact
+    primitive small-integral to Int32 widening. No conversion tie-breaking."""
+    if not argument_types or not rows:
+        return None
+    if any(row.get('Kind') != 'Method' or row.get('Attribution') != 'exact' or
+           row.get('RequiredParameters') is not True or row.get('MetadataOwner') != reference or
+           row.get('MetadataName') != name for row in rows):
+        return None
+    candidates = [row for row in rows if len(row['ParameterTypes']) == len(argument_types)]
+    if len(candidates) != 1 or candidates[0].get('IsStatic') is not True:
+        return None
+    formals = tuple(candidates[0]['ParameterTypes'])
+    if tuple(argument_types) == formals or any(
+            actual != formal and (formal != 'System.Int32' or actual not in
+                ('System.Byte','System.SByte','System.Int16','System.UInt16'))
+            for actual, formal in zip(argument_types, formals)):
+        return None
+    # Reuse full ordinary signature/nominal competitor validation.
+    return bind_external_scalar_method(catalog, reference, name, formals, static=True, proven_rows=rows)
+
+
 def complete_static_qualifier_ancestry(bindings, owner, name, catalog):
     """Prove source class and exact CLR ancestor member/type-name absence."""
     from csharp_external_inherited import qualifier_ancestry_absent
@@ -385,11 +407,18 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
         if value.type != 'identifier':
             return None
         exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases)
+        if exact is None and static:
+            exact = declared_external_receiver(value, method, owner, raw, codec, bindings, aliases,
+                                               allow_inferred=False, allow_small_integral=True)
         return CLR_TO_SCALAR.get(exact)
 
     arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped_value,
                                             typed_value=lambda value: explicit_integral_cast_literal(value,raw,codec))
     if arguments is None or any(value not in SCALARS for value in arguments):
         return None
-    return bind_external_scalar_method(catalog, reference, spelling,
-                                       tuple(SCALARS[value] for value in arguments), static=static, proven_rows=rows)
+    argument_types = tuple(SCALARS[value] for value in arguments)
+    selected = bind_external_scalar_method(catalog, reference, spelling,
+                                           argument_types, static=static, proven_rows=rows)
+    if selected is None and static:
+        selected = bind_unique_static_int_widening(catalog, reference, spelling, argument_types, rows)
+    return selected
