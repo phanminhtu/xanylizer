@@ -85,7 +85,8 @@ observed. Missing assemblies, mismatched versions/tokens, alias-only scope,
 broken/cyclic chains, ambiguous definitions and unknown exports abstain.
 No general zero-version wildcard or name-only resolution is used. The known
 strong-identity .NET compatibility facades mscorlib → System.Runtime,
-System.Data → System.Data.Common, and System.Drawing → System.Drawing.Primitives
+System.Data → System.Data.Common, System → System.ComponentModel.TypeConverter,
+and System.Drawing → System.Drawing.Primitives
 may follow their zero-version AssemblyRef only if the concrete versioned
 framework definition is unique and a distinct exact netstandard 2.1 facade
 independently forwards the same owner to that precise AssemblyDef. Every

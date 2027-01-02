@@ -28,6 +28,10 @@ def bind_external_scalar_method(catalog, reference, name, argument_types, static
     if argument_types is None or any(value not in CLR_TO_SCALAR for value in argument_types):
         return None
     rows = catalog.members(reference, name) if proven_rows is None else proven_rows
+    if (reference,name)==('System.Resources.ResourceManager','GetObject') and rows and any('ResourceObjectGroup' in r for r in rows):
+        from csharp_external_resource_lookup import complete_resource_group
+        matches=[r for r in rows if tuple(r['ParameterTypes'])==tuple(argument_types)]
+        return matches[0] if not static and complete_resource_group(rows) and len(matches)==1 else None
     if (reference,name)==('System.String','Trim') or rows and any(
             'TrimGroup' in row or 'TrimGroupSize' in row for row in rows):
         from csharp_external_trim import bind_trim
@@ -485,6 +489,11 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if not receiver or not name or name.type != 'identifier':
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if spelling=='GetObject' and not implicit_this:
+        from csharp_external_resource_lookup import bind_resource_invocation
+        selected=bind_resource_invocation(node,receiver,method,owner,raw,codec,bindings,aliases,catalog)
+        if selected:
+            return selected
     if receiver.type=='parenthesized_expression':
         selected=bind_explicit_interface_cast(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
         if selected:

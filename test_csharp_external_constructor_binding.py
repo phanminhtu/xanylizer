@@ -85,6 +85,62 @@ class ConstructorTests(unittest.TestCase):
             with self.subTest(body=body):self.assertIsNone(self.bind(body))
         self.assertIsNone(self.bind("var a = new Size(1,2);",extra="class Size {}"))
 
+    def test_list_generic_zero_only(self):
+        definition="System.Collections.Generic.List`1"
+        row=member(definition,0x06000005,[])
+        row.update(GenericOwnerArity=1,DeclaringTypeToken=0x02000001,OwnerParameterSlots=[],
+                   ConstructorArityBlockers=[{"MetadataToken":0x06000006,"Arity":1},
+                                             {"MetadataToken":0x06000007,"Arity":1}])
+        self.catalog=CatalogView([row])
+        cases=(
+            ("new List<int>()",True),("new List<string> { \"hello\" }",True),
+            ("new System.Collections.Generic.List<object>()",True),
+            ("new global::System.Collections.Generic.List<object>()",True),
+            ("new List<int>(1)",False),("new List<int>(new int[]{1})",False),
+            ("new List<List<int>>()",False),("new List<T>()",False),
+            ("new Shadow.List<int>()",False),("new()",False))
+        for expression, expected in cases:
+            raw=("using System.Collections.Generic; class C { void Build<T>() { List<int> a = "+expression+"; } } namespace Shadow { class List<T> {} }").encode()
+            codec,tree=parse_source(raw)
+            bindings=ReceiverBindings(["C","Shadow.List`1"],external_types={definition:("class",(),frozenset())})
+            aliases=bindings.aliases(tree,raw,codec)
+            pending=[tree.root_node]; method=None; node=None
+            while pending:
+                item=pending.pop()
+                if item.type=="method_declaration":method=item
+                if item.type in ("object_creation_expression","implicit_object_creation_expression"):node=item
+                pending.extend(item.named_children)
+            with self.subTest(expression=expression):
+                result=bind_external_constructor(node,method,"C",raw,codec,bindings,aliases,self.catalog)
+                self.assertEqual(bool(result),expected)
+                if result:
+                    self.assertEqual(result[0],row)
+                    self.assertEqual(raw[result[1].start_byte:result[1].end_byte],b"new")
+
+    def test_real_list_constructor_metadata_when_supplied(self):
+        from csharp_external_usage import validate_catalog
+        definition="System.Collections.Generic.List`1"
+        for variable in ("XANY_LIST_CTOR_NET48_REFERENCE","XANY_LIST_CTOR_NET9_REFERENCE"):
+            value=os.environ.get(variable)
+            if not value:continue
+            with self.subTest(variable=variable):
+                data=external_member_catalog([{"FullPath":value}],Path("Fixture.csproj"),
+                    {definition:[".ctor"]},generic_methods=True,constructor_arity=True)
+                validate_catalog(data)
+                self.assertEqual(len(data["Members"]),1)
+                self.assertFalse(data["Unresolved"])
+                row=data["Members"][0]
+                self.assertEqual(row["DocumentationId"],"M:"+definition+".#ctor")
+                self.assertEqual([b["Arity"] for b in row["ConstructorArityBlockers"]],[1,1])
+                for key,value in (("GenericOwnerArity",True),("DeclaringTypeToken",1),("OwnerParameterSlots",[0]),
+                                  ("ConstructorArityBlockers",[])):
+                    bad=deepcopy(data);bad["Members"][0][key]=value
+                    with self.assertRaises(ValueError):
+                        validate_catalog(bad)
+                cat=CatalogView(data["Members"])
+                self.assertEqual(bind_external_scalar_constructor(cat,definition,[]),row)
+                self.assertIsNone(bind_external_scalar_constructor(cat,definition,["System.Int32"]))
+
     def test_raw_constructor_metadata_fail_closed(self):
         # Reuse the tiny PE fixture but rewrite its ordinary methods to CLR
         # instance constructors. The getter is unrelated to the .ctor group.
