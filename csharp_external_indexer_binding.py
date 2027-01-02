@@ -1,7 +1,7 @@
 """Opt-in exact direct non-generic CLI indexer usage; no default edge edits."""
 from csharp_external_method_binding import SCALARS, CLR_TO_SCALAR
 from csharp_external_property_binding import (declared_external_receiver, external_property_operation,
-    exact_catalog_return_type, selected_external_receiver, exact_receiver_reference)
+    exact_catalog_return_type, selected_external_receiver, exact_receiver_reference, ordinary_index_key_path)
 from csharp_scalar_binding import positional_literal_arguments
 from csharp_external_scalar_index_key import direct_for_receiver, scalar_index_key
 
@@ -68,9 +68,10 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
             kind = CLR_TO_SCALAR.get(declared_external_receiver(value, method, owner, raw, codec, bindings, aliases))
             if kind:
                 return kind
-        return scalar_index_key(value,method,owner,raw,codec,bindings,aliases)
+        return scalar_index_key(value,method,owner,raw,codec,bindings,aliases,catalog=catalog,proof_depth=_depth+1)
 
-    args = positional_literal_arguments(node, raw, codec, scoped_value=scoped, allow_element=True)
+    args = positional_literal_arguments(node, raw, codec, scoped_value=scoped, allow_element=True,
+                                        invocation_value=scoped,binary_value=scoped)
     if args is None or any(value not in SCALARS for value in args):
         return None
     operation = external_property_operation(node, method, raw, codec)
@@ -90,7 +91,8 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
         while current and current != method:
             if current.type == 'assignment_expression':
                 left = current.child_by_field_name('left')
-                if left and left != node and left.start_byte <= node.start_byte < left.end_byte:
+                if (left and left != node and left.start_byte <= node.start_byte < left.end_byte and
+                        ordinary_index_key_path(node,left)!='key'):
                     result = row.get('ReturnTypeIdentity')
                     if not isinstance(result, dict) or result.get('TypeKind') not in ('class', 'interface'):
                         return None

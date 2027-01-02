@@ -71,7 +71,18 @@ def record_source_class_inventory(bindings, owner, node, raw, codec):
     inventory[owner] = frozenset(names)
 
 
-def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False, return_declared_value=False, allow_outer_loop=False):
+def ordinary_source_loop_receiver(loop, receiver, raw, codec, allow_foreach_header=False):
+    """Reuse exact nonshadowing loop body / ordinary foreach header guards."""
+    from csharp_external_property_binding import ordinary_outer_loop_receiver
+    if ordinary_outer_loop_receiver(loop,receiver,raw,codec):
+        return True
+    if allow_foreach_header and loop.type == 'foreach_statement' and receiver.type == 'identifier':
+        from csharp_external_using_receiver import ordinary_foreach_collection
+        return ordinary_foreach_collection(loop,receiver,spelling(receiver,raw,codec),raw,codec)
+    return False
+
+
+def source_external_property_owner(receiver, method, owner, raw, codec, bindings, aliases, name, implicit_this=False, allow_inferred=True, type_only=False, return_declared_value=False, allow_outer_loop=False, allow_foreach_header=False):
     inventory = getattr(bindings, 'external_source_class_names', None)
     if (not inventory or not receiver or receiver.has_error or not method or method.has_error or
             method.type not in METHOD_KINDS or not isinstance(name, str) or not name):
@@ -88,12 +99,10 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 if not element:
                     if not allow_outer_loop:
                         return None
-                    from csharp_external_property_binding import ordinary_outer_loop_receiver
-                    if not ordinary_outer_loop_receiver(current,receiver,raw,codec):
+                    if not ordinary_source_loop_receiver(current,receiver,raw,codec,allow_foreach_header):
                         return None
             elif allow_outer_loop:
-                from csharp_external_property_binding import ordinary_outer_loop_receiver
-                if not ordinary_outer_loop_receiver(current,receiver,raw,codec):
+                if not ordinary_source_loop_receiver(current,receiver,raw,codec,allow_foreach_header):
                     return None
             else:
                 return None
@@ -232,7 +241,8 @@ def source_external_property_owner(receiver, method, owner, raw, codec, bindings
                 if not kind and initializer and initializer.type in ('identifier','member_access_expression','invocation_expression'):
                     return source_external_property_owner(initializer, method, owner, raw, codec,
                                                           bindings, aliases, name, allow_inferred=False,
-                                                          return_declared_value=return_declared_value, allow_outer_loop=allow_outer_loop)
+                                                          return_declared_value=return_declared_value, allow_outer_loop=allow_outer_loop,
+                                                          allow_foreach_header=allow_foreach_header)
             current = exact_source_type(kind)
             if not current:
                 return None

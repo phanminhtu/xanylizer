@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--constructor-arity',action='store_true',help='Opt in to direct exact constructor arities without omitted competitors')
     parser.add_argument('--qualifier-ancestry',action='store_true',help='Opt in to exact qualifier ancestry')
     parser.add_argument('--attribute-constructors',action='store_true',help='Opt in to exact member attribute constructor Read edges (requires --qualifier-ancestry)')
+    parser.add_argument('--constructor-enum',action='append',default=[],help='Explicit CLI enum type for exact constructor arguments')
     args = parser.parse_args()
     requests = {}
     for item in args.member:
@@ -47,7 +48,7 @@ def main():
                 raise ValueError('MSBuild evidence has no ReferencePath items.')
         else:
             items = [{'FullPath': path} for path in args.reference]
-        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders, qualifier_ancestry=args.qualifier_ancestry, generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity,attribute_constructors=args.attribute_constructors)
+        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders, qualifier_ancestry=args.qualifier_ancestry, generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity,attribute_constructors=args.attribute_constructors,constructor_enums=args.constructor_enum)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, sort_keys=True, indent=2))

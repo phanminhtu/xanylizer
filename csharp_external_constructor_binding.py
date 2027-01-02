@@ -69,7 +69,9 @@ def bind_external_constructor(node, method, owner, raw, codec, bindings, aliases
     # No target-typed new, named/ref/out arguments, omitted parentheses, or
     # nominal / nullable / dynamic conversion guesses.
     arguments = positional_literal_arguments(node, raw, codec, scoped_value=scoped)
-    if arguments is None or any(value not in SCALARS for value in arguments):
-        return None
-    row = bind_external_scalar_constructor(catalog, reference, tuple(SCALARS[value] for value in arguments))
+    row = (bind_external_scalar_constructor(catalog, reference, tuple(SCALARS[value] for value in arguments))
+           if arguments is not None and all(value in SCALARS for value in arguments) else None)
+    if row is None and getattr(catalog,'catalog',{}).get('ConstructorEnumTypes'):
+        from csharp_external_constructor_enum import bind_external_enum_constructor
+        row=bind_external_enum_constructor(node,method,owner,raw,codec,bindings,aliases,catalog,reference)
     return (row, anchor) if row is not None else None

@@ -90,6 +90,18 @@ Without the flag, both the ordinary source V2 bytes and planner ranking are
 unchanged. Nested, generic, opaque/static-qualifier routes are deliberately
 not inferred by this hint collector.
 
+For inherited external groups, optionally add `--inherit-receiver-hints` to
+`external-plan` with a newly generated receiver-hint sidecar. Declaration
+discovery reuses the same exact reference decode to inspect assembly-scoped
+class base edges and complete declared-name inventories (including hiding
+blockers). An actual receiver such as `StringWriter` may prioritize the
+nearest discovered declaring group `TextWriter::NewLine`, but ambiguous
+classes, interfaces, source collisions, unsupported closer declarations
+and unresolved forwarder/base identities abstain. Direct receiver counts
+remain separate from `InheritedDeclaringOwnerHints`; both are advisory and
+the exact external binder is unchanged. The default direct-only ranking
+and ordinary V2 files are unchanged.
+
 ## Repeated and batch queries
 
 For repeated FindUsage, avoid re-reading and validating the entire sidecar for
@@ -121,8 +133,36 @@ It is a snapshot identity check, not a signature authenticating an untrusted
 file. Python clients can reuse `ExternalUsageSession.open(path, expected_sha256)`
 from `csharp_external_query` and call `group`, `usage`, or `batch`. Returned
 objects are copies; an open session represents only the original snapshot,
-never a live view of disk. Reopen after rebuilding the sidecar. There is no
-persistent query cache that could survive an index change.
+never a live view of disk. Reopen after rebuilding the sidecar.
+
+For independent, interactive CLI queries, a separately pinned compact lookup
+can avoid parsing the same large inheritance graphs every time:
+
+```console
+python xanylizer.py external-findusage --sidecar external-usage.json \
+  --sidecar-sha256 <trusted-sidecar-SHA256> --build-lookup usage-lookup.json
+python xanylizer.py external-findusage --sidecar external-usage.json \
+  --sidecar-sha256 <trusted-sidecar-SHA256> --lookup usage-lookup.json \
+  --lookup-sha256 <trusted-LookupSha256-from-build> --batch requests.json
+```
+
+The build validates the complete original sidecar before making the projection
+and returns its `LookupSha256`. Keep both trusted hashes from your validated
+build; never use a lookup/hash pair from an untrusted source as producer proof.
+Every lookup query rehashes the original sidecar and compact file, checks the
+original snapshot and validator-source fingerprint, and validates all compact
+catalog identities, reference inputs, positions and coanchors through the same
+sidecar validator. The projection omits already-validated inheritance graphs
+unused by group/identity queries (retaining qualifier ancestry if the catalog
+format requires it), plus the redundant target array. The build verifies target
+equality before removal; the query restores it from the catalog member list.
+The original graph checks are not repeated for each query: this is explicit
+reuse of a trusted validated projection, never a semantic binding proof or
+replacement for the original sidecar. The reported snapshot retains the
+original sidecar SHA. Any changed sidecar, lookup bytes or validator version
+requires rebuilding; there is no implicit cache or fallback to stale data.
+Use batches/open sessions when queries can be grouped: a compact lookup is
+most useful when an AI agent makes separate CLI invocations.
 
 B45 expands exact inherited method lookup (`--inherit-method NAME`), conservative `var` object creation and one-hop typed aliases, exact nominal property receiver chains, and opt-in direct indexer groups (`--indexers`, requested `OWNER::Item`). Indexer keys remain scalar-identity only, and unsupported nominal keys are cataloged but not selected. No name-only fallback.
 
@@ -380,3 +420,40 @@ single by-value operand has a fixed exact formal identity. This does not
 publish a Convert invocation edge when the member was not requested.
 Unknown or conversion-only operands, null, two-argument/radix calls, malformed
 overload groups and source-shadowed qualifiers abstain.
+
+Explicit `System.Array` member requests may use an actual CLR array
+declaration as the receiver. The proof starts from array-type syntax on
+ordinary lexical locals or parameters (including by-value params/extension
+parameters and exact ref/in parameters), explicit/new-array initializers,
+or an independently inventoried readable source array field/property.
+Rank-one, multidimensional, jagged and known type-parameter array declarations
+remain arrays regardless of element type. A legacy collection-to-vector
+binding encoding alone is never accepted. Ordinary array Length/Rank/
+LongLength reads in index-key addition or subtraction, including an index
+assignment's key, retain getter-Read semantics. Unknown call results,
+stackalloc, target-typed collections, dynamic values and opaque scopes abstain.
+
+### Explicit enum constructor arguments
+
+With nominal properties and qualifier ancestry enabled, repeat
+`--constructor-enum Fully.Qualified.EnumType` to permit positional exact
+constructor arguments of those enum types. The catalog independently resolves
+the formal signature TypeDef/TypeRef to an exact CLI enum definition and
+records its public static literal same-TypeDef fields, with FieldDef tokens
+and constant-table evidence. Every declared constructor must already have
+proved fixed required arity on this new path. Scope and static qualifier
+proofs exclude unknown/aliased/shadowed names; only a directly named enum
+constant is admitted, not arbitrary arithmetic, enum conversion or a
+nominal class argument.
+
+For a representable plain Int32 literal to Byte, the only allowed extra
+conversion, every same-arity competitor must have that same Byte formal
+at the converted coordinate. The remaining selected formals are exact
+identities, and each competitor must differ in an identity coordinate;
+no ambiguous or arbitrary overload ranking is attempted. Explicit
+representable integral casts and ordinary declared scalar arguments retain
+their exact intrinsic identities. Existing scalar constructor and attribute
+modes are unchanged.
+
+- Exact selected external/source scalar getter or safe two-string concatenation may supply an ordinary scalar indexer key, including a getter read on the left index assignment. For `var` loop index, only a directly inferred literal Int32 declaration is accepted.
+- Exact source-to-CLR property roots retain lexical proof in ordinary nonshadowing loop bodies and collection headers. An unqualified inherited getter used as an ordinary member receiver is emitted only with exact complete class/CLR ancestry and lexical type/value shadow guards; unqualified indexer anchor uses the getter internally without publishing conflicting coanchor getter evidence.
