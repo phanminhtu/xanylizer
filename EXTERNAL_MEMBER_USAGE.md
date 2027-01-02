@@ -372,3 +372,11 @@ reference mismatch is permitted only through that verified facade chain
 and never for a same-module base. Unknown/ambiguous/alias-only forwarding,
 nearer hidden declarations and malformed chains remain blockers. Without
 the flag, forwarded class owners still abstain.
+
+For receiver typing only, an exact ordinary `System.Convert.ToString(value)`
+static qualifier may prove String when the complete CLI declaration inventory
+matches the 36 desktop/modern String-returning overload signatures and the
+single by-value operand has a fixed exact formal identity. This does not
+publish a Convert invocation edge when the member was not requested.
+Unknown or conversion-only operands, null, two-argument/radix calls, malformed
+overload groups and source-shadowed qualifiers abstain.

@@ -3278,6 +3278,7 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
         path_root_signatures, base64_signatures = [], []
         math_static_groups = {}
         static_callback_methods, append_format_methods, static_predicate_methods = [], [], []
+        convert_string_methods = []
         static_cast_methods, static_oftype_methods = [], []
         simple_name = definitions[i].rsplit('+', 1)[-1].rsplit('.', 1)[-1].split(chr(96))[0]
         implicit_operator = False
@@ -3386,6 +3387,12 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     static_predicate_methods.append(framework_static_signature(at, row))
                 if name == 'ToInt32' and definitions[i] == 'System.Convert' and name in member_names and method_flags & 7 == 6:
                     static_predicate_methods.append(framework_static_signature(at, row))
+                if name == 'ToString' and definitions[i] == 'System.Convert' and name in member_names:
+                    # Account for every same-name ordinary static MethodDef.
+                    # The result proof does not emit the inner call or guess
+                    # nominal/provider applicability.
+                    convert_string_methods.append(framework_static_signature(at,row)
+                        if method_flags & 7 == 6 and method_flags & 0x10 and not method_flags & 0x1800 else None)
                 if name == 'NewGuid' and definitions[i] == 'System.Guid' and name in member_names:
                     static_nominal_methods.append(method_signature(at, static=True, zero_only=True)
                                                   if method_flags & 7 == 6 and method_flags & 0x10 and
@@ -3880,6 +3887,13 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                 kind == 'class' and not arity and parent == predicate_group[1] and
                 predicate_group[0] not in non_method_names and predicate_group[0] not in nested_names.get(i, ())):
             static_predicate_proofs[definitions[i]] = {predicate_group[0]: tuple(static_predicate_methods)}
+        if (definitions[i]=='System.Convert' and kind=='class' and not arity and
+                flags & 0x180 == 0x180 and parent=='System.Object' and convert_string_methods and
+                all(proof and proof[0]==0 and proof[1]=='#string' for proof in convert_string_methods) and
+                len({proof[2] for proof in convert_string_methods})==len(convert_string_methods) and
+                'ToString' not in non_method_names and 'ToString' not in nested_names.get(i,()) and
+                'ToString' not in events_by_owner.get(i,{}) and 'ToString' not in properties_by_owner.get(i,{})):
+            static_predicate_proofs.setdefault(definitions[i],{})['ToString']=tuple(convert_string_methods)
         static_sequence_methods = {name: methods[0] for name, methods in (
             ('Cast', static_cast_methods), ('OfType', static_oftype_methods)) if len(methods) == 1 and methods[0] and
             name not in non_method_names and name not in nested_names.get(i, ())}
