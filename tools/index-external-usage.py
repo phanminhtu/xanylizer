@@ -14,7 +14,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project',type=Path,required=True)
     parser.add_argument('--msbuild-json',type=Path,required=True)
-    parser.add_argument('--member',action='append',required=True,help='OWNER::MEMBER; repeat')
+    parser.add_argument('--member',action='append',default=[],help='OWNER::MEMBER; repeat')
+    parser.add_argument('--request-plan',type=Path,help='Bounded external request-plan JSON plus any explicit --member groups')
+    parser.add_argument('--inherit-plan',action='store_true',help='Opt in to inheritance proof for every planned member name except constructors')
     parser.add_argument('--output',type=Path,required=True,help='New external sidecar JSON; no overwrite')
     parser.add_argument('--resolve-forwarders',action='store_true',help='Opt in to exact forwarding chains')
     parser.add_argument('--nominal-properties',action='store_true',help='Opt in to exact nominal property type declarations')
@@ -29,16 +31,25 @@ def main():
     parser.add_argument('--generic-indexers',action='store_true',help='Opt in to exact closed generic Item indexer definitions and scalar keys')
     parser.add_argument('--trace-positions',type=Path,help='Optional input JSON list of exact File/Line/Column property anchors (max 16)')
     parser.add_argument('--trace-output',type=Path,help='New bounded property proof trace JSON; no source text')
+    parser.add_argument('--constructor-arity',action='store_true',help='Opt in to direct exact constructor arities without omitted competitors')
     args=parser.parse_args()
     if bool(args.trace_positions)!=bool(args.trace_output):
         parser.error('--trace-positions and --trace-output must be supplied together')
     requests={}
-    for item in args.member:
-        owner,separator,name=item.partition('::')
-        if not separator:
-            parser.error('--member requires OWNER::MEMBER')
-        requests.setdefault(owner,set()).add(name)
     try:
+        from csharp_external_request_plan import read_requests
+        plan=read_requests(args.request_plan) if args.request_plan else None
+        if args.inherit_plan and plan is None:
+            raise ValueError('--inherit-plan requires --request-plan.')
+        for item in args.member+(plan['Requests'] if plan is not None else []):
+            owner,separator,name=item.partition('::')
+            if not separator:
+                raise ValueError('--member requires OWNER::MEMBER')
+            requests.setdefault(owner,set()).add(name)
+        if not requests:
+            raise ValueError('--member or --request-plan is required.')
+        if args.inherit_plan:
+            args.inherit_property.extend(sorted({request.partition('::')[2] for request in plan['Requests']} - {'.ctor'}))
         if args.output.exists() or args.output.is_symlink() or args.output.parent.is_symlink():
             raise ValueError('Output must be a new ordinary file.')
         if args.trace_output is not None and (args.trace_output.exists() or args.trace_output.is_symlink() or
@@ -47,7 +58,13 @@ def main():
         project=args.project.resolve()
         collector=collector_from_evidence(project,args.msbuild_json.resolve(),requests,
                                           inheritance_names=args.inherit_property+args.inherit_method,nominal_properties=args.nominal_properties,
-                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers)
+                                          resolve_forwarders=args.resolve_forwarders,indexers=args.indexers,qualifier_ancestry=args.qualifier_ancestry,generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity)
+        if plan is not None:
+            evidence=collector._evidence
+            if any(plan.get(key)!=evidence[evidence_key] for key,evidence_key in (
+                    ('CandidateSourceCommit','SourceCommit'),('CandidateSourceFingerprint','SourceFingerprint'),
+                    ('EvidenceSha256','EvidenceSha256'))):
+                raise ValueError('External request plan inputs changed; regenerate the plan.')
         if args.trace_positions is not None:
             from csharp_external_property_trace import PropertyTrace
             collector.property_trace=PropertyTrace.from_path(args.trace_positions)

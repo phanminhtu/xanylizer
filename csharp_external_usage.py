@@ -159,12 +159,28 @@ def _member(row):
     if 'GetterIsPublic' in row and (row['GetterIsPublic'] is not False or row['Kind'] != 'Property' or
             row.get('Indexer') is not True or row.get('GenericIndexer') is True):
         raise ValueError('Invalid non-public indexer competitor evidence.')
+    if 'ConstructorArityBlockers' in row:
+        blockers=row['ConstructorArityBlockers']
+        parameters=row.get('ParameterTypes')
+        if (row.get('Constructor') is not True or row['MetadataName']!='.ctor' or
+                not isinstance(parameters,list) or not isinstance(blockers,list) or not blockers or
+                any(not isinstance(b,dict) or set(b)!={'MetadataToken','Arity'} or
+                    not _token(b['MetadataToken'],0x06) or type(b['Arity']) is not int or
+                    not 0<=b['Arity']<=32 or b['Arity']==len(parameters) for b in blockers) or
+                [b['MetadataToken'] for b in blockers]!=sorted({b['MetadataToken'] for b in blockers})):
+            raise ValueError('Invalid fixed constructor arity blocker proof.')
     if any(k in row for k in ('LinqExtension','PredicateArity','ProjectionArity','GenericArity','IsExtension')):
         from csharp_external_linq_binding import exact_where_row, exact_select_row
         if (not (exact_where_row(row) or exact_select_row(row)) or any(k in row for k in (
                 'Constructor','Indexer','NominalParameters','ReturnTypeIdentity','SelfTypeToken',
                 'SelfTypeKind','GenericOwnerArity','DeclaringTypeToken','OwnerParameterSlots','GenericIndexer','OwnerReturnSlot'))):
             raise ValueError('Invalid exact LINQ extension signature proof.')
+        return key
+    if ('TrimGroup' in row or 'TrimGroupSize' in row or
+            (row.get('MetadataOwner'),row.get('MetadataName'))==('System.String','Trim')):
+        from csharp_external_trim import trim_row_shape
+        if not trim_row_shape(row):
+            raise ValueError('Invalid exact String.Trim overload declaration.')
         return key
     types=row.get('ParameterTypes')
     result=row.get('ReturnType')
@@ -297,6 +313,8 @@ def validate_catalog(catalog):
     if (not isinstance(catalog,dict) or catalog.get('Format')!='ExternalMemberCatalog/v1' or
             any(not isinstance(catalog.get(k),list) for k in ('References','Members','Unresolved'))):
         raise ValueError('Expected ExternalMemberCatalog/v1.')
+    if 'ConstructorArity' in catalog and catalog['ConstructorArity'] is not True:
+        raise ValueError('Constructor arity catalog mode must be explicitly true.')
     if 'Indexers' in catalog and catalog['Indexers'] is not True:
         raise ValueError('Indexer catalog mode must be explicitly true.')
     if 'GenericProperties' in catalog and catalog['GenericProperties'] is not True:
@@ -374,7 +392,23 @@ def validate_catalog(catalog):
         tokens.add(key[:4])
         group=(row['MetadataOwner'],row['MetadataName'])
         groups.setdefault(group,[]).append(row)
+    blocker_tokens={}
     for group in groups.values():
+        if any('ConstructorArityBlockers' in row for row in group):
+            first=group[0]
+            blockers=first.get('ConstructorArityBlockers')
+            if (catalog.get('ConstructorArity') is not True or not blockers or
+                    any(row.get('ConstructorArityBlockers')!=blockers or
+                        _catalog_reference_key(row)!=_catalog_reference_key(first) for row in group)):
+                raise ValueError('Inconsistent exact constructor arity group.')
+            for blocker in blockers:
+                key=(first['DefiningReference']['Sha256'],first['ModuleMvid'],blocker['MetadataToken'],'Method')
+                if key in tokens or blocker_tokens.setdefault(key,first['MetadataOwner'])!=first['MetadataOwner']:
+                    raise ValueError('Constructor blocker token overlaps catalog member or another owner.')
+        if any('TrimGroup' in row for row in group):
+            from csharp_external_trim import complete_trim_group
+            if not complete_trim_group(group):
+                raise ValueError('Incomplete exact String.Trim overload group.')
         if any(row.get('NestedMethod') is True for row in group) and len(group)!=1:
             raise ValueError('Nested method proof requires a single complete declaration.')
     for operation,arity_marker in (('Where','PredicateArity'),('Select','ProjectionArity')):
@@ -514,6 +548,10 @@ class ExternalUsageCollector:
         row=self._targets[target]
         if type(line) is not int or type(column) is not int or min(line,column)<1:
             raise ValueError('Invalid usage coordinate.')
+        if row.get('TrimGroup') is True:
+            from csharp_external_trim import trim_competitor
+            if trim_competitor(row):
+                raise ValueError('Unsupported String.Trim vector competitor emission.')
         constructor=row.get('Constructor') is True
         expected=(operation=='Read' and row.get('RequiredParameters') is True and row.get('NominalParameters')==[]
                   if constructor else operation=='Invocation' if row['Kind']=='Method'
@@ -722,14 +760,14 @@ def prepare_inputs(project,evaluated):
             'SourceFiles':sorted(raw_sources),'_raw_sources':raw_sources,'_global_refs':global_refs}
 
 
-def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False):
+def collector_from_evidence(project,evaluated,requests,inheritance_names=(),nominal_properties=False,resolve_forwarders=False,indexers=False,qualifier_ancestry=False,generic_properties=False,generic_methods=False,linq_extensions=False,nested_methods=False,generic_indexers=False,constructor_arity=False):
     started=time.monotonic()
     e=prepare_inputs(project,evaluated)
     pinned=time.monotonic()
     data=json.loads(Path(evaluated).read_bytes())
     catalog=external_member_catalog(data['Items']['ReferencePath'],project,requests,
                                     inheritance_names=inheritance_names,nominal_properties=nominal_properties,
-                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers)
+                                    resolve_forwarders=resolve_forwarders,indexers=indexers,qualifier_ancestry=qualifier_ancestry,generic_properties=generic_properties,generic_methods=generic_methods,linq_extensions=linq_extensions,nested_methods=nested_methods,generic_indexers=generic_indexers,constructor_arity=constructor_arity)
     expected=sorted(_reference(row) for row in e['ReferenceInputs'] if 'global' in row['Aliases'])
     observed=sorted(_reference(row['DefiningReference']) for row in catalog['References'])
     if expected!=observed:

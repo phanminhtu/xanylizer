@@ -312,11 +312,13 @@ def validate_coanchor_proof(usage, targets):
     The producer verifies actual AST nesting; offline comparison revalidates
     the exact serialized span/edge proof, never reads source or trusts names.
     """
-    if "IndexerCoanchors" not in usage and usage.get("Catalog", {}).get("Indexers") is not True:
+    arity_proof = ('ConstructorArity' in usage.get('Catalog', {}) or
+                   any('ConstructorArityBlockers' in row for row in targets))
+    if not arity_proof and "IndexerCoanchors" not in usage and usage.get("Catalog", {}).get("Indexers") is not True:
         return
     coordinates = set()
     indexer_coordinates = set()
-    needs_validation = "IndexerCoanchors" in usage
+    needs_validation = arity_proof or "IndexerCoanchors" in usage
     for row in rows(usage, "Positions"):
         key, target_id = position(row, len(targets))
         coordinate = key[:3]
@@ -440,6 +442,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
     linq_arities = {}
     linq_references = {}
     catalog_names = set()
+    blocked_constructor_ids = set()
     for row in members:
         require(row.get("Attribution") == "exact", "Catalog target is not exact")
         validate_constructor(row)
@@ -466,8 +469,16 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
             prior_owner = generic_token_owners.setdefault(type_key, key[4])
             require(prior_owner == key[4], "Generic declaring TypeDef attributed to multiple owners")
         catalog_ids[key] = row
+        for blocker in row.get('ConstructorArityBlockers', ()):
+            blocked_constructor_ids.add((key[0],key[1],blocker['MetadataToken'],'Method',key[4]))
         catalog_names.add((string(row, "MetadataOwner"), string(row, "MetadataName")))
         target_ids.append(key)
+    trim_group=[r for r in members if (r.get("MetadataOwner"),r.get("MetadataName"))==("System.String","Trim")]
+    if trim_group or any("TrimGroup" in r or "TrimGroupSize" in r for r in members):
+        sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+        from csharp_external_trim import complete_trim_group
+        require(all(r in trim_group for r in members if "TrimGroup" in r or "TrimGroupSize" in r) and complete_trim_group(trim_group),
+                "Incomplete exact String.Trim overload group")
     nested_groups={(r["MetadataOwner"],r["MetadataName"]) for r in members if r.get("NestedMethod") is True}
     require(all(sum((r["MetadataOwner"],r["MetadataName"])==group for r in members)==1 for group in nested_groups),
             "Incomplete or conflicting exact nested method group")
@@ -502,6 +513,11 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
                 require(type(row.get("GenericArity")) is int and row["GenericArity"]==member["GenericArity"] and row.get("IsExtension") is True,
                         "Exact LINQ oracle generic/extension identity mismatch")
             oracle_ids.append((key, "supported_exact_target", row))
+        elif key in blocked_constructor_ids:
+            require(constructor_row(row) and row.get('IsStatic') is False and
+                    row.get('GenericArity')==0 and row.get('IsExtension') is False,
+                    'Exact constructor arity blocker has conflicting oracle identity')
+            oracle_ids.append((key,'catalog_constructor_arity_blocked',row))
         elif name in catalog_names:
             oracle_ids.append((key, "catalog_identity_not_matched", row))
         elif name in unresolved_names:
@@ -522,7 +538,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         pos, target = position(row, len(oracle_targets))
         key, classification, info = oracle_ids[target]
         valid_op = valid_operation(info, pos[3], oracle=True)
-        if not valid_op or key in catalog_ids and catalog_ids[key].get("GetterIsPublic") is False:
+        if not valid_op or key in catalog_ids and (catalog_ids[key].get("GetterIsPublic") is False or
+                catalog_ids[key].get("TrimGroup") is True and catalog_ids[key].get("ParameterTypes")==["System.Char[]"]):
             classification = "unsupported_operation"
         if key is not None:
             oracle_exact[pos].add(key)
@@ -551,6 +568,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         require(pos[0] in source_files, "Python usage outside compiler source inventory")
         key = target_ids[target]
         require(valid_operation(catalog_ids[key], pos[3]), "Unsupported Python emitted operation")
+        require(not (catalog_ids[key].get("TrimGroup") is True and catalog_ids[key].get("ParameterTypes")==["System.Char[]"]),
+                "Python emitted unsupported String.Trim vector competitor")
         require(not constructor_row(catalog_ids[key]) or not catalog_ids[key]["NominalParameters"],
                 "Python constructor emission uses unsupported nominal parameter")
         if catalog_ids[key].get("Indexer") is True:

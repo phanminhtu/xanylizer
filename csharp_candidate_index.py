@@ -130,7 +130,7 @@ def bare_value_role(node):
             parent.type == 'property_declaration' and field(parent, 'value') == node)
 
 
-def discover(raw, file, symbols, methods, values, bound, unbound_only=False):
+def discover(raw, file, symbols, methods, values, bound, unbound_only=False, include_external_names=False):
     projected, _ = preprocess(raw, symbols)
     codec, tree = parse_source(projected)
     if tree.root_node.has_error:
@@ -155,6 +155,7 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False):
             # indexed method inventory. Preserve the actual token position;
             # only an exact indexed name/operation/position can mark it bound.
             if name is not None and (function.type == 'member_binding_expression' or
+                    include_external_names and function.type == 'member_access_expression' or
                     text_of(raw, codec, name).removeprefix('@') in methods):
                 add(name, node, 'Invocation')
         elif node.type in ('member_access_expression', 'member_binding_expression'):
@@ -162,9 +163,9 @@ def discover(raw, file, symbols, methods, values, bound, unbound_only=False):
             parent = node.parent
             if parent is not None and parent.type == 'invocation_expression' and field(parent, 'function') == node:
                 continue
-            if name is not None and name.type == 'identifier' and text_of(raw, codec, name).removeprefix('@') in values:
+            if name is not None and name.type == 'identifier' and (include_external_names or text_of(raw, codec, name).removeprefix('@') in values):
                 add(name, None, operation_of(node))
-        elif node.type == 'element_access_expression' and 'this' in values:
+        elif node.type == 'element_access_expression' and (include_external_names or 'this' in values):
             add(node, node, operation_of(node))
         elif node.type == 'identifier' and bare_value_role(node):
             if text_of(raw, codec, node).removeprefix('@') in values:
@@ -290,7 +291,7 @@ def previous_candidates(stack, previous, context, project_key):
     return con
 
 
-def build(path, output, unbound_only=False, previous=None):
+def build(path, output, unbound_only=False, previous=None, include_external_names=False):
     index = Index(path)
     data = index.data
     if data.get('Format') != 2 or data.get('Engine') != 'PythonTreeSitter':
@@ -306,7 +307,8 @@ def build(path, output, unbound_only=False, previous=None):
         raise ValueError('Output must be a new non-symlink file.')
     root = (index.path.parent / data['SourceRoot']).resolve()
     methods, values, bound = indexed_targets(index)
-    context = stable_digest([candidate_engine(), symbols, sorted(methods), sorted(values), unbound_only])
+    context = stable_digest([candidate_engine(), symbols, sorted(methods), sorted(values), unbound_only] +
+                            (['all_qualified_names'] if include_external_names else []))
     project_key = stable_digest([str(root), data['Project']])
     counts = Counter()
     reuse = {'hits': 0, 'misses': 0}
@@ -332,7 +334,7 @@ def build(path, output, unbound_only=False, previous=None):
                 cached = reusable_rows(prior, file, key)
                 if cached is None:
                     reuse['misses'] += 1
-                    rows = [db_row(row) for row in discover(raw, file, symbols, methods, values, targets, unbound_only)]
+                    rows = [db_row(row) for row in discover(raw, file, symbols, methods, values, targets, unbound_only, include_external_names)]
                     checksum = row_digest(rows)
                 else:
                     reuse['hits'] += 1
@@ -350,6 +352,8 @@ def build(path, output, unbound_only=False, previous=None):
                     'counts': dict(counts), 'unbound_only': unbound_only, 'complete': True,
                     'project_key': project_key, 'candidate_context': context,
                     'file_model_reuse': reuse}
+            if include_external_names:
+                meta['include_external_names'] = True
             con.executemany('INSERT INTO meta VALUES(?,?)', ((k,json.dumps(v)) for k,v in meta.items()))
         return {**meta, 'path': str(output), 'total': sum(counts.values())}
     except BaseException:
@@ -414,6 +418,7 @@ if __name__ == '__main__':
     commands=parser.add_subparsers(dest='command',required=True)
     b=commands.add_parser('build');b.add_argument('path');b.add_argument('--output',required=True)
     b.add_argument('--unbound-only',action='store_true')
+    b.add_argument('--include-external-names',action='store_true',help='Include all qualified member syntax names for external request planning (unproved)')
     b.add_argument('--previous', help='Reuse exact unchanged file candidate rows from a prior database (read-only)')
     q=commands.add_parser('query');q.add_argument('path')
     q.add_argument('--name',help='Exact member spelling (indexed)')

@@ -155,3 +155,71 @@ Optional `--trace-positions` (max 16 exact file/line/column anchors) and `--trac
 
 - An explicitly qualified CLR interface cast on a proven ordinary reference operand can bind a unique public direct zero-argument void interface method; no inherited interface, unknown operand, dynamic type, or competing overload is inferred.
 - Exact ordinary non-public indexer metadata is retained only as competitor evidence. Same required arity blocks selection; a provably disjoint required arity does not block a public exact match. Non-public getter edges are never emitted, and the comparator independently rejects same-arity competitor emissions.
+
+## Opt-in automatic external request planning
+
+A qualified member spelling may be missing from the source-declared member
+inventory. Build an optional broad syntax candidate DB from the fresh Python
+syntax index, then intersect its name counts with public CLR declaration names
+from evaluated global references:
+
+```console
+python xanylizer.py candidate-build analysis-out/python-syntax/index.json \
+  --include-external-names --output candidates.sqlite
+python xanylizer.py external-plan --project Example.csproj \
+  --msbuild-json evaluated.json --candidates candidates.sqlite \
+  --max-names 128 --max-groups 100 --owner-prefix System \
+  --member 'System.String::Length' --output request-plan.json
+python xanylizer.py external-index --project Example.csproj \
+  --msbuild-json evaluated.json --request-plan request-plan.json \
+  --inherit-plan --nominal-properties --resolve-forwarders \
+  --output external-usage.json
+```
+
+The plan is advisory, **not** a FindUsage result. It performs no Roslyn-oracle
+lookup and reads no C# source bytes after candidate construction. Exact
+declaration catalog validation and semantic binding remain independent.
+Suggestions rank by observed syntax count divided by the number of candidate
+declaring owners, with deterministic ties. A group limit bounds new suggestions
+(1–1,000), not required baseline groups supplied with repeated `--member`.
+The optional namespace/owner prefixes narrow discovery; ordinary public
+top-level nongeneric owner groups are the first automatic scope. Generic,
+nested, and constructor groups can still be supplied explicitly; no full
+external-recall claim is made. `--inherit-plan` is opt-in and proves hierarchy
+lookup for planned names using existing exact catalog rules. Default candidate
+DB and manually requested external-index behavior are unchanged.
+
+The request-plan consumer checks the source commit/fingerprint and evaluated
+input digest against the current clean project; it still independently
+verifies actual reference bytes and rejects unproved/ambiguous catalog groups.
+
+### Opt-in fixed constructor arity partition
+
+Use `--constructor-arity` with explicit `Owner::.ctor` requests to allow a
+partial ordinary constructor group **only** when every declared constructor,
+including non-public and unsupported-signature candidates, has an exactly
+decoded fixed required arity. Any arity containing an omitted candidate is
+excluded in its entirety. Varargs, optional/default parameters, arrays,
+opaque/custom-modified signatures and attributed parameters remain fail-closed
+on the partial-group path (including nominal params collections). The existing
+fully supported constructor path is unchanged.
+
+Catalog rows on this path carry the same sorted `ConstructorArityBlockers`
+list of excluded MethodDef tokens and arities, and the catalog declares
+`ConstructorArity: true`. The validator rejects overlap with retained targets,
+inconsistent groups or retained arities; the oracle comparison counts matching
+excluded identities separately as `catalog_constructor_arity_blocked`. It
+never treats a blocker as a target or an emission. Existing exact intrinsic
+argument and explicit `new` anchor requirements still apply.
+
+### Exact ordinary String.Trim overloads
+
+The explicitly requested `System.String::Trim` group retains every exact public
+ordinary instance overload in the supported CLR shape: parameterless and
+`char[]`, with a separate fixed `char` overload where defined. The vector
+competitor keeps its exact MethodDef identity but is not emitted or counted as
+a supported operation; its applicability (including any expanded params call)
+is intentionally not inferred. Only a fixed parameterless or exact char
+identity call may emit, and a fixed candidate wins over possible params
+expansion. Unknown/inaccessible/duplicate declarations, incomplete groups,
+wrong argument shapes, and the desktop char→params expansion abstain.

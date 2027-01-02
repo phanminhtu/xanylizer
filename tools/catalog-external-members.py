@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--nested-methods',action='store_true',help='Opt in to one exact nested instance method with nominal class formal')
     parser.add_argument('--linq-extensions',action='store_true',help='Opt in to exact Enumerable.Where overloads')
     parser.add_argument('--generic-indexers',action='store_true',help='Opt in to exact closed generic Item indexer definitions and scalar keys')
+    parser.add_argument('--constructor-arity',action='store_true',help='Opt in to direct exact constructor arities without omitted competitors')
     args = parser.parse_args()
     requests = {}
     for item in args.member:
@@ -44,7 +45,7 @@ def main():
                 raise ValueError('MSBuild evidence has no ReferencePath items.')
         else:
             items = [{'FullPath': path} for path in args.reference]
-        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders, generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers)
+        result = external_member_catalog(items, args.project, requests, inheritance_names=args.inherit_property, nominal_properties=args.nominal_properties, resolve_forwarders=args.resolve_forwarders, generic_properties=args.generic_properties,generic_methods=args.generic_methods,linq_extensions=args.linq_extensions,nested_methods=args.nested_methods,generic_indexers=args.generic_indexers,constructor_arity=args.constructor_arity)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, sort_keys=True, indent=2))

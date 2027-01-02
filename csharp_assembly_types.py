@@ -65,7 +65,7 @@ class ExtensionInventory(set):
                         self.record(name, namespace)
 
 
-def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False):
+def assembly_types(data, member_names=(), extension_methods=None, identity_requests=None, identity_hierarchy_names=(), identity_nominal_properties=False, identity_forwarders=False, identity_indexers=False, identity_qualifier_forwarders=False, identity_generic_properties=False, identity_generic_methods=False, identity_linq_extensions=False, identity_nested_methods=False, identity_generic_indexers=False, identity_discovery_names=None, identity_constructor_arity=False):
     def number(fmt, offset):
         return struct.unpack_from('<' + fmt, data, offset)[0]
 
@@ -222,6 +222,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             value = (value << 8) | number('B', at + i)
         return value, at + width
 
+    if identity_discovery_names is not None and identity_requests != {}:
+        raise ValueError("Declaration-name discovery cannot be combined with exact catalog requests.")
     if identity_requests is not None:
         # Opt-in declaration catalog only: independent of the active type
         # inventory and V2 reference resolver. Publish no source edges.
@@ -481,6 +483,66 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     return False
                 seen.add(sequence)
             return seen - {0} == set(range(1, count + 1))
+
+        constructor_parameter_attributes = None
+        def fixed_constructor_arity(row):
+            """Exact number of required ordinary formals, even if their
+            identity or accessibility is unsupported. Never a target row."""
+            at = offsets[6] + (row - 1) * sizes[6]
+            flags = number('H', at + 6)
+            if (flags & ~0x87 != 0x1800 or not 1 <= flags & 7 <= 6 or
+                    number('H', at + 4) != 0 or row in generic_methods or associated_methods.get(row, 0)):
+                return None
+            blob_index = integer(at + 8 + string_size, blob_size)
+            if not blobs or not 0 < blob_index < blobs_size:
+                return None
+            length, cursor = compressed(blobs + blob_index, blobs + blobs_size)
+            end = cursor + length
+            if end > blobs + blobs_size or cursor >= end or number('B', cursor) != 0x20:
+                return None
+            count, cursor = compressed(cursor + 1, end)
+            if not 0 <= count <= 32 or cursor >= end or number('B', cursor) != 1:
+                return None
+            cursor += 1
+            for _ in range(count):
+                if cursor >= end:
+                    return None
+                element = number('B', cursor)
+                cursor += 1
+                if element == 0x10:  # BYREF is still one required argument.
+                    if cursor >= end:
+                        return None
+                    element = number('B', cursor)
+                    cursor += 1
+                if element in primitive and element != 1:
+                    continue
+                if element not in (0x11, 0x12):
+                    return None  # no params array, custom modifier or opaque shape
+                encoded, cursor = compressed(cursor, end)
+                tag, index_ = encoded & 3, encoded >> 2
+                if not (tag in (0, 1) and 1 <= index_ <= rows[2 if tag == 0 else 1] and type_name(encoded)):
+                    return None
+            if cursor != end or not required_parameters(row, count):
+                return None
+            # C# 13 params collections may be nominal, not arrays. Do not
+            # infer an unfamiliar parameter custom attribute's applicability.
+            if count:
+                nonlocal constructor_parameter_attributes
+                if constructor_parameter_attributes is None:
+                    width = coded(5, (6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43))
+                    constructor_parameter_attributes = set()
+                    for index_ in range(rows[12]):
+                        parent = integer(offsets[12] + index_ * sizes[12], width)
+                        if parent & 31 == 4:
+                            constructor_parameter_attributes.add(parent >> 5)
+                start = integer(at + 8 + string_size + blob_size, index(8))
+                limit = (integer(at + sizes[6] + 8 + string_size + blob_size, index(8))
+                         if row < rows[6] else rows[8] + 1)
+                if any(param in constructor_parameter_attributes and
+                       number('H', offsets[8] + (param - 1) * sizes[8] + 2)
+                       for param in range(start, limit)):
+                    return None
+            return count
 
         def assembly_reference(row):
             if not 1 <= row <= rows[35]:
@@ -873,6 +935,38 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
             return members
 
         output = {'assembly': identity, 'defined': {}, 'forwarded': sorted(forwarded & set(identity_requests))}
+        if identity_discovery_names is not None:
+            # Declaration-name candidates only, never a bound reference or
+            # a completeness claim. The ordinary exact catalog must still
+            # account for every overload and accessor for each chosen group.
+            names = frozenset(identity_discovery_names)
+            found = {}
+            for o in range(1, len(definitions)):
+                owner = definitions[o]
+                flags, _, _, method_start = details[o]
+                if (o in nested_children or o in generic_types or flags & 7 != 1 or
+                        not owner or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', owner, re.ASCII)):
+                    continue
+                end_methods = details[o+1][3] if o+1 < len(details) else rows[6]+1
+                direct = set()
+                for row in range(method_start, end_methods):
+                    at = offsets[6] + (row-1)*sizes[6]
+                    name = string(integer(at+8, string_size))
+                    if name in names and number('H', at+6) & 7 == 6:
+                        direct.add(name)
+                # Include properties only when at least one getter or setter
+                # is public. Exact catalog validation remains independent.
+                for row in range(*maps[23].get(o,(0,0))):
+                    at = offsets[23] + (row-1)*sizes[23]
+                    name = string(integer(at+2, string_size))
+                    if name in names and any(
+                            number('H', offsets[6] + (m-1)*sizes[6] + 6) & 7 == 6
+                            for group in semantics.get(row, {}).values() for m in group):
+                        direct.add(name)
+                if direct:
+                    found.setdefault(owner, set()).update(direct)
+            output['discovered'] = {owner: sorted(groups) for owner, groups in sorted(found.items())}
+            return output
         if identity_nominal_properties:
             # Complete, public top-level nongeneric nominal TypeDef identities
             # from these exact bytes. Never treat a TypeRef or forwarder as a
@@ -1148,31 +1242,96 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                             groups[name] = exact_indexer_group(o, owner, name, props, method_start, end_methods, accessor_names)
                         continue
                 if name == '.ctor':
-                    # Public instance construction only. All declared
-                    # constructor candidates must be accounted for; do not
-                    # prove a scalar overload when any competing signature
-                    # is optional, malformed, non-public or otherwise opaque.
-                    if (not method_rows or props or not complete_group or
-                            details[o][0] & (0x20 | 0x80)):
+                    if not method_rows or props or details[o][0] & (0x20 | 0x80):
+                        continue
+                    members, signatures = [], set()
+                    if complete_group:
+                        for row in method_rows:
+                            info = constructor_signature(row)
+                            if not info:
+                                break
+                            args, nominal = info
+                            if args in signatures or not required_parameters(row, len(args)):
+                                break
+                            signatures.add(args)
+                            members.append({'kind': 'method', 'name': name, 'static': False,
+                                            'return_type': 'System.Void', 'parameter_types': list(args),
+                                            'required_parameters': True, 'constructor': True,
+                                            'nominal_parameters': list(nominal),
+                                            'metadata_token': 0x06000000 | row})
+                        if len(members) == len(method_rows):
+                            groups[name] = members
+                            continue
+                    if (not identity_constructor_arity or
+                            any(n.split(chr(96))[0] == name for n in nested.get(o, ()))):
+                        continue
+                    # All constructors, including inaccessible or opaque
+                    # signatures, must have a proved fixed required arity.
+                    # Only arities with no omitted candidates are publishable.
+                    arities = {row: fixed_constructor_arity(row) for row in all_named_methods}
+                    if not arities or any(count is None for count in arities.values()):
+                        continue
+                    candidates, signatures, blocked = {}, set(), set()
+                    for row,count in arities.items():
+                        info = constructor_signature(row)
+                        if not info:
+                            blocked.add(count)
+                            continue
+                        args,nominal = info
+                        if args in signatures:
+                            blocked.add(count)
+                        signatures.add(args)
+                        candidates[row] = {'kind':'method','name':name,'static':False,
+                                           'return_type':'System.Void','parameter_types':list(args),
+                                           'required_parameters':True,'constructor':True,
+                                           'nominal_parameters':list(nominal),'metadata_token':0x06000000|row}
+                    blockers = [{'MetadataToken':0x06000000|row,'Arity':count}
+                                for row,count in arities.items() if count in blocked]
+                    members = [dict(value, constructor_arity_blockers=blockers)
+                               for row,value in candidates.items() if arities[row] not in blocked]
+                    if members and blockers:
+                        groups[name]=members
+                    continue
+                if (method_rows or (identity_hierarchy_names or identity_nominal_properties) and all_named_methods) and props:
+                    continue
+                if owner == 'System.String' and name == 'Trim' and method_rows:
+                    # The exact CLR vector overload is retained as an opaque
+                    # applicability competitor. A fixed identity scalar overload
+                    # always beats expanded params; we never emit the vector.
+                    # Unknown/inaccessible/duplicate shapes poison the group.
+                    if not complete_group or props or accessor_names or len(method_rows) != len(all_named_methods):
                         continue
                     members, signatures = [], set()
                     for row in method_rows:
-                        info = constructor_signature(row)
-                        if not info:
+                        at = offsets[6] + (row - 1) * sizes[6]
+                        flags = number('H', at + 6)
+                        if flags & (0x10 | 0x800 | 0x1000) or row in generic_methods or associated_methods.get(row):
                             break
-                        args, nominal = info
-                        if args in signatures or not required_parameters(row, len(args)):
+                        scalar = method_row(row, self_owner_row=o)
+                        if scalar and scalar[3] == 'System.String' and scalar[4] in ((), ('System.Char',)):
+                            args = scalar[4]
+                            if not required_parameters(row,len(args)):
+                                break
+                        else:
+                            # Decode exactly instance string Trim(char[]) by
+                            # its complete signature blob, not parameter names.
+                            value = integer(at + 8 + string_size, blob_size)
+                            if not blobs or not 0 < value < blobs_size:
+                                break
+                            length, start = compressed(blobs + value, blobs + blobs_size)
+                            if length != 5 or start + length > blobs + blobs_size or bytes(data[start:start+length]) != bytes((0x20,1,0x0e,0x1d,0x03)):
+                                break
+                            args = ('System.Char[]',)
+                        if args in signatures:
                             break
                         signatures.add(args)
-                        members.append({'kind': 'method', 'name': name, 'static': False,
-                                        'return_type': 'System.Void', 'parameter_types': list(args),
-                                        'required_parameters': True, 'constructor': True,
-                                        'nominal_parameters': list(nominal),
-                                        'metadata_token': 0x06000000 | row})
-                    if len(members) == len(method_rows):
-                        groups[name] = members
-                    continue
-                if (method_rows or (identity_hierarchy_names or identity_nominal_properties) and all_named_methods) and props:
+                        members.append({'kind':'method','name':name,'static':False,
+                                        'return_type':'System.String','parameter_types':list(args),
+                                        'required_parameters':args != ('System.Char[]',),
+                                        'trim_group':len(method_rows),'metadata_token':0x06000000 | row})
+                    if len(members)==len(method_rows) and signatures in (
+                            {(),('System.Char[]',)}, {(),('System.Char',),('System.Char[]',)}):
+                        groups[name]=members
                     continue
                 if method_rows:
                     members, signatures = [], set()

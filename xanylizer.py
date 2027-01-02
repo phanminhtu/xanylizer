@@ -61,6 +61,7 @@ commands = {
     'findusage': 'query_index.py',
     'findusage-batch': 'query_index.py',
     'external-index': 'tools/index-external-usage.py',
+    'external-plan': 'tools/plan-external-members.py',
     'external-findusage': 'tools/query-external-usage.py',
     'structural-query': 'csharp_structural_index.py',
     'candidate-build': 'csharp_candidate_index.py',

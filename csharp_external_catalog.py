@@ -125,7 +125,7 @@ def _resolve_nominal_type(descriptor, declaring_reference, parsed, check_kind=Tr
             'TypeKind': kind, 'Attribution': 'exact', **proof}
 
 
-def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False):
+def external_member_catalog(items, project, requests, inheritance_names=(), nominal_properties=False, resolve_forwarders=False, indexers=False, qualifier_ancestry=False, generic_properties=False, generic_methods=False, linq_extensions=False, nested_methods=False, generic_indexers=False, constructor_arity=False):
     """Catalog exact requested groups in evaluated global-reference inputs.
 
     An unreadable/nonmanaged/malformed reference fails the whole operation.
@@ -164,6 +164,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
             any(not isinstance(name, str) or not MEMBER.fullmatch(name) for name in inheritance_names) or
             not set(inheritance_names) <= set().union(*requested.values())):
         raise ValueError('Inherited name proofs require explicit requested names.')
+    if type(constructor_arity) is not bool:
+        raise ValueError('Constructor arity mode must be explicit.')
     if type(qualifier_ancestry) is not bool:
         raise ValueError('Static qualifier ancestry mode must be explicit.')
     hierarchy_names = frozenset(inheritance_names) | (frozenset(
@@ -199,7 +201,7 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 raise ValueError('Expected managed CLI reference.')
             payload = assembly_types(data, identity_requests=requested, identity_hierarchy_names=inventory_names,
                                      identity_nominal_properties=nominal_properties, identity_forwarders=resolve_forwarders, identity_indexers=indexers,
-                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions, identity_nested_methods=nested_methods, identity_generic_indexers=generic_indexers)
+                                     identity_qualifier_forwarders=qualifier_ancestry, identity_generic_properties=generic_properties, identity_generic_methods=generic_methods, identity_linq_extensions=linq_extensions, identity_nested_methods=nested_methods, identity_generic_indexers=generic_indexers, identity_constructor_arity=constructor_arity)
         except (OSError, UnicodeError, struct.error, OverflowError, ValueError) as error:
             raise ValueError(f'Cannot decode reference {path.name}: {error}') from error
         identity = payload['assembly']
@@ -269,6 +271,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                     row.update(nested_declaration, NestedMethod=True, NominalParameterIdentity=formal)
                 if kind == 'Method':
                     row['RequiredParameters'] = member['required_parameters']
+                    if member.get('trim_group'):
+                        row.update(TrimGroup=True,TrimGroupSize=member['trim_group'])
                     if 'owner_parameter_slots' in member:
                         row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'], OwnerParameterSlots=member['owner_parameter_slots'])
                     if member.get('linq_extension'):
@@ -281,6 +285,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                         row.update(SelfTypeToken=member['self_type_token'], SelfTypeKind=member['self_type_kind'])
                     if member.get('constructor'):
                         row.update(Constructor=True, NominalParameters=member['nominal_parameters'])
+                        if 'constructor_arity_blockers' in member:
+                            row['ConstructorArityBlockers']=member['constructor_arity_blockers']
                 if forwarding_proof is not None:
                     row.update(forwarding_proof)
                 if kind == 'Property':
@@ -308,6 +314,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                 group_rows.append(row)
             if not group_failed:
                 result['Members'].extend(group_rows)
+    if constructor_arity:
+        result['ConstructorArity'] = True
     if linq_extensions:
         result['LinqExtensions'] = True
     if nominal_properties:

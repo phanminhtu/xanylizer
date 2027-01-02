@@ -20,6 +20,12 @@ def bind_external_scalar_constructor(catalog, reference, argument_types):
                        not isinstance(row.get("NominalParameters"), list)
                        for row in rows):
         return None
+    if any('ConstructorArityBlockers' in row for row in rows):
+        blockers=rows[0].get('ConstructorArityBlockers')
+        if (not blockers or any(row.get('ConstructorArityBlockers')!=blockers for row in rows) or
+                any(not isinstance(b,dict) or type(b.get('Arity')) is not int or
+                    b['Arity']==len(argument_types) for b in blockers)):
+            return None
     matches = [row for row in rows if tuple(row["ParameterTypes"]) == tuple(argument_types)]
     return matches[0] if len(matches) == 1 and matches[0]["NominalParameters"] == [] else None
 

@@ -28,6 +28,10 @@ def bind_external_scalar_method(catalog, reference, name, argument_types, static
     if argument_types is None or any(value not in CLR_TO_SCALAR for value in argument_types):
         return None
     rows = catalog.members(reference, name) if proven_rows is None else proven_rows
+    if (reference,name)==('System.String','Trim') or rows and any(
+            'TrimGroup' in row or 'TrimGroupSize' in row for row in rows):
+        from csharp_external_trim import bind_trim
+        return bind_trim(rows,argument_types,static) if (reference,name)==('System.String','Trim') else None
     if not rows or any(row.get('Kind') != 'Method' or row.get('Attribution') != 'exact' or
                        row.get('RequiredParameters') is not True or
                        row.get('MetadataOwner') != reference or row.get('MetadataName') != name
