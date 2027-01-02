@@ -113,6 +113,9 @@ def validate_indexer(row, catalog):
     """Do not reinterpret an arbitrary parameterized property as an indexer."""
     marked = row.get("Indexer") is True
     generic = row.get("GenericIndexer") is True
+    if "GetterIsPublic" in row:
+        require(row["GetterIsPublic"] is False and row.get("Kind") == "Property" and marked and not generic,
+                "Invalid non-public indexer competitor evidence")
     if row.get("Kind") != "Property":
         require(not marked and not generic, "Indexer flag on non-property target")
         return
@@ -519,7 +522,7 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
         pos, target = position(row, len(oracle_targets))
         key, classification, info = oracle_ids[target]
         valid_op = valid_operation(info, pos[3], oracle=True)
-        if not valid_op:
+        if not valid_op or key in catalog_ids and catalog_ids[key].get("GetterIsPublic") is False:
             classification = "unsupported_operation"
         if key is not None:
             oracle_exact[pos].add(key)
@@ -540,6 +543,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
 
     validate_coanchor_proof(usage, targets)
     emitted = set()
+    nonpublic_indexer_arities = {(r["MetadataOwner"],r["MetadataName"],len(r["ParameterTypes"]))
+                                for r in catalog_ids.values() if r.get("GetterIsPublic") is False}
     raw_usage = rows(usage, "Positions")
     for row in raw_usage:
         pos, target = position(row, len(target_ids))
@@ -550,6 +555,8 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
                 "Python constructor emission uses unsupported nominal parameter")
         if catalog_ids[key].get("Indexer") is True:
             indexed=catalog_ids[key]
+            require((indexed["MetadataOwner"],indexed["MetadataName"],len(indexed["ParameterTypes"]))
+                    not in nonpublic_indexer_arities, "Python emitted an indexer with a same-arity non-public competitor")
             if indexed.get("GenericIndexer") is True:
                 # A VAR formal may be a scalar only after closed receiver
                 # substitution, proven by the bounded producer; retain the

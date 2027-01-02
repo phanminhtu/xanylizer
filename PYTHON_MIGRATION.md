@@ -1592,3 +1592,5 @@ Read-only named preview may now prove a local, a source string getter, or a stri
 B49 extends opt-in external exact proof for static getters, ordinary static-field scalar calls, bounded scalar index keys, and exact declared own-source closed List returns. Indexed named argument preview accepts exact scalar source getters and ordinary own fields; Roslyn remains required for apply validation. Default engine unchanged. Full external coverage remains incomplete.
 
 B50 candidate extends strict framework facade resolution using a unique versioned definition and independent exact netstandard witness, explicit source-value chains, nonshadowed loop receivers, and uniquely proved small integral widening. Actual STAR comparison required before merging or stating new coverage. Default Roslyn and validation unchanged.
+
+B51 candidate adds the exact explicit CLR interface-cast receiver shape and non-public indexer competitor identity evidence. Actual STAR gate still required; no default engine or edit validation change.

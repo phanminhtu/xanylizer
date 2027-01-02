@@ -156,6 +156,9 @@ def _validate_type_identity(row,refs):
 
 def _member(row):
     key=identity(row)
+    if 'GetterIsPublic' in row and (row['GetterIsPublic'] is not False or row['Kind'] != 'Property' or
+            row.get('Indexer') is not True or row.get('GenericIndexer') is True):
+        raise ValueError('Invalid non-public indexer competitor evidence.')
     if any(k in row for k in ('LinqExtension','PredicateArity','ProjectionArity','GenericArity','IsExtension')):
         from csharp_external_linq_binding import exact_where_row, exact_select_row
         if (not (exact_where_row(row) or exact_select_row(row)) or any(k in row for k in (
@@ -516,7 +519,9 @@ class ExternalUsageCollector:
                   if constructor else operation=='Invocation' if row['Kind']=='Method'
                   else operation in ('Read','Write','ReadWrite'))
         if row.get('Indexer') is True and (self.catalog.get('Indexers') is not True or
-                row['MetadataName']!='Item' or row['NominalParameters']):
+                row['MetadataName']!='Item' or row['NominalParameters'] or
+                any(r.get('GetterIsPublic') is False and len(r['ParameterTypes']) == len(row['ParameterTypes'])
+                    for r in self._groups.get((row['MetadataOwner'], row['MetadataName']), ()))):
             raise ValueError('Unsupported indexer usage proof.')
         if (operation not in OPS or not expected or
                 operation in ('Write','ReadWrite') and not row.get('SetterIsPublic')):

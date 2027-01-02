@@ -837,7 +837,10 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                     claimed.add(row)
                     return flags
                 getter_flags = accessor(getter, 'get_', result, args)
-                if getter_flags is None or getter_flags & 7 != 6:
+                # Exact non-public ordinary getters are competitors only.
+                # Generic indexer visibility behavior remains unchanged.
+                if (getter_flags is None or not 1 <= (getter_flags & 7) <= 6 or
+                        generic_arity is not None and getter_flags & 7 != 6):
                     return None
                 setter_public = None
                 if setter is not None:
@@ -852,6 +855,8 @@ def assembly_types(data, member_names=(), extension_methods=None, identity_reque
                           'metadata_token':0x17000000 | prop,'getter_token':0x06000000 | getter,
                           'setter_token':(0x06000000 | setter) if setter is not None else None,
                           'setter_public':setter_public}
+                if getter_flags & 7 != 6:
+                    member['getter_public'] = False
                 if generic_arity is not None:
                     # Exact indexed property identity on the owner TypeDef;
                     # original VAR parameter/return slots are preserved.

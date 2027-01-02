@@ -175,6 +175,33 @@ class ExternalComparisonTest(unittest.TestCase):
         bad=copy.deepcopy(usage);bad["Catalog"]["Indexers"]=False
         with self.assertRaises(ValueError):compare(oracle,bad)
 
+    def test_nonpublic_indexer_competitor_never_emitted(self):
+        oracle,usage,pos=fixture()
+        base=usage["Catalog"]["Members"][2]
+        public=dict(base, MetadataName="Item", MetadataToken=0x17000009,
+                    DocumentationId="P:Example.Type.Item(System.Int32)", ParameterTypes=["System.Int32"],
+                    Indexer=True,RequiredParameters=True,NominalParameters=[],GetterMetadataToken=0x06000010,
+                    SetterMetadataToken=0x06000011)
+        hidden=dict(public,MetadataToken=0x1700000a,GetterIsPublic=False,
+                    DocumentationId="P:Example.Type.Item(System.String,System.String)",
+                    ParameterTypes=["System.String","System.String"],GetterMetadataToken=0x06000012,
+                    SetterMetadataToken=0x06000013)
+        oracle_ref=oracle["Targets"][0]["DefiningReference"]
+        oracle["Targets"] += [dict(row,DefiningReference=oracle_ref,Attribution="exact_definition_reference")
+                              for row in (public,hidden)]
+        oracle["Positions"] += [pos(9,len(oracle["Targets"])-2,"ReadWrite"),pos(10,len(oracle["Targets"])-1,"Read")]
+        usage["Catalog"]["Indexers"]=True
+        usage["Catalog"]["Members"] += [public,hidden]
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        usage["Positions"].append(pos(9,len(usage["Targets"])-2,"ReadWrite"))
+        result=compare(oracle,usage)
+        self.assertEqual(result["matched"],3)
+        bad=copy.deepcopy(usage);bad["Positions"].append(pos(10,len(bad["Targets"])-1,"Read"))
+        with self.assertRaises(ValueError):compare(oracle,bad)
+        hidden.update(ParameterTypes=["System.String"],DocumentationId="P:Example.Type.Item(System.String)")
+        usage["Targets"]=list(usage["Catalog"]["Members"])
+        with self.assertRaises(ValueError):compare(oracle,usage)
+
     def test_nested_indexer_metadata_owner_and_documentation_id(self):
         oracle,usage,pos=fixture()
         base=usage["Catalog"]["Members"][2]

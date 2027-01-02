@@ -154,6 +154,35 @@ class ExternalUsageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_sidecar(changed)
 
+    def test_nonpublic_indexer_competitor_is_not_usable(self):
+        catalog=copy.deepcopy(self.collector.catalog)
+        row=copy.deepcopy(next(r for r in catalog['Members'] if r['Kind']=='Property'))
+        row.update(MetadataName='Item',MetadataToken=0x1700abc1,
+                   DocumentationId='P:Example.Thing.Item(System.Int32)',
+                   ParameterTypes=['System.Int32'],Indexer=True,
+                   RequiredParameters=True,NominalParameters=[])
+        hidden=dict(row,MetadataToken=0x1700abc2,GetterIsPublic=False,
+                    DocumentationId='P:Example.Thing.Item(System.String,System.String)',
+                    ParameterTypes=['System.String','System.String'])
+        catalog['Members'] += [row,hidden]
+        catalog['Indexers']=True
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        collector.add(row,'Case.cs',1,1,'Read')
+        with self.assertRaises(ValueError):
+            collector.add(hidden,'Case.cs',1,2,'Read')
+        report=self.finish(collector)
+        changed=copy.deepcopy(report)
+        changed['Positions'][0]['TargetId']=len(catalog['Members'])-1
+        with self.assertRaises(ValueError):
+            validate_sidecar(changed)
+        hidden.update(ParameterTypes=['System.String'],DocumentationId='P:Example.Thing.Item(System.String)')
+        collector=ExternalUsageCollector(catalog,self.collector._evidence)
+        with self.assertRaises(ValueError):
+            collector.add(row,'Case.cs',1,1,'Read')
+        hidden['GetterIsPublic']=True
+        with self.assertRaises(ValueError):
+            ExternalUsageCollector(catalog,self.collector._evidence)
+
     def test_nested_indexer_coanchors_require_real_ast_chain_and_exact_serialized_edges(self):
         from csharp_syntax import parse_source
         catalog=copy.deepcopy(self.collector.catalog)

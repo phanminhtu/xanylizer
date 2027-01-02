@@ -292,6 +292,8 @@ def external_member_catalog(items, project, requests, inheritance_names=(), nomi
                         row.update(GenericOwnerArity=member['generic_owner_arity'], DeclaringTypeToken=member['declaring_type_token'])
                     if member.get('indexer'):
                         row.update(Indexer=True, RequiredParameters=True, NominalParameters=member['nominal_parameters'])
+                        if member.get('getter_public') is False:
+                            row['GetterIsPublic'] = False
                         if member.get('generic_indexer'):
                             row.update(GenericIndexer=True, OwnerParameterSlots=member['owner_parameter_slots'], OwnerReturnSlot=member['owner_return_slot'])
                     if 'nominal_return' in member:

@@ -40,6 +40,17 @@ class IndexerTests(unittest.TestCase):
         self.assertIsNotNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'Read'))
         self.assertIsNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'Write'))
         self.assertIsNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'ReadWrite'))
+    def test_nonpublic_competitors_block_same_arity_only(self):
+        hidden=member('Example.Map',0x17000004,['System.String','System.String'])
+        hidden['GetterIsPublic']=False
+        self.catalog.catalog['Members'].append(hidden)
+        self.assertEqual(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'Read')['MetadataToken'],0x17000001)
+        self.assertIsNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.String','System.String'],'Read'))
+        hidden['ParameterTypes']=['System.Int64']
+        self.assertIsNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'Read'))
+        hidden['GetterIsPublic']=True
+        self.assertIsNone(bind_external_scalar_indexer(self.catalog,'Example.Map',['System.Int32'],'Read'))
+
     def test_incomplete_or_ambiguous_group(self):
         for field,value in (('Indexer',False),('RequiredParameters',False),('Attribution','candidate'),('IsStatic',True)):
             bad=deepcopy(self.catalog);bad.catalog['Members'][2][field]=value

@@ -25,6 +25,12 @@ def bind_external_scalar_indexer(catalog, reference, argument_types, operation):
                           r.get('RequiredParameters') is not True or not isinstance(r.get('NominalParameters'), list)
                           for r in members):
         return None
+    # Non-public getter remains in complete group. Without accessibility
+    # proof, any same-arity non-public competitor blocks selection.
+    # Different required arities cannot be applicable.
+    if any('GetterIsPublic' in r and (r['GetterIsPublic'] is not False or
+            len(r['ParameterTypes']) == len(argument_types)) for r in members):
+        return None
     matches = [r for r in members if tuple(r['ParameterTypes']) == tuple(argument_types)]
     if len(matches) != 1 or matches[0]['NominalParameters']:
         return None

@@ -152,3 +152,6 @@ Optional `--trace-positions` (max 16 exact file/line/column anchors) and `--trac
 - Ordinary non-shadowing `for`/`foreach` bodies retain existing exact lexical external receivers; opaque loop headers, shadowed locals, unsupported scopes and captures still abstain.
 - An exact explicit selected, nonstatic source field/property on a complete declared source-class inventory can supply its declared external CLR result for a property chain; no opaque or competing declarations.
 - Unique ordinary static method groups permit exact byte/sbyte/short/ushort widening to int only when no competing same-arity member exists. Identity overloads remain preferred; no general conversion or overload guessing.
+
+- An explicitly qualified CLR interface cast on a proven ordinary reference operand can bind a unique public direct zero-argument void interface method; no inherited interface, unknown operand, dynamic type, or competing overload is inferred.
+- Exact ordinary non-public indexer metadata is retained only as competitor evidence. Same required arity blocks selection; a provably disjoint required arity does not block a public exact match. Non-public getter edges are never emitted, and the comparator independently rejects same-arity competitor emissions.

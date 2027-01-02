@@ -133,7 +133,7 @@ def record_qualifier_namespaces(bindings, node, raw, codec):
         value=value.rpartition('.')[0]
 
 
-def qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog):
+def qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog,*,type_position=False):
     """An ordinary all-namespace CLR qualifier with complete root absence."""
     text=raw[node.start_byte:node.end_byte].decode(codec)
     if (not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+',text,flags=re.ASCII) or
@@ -147,6 +147,8 @@ def qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog):
     # Every proper segment must be a namespace, not a nested/opaque type.
     segments=text.split('.')
     root_name=segments[0]
+    if type_position and any(c.type=='type_parameter_list' for c in method.named_children):
+        return None
     namespaces=bindings.namespaces|bindings.external_qualifier_namespaces
     if root_name in bindings.simple_type_names or root_name in bindings.global_aliases:
         return None
@@ -179,8 +181,8 @@ def qualified_static_type(node,method,owner,raw,codec,bindings,aliases,catalog):
            imported+'.'+root_name in bindings.external_types for imported in imports):
         return None
     root=node
-    while root.type=='member_access_expression':
-        root=root.child_by_field_name('expression')
+    while root.type==('qualified_name' if type_position else 'member_access_expression'):
+        root=root.child_by_field_name('qualifier' if type_position else 'expression')
         if not root:
             return None
     if root.type!='identifier' or raw[root.start_byte:root.end_byte].decode(codec)!=root_name:
@@ -351,6 +353,79 @@ def static_field_invocation(node, field, owner, raw, codec, bindings, aliases, c
                                        static=True)
 
 
+def bind_explicit_interface_cast(node, receiver, spelling, method, owner, raw, codec, bindings, aliases, catalog):
+    """Bind a zero-argument direct instance method on a non-inherited CLI
+    interface explicitly named by a cast. Never infer the concrete receiver."""
+    if not method or method.type not in ('method_declaration','constructor_declaration') or method.has_error:
+        return None
+    def unparenthesized(value):
+        depth=0
+        while value and value.type=='parenthesized_expression' and depth<16:
+            children=[c for c in value.named_children if c.type!='comment']
+            if len(children)!=1:
+                return None
+            value=children[0]
+            depth+=1
+        return value
+    cast=unparenthesized(receiver)
+    if not cast or cast.type!='cast_expression' or cast.has_error:
+        return None
+    kind=cast.child_by_field_name('type')
+    operand=unparenthesized(cast.child_by_field_name('value'))
+    if not kind or kind.type!='qualified_name' or not operand or operand.has_error:
+        return None
+    if operand.type=='member_access_expression':
+        instance=operand.child_by_field_name('expression')
+        member=operand.child_by_field_name('name')
+        if not instance or instance.type!='this' or not member or member.type!='identifier':
+            return None
+        from csharp_receiver_binding import static_scope
+        if static_scope(method,raw,codec):
+            return None
+    elif operand.type!='identifier':
+        return None
+    # An explicitly typed cast is independent of runtime conversion.
+    # Still demand an ordinary declared reference operand, not dynamic,
+    # arbitrary expressions, or an unknown/invalid receiver shape.
+    proof=bindings.receiver(operand,method,owner,raw,codec,aliases)
+    reference=bindings.receiver_reference(proof,owner) if proof and proof[0] in ('type','member') else None
+    if reference is None and operand.type=='member_access_expression':
+        value=bindings.linq_source_member_value(operand,method,owner,raw,codec,aliases)
+        if value=='object':
+            reference=owner,'#object'
+        elif value and value.startswith(('@global::','@external::')):
+            reference=owner,value[1:]
+    if not reference or not (reference[1]=='#object' or bindings.reference_type('@'+reference[1]) or
+            bindings.kinds.get(bindings.resolve(reference)) in ('class','interface','record')):
+        return None
+    text=raw[kind.start_byte:kind.end_byte].decode(codec)
+    if re.fullmatch(r'global::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+',text,flags=re.ASCII):
+        target=text[8:]
+        namespaces=bindings.namespaces|getattr(bindings,'external_qualifier_namespaces',set())
+        parts=target.split('.')
+        for i in range(1,len(parts)):
+            prefix='.'.join(parts[:i])
+            if (prefix not in namespaces or prefix in bindings.types or prefix in bindings.external_types or
+                    prefix in bindings.qualified_types):
+                return None
+        if target in namespaces or target in bindings.qualified_types:
+            return None
+    else:
+        target=qualified_static_type(kind,method,owner,raw,codec,bindings,aliases,catalog,type_position=True)
+    if not target or target in bindings.types:
+        return None
+    info=bindings.external_types.get(target)
+    if not info or info[0]!='interface' or info[1]!=():
+        return None
+    args=positional_literal_arguments(node,raw,codec)
+    if args is None or args:
+        return None
+    rows=catalog.members(target,spelling)
+    if len(rows)!=1 or rows[0].get('ReturnType')!='System.Void':
+        return None
+    return bind_external_scalar_method(catalog,target,spelling,(),static=False,proven_rows=rows)
+
+
 def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases, catalog):
     """Return an exact catalog row for an ordinary explicitly typed call."""
     from csharp_external_property_binding import declared_external_receiver
@@ -370,6 +445,10 @@ def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases,
     if not receiver or not name or name.type != 'identifier':
         return None
     spelling = raw[name.start_byte:name.end_byte].decode(codec).removeprefix('@')
+    if receiver.type=='parenthesized_expression':
+        selected=bind_explicit_interface_cast(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
+        if selected:
+            return selected
     if not implicit_this and getattr(catalog,'catalog',{}).get('NestedMethods') is True:
         from csharp_external_nested_method import bind_external_nested_invocation
         nested=bind_external_nested_invocation(node,receiver,spelling,method,owner,raw,codec,bindings,aliases,catalog)
