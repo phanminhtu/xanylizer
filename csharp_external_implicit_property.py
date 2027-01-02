@@ -17,11 +17,11 @@ def implicit_property_receiver_shape(node):
 
 
 def implicit_property_public_anchor(node):
-    """Publish only a distinct property anchor; coanchored indexers stay internal."""
+    """Only directly shared indexer starts can serialize a getter coanchor."""
     if not implicit_property_receiver_shape(node):
         return False
     if node.parent.type == 'element_access_expression':
-        return False  # The current sidecar admits only indexer/indexer coanchors.
+        return True
     current=node.parent
     while current and current.start_byte==node.start_byte:
         if current.type=='element_access_expression':

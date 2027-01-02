@@ -45,7 +45,8 @@ def _validation_engine():
     # the complete sidecar, including the intentionally removed graphs.
     digest=hashlib.sha256(LOOKUP_FORMAT.encode())
     for name in ('csharp_external_query.py','csharp_external_usage.py','csharp_external_catalog.py',
-                 'csharp_external_inherited.py','csharp_external_linq_binding.py','csharp_external_trim.py'):
+                 'csharp_external_inherited.py','csharp_external_linq_binding.py','csharp_external_trim.py',
+                 'csharp_external_property_binding.py'):
         digest.update(name.encode())
         digest.update(Path(__file__).with_name(name).read_bytes())
     return digest.hexdigest()

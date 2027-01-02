@@ -47,14 +47,20 @@ def evaluate_project(project, configuration=None, framework=None, compiler_input
     return json.dumps(data, ensure_ascii=False)
 
 
-def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False, model_cache=None, request_hints=None):
+def index_project(project=None, evaluated=None, configuration=None, framework=None, replace=False, compiler_inputs=False, model_cache=None, request_hints=None, evaluated_seal=None):
     project = project_path(project)
     if project.suffix.lower() != '.csproj':
         raise ValueError('The Python C# engine requires a .csproj project.')
     if evaluated:
         if configuration or framework or compiler_inputs:
             raise ValueError('Configuration and framework must be set in the supplied MSBuild export.')
-        return build_index(project, evaluated, replace, model_cache,request_hints=request_hints)
+        guard=None
+        if evaluated_seal is not None:
+            from csharp_evaluated_seal import EvaluatedSeal
+            guard=EvaluatedSeal(project,evaluated,evaluated_seal)
+        return build_index(project, evaluated, replace, model_cache,request_hints=request_hints,evaluated_guard=guard)
+    if evaluated_seal is not None:
+        raise ValueError('Evaluated seal reuse requires the original --evaluated export.')
     if request_hints is not None:
         raise ValueError('Receiver request hints require a reusable --evaluated export.')
     evidence = evaluate_project(project, configuration, framework, compiler_inputs)
@@ -76,6 +82,7 @@ def main():
     parser.add_argument('--replace', action='store_true')
     parser.add_argument('--model-cache', type=Path, help='Persistent syntax declaration and CLR metadata cache')
     parser.add_argument('--receiver-hints', type=Path,help='Advisory external receiver groups in a new sidecar; requires --evaluated')
+    parser.add_argument('--evaluated-seal',type=Path,help='Reuse a verified explicit static graph, without MSBuild or fresh compiler claim')
     args = parser.parse_args()
     try:
         hints={} if args.receiver_hints is not None else None
@@ -86,8 +93,10 @@ def main():
                     sidecar.resolve().is_relative_to(output)):
                 raise ValueError('Receiver hints must be a new file outside the V2 directory.')
         path = index_project(args.project, args.evaluated, args.configuration, args.framework, args.replace,
-                             args.compiler_inputs, args.model_cache,request_hints=hints)
+                             args.compiler_inputs, args.model_cache,request_hints=hints,evaluated_seal=args.evaluated_seal)
         result = {'index': str(path), 'engine': 'PythonTreeSitter', 'analysis_level': 'Syntax', 'complete': False}
+        if args.evaluated_seal is not None:
+            result['evaluated_graph_reuse']=json.loads(path.read_bytes())['EvaluatedGraphReuse']
         if hints is not None:
             with sidecar.open('x',encoding='utf-8') as stream:
                 json.dump(hints,stream,sort_keys=True,separators=(',',':'))

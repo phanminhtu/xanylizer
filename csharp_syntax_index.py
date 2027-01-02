@@ -1024,9 +1024,16 @@ def validate_previous(output, project, root):
         raise ValueError('Previous index contains unrecognized files.')
 
 
-def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None, designer_inventory=None, request_hints=None):
+def build_index(project, evaluated, replace=False, model_cache=None, external_usage=None, designer_inventory=None, request_hints=None, evaluated_guard=None):
     if request_hints is not None and not isinstance(request_hints,dict):
         raise ValueError('Receiver request hints require an optional dictionary sink.')
+    if evaluated_guard is not None:
+        from csharp_evaluated_seal import EvaluatedSeal
+        if (not isinstance(evaluated_guard,EvaluatedSeal) or
+                evaluated_guard.project!=Path(project).resolve() or evaluated_guard.evaluated!=Path(evaluated).resolve()):
+            raise ValueError('Evaluated graph seal belongs to a different project/export.')
+        if external_usage is not None or designer_inventory is not None:
+            raise ValueError('Evaluated graph seal applies only to source V2 indexing.')
     if designer_inventory is not None:
         if replace or model_cache is not None or external_usage is not None or request_hints is not None:
             raise ValueError('Designer inventory is a separate read-only pass.')
@@ -1047,13 +1054,13 @@ def build_index(project, evaluated, replace=False, model_cache=None, external_us
         with PersistentFileModels(model_cache, project) as persistent:
             return _build_index(project, evaluated, persistent=persistent, external_usage=external_usage)
     if model_cache is None:
-        return _build_index(project, evaluated, replace, request_hints=request_hints)
+        return _build_index(project, evaluated, replace, request_hints=request_hints,evaluated_guard=evaluated_guard)
     from csharp_file_model_cache import PersistentFileModels
     with PersistentFileModels(model_cache, project) as persistent:
-        return _build_index(project, evaluated, replace, persistent, request_hints=request_hints)
+        return _build_index(project, evaluated, replace, persistent, request_hints=request_hints,evaluated_guard=evaluated_guard)
 
 
-def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None, designer_inventory=None, request_hints=None):
+def _build_index(project, evaluated, replace=False, persistent=None, external_usage=None, designer_inventory=None, request_hints=None, evaluated_guard=None):
     project = Path(project).resolve()
     root = project.parent
     output = root / 'analysis-out' / 'python-syntax'
@@ -5601,6 +5608,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
             **({'PythonFileModelCache': persistent.stats()} if persistent is not None else {}),
             **({'PythonAssemblyMetadataCache': metadata_cache.stats()} if metadata_cache is not None else {}),
             'CompileListVerified': False,
+            **({'EvaluatedGraphReuse':{'Profile':evaluated_guard.proof['Profile'],
+                                      'SealSha256':evaluated_guard.seal_hash,'FreshCompilerClaim':False}}
+               if evaluated_guard is not None else {}),
             'Kinds': ['SyntaxInvocation', 'SyntaxRead', 'SyntaxWrite', 'SyntaxReadWrite'],
             'Flags': {}, 'SymbolKinds': dict(counts), 'FileCount': len(sources),
             'SymbolCount': sum(counts.values()), 'ReferenceCount': reference_count, 'Types': entries,
@@ -5622,6 +5632,8 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
         with lock.open('x') as handle:
             handle.write(str(os.getpid()))
         try:
+            if evaluated_guard is not None:
+                evaluated_guard(sources,reference_hashes,evidence['sha256'])
             if output.is_symlink() or output.parent.is_symlink():
                 raise ValueError('Refusing linked output directory.')
             if output.exists():

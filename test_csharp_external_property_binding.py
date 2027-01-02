@@ -133,6 +133,23 @@ class ExternalPropertyTests(unittest.TestCase):
         } } }"""
         self.assertFalse(collect(raw, types, Catalog(catalog)))
 
+    def test_exact_ordinary_declaration_pattern_receiver(self):
+        types,catalog=self.metadata()
+        raw=b"""namespace Sample { class C {
+            void Run(object value) {
+                if (value is Example.Thing first && first.Size>0) { _=first.Size; }
+                if (value==null || !(value is Example.Thing last)) return;
+                _=last.Size;
+                System.Action callback=()=>{ _=last.Size; };
+            }
+            void Negative(object value) {
+                if (!(value is Example.Thing hidden)) { _=hidden.Size; }
+                if (value is Example.Thing maybe || true) { _=maybe.Size; }
+            }
+        } }"""
+        rows=collect(raw,types,Catalog(catalog))
+        self.assertEqual([(line,op) for line,_,_,op in rows],[(3,'Read'),(3,'Read'),(5,'Read')])
+
     def test_catalog_kind_visibility_and_operation_gate(self):
         types, catalog = self.metadata()
         raw = b'''namespace Sample { class C {

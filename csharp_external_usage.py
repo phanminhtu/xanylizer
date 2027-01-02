@@ -645,7 +645,7 @@ class ExternalUsageCollector:
             child=cur.child_by_field_name('expression')
             if child is None or child.start_byte!=node.start_byte or child.end_byte>=cur.end_byte:
                 break
-            if child.type=='element_access_expression':
+            if child.type=='element_access_expression' or (cur.type=='element_access_expression' and child.type=='identifier'):
                 nested.add(child.end_byte)
             cur=child
         from csharp_syntax import source_position
@@ -671,6 +671,45 @@ class ExternalUsageCollector:
         allowed=set(anchors) | {record}
         self._record_target(target,file,line,column,operation,_allowed=allowed)
         anchors[record]=(node.end_byte,nested,end)
+
+    def _add_implicit_indexer_getter(self,row,file,node,raw,codec):
+        """Publish a direct nominal getter sharing the exact indexer start.
+
+        The traversal observes enclosing indexers first. Only an already
+        proved direct indexer with the exact returned TypeDef can coanchor.
+        The getter is independently bound; no fabricated coordinate permits
+        otherwise conflicting targets.
+        """
+        from csharp_syntax import source_position
+        from csharp_external_property_binding import exact_receiver_reference
+        if node.type!='identifier' or not node.parent or node.parent.type!='element_access_expression' or node.parent.child_by_field_name('expression')!=node:
+            raise ValueError('Invalid implicit getter anchor.')
+        at=source_position(raw,node,codec,file)
+        coordinate=(file,at['line'],at['column'])
+        prior=self._coordinates.get(coordinate,set())
+        if not prior:
+            self.add(row,file,at['line'],at['column'],'Read')
+            return
+        anchors=self._indexer_ast.get(coordinate,{})
+        identity_row=row.get('ReturnTypeIdentity')
+        if not isinstance(identity_row,dict):
+            return  # No exact nominal direct receiver proof.
+        direct=[record for record in prior if record in anchors and anchors[record][0]==node.parent.end_byte and
+                node.end_byte in anchors[record][1] and self._targets[record[1]].get('Indexer') is True and
+                exact_receiver_reference(self._targets[record[1]],identity_row)]
+        if len(direct)!=1 or any(record not in anchors or node.end_byte not in anchors[record][1] for record in prior):
+            return  # Only the direct, proven same-start chain can coanchor.
+        target=self._ids.get(identity(row))
+        if target is None or row!=self._targets[target] or row.get('Indexer') is True or row.get('Kind')!='Property' or row.get('IsStatic') is not False:
+            raise ValueError('Usage is not an exact implicit getter row.')
+        record=('Read',target)
+        point=node.end_point
+        prefix=raw[node.end_byte-point.column:node.end_byte].decode(codec)
+        if point.row==0:
+            prefix=prefix.removeprefix('\ufeff')
+        end=(point.row+1,len(prefix.encode('utf-16-le'))//2+1)
+        self._record_target(target,file,at['line'],at['column'],'Read',_allowed=set(anchors)|{record})
+        anchors[record]=(node.end_byte,set(),end)
 
     def _indexer_coanchors(self):
         result=[]
@@ -730,6 +769,8 @@ class ExternalUsageCollector:
         if row is not None:
             if kind=='Indexer':
                 self._add_indexer(row,file,operation,node,raw,codec)
+            elif kind=='Property' and node.type=='identifier' and node.parent and node.parent.type=='element_access_expression':
+                self._add_implicit_indexer_getter(row,file,node,raw,codec)
             else:
                 at=source_position(raw,name,codec,file)
                 self.add(row,file,at['line'],at['column'],operation)
@@ -874,8 +915,21 @@ def _validate_indexer_coanchors(data,collector,files):
                 raise ValueError('Invalid nested indexer span.')
             target=span['TargetId']
             row=collector._targets[target]
-            if (target in targets or row.get('Indexer') is not True or row.get('MetadataName')!='Item' or
-                    row.get('NominalParameters')!=[]):
+            if target in targets:
+                raise ValueError('Coanchor evidence must identify distinct exact targets.')
+            if row.get('Indexer') is not True:
+                from csharp_external_property_binding import exact_receiver_reference
+                identity_row=row.get('ReturnTypeIdentity')
+                following=entry['Spans'][1] if span_index==0 else None
+                next_id=following.get('TargetId') if isinstance(following,dict) else None
+                next_row=collector._targets[next_id] if type(next_id) is int and 0<=next_id<len(collector._targets) else None
+                width=len(row.get('MetadataName','').encode('utf-16-le'))//2
+                if (span_index!=0 or row.get('Kind')!='Property' or row.get('IsStatic') is not False or
+                        row.get('ParameterTypes')!=[] or span['Operation']!='Read' or not isinstance(identity_row,dict) or
+                        span['EndLine']!=entry['Line'] or span['EndColumn']-entry['Column'] not in (width,width+1) or
+                        not next_row or next_row.get('Indexer') is not True or not exact_receiver_reference(next_row,identity_row)):
+                    raise ValueError('Invalid exact direct getter/indexer coanchor identity.')
+            elif row.get('MetadataName')!='Item' or row.get('NominalParameters')!=[]:
                 raise ValueError('Coanchor evidence must identify distinct exact scalar indexers.')
             targets.add(target)
             records.add((span['Operation'],target))
