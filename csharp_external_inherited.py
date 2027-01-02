@@ -133,7 +133,7 @@ def qualifier_ancestry_absent(graph, actual, name, source_types=()):
 class ExternalPropertyHierarchy:
     """Resolve only requested exact declarations through a proved base chain."""
 
-    def __init__(self, catalog):
+    def __init__(self, catalog, *, _validated=False):
         self.catalog = catalog
         self.hierarchy = catalog.get('Hierarchy')
         if not isinstance(self.hierarchy, dict) or self.hierarchy.get('Format') != 'ExternalClassHierarchy/v1':
@@ -146,7 +146,7 @@ class ExternalPropertyHierarchy:
             ref = row.get('DefiningReference', {})
             if not ref.get('EmbedInteropTypes') and 'global' in ref.get('Aliases', ()):
                 self.references.add((row.get('AssemblyIdentity'), row.get('ModuleMvid'), ref.get('Sha256')))
-
+        self._blocked = frozenset(self.hierarchy['BlockedOwners']) | frozenset(self.hierarchy['ForwardedOwners']) if _validated and self.hierarchy else None
     def declaring_group(self, actual, name, source_types=()):
         h = self.hierarchy
         if (not h or not isinstance(actual, str) or not (OWNER.fullmatch(actual) or self.catalog.get('NominalProperties') is True and NESTED_OWNER.fullmatch(actual)) or
@@ -156,7 +156,7 @@ class ExternalPropertyHierarchy:
         current, seen = actual, set()
         previous = None
         while current not in seen and len(seen) < 64:
-            if current in source_types or current.replace('+','.') in source_types or current in h.get('BlockedOwners', ()) or current in h.get('ForwardedOwners', ()):
+            if current in source_types or current.replace('+','.') in source_types or (current in self._blocked if self._blocked is not None else current in h.get('BlockedOwners', ()) or current in h.get('ForwardedOwners', ())):
                 return None
             seen.add(current)
             owner = h['Owners'].get(current)

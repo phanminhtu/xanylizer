@@ -338,7 +338,7 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
     property_cache,property_anchors={},{}
     def exact_source_property(member, owner, caller, declared_kind):
         # Require the already-selected exact read on both index shards,
-        # then prove the declared public, nonstatic string getter at the
+        # then prove the declared public, nonstatic scalar getter at the
         # exact source anchor. The indexed candidate alone is insufficient.
         refs=references(owner,member,'SyntaxRead')
         if len(refs)!=1:
@@ -388,11 +388,11 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     getters=[n for n in accessors.named_children if n.type=='accessor_declaration' and
                              text(n.child_by_field_name('name'),source,encoding)=='get'] if accessors else []
                     modifiers={text(c,source,encoding) for c in prop.named_children if c.type=='modifier'}
-                    if (anchor and kind and kind.type=='predefined_type' and text(kind,source,encoding)=='string' and
+                    if (anchor and kind and kind.type=='predefined_type' and text(kind,source,encoding) in SCALAR_TYPES and
                             'public' in modifiers and not modifiers&{'static','override','abstract','extern'} and
                             len(getters)==1 and not any(c.type=='modifier' for c in getters[0].named_children) and
                             not any(c.type=='explicit_interface_specifier' for c in prop.named_children)):
-                        result='string'
+                        result=text(kind,source,encoding)
         property_cache[target_id]=result
         return result
 
@@ -495,10 +495,55 @@ def indexed_named_preview(project, evaluated, file, index_path, root=None, diff=
                     return None,None
                 permitted_locals.add(local[2].id)
                 return local[:2]
+            def own_field_kind(node):
+                # A plain, exact own field in a complete nonpartial caller.
+                # Never reinterpret an unresolved local, parameter, or inherited field.
+                name=text(node).removeprefix('@')
+                names=local_names(method,raw,codec)
+                if (names is None or name in names or name in parameters or
+                        any(c.type=='base_list' or c.type=='modifier' and text(c)=='partial'
+                            for c in caller.named_children)):
+                    return None
+                decls=index.query('symbol',caller_anchor[1],detail=True,limit=0)
+                if len(decls)!=1 or len(decls[0].get('declarations',[]))!=1:
+                    return None
+                body=caller.child_by_field_name('body')
+                matches=[]
+                for row in body.named_children if body else ():
+                    if row.type!='field_declaration':
+                        continue
+                    for variable in nodes(row):
+                        if (variable.type=='variable_declarator' and
+                                text(variable.child_by_field_name('name')).removeprefix('@')==name and
+                                variable.parent and variable.parent.parent==row and
+                                variable.parent.type=='variable_declaration'):
+                            matches.append((row,variable))
+                if len(matches)!=1:
+                    return None
+                field,variable=matches[0]
+                k=variable.parent.child_by_field_name('type')
+                modifiers={text(c) for c in field.named_children if c.type=='modifier'}
+                if (not k or k.type!='predefined_type' or text(k) not in SCALAR_TYPES or
+                        modifiers-{'private','readonly','static','volatile'} or
+                        static_caller and 'static' not in modifiers):
+                    return None
+                refs=references(caller_owner,node,'SyntaxRead')
+                if len(refs)!=1 or (refs[0].get('symbol') or {}).get('kind')!='Field' or (
+                        refs[0].get('symbol') or {}).get('type')!=caller_owner:
+                    return None
+                field_id=refs[0]['symbol'].get('id')
+                # For same-owner references, compare the selected source id
+                # against the exact field name declaration at this position.
+                line,col=position(variable.child_by_field_name('name'),raw,codec,relative)
+                anchors=[r for r in index.at(caller_owner,relative,line,col,limit=0)['items']
+                         if r.get('relation')=='declaration' and (r.get('symbol') or {}).get('kind')=='Field']
+                if (len(anchors)!=1 or not field_id or anchors[0]['symbol'].get('id')!=field_id):
+                    return None
+                return text(k)
             def argument_kind(node):
                 if node.type=='identifier':
                     value,kind=lexical_kind(node)
-                    return value if kind and kind.type=='predefined_type' else None
+                    return value if kind and kind.type=='predefined_type' else own_field_kind(node) if not kind else None
                 if node.type=='binary_expression' and text(node.child_by_field_name('operator'))=='+':
                     left,right=node.child_by_field_name('left'),node.child_by_field_name('right')
                     # Only two independently proved strings: no object,

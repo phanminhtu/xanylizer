@@ -94,6 +94,28 @@ class ExternalSourcePropertyTests(unittest.TestCase):
         self.assertEqual(resolve('private void field() {}', parent_extra='protected Child field;'),[None])
         self.assertEqual(resolve('Child field;',parent_extra='protected Child field;'),[None])
 
+    def test_documentation_comments_are_not_declarations_or_shadow_proofs(self):
+        bound=self.bindings()
+        self.record(bound,'Demo.Parent',"""class Parent : Widget {
+            /// <summary>Parent method.</summary>
+            void Other() {}
+        }""")
+        self.record(bound,'Demo.Child',"""partial class Child {
+            /// <summary>Designer field.</summary>
+            Child field;
+        }""")
+        bound.scalar_members[('Demo.Child','field')]=('@global::Demo.Child',False,True,True,False,False)
+        self.assertEqual(self.uses(bound,"""partial class Child:Parent {
+            /// <summary>Initialization.</summary>
+            void Run() { this.field.Name = "x"; this.Name = "y"; }
+        }"""),['Vendor.Widget']*2)
+        self.record(bound,'Demo.Child',"""partial class Child {
+            /// <summary>Actual hidden member.</summary>
+            private new string Name;
+        }""")
+        self.assertEqual(self.uses(bound,'partial class Child:Parent { void Run(){ this.field.Name = "x"; this.Name = "y"; } }'),
+                         [None,None])
+
     def test_complete_partial_names_block_source_hiding_but_base_skips_own(self):
         bound=self.bindings()
         self.record(bound,'Demo.Parent','class Parent : Widget {}')

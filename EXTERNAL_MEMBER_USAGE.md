@@ -138,3 +138,13 @@ Exact explicit typed foreach receivers, rank-one typed array element receivers, 
 For exact controlled warm timing after a cold verified external oracle cache run, use `python tools/probe-external-oracle-cache.py --project PROJECT --dll DLL --expected-sidecar-sha256 SHA`. It compares the previously verified cold Roslyn CLI time against one strict cache-hit compiler invocation, validates all immutable artifacts and current compiler inputs, and does not rebuild or modify the Python index. A miss fails closed. Cross-run reuse is only for trusted immutable bundles and identical evaluated physical paths and analyzer/compiler-input identities.
 
 Optional `--trace-positions` (max 16 exact file/line/column anchors) and `--trace-output` emit bounded structural gate diagnostics during the same collector pass, without source text or changing sidecar bytes.
+
+### Additional exact receiver and scalar groups
+
+- Direct static public getter accesses reuse exact CLR type-qualifier proof; no static property write or inferred inherited static property is emitted.
+- Ordinary direct static field initializer calls accept exact intrinsic scalar arguments only, with a complete nongeneric containing source-class inventory and explicit qualifier-shadow guards.
+- DataRow/indexer scalar keys include explicitly typed `int` loop variables in ordinary block bodies and exact rank-one scalar local/parameter array element reads; unsupported arithmetic, inferred, range and call expressions remain unresolved.
+- A unique ordinary own-source call with an explicitly declared closed `List<T>` result can identify a direct receiver or a provably immutable `var` alias, without guessing a generic type argument.
+- External hierarchy blocker membership is precomputed only after validated catalog ingestion; no change to exact member evidence, usage bytes or trace ordering.
+
+- Parsed XML documentation comments are not member declarations; they no longer mark an otherwise complete partial class inventory opaque. Actual hidden or unsupported members remain conservative blockers.

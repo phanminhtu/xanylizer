@@ -259,12 +259,86 @@ def static_external_qualifier(node, method, owner, raw, codec, bindings, aliases
     return None
 
 
+def static_field_invocation(node, field, owner, raw, codec, bindings, aliases, catalog):
+    """Direct ordinary static field initializer; only exact intrinsic arguments."""
+    if field.type != 'variable_declarator' or node.parent != field or field.has_error:
+        return None
+    declaration = field.parent
+    parent = declaration.parent if declaration and declaration.type == 'variable_declaration' else None
+    if not parent or parent.type != 'field_declaration' or parent.has_error:
+        return None
+    modifiers = {raw[c.start_byte:c.end_byte].decode(codec) for c in parent.named_children if c.type == 'modifier'}
+    if 'static' not in modifiers or modifiers - {'static', 'readonly', 'public', 'private', 'protected', 'internal', 'new'}:
+        return None
+    equals = next((c for c in field.children if c.type == '='), None)
+    if not equals or equals.end_byte > node.start_byte:
+        return None
+    function = node.child_by_field_name('function')
+    if not function or function.type != 'member_access_expression':
+        return None
+    receiver = function.child_by_field_name('expression')
+    name = function.child_by_field_name('name')
+    if not receiver or receiver.type != 'identifier' or not name or name.type != 'identifier':
+        return None
+    text = raw[receiver.start_byte:receiver.end_byte].decode(codec)
+    spelling = raw[name.start_byte:name.end_byte].decode(codec)
+    if (not re.fullmatch(r'[A-Za-z_]\w*', text, flags=re.ASCII) or
+            not re.fullmatch(r'[A-Za-z_]\w*', spelling, flags=re.ASCII) or
+            text in bindings.simple_type_names or text in bindings.global_aliases or
+            bindings.static_imports(field) or bindings.global_static_import or
+            getattr(bindings, 'external_qualifier_namespaces_invalid', False) or
+            not hasattr(bindings, 'external_qualifier_namespaces')):
+        return None
+    namespaces = bindings.namespaces | bindings.external_qualifier_namespaces
+    if any(n.rsplit('.', 1)[-1] == text for n in namespaces):
+        return None
+    inventory = getattr(bindings, 'external_source_class_names', {})
+    current, seen = owner, set()
+    while current:
+        if (current in seen or len(seen) >= 64 or current not in bindings.classes or
+                current not in inventory or inventory[current] is None or
+                current in bindings.external_types or current in bindings.base_types or
+                current in bindings.incomplete_type_bases or bindings.type_parameters.get(current) or
+                current.startswith('file:') or any(c in current for c in ('<', '!', '~', '?', chr(96))) or
+                text in inventory[current] or (current,text) in bindings.nested_names or
+                (current,text) in bindings.scalar_members or (current,text) in bindings.method_returns or
+                (current,text) in bindings.members):
+            return None
+        seen.add(current)
+        current = current.rpartition('+')[0]
+    from csharp_external_inherited import qualifier_ancestry_absent
+    graph = getattr(catalog, 'catalog', {}).get('QualifierHierarchy')
+    if not qualifier_ancestry_absent(graph, 'System.Object', text, bindings.types):
+        return None
+    current = field
+    while current:
+        if text in aliases.get(current.id, {}):
+            return None
+        current = current.parent
+    found = bindings.reference(receiver, owner, field, raw, codec, aliases)
+    if not found or not found[1].startswith('external::'):
+        return None
+    reference = found[1][10:]
+    if reference in bindings.types or bindings.external_types.get(reference, (None,))[0] not in ('class', 'struct'):
+        return None
+    arguments = positional_literal_arguments(node, raw, codec,
+                                            typed_value=lambda value: explicit_integral_cast_literal(value,raw,codec))
+    if arguments is None or any(value not in SCALARS for value in arguments):
+        return None
+    return bind_external_scalar_method(catalog, reference, spelling, tuple(SCALARS[value] for value in arguments),
+                                       static=True)
+
+
 def bind_external_invocation(node, method, owner, raw, codec, bindings, aliases, catalog):
     """Return an exact catalog row for an ordinary explicitly typed call."""
     from csharp_external_property_binding import declared_external_receiver
 
     if not node or node.type != 'invocation_expression' or node.has_error:
         return None
+    if method is not None and method.type == 'variable_declarator':
+        selected = static_field_invocation(node, method, owner, raw, codec, bindings, aliases, catalog)
+        if selected:
+            return selected
     function = node.child_by_field_name('function')
     if not function or function.type not in ('identifier', 'member_access_expression'):
         return None

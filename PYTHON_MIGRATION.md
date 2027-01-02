@@ -1588,3 +1588,5 @@ New opt-in `designer-scan --python-ancestry` uses independently evaluated Compil
 Designer ancestry includes all evaluated metadata bytes; embedded interop identities are blockers, never accepted as a Control ancestor. `safe-cast-preview --external-usage ... --sidecar-sha256 ...` may prove a bounded direct reference cast after exact RuntimeHelpers.GetObjectValue(object) invocation and lexical object argument evidence. Preview-only; existing Roslyn application validation remains mandatory.
 
 Read-only named preview may now prove a local, a source string getter, or a string concatenation using exact lexical declaration and source member identities; changes remain subject to compilation and Roslyn validation.
+
+B49 extends opt-in external exact proof for static getters, ordinary static-field scalar calls, bounded scalar index keys, and exact declared own-source closed List returns. Indexed named argument preview accepts exact scalar source getters and ordinary own fields; Roslyn remains required for apply validation. Default engine unchanged. Full external coverage remains incomplete.

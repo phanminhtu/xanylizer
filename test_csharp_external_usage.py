@@ -382,6 +382,13 @@ class ExternalUsageTests(unittest.TestCase):
         collector=ExternalUsageCollector(catalog)
         self.assertEqual(collector.inherited_property('Example.Derived','Size')['MetadataOwner'],'Example.Thing')
         self.assertIsNone(collector.inherited_property('Example.Derived','Read'))
+        # The fixed catalog blocker index must still honor fresh contextual shadows.
+        self.assertIsNone(collector.inherited_property('Example.Derived','Size', {'Example.Thing'}))
+        for field in ('BlockedOwners','ForwardedOwners'):
+            blocked=copy.deepcopy(catalog)
+            del blocked['Hierarchy']['Owners']['Example.Thing']
+            blocked['Hierarchy'][field]=['Example.Thing']
+            self.assertIsNone(ExternalUsageCollector(blocked).inherited_property('Example.Derived','Size'))
         modified=copy.deepcopy(catalog)
         modified['Hierarchy']['Owners']['Example.Derived']['DeclaredNames']=['Size']
         self.assertIsNone(ExternalUsageCollector(modified).inherited_property('Example.Derived','Size'))

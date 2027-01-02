@@ -1,0 +1,40 @@
+import test_csharp_external_indexer_binding as baseline_tests
+import unittest
+from csharp_external_indexer_binding import bind_external_indexer
+from csharp_receiver_binding import ReceiverBindings
+from csharp_syntax import parse_source
+
+class ScalarKeys(unittest.TestCase):
+    setUp = baseline_tests.IndexerTests.setUp
+    def bind(self,body,params='Example.Map map, int n, string key, string[] names, int[] indexes'):
+        raw=f'class C {{ void Build({params}) {{ {body} }} }}'.encode()
+        codec,tree=parse_source(raw)
+        bindings=ReceiverBindings(['C'],external_types={'Example.Map':('class',(),frozenset()),
+            'Example.Key':('class',(),frozenset()),'System.Int32':('struct',(),frozenset()),
+            'System.String':('class',(),frozenset())})
+        aliases=bindings.aliases(tree,raw,codec);stack=[tree.root_node]; method=None; nodes=[]
+        while stack:
+            item=stack.pop()
+            if item.type=='method_declaration':method=item
+            if item.type=='element_access_expression':nodes.append(item)
+            stack.extend(item.named_children)
+        node=max(nodes,key=lambda item:item.end_byte-item.start_byte)
+        bound=bind_external_indexer(node,method,'C',raw,codec,bindings,aliases,self.catalog)
+        return (bound[0]['MetadataToken'],bound[1]) if bound else None
+    def test_loop_and_arrays(self):
+        for body,expected in [('for(int i=0;i<n;i++){map[i]=1;}',(0x17000001,'Write')),
+            ('var a=map[names[n]];',(0x17000002,'Read')),
+            ('for(int i=0;i<n;i++){map[names[indexes[i]]]=1;}',(0x17000002,'Write')),
+            ('int[] a=indexes; var b=map[a[0]];',(0x17000001,'Read'))]:
+            with self.subTest(body=body): self.assertEqual(self.bind(body),expected)
+    def test_negatives(self):
+        for body in ('for(var i=0;i<n;i++){map[i]=1;}','for(long i=0;i<n;i++){map[i]=1;}',
+          'for(int i=0;i<n;i++)map[i]=1;','var a=map[names[n+1]];',
+          'var a=map[names[^1]];','var a=map[names[1L]];','var a=map[names[0,1]];',
+          'var a=map[names[Get()]];','var a=map[Get()[0]];',
+          'for(int i=0;i<n;i++){System.Action a=()=>map[i]=1;}',):
+            with self.subTest(body=body):self.assertIsNone(self.bind(body))
+        self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[,] names'))
+        self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,string[][] names'))
+        self.assertIsNone(self.bind('var a=map[names[n]];',params='Example.Map map,int n,ref string[] names'))
+if __name__=='__main__':unittest.main()

@@ -65,7 +65,7 @@ def bind_external_generic_indexer(node,method,owner,raw,codec,bindings,aliases,c
         return None
     receiver=node.child_by_field_name('expression')
     subscript=node.child_by_field_name('subscript')
-    if not receiver or not subscript or receiver.type!='identifier':
+    if not receiver or not subscript or receiver.type not in ('identifier','invocation_expression'):
         return None
     proved=declared_closed_generic_receiver(receiver,method,owner,raw,codec,bindings,aliases,include_arguments=True)
     if not proved:

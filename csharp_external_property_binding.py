@@ -269,11 +269,25 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
                                                        bindings, aliases, catalog, _depth+1)
         if receiver_identity:
             actual = receiver_identity['MetadataOwner']
+    static = False
+    static_names = getattr(catalog, 'static_property_names', None)
+    if not actual and name and (static_names is None or name in static_names):
+        # Reuse the invocation binder's exact type qualifier proof. Do not
+        # interpret an instance/selected receiver as a static property owner.
+        from csharp_external_method_binding import static_external_qualifier
+        current = receiver.parent
+        while current and current != method and current.type not in SCOPE_BLOCKERS:
+            current = current.parent
+        if current == method and method is not None:
+            actual = static_external_qualifier(receiver, method, owner, raw, codec, bindings, aliases, catalog)
+            static = actual is not None
     if not actual or not name:
         return None
     candidates = catalog.members(actual, name)
     inherited = False
     if not candidates:
+        if static:
+            return None  # No inferred inherited static declaration.
         # Only a separate opt-in exact assembly-scoped class hierarchy
         # can prove the absence of a nearer declaration. An unknown
         # direct group or unverified base path must never be guessed.
@@ -288,7 +302,7 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
         return None
     if (not inherited and row.get('MetadataOwner') != actual or row.get('MetadataName') != name or
             row.get('Kind') != 'Property' or row.get('Attribution') != 'exact' or
-            row.get('IsStatic') is not False or row.get('ParameterTypes') != [] or
+            row.get('IsStatic') is not static or row.get('ParameterTypes') != [] or
             not exact_catalog_return_type(row, bindings, catalog) or
             type(row.get('MetadataToken')) is not int or row['MetadataToken'] >> 24 != 0x17 or
             type(row.get('GetterMetadataToken')) is not int or row['GetterMetadataToken'] >> 24 != 6):
@@ -309,7 +323,7 @@ def bind_external_property(access_node, method, owner, raw, codec, bindings, ali
         elif not exact_receiver_reference(row, receiver_identity):
             return None
     operation = external_property_operation(access_node, method, raw, codec)
-    if not operation:
+    if not operation or static and operation != 'Read':
         return None
     if operation in ('Write', 'ReadWrite') and (
             receiver_identity is not None and receiver_identity['TypeKind'] not in ('class', 'interface') or

@@ -15,7 +15,7 @@ from csharp_external_property_binding import METHOD_KINDS, SCOPE_BLOCKERS, spell
 NAMED = frozenset(('method_declaration', 'property_declaration', 'event_declaration',
                    'class_declaration', 'struct_declaration', 'record_declaration',
                    'interface_declaration', 'enum_declaration', 'delegate_declaration'))
-IGNORABLE = frozenset(('comment', 'preproc_region', 'preproc_endregion',
+IGNORABLE = frozenset(('comment', 'documentation_comment', 'preproc_region', 'preproc_endregion',
                        'constructor_declaration', 'destructor_declaration',
                        'operator_declaration', 'conversion_operator_declaration'))
 

@@ -13,7 +13,7 @@ def record_source_call_result(bindings, declaring, name, node, raw, codec, alias
     if not supported or node.has_error:
         return
     returns = node.child_by_field_name('returns')
-    if not returns or returns.type not in ('identifier','qualified_name','alias_qualified_name','predefined_type'):
+    if not returns or returns.type not in ('identifier','qualified_name','alias_qualified_name','predefined_type','generic_name'):
         return
     params = node.child_by_field_name('parameters')
     if not params or any(c.type not in ('parameter','comment') for c in params.named_children):
@@ -26,8 +26,13 @@ def record_source_call_result(bindings, declaring, name, node, raw, codec, alias
             any(signature.optional) or any(signature.modes)):
         return
     value = bindings.value_type(returns,raw,codec,declaring,node,aliases)
-    if not value or any(c in value for c in ('<','!','~','?','[',chr(96))):
+    if not value:
         return
+    if any(c in value for c in ('<','!','~','?','[',chr(96))):
+        from csharp_external_generic_property_binding import closed_generic_owner
+        exact = closed_generic_owner(value, bindings)
+        if exact != ('System.Collections.Generic.List'+chr(96)+'1',1):
+            return
     flags = {raw[c.start_byte:c.end_byte].decode(codec) for c in node.named_children if c.type=='modifier'}
     if 'extern' in flags or 'partial' in flags or 'abstract' in flags:
         return

@@ -1306,7 +1306,9 @@ def _build_index(project, evaluated, replace=False, persistent=None, external_us
                 bindings.add_type(owner, kind, base_list, base, modifiers,
                                   [projected[n.start_byte:n.end_byte].decode(codec).removeprefix('@') for n in names if n])
                 if kind == 'class' and external_usage is not None and (external_usage.catalog.get('Hierarchy') is not None or
-                        external_usage.catalog.get('QualifierHierarchy') is not None):
+                        external_usage.catalog.get('QualifierHierarchy') is not None or
+                        any(external_usage.catalog.get(flag) is True for flag in
+                            ('GenericProperties','GenericMethods','GenericIndexers'))):
                     from csharp_external_source_property import record_source_class_inventory
                     record_source_class_inventory(bindings, owner, node, projected, codec)
                 if kind == 'class' and ('abstract' in modifiers or any(

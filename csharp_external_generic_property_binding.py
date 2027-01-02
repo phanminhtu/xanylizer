@@ -40,19 +40,34 @@ def closed_generic_owner(value, bindings, include_arguments=False, include_refer
 
 
 def declared_closed_generic_receiver(node, method, owner, raw, codec, bindings, aliases, include_arguments=False, include_reference=False):
-    return declared_value_shape(node, method, owner, raw, codec, bindings, aliases,
-        lambda value: closed_generic_owner(value, bindings, include_arguments=include_arguments, include_reference=include_reference),
-        ('generic_name','qualified_name','alias_qualified_name'))
+    def prove(value):
+        return closed_generic_owner(value, bindings, include_arguments=include_arguments, include_reference=include_reference)
 
+    def prove_call(invocation):
+        from csharp_external_source_call import source_call_result
+        value = source_call_result(invocation,method,owner,raw,codec,bindings,aliases)
+        if value and value.startswith('@external::System.Collections.Generic.List'+chr(96)+'1<'):
+            return prove(value)
+        return None
 
-def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove, type_kinds):
+    if node and node.type=='invocation_expression':
+        return prove_call(node)
+    return declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove,
+        ('generic_name','qualified_name','alias_qualified_name'), prove_call=prove_call)
+
+def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, prove, type_kinds, allow_for_body=False, prove_call=None):
     """Exact direct lexical declaration or existing source value type evidence."""
     if not node or node.has_error or not method or method.has_error or method.type not in METHOD_KINDS:
         return None
     current, blocks = node.parent, []
     while current and current != method:
         if current.type in SCOPE_BLOCKERS:
-            return None
+            from csharp_receiver_binding import scope_shadows
+            body = current.child_by_field_name('body')
+            if (not allow_for_body or current.type != 'for_statement' or node.type != 'identifier' or
+                    not body or body.type != 'block' or not body.start_byte <= node.start_byte < body.end_byte or
+                    scope_shadows(current, spelling(node,raw,codec),raw,codec) is not False):
+                return None
         if current.type == 'block':
             blocks.append(current)
         current = current.parent
@@ -95,7 +110,11 @@ def declared_value_shape(node, method, owner, raw, codec, bindings, aliases, pro
             # the return type of a call or the element of an arbitrary var.
             from csharp_external_var_receiver import inferred_local_initializer
             initializer=inferred_local_initializer(node,method,statement,declaration,variable,raw,codec,bindings,aliases)
-            return explicit_type(initializer.child_by_field_name("type")) if initializer and initializer.type == "object_creation_expression" else None
+            if initializer and initializer.type == "object_creation_expression":
+                return explicit_type(initializer.child_by_field_name("type"))
+            if prove_call and initializer and initializer.type == "invocation_expression":
+                return prove_call(initializer)
+            return None
         return explicit_type(kind)
     parameters=method.child_by_field_name('parameters')
     matches=[p for p in parameters.named_children if p.type=='parameter' and

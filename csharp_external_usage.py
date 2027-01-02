@@ -458,6 +458,8 @@ class ExternalUsageCollector:
         self._groups={k:tuple(v) for k,v in groups.items()}
         self._names={kind:{row['MetadataName'] for row in self.catalog['Members'] if row['Kind']==kind and
                            row['MetadataName']!='.ctor' and row.get('Indexer') is not True} for kind in ('Method','Property')}
+        self.static_property_names=frozenset(row['MetadataName'] for row in self.catalog['Members']
+                                             if row['Kind']=='Property' and row.get('IsStatic') is True)
         self._names['Constructor']={row['MetadataName'] for row in self.catalog['Members']
                                     if row.get('Constructor') is True}
         self._names['Indexer']={row['MetadataName'] for row in self.catalog['Members']
@@ -465,7 +467,7 @@ class ExternalUsageCollector:
         self._hierarchy=None
         if 'Hierarchy' in self.catalog:
             from csharp_external_inherited import ExternalPropertyHierarchy
-            self._hierarchy=ExternalPropertyHierarchy(self.catalog)
+            self._hierarchy=ExternalPropertyHierarchy(self.catalog, _validated=True)
         self._targets=tuple(self.catalog['Members'])
         self._ids={identity(row):i for i,row in enumerate(self._targets)}
         self._edges=set()

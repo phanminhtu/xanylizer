@@ -3,6 +3,7 @@ from csharp_external_method_binding import SCALARS, CLR_TO_SCALAR
 from csharp_external_property_binding import (declared_external_receiver, external_property_operation,
     exact_catalog_return_type, selected_external_receiver, exact_receiver_reference)
 from csharp_scalar_binding import positional_literal_arguments
+from csharp_external_scalar_index_key import direct_for_receiver, scalar_index_key
 
 
 def bind_external_scalar_indexer(catalog, reference, argument_types, operation):
@@ -43,6 +44,8 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
         return None
     receiver_identity = None
     reference = declared_external_receiver(receiver, method, owner, raw, codec, bindings, aliases) if receiver.type == 'identifier' else None
+    if not reference and receiver.type == 'identifier':
+        reference = direct_for_receiver(receiver,method,owner,raw,codec,bindings,aliases)
     if not reference and receiver.type == 'element_access_expression':
         from csharp_external_array_receiver import declared_external_array_element_receiver
         reference = declared_external_array_element_receiver(receiver, method, owner, raw, codec, bindings, aliases)
@@ -55,11 +58,13 @@ def bind_external_indexer(node, method, owner, raw, codec, bindings, aliases, ca
         return None
 
     def scoped(value):
-        if value.type != 'identifier':
-            return None
-        return CLR_TO_SCALAR.get(declared_external_receiver(value, method, owner, raw, codec, bindings, aliases))
+        if value.type == 'identifier':
+            kind = CLR_TO_SCALAR.get(declared_external_receiver(value, method, owner, raw, codec, bindings, aliases))
+            if kind:
+                return kind
+        return scalar_index_key(value,method,owner,raw,codec,bindings,aliases)
 
-    args = positional_literal_arguments(node, raw, codec, scoped_value=scoped)
+    args = positional_literal_arguments(node, raw, codec, scoped_value=scoped, allow_element=True)
     if args is None or any(value not in SCALARS for value in args):
         return None
     operation = external_property_operation(node, method, raw, codec)

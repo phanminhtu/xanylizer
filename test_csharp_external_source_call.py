@@ -13,7 +13,8 @@ class ExternalSourceCallTests(unittest.TestCase):
              (' static' if static else '')+' void Run(){ '+body+' } }').encode()
         codec,tree=parse_source(raw)
         bound=ReceiverBindings(['Demo.Host','Demo.Parent','Demo.Child'],external_types={
-            'Vendor.Widget':('class',(),frozenset(),''),'System.String':('class',(),frozenset(),'')})
+            'Vendor.Widget':('class',(),frozenset(),''),'System.String':('class',(),frozenset(),''),
+            'System.Collections.Generic.List'+chr(96)+'1':('class',(),frozenset(),'')})
         bound.add_type('Demo.Child','class',True,('Demo.Child','external::Vendor.Widget'))
         bound.add_type('Demo.Parent','class',False,None)
         bound.add_type('Demo.Host','class',base,('Demo.Host','global::Demo.Parent') if base else None)
@@ -53,6 +54,21 @@ class ExternalSourceCallTests(unittest.TestCase):
                          ['@global::Demo.Child','@global::Demo.Child','@external::Vendor.Widget','@external::Vendor.Widget'])
         self.assertEqual(self.calls('static Vendor.Widget Get()=>null;','Get();',static=True),
                          ['@external::Vendor.Widget'])
+
+    def test_closed_own_list_return(self):
+        name='global::System.Collections.Generic.List'
+        expected='@external::'+name.removeprefix('global::')+chr(96)+'1<#int>'
+        self.assertEqual(self.calls(f'{name}<int> Get()=>null;','Get(); this.Get();'),[expected,expected])
+        negatives=[
+            (f'{name}<int> Get<T>()=>null;','Get<int>();'),
+            (f'{name}<int> Get(int x=0)=>null;','Get();'),
+            (f'{name}<int> Get()=>null; {name}<int> Get(int x)=>null;','Get();'),
+            (f'{name}<{name}<int>> Get()=>null;','Get();'),
+            (f'ref {name}<int> Get()=>throw null;','Get();'),
+        ]
+        for declarations,body in negatives:
+            with self.subTest(declarations=declarations):
+                self.assertEqual(self.calls(declarations,body),[None])
 
     def test_fail_closed(self):
         rejects=[
