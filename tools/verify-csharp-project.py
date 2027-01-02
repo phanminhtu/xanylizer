@@ -51,6 +51,8 @@ def main():
     parser.add_argument('--memory', action='store_true', help='Measure Python index allocations')
     parser.add_argument('--model-cache', type=Path,
                         help='Reuse validated Python syntax declaration and CLR metadata models in an external SQLite file; all semantic bindings are rebuilt.')
+    parser.add_argument('--receiver-hints',type=Path,
+                        help='New advisory receiver request sidecar from the existing verified source V2 pass')
     parser.add_argument('--require-complete', action='store_true', help='Fail on any missed invocation or member access')
     args = parser.parse_args()
     external_mode = args.external_oracle or args.external_oracle_cache is not None
@@ -67,6 +69,17 @@ def main():
     output = root / 'analysis-out'
     if output.exists() or output.is_symlink():
         parser.error('analysis-out already exists. Run in a clean checkout to preserve existing indexes.')
+    sidecar=args.receiver_hints.absolute() if args.receiver_hints else None
+    hints={} if sidecar is not None else None
+    if sidecar is not None:
+        resolved=sidecar.resolve()
+        # Permit a new direct analysis-out child (the verifier creates that
+        # directory) or an existing ordinary parent outside the checkout.
+        if (sidecar.exists() or sidecar.is_symlink() or sidecar.parent.is_symlink() or
+                sidecar.suffix.lower()!='.json' or
+                (resolved.is_relative_to(root) and resolved.parent!=output) or
+                (resolved.parent!=output and not sidecar.parent.is_dir())):
+            parser.error('Receiver hints must be a new .json file directly under analysis-out or outside the checkout.')
     dll = args.dll.resolve()
     if not dll.is_file():
         parser.error('DLL not found: ' + str(dll))
@@ -152,7 +165,7 @@ def main():
             tracemalloc.start()
         started = time.perf_counter()
         try:
-            syntax = Index(build_index(project, evaluated, model_cache=model_cache))
+            syntax = Index(build_index(project, evaluated, model_cache=model_cache, request_hints=hints))
             syntax_seconds = time.perf_counter() - started
             peak_bytes = tracemalloc.get_traced_memory()[1] if args.memory else None
         finally:
@@ -205,8 +218,17 @@ def main():
             raise ValueError('Python index has unmatched source references.')
         if args.require_complete and not inputs['verified']:
             raise ValueError('Python and Roslyn compilation inputs differ or contain unmapped trees.')
-        return int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
-                   or result['roslyn_only_count'] or result['catalog_only_count']))
+        failure=int(not result['matched_positions'] or bool(result['issues'] or result['name_mismatches_count']
+                    or result['roslyn_only_count'] or result['catalog_only_count']))
+        if not failure and hints is not None:
+            # The ordinary source proof has completed; never replace a prior
+            # sidecar or put additional files in the source V2 directory.
+            if sidecar.is_symlink() or sidecar.parent.is_symlink():
+                raise ValueError('Receiver hints output became linked.')
+            with sidecar.open('x',encoding='utf-8') as stream:
+                json.dump(hints,stream,sort_keys=True,separators=(',',':'))
+                stream.write('\n')
+        return failure
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         print('Project comparison failed:', error, file=sys.stderr)
         return 1

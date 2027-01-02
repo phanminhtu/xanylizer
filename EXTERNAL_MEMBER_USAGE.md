@@ -66,6 +66,30 @@ The standalone scripts under `tools/` remain supported. The optional .NET CLI fo
 
 Additional opt-in proof modes: `--resolve-forwarders` (exact assembly chain only), `--nominal-properties` (verified return TypeDef identity), and `--inherit-property NAME` (exact external and complete source subclass hierarchy with hiding guards). Request constructors as `OWNER::.ctor`; the exact bounded binder recognizes explicit positional scalar constructions at the `new` keyword. Direct static calls and same-owner nominal static signatures require exact qualifier and scalar arguments. Use the grouped report tool described in [coverage report](tools/EXTERNAL_COVERAGE_REPORT.md) to classify unbound and unsupported positions independently from observed usages.
 
+## Opt-in receiver-owner request planning
+
+For an existing evaluated compiler export, collect advisory receiver-owner
+requests during the ordinary Python source V2 build without another source
+scan. Keep the sidecar outside the V2 directory (for a clean first index):
+
+```console
+python xanylizer.py index Example.csproj --engine python --evaluated evaluated.json --receiver-hints analysis-out/receiver-hints.json
+python xanylizer.py candidate-build analysis-out/python-syntax/index.json --output analysis-out/broad.sqlite --include-external-names
+python xanylizer.py external-plan --project Example.csproj --msbuild-json evaluated.json --candidates analysis-out/broad.sqlite --receiver-hints analysis-out/receiver-hints.json --max-groups 250 --max-names 160 --output analysis-out/request-plan.json
+```
+
+Create the sidecar's parent directory first. The sidecar is local to the
+indexed snapshot: the planner checks source commit/fingerprint, manifest
+digest, evaluated export SHA and actual globally visible reference hashes.
+It aggregates direct external receiver owner/name candidates from existing
+source binding routes, excludes source-bound positions, and publishes no
+FindUsage edges. A receiver owner can differ from a member's declaring owner.
+Only discovered declaration groups are ranked, and the existing catalog and
+external binder must still prove all positions and target identities.
+Without the flag, both the ordinary source V2 bytes and planner ranking are
+unchanged. Nested, generic, opaque/static-qualifier routes are deliberately
+not inferred by this hint collector.
+
 ## Repeated and batch queries
 
 For repeated FindUsage, avoid re-reading and validating the entire sidecar for
@@ -316,3 +340,35 @@ The edge is `Read` at the complete attribute name start, matching Roslyn's
 `AttributeSyntax` position. No additional `Unknown` edge is emitted for the
 child simple name. The oracle's unsupported operation count remains independent.
 This mode does not affect ordinary object creation or the default source index.
+
+### Reusing previous request names without rediscovery
+
+If only binder implementation or evaluated JSON serialization changed, preserve
+previous selected/required owner-member groups without rebuilding the structural
+candidate DB or passing hundreds of command-line arguments:
+
+```console
+python xanylizer.py external-index --project Example.csproj \
+  --msbuild-json current-evaluated.json --prior-requests previous-plan.json \
+  --inherit-plan --nominal-properties --resolve-forwarders \
+  --output external-usage.json
+```
+
+`--prior-requests` accepts the recognized request-plan format, but treats **only
+its Requests strings** as repeated explicit mandatory `--member` arguments.
+Prior source/evidence digests are not current input proof. The collector still
+requires the current clean source checkout and evaluated reference bytes,
+decodes an independent exact declaration catalog, binds every position anew,
+and rechecks current compiler inputs. The strict `--request-plan` option is
+unchanged and still requires its exact current evidence. Prior plans can be
+repeated and combined with a strict current plan or explicit `--member`; no
+previous request is discarded. `--inherit-plan` applies to planned names from
+both current and prior files (except constructors).
+
+With explicit `--resolve-forwarders`, inherited class member lookup may now
+consume an independently converged forwarded top-level TypeDef chain too.
+The graph retains the exact facade and concrete binary identities; assembly
+reference mismatch is permitted only through that verified facade chain
+and never for a same-module base. Unknown/ambiguous/alias-only forwarding,
+nearer hidden declarations and malformed chains remain blockers. Without
+the flag, forwarded class owners still abstain.

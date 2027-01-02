@@ -434,6 +434,12 @@ def compare(oracle, usage, manifest, *, manifest_sha256, limit=20, detail_hook=N
     require(Counter((r[1], r[2], r[4], r[5]) for r in catalog_ref_rows) ==
             Counter({key:count for key,count in usage_physical.items() if "global" in key[2]}),
             "Catalog is not over the complete global reference inventory")
+    if any("ForwardingChains" in row for row in catalog.get("Hierarchy", {}).get("Owners", {}).values()):
+        sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+        from csharp_external_usage import validate_catalog
+        validate_catalog(catalog)
+        require(not any("global" not in key[2] for key in usage_physical),
+                "Forwarded hierarchy proof cannot use alias-only reference universe")
     members = rows(catalog, "Members")
     targets = rows(usage, "Targets")
     require(targets == members, "Usage target universe differs from complete catalog members")

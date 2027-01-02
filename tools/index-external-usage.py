@@ -15,8 +15,9 @@ def main():
     parser.add_argument('--project',type=Path,required=True)
     parser.add_argument('--msbuild-json',type=Path,required=True)
     parser.add_argument('--member',action='append',default=[],help='OWNER::MEMBER; repeat')
-    parser.add_argument('--request-plan',type=Path,help='Bounded external request-plan JSON plus any explicit --member groups')
-    parser.add_argument('--inherit-plan',action='store_true',help='Opt in to inheritance proof for every planned member name except constructors')
+    parser.add_argument('--request-plan',type=Path,help='Current external request-plan JSON; exact source and evaluated evidence must match')
+    parser.add_argument('--prior-requests',type=Path,action='append',default=[],help='Reuse only mandatory OWNER::MEMBER names from a prior request-plan JSON (repeat; not binding evidence)')
+    parser.add_argument('--inherit-plan',action='store_true',help='Opt in to inheritance proof for every current/prior planned member name except constructors')
     parser.add_argument('--output',type=Path,required=True,help='New external sidecar JSON; no overwrite')
     parser.add_argument('--model-cache',type=Path,help='Reuse trusted local syntax and exact CLR metadata models; semantic bindings are rebuilt')
     parser.add_argument('--resolve-forwarders',action='store_true',help='Opt in to exact forwarding chains')
@@ -41,17 +42,23 @@ def main():
     try:
         from csharp_external_request_plan import read_requests
         plan=read_requests(args.request_plan) if args.request_plan else None
-        if args.inherit_plan and plan is None:
-            raise ValueError('--inherit-plan requires --request-plan.')
-        for item in args.member+(plan['Requests'] if plan is not None else []):
+        # A previous plan is explicitly a list of required requests, exactly
+        # like repeated --member. Do not reuse its input/identity claims.
+        # Only the strict current plan participates in the evidence gate.
+        planned=list(plan['Requests']) if plan is not None else []
+        for path in args.prior_requests:
+            planned.extend(read_requests(path)['Requests'])
+        if args.inherit_plan and plan is None and not args.prior_requests:
+            raise ValueError('--inherit-plan requires --request-plan or --prior-requests.')
+        for item in args.member+planned:
             owner,separator,name=item.partition('::')
             if not separator:
                 raise ValueError('--member requires OWNER::MEMBER')
             requests.setdefault(owner,set()).add(name)
         if not requests:
-            raise ValueError('--member or --request-plan is required.')
+            raise ValueError('--member, --request-plan or --prior-requests is required.')
         if args.inherit_plan:
-            args.inherit_property.extend(sorted({request.partition('::')[2] for request in plan['Requests']} - {'.ctor'}))
+            args.inherit_property.extend(sorted({request.partition('::')[2] for request in planned} - {'.ctor'}))
         if args.output.exists() or args.output.is_symlink() or args.output.parent.is_symlink():
             raise ValueError('Output must be a new ordinary file.')
         if args.trace_output is not None and (args.trace_output.exists() or args.trace_output.is_symlink() or
